@@ -38,7 +38,7 @@ struct GooseServerTransportDiagnosticEvent: Sendable {
 ///
 /// LOCKED-002: Single-turn execution per session.
 /// LOCKED-003: System prompt is embedded in the user message.
-final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
+final class GooseServerTransport: RuntimeTransportProtocol, @unchecked Sendable {
     // MARK: - Configuration
 
     /// Base URL for the goosed server (e.g., https://127.0.0.1:51200).
@@ -68,7 +68,7 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
     /// Runtime-only diagnostics sink for transport lifecycle logging.
     private let diagnosticsSink: @Sendable (GooseServerTransportDiagnosticEvent) -> Void
     /// Local Goose extension registry provider used for session-scoped reconciliation.
-    private let gooseExtensionRegistrySnapshotProvider: @Sendable () throws -> GooseExtensionRegistrySnapshot
+    private let extensionRegistryProvider: any RuntimeExtensionRegistryProvider
 
     // MARK: - Lifecycle
 
@@ -84,7 +84,7 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
         provider: String? = nil,
         model: String? = nil,
         requestTimeout: TimeInterval = 900,
-        gooseExtensionRegistrySnapshotProvider: @escaping @Sendable () throws -> GooseExtensionRegistrySnapshot = { try GooseExtensionRegistryReader().snapshot() },
+        extensionRegistryProvider: (any RuntimeExtensionRegistryProvider)? = nil,
         diagnosticsSink: @escaping @Sendable (GooseServerTransportDiagnosticEvent) -> Void = GooseServerTransport.logDiagnostic(_:)
     ) {
         self.baseURL = baseURL
@@ -92,7 +92,7 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
         self.provider = provider
         self.model = model
         self.requestTimeout = requestTimeout
-        self.gooseExtensionRegistrySnapshotProvider = gooseExtensionRegistrySnapshotProvider
+        self.extensionRegistryProvider = extensionRegistryProvider ?? GooseExtensionRegistryReader()
         self.diagnosticsSink = diagnosticsSink
 
         let config = URLSessionConfiguration.default
@@ -117,7 +117,7 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
         model: String? = nil,
         requestTimeout: TimeInterval = 300,
         sessionConfiguration: URLSessionConfiguration,
-        gooseExtensionRegistrySnapshotProvider: @escaping @Sendable () throws -> GooseExtensionRegistrySnapshot = { try GooseExtensionRegistryReader().snapshot() },
+        extensionRegistryProvider: (any RuntimeExtensionRegistryProvider)? = nil,
         diagnosticsSink: @escaping @Sendable (GooseServerTransportDiagnosticEvent) -> Void = GooseServerTransport.logDiagnostic(_:)
     ) {
         self.baseURL = baseURL
@@ -125,18 +125,18 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
         self.provider = provider
         self.model = model
         self.requestTimeout = requestTimeout
-        self.gooseExtensionRegistrySnapshotProvider = gooseExtensionRegistrySnapshotProvider
+        self.extensionRegistryProvider = extensionRegistryProvider ?? GooseExtensionRegistryReader()
         self.diagnosticsSink = diagnosticsSink
         self.session = URLSession(configuration: sessionConfiguration)
     }
 
     var mcpRuntimeNamespace: String? { "goose" }
 
-    // MARK: - GooseTransportProtocol
+    // MARK: - RuntimeTransportProtocol
 
     /// Create a new session on goosed.
     /// Two-phase: POST /agent/start → POST /agent/update_provider.
-    func createSession(request: GooseSessionRequest) async throws -> GooseSessionResponse {
+    func createSession(request: RuntimeSessionRequest) async throws -> RuntimeSessionResponse {
         let startupStartedAt = Date()
         // Phase 1: POST /agent/start
         let startURL = baseURL.appendingPathComponent("agent/start")
@@ -173,7 +173,7 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
 
         // Parse session response — goosed returns a full Session object
         guard let sessionID, !sessionID.isEmpty else {
-            throw GooseTransportError.sessionCreationFailed(
+            throw RuntimeTransportError.sessionCreationFailed(
                 reason: "goosed /agent/start did not return a session ID"
             )
         }
@@ -186,6 +186,7 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
 
         if let resolvedProvider {
             let transportProvider = normalizeProviderIdentifierForGoose(resolvedProvider)
+            let transportModel = resolvedModel.map { normalizeModelIdentifierForGoose($0, provider: transportProvider) }
             let providerURL = baseURL.appendingPathComponent("agent/update_provider")
             var providerHTTPRequest = URLRequest(url: providerURL)
             providerHTTPRequest.httpMethod = "POST"
@@ -195,7 +196,7 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
             let providerBody = GooseServerUpdateProvider(
                 sessionID: sessionID,
                 provider: transportProvider,
-                model: resolvedModel ?? "default"
+                model: transportModel ?? "default"
             )
             let providerEncoder = JSONEncoder()
             providerEncoder.keyEncodingStrategy = .convertToSnakeCase
@@ -211,7 +212,7 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
                     workingDirectory: workingDir,
                     sessionID: sessionID,
                     provider: transportProvider,
-                    model: resolvedModel ?? "default",
+                    model: transportModel ?? "default",
                     httpStatus: (providerResponse as? HTTPURLResponse)?.statusCode,
                     responseBodySnippet: makeResponseBodySnippet(providerData)
                 )
@@ -228,10 +229,10 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
 
         // Return response in our canonical format.
         // goosed does not have policy acknowledgement — we synthesize one for compatibility.
-        return GooseSessionResponse(
+        return RuntimeSessionResponse(
             sessionId: sessionID,
             status: "active",
-            policyAcknowledgement: GoosePolicyAcknowledgement(
+            policyAcknowledgement: RuntimePolicyAcknowledgement(
                 accepted: true,
                 capabilityToken: "goose-server-session",
                 backendPolicyVersion: "goosed-v1"
@@ -244,8 +245,8 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
     /// Submit a prompt to goosed via POST /reply and stream SSE events.
     func submitPrompt(
         sessionID: String,
-        prompt: GoosePromptRequest
-    ) -> AsyncThrowingStream<GooseStreamEvent, Error> {
+        prompt: RuntimePromptRequest
+    ) -> AsyncThrowingStream<RuntimeStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -360,7 +361,7 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
         await systemPromptStore.remove(sessionID)
     }
 
-    func readSessionRuntimeState(sessionID: String) async throws -> GooseSessionRuntimeState? {
+    func readSessionRuntimeState(sessionID: String) async throws -> RuntimeSessionRuntimeState? {
         let url = baseURL.appendingPathComponent("sessions/\(sessionID)")
         var httpRequest = URLRequest(url: url)
         httpRequest.httpMethod = "GET"
@@ -370,7 +371,7 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
         try validateHTTPResponse(response, data: data)
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        return GooseSessionRuntimeState(
+        return RuntimeSessionRuntimeState(
             enabledExtensions: extractEnabledExtensionNames(from: json).sorted()
         )
     }
@@ -388,11 +389,11 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
 
     private func validateHTTPResponse(_ response: URLResponse, data: Data?) throws {
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw GooseTransportError.invalidResponse
+            throw RuntimeTransportError.invalidResponse
         }
         guard (200..<300).contains(httpResponse.statusCode) else {
             let body = data.flatMap { String(data: $0, encoding: .utf8) }
-            throw GooseTransportError.httpError(
+            throw RuntimeTransportError.httpError(
                 statusCode: httpResponse.statusCode,
                 body: body
             )
@@ -423,8 +424,21 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
             return "claude-code"
         case "gemini":
             return "gemini-cli"
+        case "codex":
+            return "chatgpt_codex"
         default:
             return provider
+        }
+    }
+
+    /// Normalize model identifiers for goosed compatibility.
+    /// ChatGPT Codex rejects case-mismatched names (e.g. "GPT-5.4" must be "gpt-5.4").
+    private func normalizeModelIdentifierForGoose(_ model: String, provider: String) -> String {
+        switch provider {
+        case "chatgpt_codex":
+            return model.lowercased()
+        default:
+            return model
         }
     }
 
@@ -497,10 +511,10 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
         }
 
         guard !desiredSet.subtracting(currentSet).isEmpty else { return }
-        let registry = try gooseExtensionRegistrySnapshotProvider()
+        let registry = try extensionRegistryProvider.registrySnapshot()
         for extensionName in desiredSet.subtracting(currentSet).sorted() {
             guard let config = registry.configsByRuntimeID[extensionName] else {
-                throw GooseTransportError.sessionCreationFailed(
+                throw RuntimeTransportError.sessionCreationFailed(
                     reason: "Requested MCP extension '\(extensionName)' is not installed in Goose."
                 )
             }
@@ -531,7 +545,7 @@ final class GooseServerTransport: GooseTransportProtocol, @unchecked Sendable {
     /// IMPORTANT: `metadata.userVisible` and `metadata.agentVisible` are REQUIRED (422 without them).
     private func buildChatRequest(
         sessionID: String,
-        prompt: GoosePromptRequest,
+        prompt: RuntimePromptRequest,
         systemPrompt: String?
     ) -> Data {
         // Combine prompt content with context attachments into the message text.

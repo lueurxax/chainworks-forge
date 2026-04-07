@@ -29,7 +29,7 @@ protocol GooseServerProcessHandle: AnyObject {
 final class ProcessGooseServerHandle: GooseServerProcessHandle {
     private let process: Process
 
-    init(process: Process) {
+    nonisolated init(process: Process) {
         self.process = process
     }
 
@@ -47,7 +47,7 @@ final class ProcessGooseServerHandle: GooseServerProcessHandle {
 final class PIDGooseServerHandle: GooseServerProcessHandle {
     private let pid: Int32
 
-    init(pid: Int32) {
+    nonisolated init(pid: Int32) {
         self.pid = pid
     }
 
@@ -287,6 +287,7 @@ final class GooseServerManager: ManagedGooseServerControlling {
 
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = Self.managedPATH(base: environment["PATH"])
+        environment["NODE_OPTIONS"] = Self.managedNodeOptions(base: environment["NODE_OPTIONS"])
         environment["GOOSE_HOST"] = configuration.gooseServerHost
         environment["GOOSE_PORT"] = String(configuration.gooseServerPort)
         environment["GOOSE_TLS"] = configuration.gooseServerTLS ? "true" : "false"
@@ -338,6 +339,16 @@ final class GooseServerManager: ManagedGooseServerControlling {
             unique.append(path)
         }
         return unique.joined(separator: ":")
+    }
+
+    nonisolated private static func managedNodeOptions(base: String?) -> String {
+        let requiredFlag = "--max-old-space-size=4096"
+        let existing = (base ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard existing.isEmpty == false else { return requiredFlag }
+        if existing.contains(requiredFlag) {
+            return existing
+        }
+        return "\(existing) \(requiredFlag)"
     }
 
     nonisolated private static func defaultLauncher(plan: GooseManagedServerLaunchPlan) throws -> GooseServerProcessHandle {

@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - GooseStreamEventMapper (Proposal 005, Section 5.3)
 
-/// Maps goosed server `MessageEvent` SSE payloads into the app's `GooseStreamEvent` enum.
+/// Maps goosed server `MessageEvent` SSE payloads into the app's `RuntimeStreamEvent` enum.
 ///
 /// The real `goosed` server emits SSE events in a different format than the bespoke
 /// transport contract. Each SSE `data:` line contains a JSON object with a `type` field
@@ -22,9 +22,9 @@ enum GooseStreamEventMapper {
 
     // MARK: - Public API
 
-    /// Map a raw SSE `data:` JSON string from goosed into a `GooseStreamEvent`.
+    /// Map a raw SSE `data:` JSON string from goosed into a `RuntimeStreamEvent`.
     /// Returns `nil` for events that should be silently ignored (e.g., Ping).
-    static func map(_ rawJSON: String) -> GooseStreamEvent? {
+    static func map(_ rawJSON: String) -> RuntimeStreamEvent? {
         guard let data = rawJSON.data(using: .utf8) else {
             return .error(message: "Invalid UTF-8 in SSE data")
         }
@@ -66,7 +66,7 @@ enum GooseStreamEventMapper {
 
     /// Map a `Message` event. A goosed `Message` has role + content array.
     /// Content items can be Text, ToolRequest, or ToolResponse.
-    private static func mapMessage(_ json: [String: Any]) -> GooseStreamEvent {
+    private static func mapMessage(_ json: [String: Any]) -> RuntimeStreamEvent {
         guard let messageDict = json["message"] as? [String: Any],
               let contentArray = messageDict["content"] as? [[String: Any]] else {
             // Message without content — emit as text chunk with raw data
@@ -116,7 +116,7 @@ enum GooseStreamEventMapper {
     // MARK: - Private: Finish Mapping
 
     /// Map a `Finish` event into a terminal marker.
-    private static func mapFinish(_ json: [String: Any]) -> GooseStreamEvent {
+    private static func mapFinish(_ json: [String: Any]) -> RuntimeStreamEvent {
         let reason = json["reason"] as? String ?? "stop"
 
         var totalTokens: Int?
