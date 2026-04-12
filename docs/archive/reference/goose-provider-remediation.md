@@ -1,5 +1,10 @@
 # Goose Provider Remediation
 
+Status: **Historical / Legacy**
+
+This document is retained only as historical evidence for the removed Goose remediation path.
+It is not part of the current canonical ACP-backed provider platform.
+
 Stable reference for the Goose-backed provider remediation owner path that was previously carried by Proposal 010's provider-troubleshooting slice.
 
 ## Purpose

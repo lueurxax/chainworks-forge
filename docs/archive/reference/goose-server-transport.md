@@ -1,6 +1,9 @@
 # Goose Server Transport
 
-Status: **Implemented**
+Status: **Historical / Legacy**
+
+This document is retained only as historical evidence for the removed Goose compatibility layer.
+It is not part of the current canonical runtime architecture after Proposal 033.
 
 ## Purpose
 
@@ -8,8 +11,8 @@ The Goose server transport adapter connects Chainworks Forge to a locally
 running `goosed agent` instance, enabling live LLM execution through the
 real goosed API. Fixture-backed execution remains unchanged for testing.
 
-This document is the canonical reference for the Goose compatibility adapter
-inside the current runtime transport stack, including the `GooseServerTransport`
+This document was the canonical reference for the Goose compatibility adapter
+inside the prior runtime transport stack, including the `GooseServerTransport`
 implementation, the goosed API contract, SSE mapping behavior, configuration,
 and operational setup.
 
@@ -30,11 +33,11 @@ and operational setup.
 
 ## Related Docs
 
-- [live-provider-execution-slice.md](live-provider-execution-slice.md) -- fixture-backed transport baseline
-- [runtime-contract.md](runtime-contract.md)
-- [acp-runtime-transport.md](acp-runtime-transport.md)
-- [architecture-decisions.md](architecture-decisions.md)
-- [workspace-isolation-risk.md](workspace-isolation-risk.md)
+- [../../reference/live-provider-execution-slice.md](../../reference/live-provider-execution-slice.md) -- fixture-backed transport baseline
+- [../../reference/runtime-contract.md](../../reference/runtime-contract.md)
+- [../../reference/acp-runtime-transport.md](../../reference/acp-runtime-transport.md)
+- [../../reference/architecture-decisions.md](../../reference/architecture-decisions.md)
+- [../../reference/workspace-isolation-risk.md](../../reference/workspace-isolation-risk.md)
 
 ---
 
@@ -58,7 +61,7 @@ Three conforming implementations exist:
 | `FixtureGooseTransport` | In-memory | None | Deterministic testing |
 | `GooseTransport` | `/api/sessions` (bespoke) | `Authorization: Bearer` | Legacy compatibility path |
 
-ACP-native adapters are documented in [acp-runtime-transport.md](acp-runtime-transport.md).
+ACP-native adapters are documented in [../../reference/acp-runtime-transport.md](../../reference/acp-runtime-transport.md).
 The engine depends on the shared runtime protocol, not on Goose-specific endpoint semantics as canonical truth.
 
 ---
@@ -234,7 +237,7 @@ struct LiveRuntimeConfiguration: Sendable {
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `CHAINWORKS_GOOSE_FIXTURE_MODE` | `proposal_loop_success` to enable fixture backend | (disabled) |
+| `CHAINWORKS_FIXTURE_MODE` | `proposal_loop_success` to enable fixture backend | (disabled) |
 | `CHAINWORKS_GOOSE_BASE_URL` | Goose server URL (e.g. `https://127.0.0.1:51200`) | (required for network mode) |
 | `CHAINWORKS_GOOSE_API_KEY` | Maps to `X-Secret-Key` header | (optional) |
 | `CHAINWORKS_GOOSE_TRANSPORT_API` | `bespoke` or `goose_server` | `goose_server` when base URL is set |
@@ -242,7 +245,7 @@ struct LiveRuntimeConfiguration: Sendable {
 | `CHAINWORKS_LIVE_MODEL` | Override model | (from agent definition) |
 | `CHAINWORKS_LIVE_EFFORT` | Override effort | (from agent definition) |
 
-When `CHAINWORKS_GOOSE_FIXTURE_MODE=proposal_loop_success` is set, the app
+When `CHAINWORKS_FIXTURE_MODE=proposal_loop_success` is set, the app
 uses `FixtureGooseTransport` and ignores the base URL entirely.
 
 ### 4.5 Xcode scheme for real server mode
@@ -417,7 +420,7 @@ to bridge Goose environment variables into the Xcode test sandbox:
 | `Chainworks ForgeTests/GooseServerTransportTests.swift` | Unit + mock HTTP round-trip |
 | `Chainworks ForgeTests/GooseStreamEventMapperTests.swift` | Event mapper coverage |
 | `Chainworks ForgeTests/GooseServerLiveIntegrationTests.swift` | Live integration |
-| `Chainworks ForgeTests/LiveGooseConnectionProofTests.swift` | Real Goose connection proof |
+| `Chainworks ForgeTests/LiveACPConnectionProofTests.swift` | Historical live connection proof placeholder |
 | `Chainworks ForgeTests/GooseAgentExecutorTests.swift` | Executor tests |
 | `Chainworks ForgeTests/GooseSessionBridgeTests.swift` | Session bridge tests |
 
@@ -432,4 +435,4 @@ The proof standard for this transport layer:
 - Full round-trip create/submit/close against a mock HTTP server (integration test)
 - Fixture mode passes all existing tests unchanged
 - Clean-room local `goosed` flow produces `Message` + `Finish` events
-- App-launched real Goose connection proof: session creation, prompt submission, SSE response, clean session closure (evidence: [`docs/evidence/goose-server-transport-verification.md`](../evidence/goose-server-transport-verification.md), raw data: [`docs/evidence/live_goose_connection_proof.json`](../evidence/live_goose_connection_proof.json))
+- App-launched real Goose connection proof: session creation, prompt submission, SSE response, clean session closure (evidence: [`docs/evidence/goose-server-transport-verification.md`](../../evidence/goose-server-transport-verification.md), raw data: [`docs/evidence/live_goose_connection_proof.json`](../../evidence/live_goose_connection_proof.json))
