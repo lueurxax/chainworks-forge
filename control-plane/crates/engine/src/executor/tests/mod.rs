@@ -392,6 +392,48 @@ async fn operator_targeted_retry_starts_fresh_chain_after_terminal_p058_pause() 
     assert!(error.to_string().contains("is not active (paused)"));
 }
 
+fn declared_output(
+    name: impl Into<String>,
+    target_path: impl Into<String>,
+    schema: Option<workflow::plan::OutputSchema>,
+) -> DeclaredOutput {
+    DeclaredOutput {
+        output_name: name.into(),
+        target_path: target_path.into(),
+        schema,
+        reuse_policy: None,
+        companion_output_name: None,
+        companion_path: None,
+    }
+}
+
+fn json_output_schema(contract_id: &str, required_fields: &[&str]) -> workflow::plan::OutputSchema {
+    workflow::plan::OutputSchema {
+        contract_id: contract_id.into(),
+        format: "json".into(),
+        human_format: None,
+        machine_format: Some("json".into()),
+        validation_mode: Some("strict_structured".into()),
+        normalized_artifact_name: None,
+        raw_artifact_name: None,
+        required_fields: required_fields
+            .iter()
+            .map(|field| (*field).to_owned())
+            .collect(),
+    }
+}
+
+fn test_pre_prompt_context() -> PrePromptExpectedOutputContext {
+    PrePromptExpectedOutputContext {
+        agent_execution_id: "agent-exec-1".into(),
+        stage_execution_id: "stage-exec-1".into(),
+        attempt_number: 1,
+        session_generation_id: "session-1".into(),
+        prompt_turn_id: "prompt-1".into(),
+        discovery_generation_id: "discovery-1".into(),
+    }
+}
+
 #[test]
 fn command_failed_control_plane_manifest_marks_evidence_incomplete() {
     let mut summary = TaskValidationSummary {
@@ -1097,23 +1139,16 @@ fn legacy_state_7_freeze_reuses_only_an_existing_approved_proposal() {
 #[test]
 fn retry_state_7_reuses_existing_approved_proposal_instead_of_reemitting_it() {
     let mut declared_outputs = vec![
-        DeclaredOutput {
-            output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md"
-                .to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "implementation_plan".to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/implementation-plan.md".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+        declared_output(
+            APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
+            "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md",
+            None,
+        ),
+        declared_output(
+            "implementation_plan",
+            "/workspace/.chainworks/runs/run-1/implementation-plan.md",
+            None,
+        ),
     ];
     let mut prompt = "Freeze proposal and provision worktree".to_string();
 
@@ -1136,14 +1171,11 @@ fn retry_state_7_reuses_existing_approved_proposal_instead_of_reemitting_it() {
 
 #[test]
 fn initial_state_7_freeze_suppresses_duplicate_approved_proposal_even_on_first_attempt() {
-    let mut declared_outputs = vec![DeclaredOutput {
-        output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-        target_path: "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md".to_string(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let mut declared_outputs = vec![declared_output(
+        APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
+        "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md",
+        None,
+    )];
     let mut prompt = "Freeze proposal and provision worktree".to_string();
 
     let suppressed = suppress_duplicate_approved_proposal_output(
@@ -1162,14 +1194,11 @@ fn initial_state_7_freeze_suppresses_duplicate_approved_proposal_even_on_first_a
 
 #[test]
 fn initial_state_7_freeze_allows_first_approved_proposal_output_when_none_exists_yet() {
-    let mut declared_outputs = vec![DeclaredOutput {
-        output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-        target_path: "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md".to_string(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let mut declared_outputs = vec![declared_output(
+        APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
+        "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md",
+        None,
+    )];
     let mut prompt = "Freeze proposal and provision worktree".to_string();
 
     let suppressed = suppress_duplicate_approved_proposal_output(
@@ -1188,14 +1217,11 @@ fn initial_state_7_freeze_allows_first_approved_proposal_output_when_none_exists
 
 #[test]
 fn p039_task_name_without_activated_profile_retains_ordinary_snapshot_output() {
-    let mut declared_outputs = vec![DeclaredOutput {
-        output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-        target_path: "/workspace/.chainworks/proposals/approved/proposal.md".to_string(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let mut declared_outputs = vec![declared_output(
+        APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
+        "/workspace/.chainworks/proposals/approved/proposal.md",
+        None,
+    )];
     let mut prompt = "Ordinary preparation".to_string();
     assert!(!suppress_duplicate_approved_proposal_output(
         &mut declared_outputs,
@@ -1320,14 +1346,11 @@ fn runtime_invocation_contract_makes_reused_turn_self_contained() {
     let run_id = RunId::new();
     let stage_execution_id = domain::ids::StageExecutionId::new();
     let agent_execution_id = domain::ids::AgentExecutionId::new();
-    let declared_outputs = vec![DeclaredOutput {
-        output_name: "proposal_current".to_string(),
-        target_path: "/workspace/.chainworks/runs/run-1/proposals/current.md".to_string(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let declared_outputs = vec![declared_output(
+        "proposal_current",
+        "/workspace/.chainworks/runs/run-1/proposals/current.md",
+        None,
+    )];
 
     let prompt = prompt_with_runtime_invocation_contract(
         "Base stable prompt".to_string(),
@@ -1375,30 +1398,21 @@ fn runtime_invocation_contract_makes_reused_turn_self_contained() {
 #[test]
 fn runtime_invocation_contract_keeps_canonical_run_state_read_only_on_reused_turn() {
     let declared_outputs = vec![
-        DeclaredOutput {
-            output_name: "implementation_plan".into(),
-            target_path: "/workspace/.chainworks/runs/run-1/implementation/plan.md".into(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "implementation_backlog".into(),
-            target_path: "/workspace/.chainworks/runs/run-1/implementation/backlog.yaml".into(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "run_state".into(),
-            target_path: "/workspace/.chainworks/runs/run-1/state/run-state.json".into(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+        declared_output(
+            "implementation_plan",
+            "/workspace/.chainworks/runs/run-1/implementation/plan.md",
+            None,
+        ),
+        declared_output(
+            "implementation_backlog",
+            "/workspace/.chainworks/runs/run-1/implementation/backlog.yaml",
+            None,
+        ),
+        declared_output(
+            "run_state",
+            "/workspace/.chainworks/runs/run-1/state/run-state.json",
+            None,
+        ),
     ];
     let before = serde_json::to_value(&declared_outputs).unwrap();
     let specs = build_expected_output_specs(
@@ -1465,14 +1479,11 @@ fn runtime_invocation_contract_keeps_canonical_run_state_read_only_on_reused_tur
 
 #[test]
 fn runtime_invocation_contract_only_run_state_requires_no_provider_output() {
-    let declared_outputs = vec![DeclaredOutput {
-        output_name: "run_state".into(),
-        target_path: "/workspace/.chainworks/runs/run-1/state/run-state.json".into(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let declared_outputs = vec![declared_output(
+        "run_state",
+        "/workspace/.chainworks/runs/run-1/state/run-state.json",
+        None,
+    )];
     let prompt = prompt_with_runtime_invocation_contract(
         String::new(),
         RuntimeInvocationContractInput {
@@ -1495,14 +1506,11 @@ fn runtime_invocation_contract_only_run_state_requires_no_provider_output() {
 
 #[test]
 fn runtime_invocation_contract_does_not_exempt_noncanonical_run_state() {
-    let declared_outputs = vec![DeclaredOutput {
-        output_name: "run_state".into(),
-        target_path: "/workspace/custom/run-state.json".into(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let declared_outputs = vec![declared_output(
+        "run_state",
+        "/workspace/custom/run-state.json",
+        None,
+    )];
     let specs = build_expected_output_specs(
         &declared_outputs,
         "/workspace",
@@ -1535,14 +1543,11 @@ fn runtime_invocation_contract_does_not_exempt_noncanonical_run_state() {
 
 #[test]
 fn runtime_invocation_contract_lists_rollout_nested_schema_rules() {
-    let declared_outputs = vec![DeclaredOutput {
-        output_name: "proposal_current".to_string(),
-        target_path: "/workspace/.chainworks/runs/run-1/proposals/current.md".to_string(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let declared_outputs = vec![declared_output(
+        "proposal_current",
+        "/workspace/.chainworks/runs/run-1/proposals/current.md",
+        None,
+    )];
 
     let prompt = prompt_with_runtime_invocation_contract(
         "Refine proposal".to_string(),
@@ -1568,14 +1573,11 @@ fn runtime_invocation_contract_lists_rollout_nested_schema_rules() {
 
 #[test]
 fn runtime_invocation_contract_treats_directory_outputs_as_filesystem_outputs() {
-    let declared_outputs = vec![DeclaredOutput {
-        output_name: "system_articles".to_string(),
-        target_path: "/workspace/.playground/intent-demo/2-context/3-system/articles/".to_string(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let declared_outputs = vec![declared_output(
+        "system_articles",
+        "/workspace/.playground/intent-demo/2-context/3-system/articles/",
+        None,
+    )];
 
     let prompt = prompt_with_runtime_invocation_contract(
         "Collect system context".to_string(),
@@ -1601,22 +1603,16 @@ fn runtime_invocation_contract_treats_directory_outputs_as_filesystem_outputs() 
 #[test]
 fn runtime_invocation_contract_spells_out_docs_noop_outputs() {
     let declared_outputs = vec![
-        DeclaredOutput {
-            output_name: "docs_report".to_string(),
-            target_path: "/workspace/.chainworks/docs/report.json".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "docs_delta".to_string(),
-            target_path: "/workspace/.chainworks/docs/changed-files.json".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+        declared_output(
+            "docs_report",
+            "/workspace/.chainworks/docs/report.json",
+            None,
+        ),
+        declared_output(
+            "docs_delta",
+            "/workspace/.chainworks/docs/changed-files.json",
+            None,
+        ),
     ];
 
     let prompt = prompt_with_runtime_invocation_contract(
@@ -1645,29 +1641,20 @@ fn runtime_invocation_contract_spells_out_docs_noop_outputs() {
 
 #[test]
 fn runtime_invocation_contract_includes_contract_complete_skeletons() {
-    let declared_outputs = vec![DeclaredOutput {
-        output_name: "implementation_progress".to_string(),
-        target_path: "/workspace/.chainworks/implementation/progress.json".to_string(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id: "implementation_progress".to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec![
-                "status".to_string(),
-                "current_phase".to_string(),
-                "completed_items".to_string(),
-                "deferred_items".to_string(),
-                "notes".to_string(),
+    let declared_outputs = vec![declared_output(
+        "implementation_progress",
+        "/workspace/.chainworks/implementation/progress.json",
+        Some(json_output_schema(
+            "implementation_progress",
+            &[
+                "status",
+                "current_phase",
+                "completed_items",
+                "deferred_items",
+                "notes",
             ],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+        )),
+    )];
 
     let prompt = prompt_with_runtime_invocation_contract(
         "Implement".to_string(),
@@ -1694,14 +1681,11 @@ fn runtime_invocation_contract_includes_contract_complete_skeletons() {
 
 #[test]
 fn output_contract_repair_prompt_names_missing_outputs_and_exact_envelopes() {
-    let declared_outputs = vec![DeclaredOutput {
-        output_name: "implementation_review_summary".to_string(),
-        target_path: "/workspace/.chainworks/review/implementation-summary.json".to_string(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let declared_outputs = vec![declared_output(
+        "implementation_review_summary",
+        "/workspace/.chainworks/review/implementation-summary.json",
+        None,
+    )];
     let validation = TaskValidationSummary {
         output_results: vec![domain::validation::OutputValidationResult {
             output_name: "implementation_review_summary".to_string(),
@@ -1761,23 +1745,14 @@ fn output_contract_repair_prompt_names_missing_outputs_and_exact_envelopes() {
 
 #[test]
 fn malformed_chainworks_output_diagnostic_identifies_canonical_path_output() {
-    let declared_outputs = vec![DeclaredOutput {
-        output_name: "proposal_review_summary".to_string(),
-        target_path: "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json".to_string(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id: "proposal_review_v1".to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec!["decision".to_string(), "score".to_string()],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let declared_outputs = vec![declared_output(
+        "proposal_review_summary",
+        "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json",
+        Some(json_output_schema(
+            "proposal_review_v1",
+            &["decision", "score"],
+        )),
+    )];
     let malformed = r#"{"CHAINWORKS_OUTPUT":{"/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
 
     let diagnostic = malformed_chainworks_output_diagnostic(malformed, &declared_outputs).unwrap();
@@ -1795,23 +1770,14 @@ fn malformed_chainworks_output_diagnostic_identifies_canonical_path_output() {
 
 #[test]
 fn malformed_chainworks_output_rewrites_validation_for_repairable_failed_output() {
-    let declared_outputs = vec![DeclaredOutput {
-        output_name: "proposal_review_summary".to_string(),
-        target_path: "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json".to_string(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id: "proposal_review_v1".to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec!["decision".to_string(), "score".to_string()],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let declared_outputs = vec![declared_output(
+        "proposal_review_summary",
+        "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json",
+        Some(json_output_schema(
+            "proposal_review_v1",
+            &["decision", "score"],
+        )),
+    )];
     let malformed = r#"{"CHAINWORKS_OUTPUT":{"/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
     let mut validation = TaskValidationSummary {
         output_results: vec![domain::validation::OutputValidationResult {
@@ -1873,72 +1839,45 @@ fn malformed_chainworks_output_rewrites_validation_for_repairable_failed_output(
 #[test]
 fn output_contract_repair_prompt_uses_contract_complete_skeletons() {
     let declared_outputs = vec![
-        DeclaredOutput {
-            output_name: "implementation_progress".to_string(),
-            target_path: "/workspace/.chainworks/implementation/progress.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_progress".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "status".to_string(),
-                    "current_phase".to_string(),
-                    "completed_items".to_string(),
-                    "deferred_items".to_string(),
-                    "notes".to_string(),
+        declared_output(
+            "implementation_progress",
+            "/workspace/.chainworks/implementation/progress.json",
+            Some(json_output_schema(
+                "implementation_progress",
+                &[
+                    "status",
+                    "current_phase",
+                    "completed_items",
+                    "deferred_items",
+                    "notes",
                 ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "implementation_self_assessment".to_string(),
-            target_path: "/workspace/.chainworks/implementation/self-assessment.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_self_assessment_v2".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "status".to_string(),
-                    "implementation_complete".to_string(),
-                    "verification_green".to_string(),
-                    "remaining_code_tasks".to_string(),
-                    "handoff_tasks".to_string(),
-                    "known_risks".to_string(),
-                    "tests_run".to_string(),
-                    "docs_impacted".to_string(),
+            )),
+        ),
+        declared_output(
+            "implementation_self_assessment",
+            "/workspace/.chainworks/implementation/self-assessment.json",
+            Some(json_output_schema(
+                "implementation_self_assessment_v2",
+                &[
+                    "status",
+                    "implementation_complete",
+                    "verification_green",
+                    "remaining_code_tasks",
+                    "handoff_tasks",
+                    "known_risks",
+                    "tests_run",
+                    "docs_impacted",
                 ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "tests_result".to_string(),
-            target_path: "/workspace/.chainworks/implementation/tests-result.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "tests_result_v1".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["status".to_string(), "summary".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+            )),
+        ),
+        declared_output(
+            "tests_result",
+            "/workspace/.chainworks/implementation/tests-result.json",
+            Some(json_output_schema(
+                "tests_result_v1",
+                &["status", "summary"],
+            )),
+        ),
     ];
     let validation = TaskValidationSummary {
         output_results: declared_outputs
@@ -1992,54 +1931,36 @@ fn output_contract_repair_prompt_uses_contract_complete_skeletons() {
 #[test]
 fn code_writer_completion_repair_prompt_prefers_output_name_keys() {
     let declared_outputs = vec![
-        DeclaredOutput {
-            output_name: "implementation_progress".to_string(),
-            target_path: "/workspace/.chainworks/implementation/progress.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_progress".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "status".to_string(),
-                    "current_phase".to_string(),
-                    "completed_items".to_string(),
-                    "deferred_items".to_string(),
-                    "notes".to_string(),
+        declared_output(
+            "implementation_progress",
+            "/workspace/.chainworks/implementation/progress.json",
+            Some(json_output_schema(
+                "implementation_progress",
+                &[
+                    "status",
+                    "current_phase",
+                    "completed_items",
+                    "deferred_items",
+                    "notes",
                 ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "implementation_self_assessment".to_string(),
-            target_path: "/workspace/.chainworks/implementation/self-assessment.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_self_assessment_v2".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "implementation_complete".to_string(),
-                    "verification_green".to_string(),
-                    "remaining_code_tasks".to_string(),
-                    "handoff_tasks".to_string(),
-                    "known_risks".to_string(),
-                    "tests_run".to_string(),
-                    "docs_impacted".to_string(),
+            )),
+        ),
+        declared_output(
+            "implementation_self_assessment",
+            "/workspace/.chainworks/implementation/self-assessment.json",
+            Some(json_output_schema(
+                "implementation_self_assessment_v2",
+                &[
+                    "implementation_complete",
+                    "verification_green",
+                    "remaining_code_tasks",
+                    "handoff_tasks",
+                    "known_risks",
+                    "tests_run",
+                    "docs_impacted",
                 ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+            )),
+        ),
     ];
     let validation = TaskValidationSummary {
         output_results: declared_outputs
@@ -2076,41 +1997,19 @@ fn code_writer_completion_repair_prompt_prefers_output_name_keys() {
 #[test]
 fn code_writer_completion_repair_prompt_examples_only_failed_outputs() {
     let declared_outputs = vec![
-        DeclaredOutput {
-            output_name: "proposal_current".to_string(),
-            target_path: "/workspace/.chainworks/proposals/current/proposal.md".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "proposal_current_v1".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["status".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "proposal_feedback_coverage".to_string(),
-            target_path: "/workspace/.chainworks/proposals/current/feedback-coverage.json"
-                .to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "proposal_feedback_coverage_v1".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["covered_feedback".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+        declared_output(
+            "proposal_current",
+            "/workspace/.chainworks/proposals/current/proposal.md",
+            Some(json_output_schema("proposal_current_v1", &["status"])),
+        ),
+        declared_output(
+            "proposal_feedback_coverage",
+            "/workspace/.chainworks/proposals/current/feedback-coverage.json",
+            Some(json_output_schema(
+                "proposal_feedback_coverage_v1",
+                &["covered_feedback"],
+            )),
+        ),
     ];
     let validation = TaskValidationSummary {
         output_results: vec![
@@ -2150,71 +2049,41 @@ fn code_writer_completion_repair_prompt_examples_only_failed_outputs() {
 #[test]
 fn code_writer_completion_repair_prompt_omits_outputs_that_already_passed() {
     let declared_outputs = vec![
-        DeclaredOutput {
-            output_name: "implementation_progress".to_string(),
-            target_path: "/workspace/.chainworks/implementation/progress.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_progress".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "status".to_string(),
-                    "current_phase".to_string(),
-                    "completed_items".to_string(),
-                    "deferred_items".to_string(),
-                    "notes".to_string(),
+        declared_output(
+            "implementation_progress",
+            "/workspace/.chainworks/implementation/progress.json",
+            Some(json_output_schema(
+                "implementation_progress",
+                &[
+                    "status",
+                    "current_phase",
+                    "completed_items",
+                    "deferred_items",
+                    "notes",
                 ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "implementation_self_assessment".to_string(),
-            target_path: "/workspace/.chainworks/implementation/self-assessment.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_self_assessment_v2".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "implementation_complete".to_string(),
-                    "verification_green".to_string(),
-                    "remaining_code_tasks".to_string(),
-                    "handoff_tasks".to_string(),
-                    "known_risks".to_string(),
-                    "tests_run".to_string(),
-                    "docs_impacted".to_string(),
+            )),
+        ),
+        declared_output(
+            "implementation_self_assessment",
+            "/workspace/.chainworks/implementation/self-assessment.json",
+            Some(json_output_schema(
+                "implementation_self_assessment_v2",
+                &[
+                    "implementation_complete",
+                    "verification_green",
+                    "remaining_code_tasks",
+                    "handoff_tasks",
+                    "known_risks",
+                    "tests_run",
+                    "docs_impacted",
                 ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "tests_result".to_string(),
-            target_path: "/workspace/.chainworks/implementation/tests.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "tests_result".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["status".to_string(), "summary".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+            )),
+        ),
+        declared_output(
+            "tests_result",
+            "/workspace/.chainworks/implementation/tests.json",
+            Some(json_output_schema("tests_result", &["status", "summary"])),
+        ),
     ];
     let validation = TaskValidationSummary {
         output_results: vec![domain::validation::OutputValidationResult {
@@ -2246,31 +2115,22 @@ fn code_writer_completion_repair_prompt_omits_outputs_that_already_passed() {
 
 #[test]
 fn code_writer_completion_repair_prompt_lists_allowed_handoff_owner_classes() {
-    let declared_outputs = vec![DeclaredOutput {
-        output_name: "implementation_self_assessment".to_string(),
-        target_path: "/workspace/.chainworks/implementation/self-assessment.json".to_string(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id: "implementation_self_assessment_v2".to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec![
-                "implementation_complete".to_string(),
-                "verification_green".to_string(),
-                "remaining_code_tasks".to_string(),
-                "handoff_tasks".to_string(),
-                "known_risks".to_string(),
-                "tests_run".to_string(),
-                "docs_impacted".to_string(),
+    let declared_outputs = vec![declared_output(
+        "implementation_self_assessment",
+        "/workspace/.chainworks/implementation/self-assessment.json",
+        Some(json_output_schema(
+            "implementation_self_assessment_v2",
+            &[
+                "implementation_complete",
+                "verification_green",
+                "remaining_code_tasks",
+                "handoff_tasks",
+                "known_risks",
+                "tests_run",
+                "docs_impacted",
             ],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+        )),
+    )];
     let validation = TaskValidationSummary {
         output_results: vec![domain::validation::OutputValidationResult {
             output_name: "implementation_self_assessment".to_string(),
@@ -2304,72 +2164,45 @@ fn code_writer_completion_repair_prompt_lists_allowed_handoff_owner_classes() {
 #[test]
 fn proposal_090_repair_validation_merges_repaired_outputs_with_original_passes() {
     let declared_outputs = vec![
-        DeclaredOutput {
-            output_name: "implementation_progress".to_string(),
-            target_path: "/workspace/.chainworks/implementation/progress.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_progress".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "status".to_string(),
-                    "current_phase".to_string(),
-                    "completed_items".to_string(),
-                    "deferred_items".to_string(),
-                    "notes".to_string(),
+        declared_output(
+            "implementation_progress",
+            "/workspace/.chainworks/implementation/progress.json",
+            Some(json_output_schema(
+                "implementation_progress",
+                &[
+                    "status",
+                    "current_phase",
+                    "completed_items",
+                    "deferred_items",
+                    "notes",
                 ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "implementation_self_assessment".to_string(),
-            target_path: "/workspace/.chainworks/implementation/self-assessment.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_self_assessment_v2".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "status".to_string(),
-                    "implementation_complete".to_string(),
-                    "verification_green".to_string(),
-                    "remaining_code_tasks".to_string(),
-                    "handoff_tasks".to_string(),
-                    "known_risks".to_string(),
-                    "tests_run".to_string(),
-                    "docs_impacted".to_string(),
+            )),
+        ),
+        declared_output(
+            "implementation_self_assessment",
+            "/workspace/.chainworks/implementation/self-assessment.json",
+            Some(json_output_schema(
+                "implementation_self_assessment_v2",
+                &[
+                    "status",
+                    "implementation_complete",
+                    "verification_green",
+                    "remaining_code_tasks",
+                    "handoff_tasks",
+                    "known_risks",
+                    "tests_run",
+                    "docs_impacted",
                 ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "tests_result".to_string(),
-            target_path: "/workspace/.chainworks/implementation/tests.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "tests_result_v1".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["status".to_string(), "summary".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+            )),
+        ),
+        declared_output(
+            "tests_result",
+            "/workspace/.chainworks/implementation/tests.json",
+            Some(json_output_schema(
+                "tests_result_v1",
+                &["status", "summary"],
+            )),
+        ),
     ];
 
     let original = vec![
@@ -2595,14 +2428,11 @@ fn proposal_writer_conflict_resolution_requires_machine_acknowledgement() {
         selected_next_state_id: Some("state_5_proposal_refined".to_string()),
         resolution_reason: "perform one more refine with the operator instruction".to_string(),
     };
-    let declared = DeclaredOutput {
-        output_name: "proposal_revision_summary".to_string(),
-        target_path: "/workspace/.chainworks/proposals/current/revision-summary.json".to_string(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "proposal_revision_summary",
+        "/workspace/.chainworks/proposals/current/revision-summary.json",
+        None,
+    );
 
     let stale_summary = CapturedOutput {
         declared: declared.clone(),
@@ -2658,13 +2488,12 @@ fn proposal_writer_backlog_alignment_rejects_stale_blocker_ids() {
         .as_bytes(),
     )
     .expect("backlog context");
-    let declared = |output_name: &str| DeclaredOutput {
-        output_name: output_name.to_string(),
-        target_path: format!("/workspace/.chainworks/{output_name}.json"),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
+    let declared = |output_name: &str| {
+        declared_output(
+            output_name.to_string(),
+            format!("/workspace/.chainworks/{output_name}.json"),
+            None,
+        )
     };
     let captured = vec![
         CapturedOutput {
@@ -2728,14 +2557,11 @@ fn proposal_writer_backlog_alignment_rejects_out_of_pass_coverage_ids() {
     )
     .expect("backlog context");
     let captured = vec![CapturedOutput {
-        declared: DeclaredOutput {
-            output_name: "proposal_feedback_coverage".to_string(),
-            target_path: "/workspace/.chainworks/feedback-coverage.json".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+        declared: declared_output(
+            "proposal_feedback_coverage",
+            "/workspace/.chainworks/feedback-coverage.json",
+            None,
+        ),
         machine_bytes: Some(
             serde_json::json!({
                 "proposal_revision_id": "p086-v19",
@@ -2785,13 +2611,12 @@ fn proposal_writer_backlog_alignment_accepts_current_backlog_ids() {
         .as_bytes(),
     )
     .expect("backlog context");
-    let declared = |output_name: &str| DeclaredOutput {
-        output_name: output_name.to_string(),
-        target_path: format!("/workspace/.chainworks/{output_name}.json"),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
+    let declared = |output_name: &str| {
+        declared_output(
+            output_name.to_string(),
+            format!("/workspace/.chainworks/{output_name}.json"),
+            None,
+        )
     };
     let captured = vec![
         CapturedOutput {
@@ -2854,18 +2679,14 @@ fn proposal_writer_backlog_alignment_accepts_current_backlog_ids() {
 fn proposal_current_freeze_readiness_rejects_invalid_json() {
     let temp = tempfile::tempdir().unwrap();
     let captured = vec![CapturedOutput {
-        declared: DeclaredOutput {
-            output_name: "proposal_current".to_string(),
-            target_path: temp
-                .path()
+        declared: declared_output(
+            "proposal_current",
+            temp.path()
                 .join(".chainworks/proposals/current/proposal.json")
                 .to_string_lossy()
                 .into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+            None,
+        ),
         machine_bytes: Some(br#"{"proposal_id":"087"},"rollout":{}"#.to_vec()),
         companion_bytes: None,
     }];
@@ -2884,18 +2705,14 @@ fn proposal_current_freeze_readiness_rejects_invalid_json() {
 fn proposal_current_freeze_readiness_rejects_missing_rollout_contract() {
     let temp = tempfile::tempdir().unwrap();
     let captured = vec![CapturedOutput {
-        declared: DeclaredOutput {
-            output_name: "proposal_current".to_string(),
-            target_path: temp
-                .path()
+        declared: declared_output(
+            "proposal_current",
+            temp.path()
                 .join(".chainworks/proposals/current/proposal.json")
                 .to_string_lossy()
                 .into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+            None,
+        ),
         machine_bytes: Some(
             serde_json::json!({
                 "schema_version": "proposal_document_v1",
@@ -3001,25 +2818,14 @@ fn runtime_invocation_contract_does_not_mutate_session_fingerprint_prompt() {
 
 #[test]
 fn quality_gate_runtime_contract_prompt_includes_validator_enums() {
-    let declared_outputs = vec![DeclaredOutput {
-        output_name: "quality_gate_blocker_assessment".to_string(),
-        target_path: "/workspace/.chainworks/quality-gate/blocker-assessment.json".to_string(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id:
-                crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_ASSESSMENT_V1_CONTRACT_ID
-                    .to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec!["schema_version".to_string(), "blockers".to_string()],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    }];
+    let declared_outputs = vec![declared_output(
+        "quality_gate_blocker_assessment",
+        "/workspace/.chainworks/quality-gate/blocker-assessment.json",
+        Some(json_output_schema(
+            crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_ASSESSMENT_V1_CONTRACT_ID,
+            &["schema_version", "blockers"],
+        )),
+    )];
     let prompt = prompt_with_runtime_invocation_contract(
         "Assess blockers.".to_string(),
         RuntimeInvocationContractInput {
@@ -3149,14 +2955,7 @@ fn proposal_053_bounded_meta_root_artifact_paths_are_supplemental_only() {
 fn proposal_053_engine_settlement_uses_discovery_filesystem_fake_for_exact_path() {
     let target_path = "/workspace/run/proposal_review.json";
     let root_path = "/workspace/run";
-    let declared = DeclaredOutput {
-        output_name: "proposal_review".to_string(),
-        target_path: target_path.to_string(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output("proposal_review", target_path.to_string(), None);
     let mut specs = build_expected_output_specs(&[declared], root_path, None, None, false);
     specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
         root_class: OutputRootClass::Worktree,
@@ -3197,27 +2996,13 @@ fn proposal_053_engine_stale_detection_uses_discovery_filesystem_fake() {
     let target_path = "/workspace/run/proposal_review.json";
     let root_path = "/workspace/run";
     let bytes = br#"{"summary":"stale","status":"green"}"#.to_vec();
-    let declared = DeclaredOutput {
-        output_name: "proposal_review".to_string(),
-        target_path: target_path.to_string(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output("proposal_review", target_path.to_string(), None);
     let mut specs = build_expected_output_specs(&[declared], root_path, None, None, false);
     specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
         root_class: OutputRootClass::Worktree,
         root_path: root_path.to_string(),
     }];
-    let metadata_context = domain::discovery::PrePromptExpectedOutputContext {
-        agent_execution_id: "agent-exec-1".to_string(),
-        stage_execution_id: "stage-exec-1".to_string(),
-        attempt_number: 1,
-        session_generation_id: "session-1".to_string(),
-        prompt_turn_id: "prompt-1".to_string(),
-        discovery_generation_id: "discovery-1".to_string(),
-    };
+    let metadata_context = test_pre_prompt_context();
     let mut baseline =
         domain::discovery::PrePromptExpectedOutputMetadata::absent(&specs[0], &metadata_context);
     baseline.baseline_status = ExpectedPathBaselineStatus::RegularContentCaptured;
@@ -3514,10 +3299,10 @@ fn chainworks_output_present_but_unextracted_is_malformed_output_not_no_output()
         &capture,
         None,
         &[],
-        &[DeclaredOutput {
-            output_name: "proposal_review_ui".into(),
-            target_path: "/tmp/ui.json".into(),
-            schema: Some(workflow::plan::OutputSchema {
+        &[declared_output(
+            "proposal_review_ui",
+            "/tmp/ui.json",
+            Some(workflow::plan::OutputSchema {
                 contract_id: "proposal_review_v1".into(),
                 format: "json".into(),
                 human_format: None,
@@ -3527,10 +3312,7 @@ fn chainworks_output_present_but_unextracted_is_malformed_output_not_no_output()
                 raw_artifact_name: None,
                 required_fields: vec!["decision".into()],
             }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }],
+        )],
     );
 
     assert_eq!(
@@ -4371,30 +4153,22 @@ fn proposal_090_staged_repair_without_strict_is_explicitly_reported() {
 fn proposal_090_completion_boundary_subtype_distinguishes_partial_and_narrative_repair() {
     let tmp = tempfile::tempdir().unwrap();
     let declared = vec![
-        DeclaredOutput {
-            output_name: "implementation_progress".to_string(),
-            target_path: tmp
-                .path()
+        declared_output(
+            "implementation_progress",
+            tmp.path()
                 .join("implementation/progress.md")
                 .to_string_lossy()
                 .into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "implementation_self_assessment".to_string(),
-            target_path: tmp
-                .path()
+            None,
+        ),
+        declared_output(
+            "implementation_self_assessment",
+            tmp.path()
                 .join("implementation/self-assessment.json")
                 .to_string_lossy()
                 .into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+            None,
+        ),
     ];
     let specs =
         build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
@@ -4932,14 +4706,7 @@ fn p039_declared_output_digest_streams_regular_bytes_and_rejects_links() {
 fn p039_report_writer_materializes_only_accepted_output_with_canonical_lineage() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("run-report.json");
-    let declared = DeclaredOutput {
-        output_name: "run_report".into(),
-        target_path: path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output("run_report", path.to_string_lossy().into_owned(), None);
     let discovered = vec![acp::DiscoveredArtifact {
         name: "run_report".into(),
         content: br#"{"summary":"actual report","continued_as_run_id":"forged"}"#.to_vec(),
@@ -5075,22 +4842,16 @@ fn proposal_090_repair_materializes_valid_outputs_without_overwriting_malformed_
     std::fs::create_dir_all(progress_path.parent().unwrap()).unwrap();
     std::fs::write(&self_assessment_path, br#"{"status":"old-valid"}"#).unwrap();
     let declared = vec![
-        DeclaredOutput {
-            output_name: "implementation_progress".to_string(),
-            target_path: progress_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "implementation_self_assessment".to_string(),
-            target_path: self_assessment_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+        declared_output(
+            "implementation_progress",
+            progress_path.to_string_lossy().into_owned(),
+            None,
+        ),
+        declared_output(
+            "implementation_self_assessment",
+            self_assessment_path.to_string_lossy().into_owned(),
+            None,
+        ),
     ];
     let specs =
         build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
@@ -5359,14 +5120,11 @@ async fn proposal_090_committed_repair_rows_publish_only_accepted_active_artifac
 fn materialize_declared_outputs_accepts_target_path_keys_from_json_envelope() {
     let tmp = tempfile::tempdir().unwrap();
     let machine_path = tmp.path().join("implementation/self-assessment.json");
-    let declared = DeclaredOutput {
-        output_name: "implementation_self_assessment".to_string(),
-        target_path: machine_path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "implementation_self_assessment",
+        machine_path.to_string_lossy().into_owned(),
+        None,
+    );
     let discovered = vec![acp::DiscoveredArtifact {
         name: machine_path.to_string_lossy().into_owned(),
         content: br#"{"seemingly_complete":true}"#.to_vec(),
@@ -5410,23 +5168,14 @@ fn direct_file_ref_manifest_accepts_changed_canonical_file_output() {
     let output_bytes = br#"{"status":"ready","summary":"large proposal body lives on disk"}"#;
     std::fs::write(&output_path, output_bytes).unwrap();
     let digest = sha256_digest(output_bytes);
-    let declared = DeclaredOutput {
-        output_name: "proposal_current".to_string(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id: "proposal_current_v1".to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec!["status".to_string(), "summary".to_string()],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "proposal_current",
+        output_path.to_string_lossy().into_owned(),
+        Some(json_output_schema(
+            "proposal_current_v1",
+            &["status", "summary"],
+        )),
+    );
     let specs = build_expected_output_specs(
         &[declared.clone()],
         tmp.path().to_str().unwrap(),
@@ -5434,14 +5183,7 @@ fn direct_file_ref_manifest_accepts_changed_canonical_file_output() {
         Some(tmp.path().to_str().unwrap()),
         false,
     );
-    let metadata_context = PrePromptExpectedOutputContext {
-        agent_execution_id: "agent-exec-1".to_string(),
-        stage_execution_id: "stage-exec-1".to_string(),
-        attempt_number: 1,
-        session_generation_id: "session-1".to_string(),
-        prompt_turn_id: "prompt-1".to_string(),
-        discovery_generation_id: "discovery-1".to_string(),
-    };
+    let metadata_context = test_pre_prompt_context();
     let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
         &specs[0],
         &metadata_context,
@@ -5496,35 +5238,26 @@ fn direct_file_ref_manifest_with_placeholder_digest_uses_fresh_canonical_file() 
     let output_bytes =
             br#"{"agent_id":"macos","role":"reviewer","score":9.3,"decision":"approve","verdict":"ready","summary":"ok","issues":[],"blocking_issues":[],"non_blocking_issues":[],"suggestions":[],"assumptions":[]}"#;
     std::fs::write(&output_path, output_bytes).unwrap();
-    let declared = DeclaredOutput {
-        output_name: "proposal_review_macos".to_string(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id: "proposal_review_v1".to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec![
-                "agent_id".to_string(),
-                "role".to_string(),
-                "score".to_string(),
-                "decision".to_string(),
-                "verdict".to_string(),
-                "summary".to_string(),
-                "issues".to_string(),
-                "blocking_issues".to_string(),
-                "non_blocking_issues".to_string(),
-                "suggestions".to_string(),
-                "assumptions".to_string(),
+    let declared = declared_output(
+        "proposal_review_macos",
+        output_path.to_string_lossy().into_owned(),
+        Some(json_output_schema(
+            "proposal_review_v1",
+            &[
+                "agent_id",
+                "role",
+                "score",
+                "decision",
+                "verdict",
+                "summary",
+                "issues",
+                "blocking_issues",
+                "non_blocking_issues",
+                "suggestions",
+                "assumptions",
             ],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+        )),
+    );
     let specs = build_expected_output_specs(
         &[declared.clone()],
         tmp.path().to_str().unwrap(),
@@ -5532,14 +5265,7 @@ fn direct_file_ref_manifest_with_placeholder_digest_uses_fresh_canonical_file() 
         Some(tmp.path().to_str().unwrap()),
         false,
     );
-    let metadata_context = PrePromptExpectedOutputContext {
-        agent_execution_id: "agent-exec-1".to_string(),
-        stage_execution_id: "stage-exec-1".to_string(),
-        attempt_number: 1,
-        session_generation_id: "session-1".to_string(),
-        prompt_turn_id: "prompt-1".to_string(),
-        discovery_generation_id: "discovery-1".to_string(),
-    };
+    let metadata_context = test_pre_prompt_context();
     let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
         &specs[0],
         &metadata_context,
@@ -5590,23 +5316,14 @@ fn invalid_direct_file_manifest_does_not_fallback_or_overwrite_canonical_file() 
     std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
     let existing_bytes = br#"{"agent_id":"old","role":"reviewer"}"#;
     std::fs::write(&output_path, existing_bytes).unwrap();
-    let declared = DeclaredOutput {
-        output_name: "proposal_review_macos".to_string(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id: "proposal_review_v1".to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec!["agent_id".to_string(), "role".to_string()],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "proposal_review_macos",
+        output_path.to_string_lossy().into_owned(),
+        Some(json_output_schema(
+            "proposal_review_v1",
+            &["agent_id", "role"],
+        )),
+    );
     let specs = build_expected_output_specs(
         &[declared.clone()],
         tmp.path().to_str().unwrap(),
@@ -5614,14 +5331,7 @@ fn invalid_direct_file_manifest_does_not_fallback_or_overwrite_canonical_file() 
         Some(tmp.path().to_str().unwrap()),
         false,
     );
-    let metadata_context = PrePromptExpectedOutputContext {
-        agent_execution_id: "agent-exec-1".to_string(),
-        stage_execution_id: "stage-exec-1".to_string(),
-        attempt_number: 1,
-        session_generation_id: "session-1".to_string(),
-        prompt_turn_id: "prompt-1".to_string(),
-        discovery_generation_id: "discovery-1".to_string(),
-    };
+    let metadata_context = test_pre_prompt_context();
     let pre_prompt_metadata = vec![
         StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
             &specs[0],
@@ -5668,23 +5378,14 @@ fn direct_file_ref_manifest_accepts_compact_path_digest_size_shape() {
     std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
     let output_bytes = br#"{"status":"ready","summary":"compact direct-file manifest"}"#;
     std::fs::write(&output_path, output_bytes).unwrap();
-    let declared = DeclaredOutput {
-        output_name: "proposal_current".to_string(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id: "proposal_current_v1".to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec!["status".to_string(), "summary".to_string()],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "proposal_current",
+        output_path.to_string_lossy().into_owned(),
+        Some(json_output_schema(
+            "proposal_current_v1",
+            &["status", "summary"],
+        )),
+    );
     let specs = build_expected_output_specs(
         &[declared.clone()],
         tmp.path().to_str().unwrap(),
@@ -5692,14 +5393,7 @@ fn direct_file_ref_manifest_accepts_compact_path_digest_size_shape() {
         Some(tmp.path().to_str().unwrap()),
         false,
     );
-    let metadata_context = PrePromptExpectedOutputContext {
-        agent_execution_id: "agent-exec-1".to_string(),
-        stage_execution_id: "stage-exec-1".to_string(),
-        attempt_number: 1,
-        session_generation_id: "session-1".to_string(),
-        prompt_turn_id: "prompt-1".to_string(),
-        discovery_generation_id: "discovery-1".to_string(),
-    };
+    let metadata_context = test_pre_prompt_context();
     let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
         &specs[0],
         &metadata_context,
@@ -5745,23 +5439,14 @@ fn path_keyed_direct_file_ref_settles_canonical_file_for_claude_repair_shape() {
     let output_bytes = b"{\"status\":\"in_progress\",\"summary\":\"canonical file bytes\"}";
     std::fs::write(&output_path, output_bytes).unwrap();
     let digest = sha256_digest(output_bytes);
-    let declared = DeclaredOutput {
-        output_name: "implementation_progress".to_string(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id: "implementation_progress".to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec!["status".to_string(), "summary".to_string()],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "implementation_progress",
+        output_path.to_string_lossy().into_owned(),
+        Some(json_output_schema(
+            "implementation_progress",
+            &["status", "summary"],
+        )),
+    );
     let specs = build_expected_output_specs(
         &[declared.clone()],
         tmp.path().to_str().unwrap(),
@@ -5769,14 +5454,7 @@ fn path_keyed_direct_file_ref_settles_canonical_file_for_claude_repair_shape() {
         Some(tmp.path().to_str().unwrap()),
         false,
     );
-    let metadata_context = PrePromptExpectedOutputContext {
-        agent_execution_id: "agent-exec-1".to_string(),
-        stage_execution_id: "stage-exec-1".to_string(),
-        attempt_number: 1,
-        session_generation_id: "session-1".to_string(),
-        prompt_turn_id: "prompt-1".to_string(),
-        discovery_generation_id: "discovery-1".to_string(),
-    };
+    let metadata_context = test_pre_prompt_context();
     let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
         &specs[0],
         &metadata_context,
@@ -5849,23 +5527,11 @@ fn direct_file_ref_with_synthetic_digest_uses_valid_canonical_file() {
     let output_bytes = br#"{"status":"pass","summary":"focused gate passed"}"#;
     std::fs::write(&output_path, output_bytes).unwrap();
     let digest = sha256_digest(output_bytes);
-    let declared = DeclaredOutput {
-        output_name: "tests_result".to_string(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id: "tests_result".to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec!["status".to_string(), "summary".to_string()],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "tests_result",
+        output_path.to_string_lossy().into_owned(),
+        Some(json_output_schema("tests_result", &["status", "summary"])),
+    );
     let specs = build_expected_output_specs(
         &[declared.clone()],
         tmp.path().to_str().unwrap(),
@@ -5873,14 +5539,7 @@ fn direct_file_ref_with_synthetic_digest_uses_valid_canonical_file() {
         Some(tmp.path().to_str().unwrap()),
         false,
     );
-    let metadata_context = PrePromptExpectedOutputContext {
-        agent_execution_id: "agent-exec-1".to_string(),
-        stage_execution_id: "stage-exec-1".to_string(),
-        attempt_number: 1,
-        session_generation_id: "session-1".to_string(),
-        prompt_turn_id: "prompt-1".to_string(),
-        discovery_generation_id: "discovery-1".to_string(),
-    };
+    let metadata_context = test_pre_prompt_context();
     let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
         &specs[0],
         &metadata_context,
@@ -5942,23 +5601,11 @@ fn control_plane_generated_output_ignores_conflicting_provider_manifest() {
     let output_bytes = br#"{"schema_version":"changed_files_manifest_v1","status":"available","files":["control-plane/crates/engine/src/executor.rs"]}"#;
     std::fs::write(&output_path, output_bytes).unwrap();
     let digest = sha256_digest(output_bytes);
-    let declared = DeclaredOutput {
-        output_name: "changed_files_manifest".to_string(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: Some(workflow::plan::OutputSchema {
-            contract_id: "changed_files_manifest".to_string(),
-            format: "json".to_string(),
-            human_format: None,
-            machine_format: Some("json".to_string()),
-            validation_mode: Some("strict_structured".to_string()),
-            normalized_artifact_name: None,
-            raw_artifact_name: None,
-            required_fields: vec!["files".to_string()],
-        }),
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "changed_files_manifest",
+        output_path.to_string_lossy().into_owned(),
+        Some(json_output_schema("changed_files_manifest", &["files"])),
+    );
     let specs = build_expected_output_specs(
         &[declared.clone()],
         tmp.path().to_str().unwrap(),
@@ -5970,14 +5617,7 @@ fn control_plane_generated_output_ignores_conflicting_provider_manifest() {
         specs[0].source_generation_owner,
         SourceGenerationOwner::ControlPlane
     );
-    let metadata_context = PrePromptExpectedOutputContext {
-        agent_execution_id: "agent-exec-1".to_string(),
-        stage_execution_id: "stage-exec-1".to_string(),
-        attempt_number: 1,
-        session_generation_id: "session-1".to_string(),
-        prompt_turn_id: "prompt-1".to_string(),
-        discovery_generation_id: "discovery-1".to_string(),
-    };
+    let metadata_context = test_pre_prompt_context();
     let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
         &specs[0],
         &metadata_context,
@@ -6029,14 +5669,7 @@ fn directory_output_settlement_accepts_files_written_inside_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let articles_dir = tmp.path().join("articles");
     let target_path = format!("{}/", articles_dir.to_string_lossy());
-    let declared = DeclaredOutput {
-        output_name: "system_articles".to_string(),
-        target_path: target_path.clone(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output("system_articles", target_path.clone(), None);
     let specs = build_expected_output_specs(
         &[declared.clone()],
         tmp.path().to_str().unwrap(),
@@ -6044,14 +5677,7 @@ fn directory_output_settlement_accepts_files_written_inside_directory() {
         None,
         false,
     );
-    let metadata_context = PrePromptExpectedOutputContext {
-        agent_execution_id: "agent-exec-1".to_string(),
-        stage_execution_id: "stage-exec-1".to_string(),
-        attempt_number: 1,
-        session_generation_id: "session-1".to_string(),
-        prompt_turn_id: "prompt-1".to_string(),
-        discovery_generation_id: "discovery-1".to_string(),
-    };
+    let metadata_context = test_pre_prompt_context();
     let pre_prompt_metadata = vec![
         StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
             &specs[0],
@@ -6095,14 +5721,11 @@ fn directory_output_settlement_accepts_files_written_inside_directory() {
 fn proposal_053_settlement_boundary_records_idempotency_key() {
     let tmp = tempfile::tempdir().unwrap();
     let machine_path = tmp.path().join("proposal_review.json");
-    let declared = DeclaredOutput {
-        output_name: "proposal_review".to_string(),
-        target_path: machine_path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "proposal_review",
+        machine_path.to_string_lossy().into_owned(),
+        None,
+    );
     let specs = build_expected_output_specs(
         &[declared.clone()],
         tmp.path().to_str().unwrap(),
@@ -6181,14 +5804,11 @@ fn proposal_053_oversized_provider_payload_does_not_validate_stale_target_path()
     let tmp = tempfile::tempdir().unwrap();
     let machine_path = tmp.path().join("proposal_review.json");
     std::fs::write(&machine_path, br#"{"summary":"stale","status":"green"}"#).unwrap();
-    let declared = DeclaredOutput {
-        output_name: "proposal_review".to_string(),
-        target_path: machine_path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "proposal_review",
+        machine_path.to_string_lossy().into_owned(),
+        None,
+    );
     let mut specs = build_expected_output_specs(
         &[declared.clone()],
         tmp.path().to_str().unwrap(),
@@ -6232,14 +5852,11 @@ fn proposal_053_oversized_provider_payload_does_not_validate_stale_target_path()
 fn proposal_053_oversized_chainworks_output_uses_specific_rejection_reason() {
     let tmp = tempfile::tempdir().unwrap();
     let machine_path = tmp.path().join("proposal_review.json");
-    let declared = DeclaredOutput {
-        output_name: "proposal_review".to_string(),
-        target_path: machine_path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "proposal_review",
+        machine_path.to_string_lossy().into_owned(),
+        None,
+    );
     let mut specs =
         build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
     specs[0].max_bytes = 8;
@@ -6269,22 +5886,8 @@ fn proposal_053_aggregate_cap_rejects_later_declared_outputs() {
     let first_path = tmp.path().join("first.json");
     let second_path = tmp.path().join("second.json");
     let declared = vec![
-        DeclaredOutput {
-            output_name: "first".to_string(),
-            target_path: first_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
-        DeclaredOutput {
-            output_name: "second".to_string(),
-            target_path: second_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        },
+        declared_output("first", first_path.to_string_lossy().into_owned(), None),
+        declared_output("second", second_path.to_string_lossy().into_owned(), None),
     ];
     let mut specs =
         build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
@@ -6345,14 +5948,7 @@ fn proposal_053_allow_unchanged_existing_accepts_declared_reuse_policy() {
     };
     let specs =
         build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
-    let metadata_context = domain::discovery::PrePromptExpectedOutputContext {
-        agent_execution_id: "agent-exec-1".to_string(),
-        stage_execution_id: "stage-exec-1".to_string(),
-        attempt_number: 1,
-        session_generation_id: "session-1".to_string(),
-        prompt_turn_id: "prompt-1".to_string(),
-        discovery_generation_id: "discovery-1".to_string(),
-    };
+    let metadata_context = test_pre_prompt_context();
     let pre_prompt_metadata = vec![
         StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
             &specs[0],
@@ -6384,24 +5980,14 @@ fn proposal_053_must_produce_does_not_accept_unchanged_existing_output() {
     let tmp = tempfile::tempdir().unwrap();
     let machine_path = tmp.path().join("proposal_review.json");
     std::fs::write(&machine_path, br#"{"summary":"stale","status":"green"}"#).unwrap();
-    let declared = DeclaredOutput {
-        output_name: "proposal_review".to_string(),
-        target_path: machine_path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "proposal_review",
+        machine_path.to_string_lossy().into_owned(),
+        None,
+    );
     let specs =
         build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
-    let metadata_context = domain::discovery::PrePromptExpectedOutputContext {
-        agent_execution_id: "agent-exec-1".to_string(),
-        stage_execution_id: "stage-exec-1".to_string(),
-        attempt_number: 1,
-        session_generation_id: "session-1".to_string(),
-        prompt_turn_id: "prompt-1".to_string(),
-        discovery_generation_id: "discovery-1".to_string(),
-    };
+    let metadata_context = test_pre_prompt_context();
     let pre_prompt_metadata = vec![
         StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
             &specs[0],
@@ -6435,14 +6021,11 @@ fn proposal_053_exact_path_rejects_unauthorized_root() {
     std::fs::create_dir_all(&disallowed_root).unwrap();
     let machine_path = disallowed_root.join("proposal_review.json");
     std::fs::write(&machine_path, br#"{"summary":"new","status":"green"}"#).unwrap();
-    let declared = DeclaredOutput {
-        output_name: "proposal_review".to_string(),
-        target_path: machine_path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "proposal_review",
+        machine_path.to_string_lossy().into_owned(),
+        None,
+    );
     let mut specs =
         build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
     specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
@@ -6481,14 +6064,11 @@ fn proposal_053_exact_path_rejects_symlink_escape() {
     std::fs::write(&outside_file, br#"{"summary":"new","status":"green"}"#).unwrap();
     let symlink_path = allowed_root.join("proposal_review.json");
     std::os::unix::fs::symlink(&outside_file, &symlink_path).unwrap();
-    let declared = DeclaredOutput {
-        output_name: "proposal_review".to_string(),
-        target_path: symlink_path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output(
+        "proposal_review",
+        symlink_path.to_string_lossy().into_owned(),
+        None,
+    );
     let mut specs =
         build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
     specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
@@ -6736,14 +6316,7 @@ fn p079_transcript_recovery_no_declared_outputs_is_not_needed() {
 fn p079_transcript_recovery_without_chainworks_output_returns_unavailable() {
     let tmp = tempfile::tempdir().unwrap();
     let output_path = tmp.path().join("report.json");
-    let output = DeclaredOutput {
-        output_name: "report".to_string(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let output = declared_output("report", output_path.to_string_lossy().into_owned(), None);
     let specs =
         build_expected_output_specs(&[output], tmp.path().to_str().unwrap(), None, None, false);
     let result = p079_attempt_transcript_recovery(Some("{\"report\": \"content\"}"), &specs, &[]);
@@ -6765,14 +6338,7 @@ fn p079_transcript_recovery_without_chainworks_output_returns_unavailable() {
 fn p079_transcript_recovery_accepts_attributed_envelope_without_enablement_flag() {
     let tmp = tempfile::tempdir().unwrap();
     let output_path = tmp.path().join("report.json");
-    let output = DeclaredOutput {
-        output_name: "report".to_string(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let output = declared_output("report", output_path.to_string_lossy().into_owned(), None);
     let specs = build_expected_output_specs(
         &[output.clone()],
         tmp.path().to_str().unwrap(),
@@ -6795,14 +6361,7 @@ fn p079_transcript_recovery_accepts_attributed_envelope_without_enablement_flag(
 fn p079_transcript_recovery_without_transport_attribution_fails_closed() {
     let tmp = tempfile::tempdir().unwrap();
     let output_path = tmp.path().join("report.json");
-    let output = DeclaredOutput {
-        output_name: "report".to_string(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let output = declared_output("report", output_path.to_string_lossy().into_owned(), None);
     let specs =
         build_expected_output_specs(&[output], tmp.path().to_str().unwrap(), None, None, false);
     let transcript = r#"final: {"CHAINWORKS_OUTPUT":{"report":{"status":"green","summary":"ok"}}}"#;
@@ -6824,14 +6383,7 @@ fn p079_transcript_recovery_without_transport_attribution_fails_closed() {
 fn p079_transcript_recovery_accepts_transport_attributed_provider_envelope() {
     let tmp = tempfile::tempdir().unwrap();
     let output_path = tmp.path().join("report.json");
-    let output = DeclaredOutput {
-        output_name: "report".to_string(),
-        target_path: output_path.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let output = declared_output("report", output_path.to_string_lossy().into_owned(), None);
     let specs =
         build_expected_output_specs(&[output], tmp.path().to_str().unwrap(), None, None, false);
     let transcript = r#"final: <<<CHAINWORKS_OUTPUT:report>>>{"status":"green","summary":"ok"}<<<END_CHAINWORKS_OUTPUT>>>"#;
@@ -7947,14 +7499,7 @@ fn p079_plan_evidence_redact_rejects_parent_dir_escape() {
 fn sec_p079_settlement_001_materialize_bails_on_accepted_decision_with_no_payload_ref() {
     let tmp = tempfile::tempdir().unwrap();
     let target = tmp.path().join("output.json");
-    let declared = DeclaredOutput {
-        output_name: "out".to_string(),
-        target_path: target.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output("out", target.to_string_lossy().into_owned(), None);
     let settlement = DeclaredOutputDiscoverySettlement {
         decisions: vec![domain::discovery::OutputDiscoveryDecision {
             output_name: "out".to_string(),
@@ -8014,14 +7559,7 @@ fn sec_p079_settlement_001_materialize_bails_on_accepted_decision_with_no_payloa
 fn sec_p079_settlement_001_materialize_bails_on_accepted_decision_with_missing_bytes() {
     let tmp = tempfile::tempdir().unwrap();
     let target = tmp.path().join("output.json");
-    let declared = DeclaredOutput {
-        output_name: "out".to_string(),
-        target_path: target.to_string_lossy().into_owned(),
-        schema: None,
-        reuse_policy: None,
-        companion_output_name: None,
-        companion_path: None,
-    };
+    let declared = declared_output("out", target.to_string_lossy().into_owned(), None);
     let settlement = DeclaredOutputDiscoverySettlement {
         decisions: vec![domain::discovery::OutputDiscoveryDecision {
             output_name: "out".to_string(),

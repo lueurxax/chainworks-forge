@@ -10318,6 +10318,7 @@ fn base_branch_from_catalog_snapshot_json(catalog_snapshot_json: &str) -> Option
 
 #[cfg(test)]
 mod tests {
+    mod reviewer_retry;
     mod worktree_strategy;
     use super::*;
     use chrono::{Duration, Utc};
@@ -10335,6 +10336,7 @@ mod tests {
     };
     use domain::run::{Run, RunStatus};
     use domain::stage::StageStatus;
+    use reviewer_retry::{check_escalation_pause, EscalationPauseCase};
     use std::collections::HashMap;
     use workflow::plan::{
         CompiledLoop, CompiledState, CompiledTask, CompiledTransition, DegradedOutputPolicy,
@@ -10435,12 +10437,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn approved_proposal_snapshot_requires_valid_rollout_contract() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -10516,12 +10513,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn approved_proposal_registration_requires_valid_rollout_contract() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -10625,11 +10617,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_094_links_boundary_approval_request_to_created_approval() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -10724,11 +10712,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_094_no_progress_verification_is_server_owned_from_prior_boundary_truth() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let run = test_run(run_id);
@@ -10859,6 +10843,10 @@ mod tests {
         );
     }
 
+    fn test_orchestrator(pool: &SqlitePool, events: crate::event_bus::EventSender) -> Orchestrator {
+        Orchestrator::new(pool.clone(), events, WorkQueue::new(pool.clone()))
+    }
+
     async fn test_pool() -> sqlx::SqlitePool {
         let pool = create_pool("sqlite::memory:")
             .await
@@ -10924,6 +10912,66 @@ mod tests {
         }
     }
 
+    struct FailedProvider<'a> {
+        agent_id: &'a str,
+        provider: &'a str,
+        family: &'a str,
+        model: &'a str,
+        failure: AgentFailureKind,
+    }
+
+    async fn seed_provider_failure(
+        pool: &SqlitePool,
+        run: &Run,
+        stage_name: &str,
+        stage_label: &str,
+        failed: FailedProvider<'_>,
+    ) -> (StageExecutionId, AgentExecutionId) {
+        ideas::insert(pool, &test_idea(run.idea_id)).await.unwrap();
+        runs::insert(pool, run).await.unwrap();
+
+        let stage_id = StageExecutionId::new();
+        let stage = StageExecution {
+            id: stage_id,
+            run_id: run.id,
+            stage_id: stage_name.into(),
+            label: stage_label.into(),
+            status: StageStatus::Failed,
+            iteration: 1,
+            attempt_number: 1,
+            started_at: Utc::now(),
+            completed_at: Some(Utc::now()),
+            ..crate::test_records::stage_execution()
+        };
+        stages::insert(pool, &stage).await.unwrap();
+
+        let failed_exec_id = AgentExecutionId::new();
+        sqlx::query(
+            r#"INSERT INTO agent_executions
+               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
+                started_at, completed_at, owner_kind, owner_id)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2)"#,
+        )
+        .bind(failed_exec_id.to_string())
+        .bind(stage_id.to_string())
+        .bind(failed.agent_id)
+        .bind(failed.provider)
+        .bind(failed.family)
+        .bind(failed.model)
+        .bind(Utc::now().to_rfc3339())
+        .bind(Utc::now().to_rfc3339())
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
+        facts.failure_kind = Some(failed.failure);
+        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
+        agent_execution_runtime_facts::upsert(pool, &facts)
+            .await
+            .unwrap();
+        (stage_id, failed_exec_id)
+    }
+
     fn reviewer_task() -> CompiledTask {
         let mut output_schemas = HashMap::new();
         output_schemas.insert(
@@ -10981,9 +11029,7 @@ mod tests {
     #[tokio::test]
     async fn run_local_provider_health_fallback_uses_codex_after_claude_output_failure() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.catalog_snapshot_json = Some(
@@ -11005,48 +11051,20 @@ mod tests {
             })
             .to_string(),
         );
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            ..crate::test_records::stage_execution()
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2)"#,
+        let (_, failed_exec_id) = seed_provider_failure(
+            &pool,
+            &run,
+            "review",
+            "review",
+            FailedProvider {
+                agent_id: "proposal_reviewer_product_owner",
+                provider: "claude_acp",
+                family: "claude",
+                model: "opus",
+                failure: AgentFailureKind::ProviderQuota,
+            },
         )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("opus")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
+        .await;
 
         let task = reviewer_task();
         let mut agent = task.agent.clone();
@@ -11203,9 +11221,7 @@ mod tests {
     #[tokio::test]
     async fn run_local_provider_health_fallback_skips_quota_blocked_target_provider() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.catalog_snapshot_json = Some(
@@ -11227,48 +11243,20 @@ mod tests {
             })
             .to_string(),
         );
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            ..crate::test_records::stage_execution()
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2)"#,
+        let (stage_id, _) = seed_provider_failure(
+            &pool,
+            &run,
+            "review",
+            "review",
+            FailedProvider {
+                agent_id: "proposal_reviewer_product_owner",
+                provider: "claude_acp",
+                family: "claude",
+                model: "opus",
+                failure: AgentFailureKind::ProviderQuota,
+            },
         )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("opus")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
+        .await;
 
         let codex_quota_exec_id = AgentExecutionId::new();
         sqlx::query(
@@ -11330,9 +11318,7 @@ mod tests {
     #[tokio::test]
     async fn run_local_provider_health_fallback_uses_design_profile_after_gemini_ui_failure() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.catalog_snapshot_json = Some(
@@ -11360,48 +11346,20 @@ mod tests {
             })
             .to_string(),
         );
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            ..crate::test_records::stage_execution()
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2)"#,
+        seed_provider_failure(
+            &pool,
+            &run,
+            "review",
+            "review",
+            FailedProvider {
+                agent_id: "proposal_reviewer_ui",
+                provider: "gemini_acp",
+                family: "gemini",
+                model: "gemini-3.1-pro-preview",
+                failure: AgentFailureKind::MissingRequiredOutputs,
+            },
         )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_ui")
-        .bind("gemini_acp")
-        .bind("gemini")
-        .bind("gemini-3.1-pro-preview")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::MissingRequiredOutputs);
-        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
+        .await;
 
         let mut task = reviewer_task();
         task.agent.agent_id = "proposal_reviewer_ui".into();
@@ -11434,9 +11392,7 @@ mod tests {
     #[tokio::test]
     async fn run_local_provider_health_fallback_routes_junie_code_writer_to_sonnet() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.catalog_snapshot_json = Some(
@@ -11458,48 +11414,20 @@ mod tests {
             })
             .to_string(),
         );
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "state_10_implementation_refined".into(),
-            label: "implementation refined".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            ..crate::test_records::stage_execution()
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2)"#,
+        seed_provider_failure(
+            &pool,
+            &run,
+            "state_10_implementation_refined",
+            "implementation refined",
+            FailedProvider {
+                agent_id: "code_writer",
+                provider: "junie",
+                family: "junie",
+                model: "junie-default",
+                failure: AgentFailureKind::ProviderQuota,
+            },
         )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("code_writer")
-        .bind("junie")
-        .bind("junie")
-        .bind("junie-default")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
+        .await;
 
         let mut task = reviewer_task();
         task.agent.agent_id = "code_writer".into();
@@ -11544,9 +11472,7 @@ mod tests {
     #[tokio::test]
     async fn auto_contract_output_retry_schedules_targeted_fallback_before_stage_blocks() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         let workflow_json = serde_json::json!({
@@ -11882,11 +11808,7 @@ mod tests {
     async fn xcode_headless_prelaunch_failure_preserves_admission_boundary_before_retry_compilation(
     ) {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(64),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         // Deliberately incompatible historical snapshots must not hide a typed
@@ -11965,9 +11887,7 @@ mod tests {
 
     async fn check_p058_durable_tier_retry(input_preflight_failure: bool) {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
         let run_id = RunId::new();
         let workflow_json = r#"{
             "workflow": {"id": "p058_scheduler_retry"},
@@ -12304,614 +12224,59 @@ mod tests {
         let pool = test_pool().await;
         let events = crate::event_bus::new_bus(64);
         let env = EnvVarRestore::set("CHAINWORKS_ESCALATION_FORCE_PRIMARY", "1");
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
+        let orchestrator = test_orchestrator(&pool, events.clone());
         drop(env);
-        let run_id = RunId::new();
-        let workflow_json = r#"{
-            "workflow": {"id": "p058_force_primary"},
-            "initial_state": "review",
-            "states": {
-                "review": {
-                    "label": "Review",
-                    "owner": "proposal_reviewer_product_owner",
-                    "type": "end"
-                }
-            }
-        }"#;
-        let catalog_json = r#"{
-            "backend_profiles": {
-                "claude_product_high": {"provider": "claude_acp", "model": "sonnet"},
-                "lead_profile": {"provider": "claude_acp", "model": "sonnet"},
-                "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6"}
-            },
-            "permission_profiles": {"lead_perm": {}},
-            "contracts": {"lead_contract": {"format": "json"}},
-            "agents": [
-                {
-                    "id": "proposal_reviewer_product_owner",
-                    "backend_profile": "claude_product_high",
-                    "output_contract": "proposal_review_v1"
-                },
-                {
-                    "id": "lead_orchestrator",
-                    "system_role": "lead",
-                    "backend_profile": "lead_profile",
-                    "permission_profile": "lead_perm",
-                    "lead_resolution_contract": "lead_contract"
-                }
-            ],
-            "escalation_policies": [
-                {
-                    "policy_id": "reviewer_escalation",
-                    "schema_version": "escalation_policy_v1",
-                    "enabled_default": true,
-                    "applies_to": {"backend_profile_id": "claude_product_high"},
-                    "max_chain_attempts": 3,
-                    "max_chain_wall_clock_seconds": 1800,
-                    "triggers": ["contract_output_failure"],
-                    "tiers": [
-                        {"tier_id": "primary_retry", "kind": "same_backend_retry", "max_attempts": 1},
-                        {"tier_id": "codex_tier", "kind": "backend_profile", "backend_profile_id": "codex_architect_high", "max_attempts": 1}
-                    ]
-                }
-            ]
-        }"#;
-        let mut run = test_run(run_id);
-        set_snapshot_quartet(&mut run, workflow_json, catalog_json);
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id,
-                escalation_policy_id, escalation_policy_hash, escalation_tier_id,
-                escalation_tier_kind_raw, escalation_trigger_raw, escalation_digest_version,
-                escalation_ledger_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2,
-                       'reviewer_escalation', 'sha256:p058-force', 'primary_retry',
-                       'same_backend_retry', 'contract_output_failure',
-                       'escalation_blocker_digest_v1', 'ledger-p058-force')"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("sonnet")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let now = Utc::now();
-        escalation::insert_ledger(
+        check_escalation_pause(
             &pool,
-            &domain::escalation::EscalationLedger {
-                id: "ledger-p058-force".into(),
-                run_id,
-                stage_id: "review".into(),
-                agent_id: "proposal_reviewer_product_owner".into(),
-                policy_id: "reviewer_escalation".into(),
-                policy_hash: "sha256:p058-force".into(),
-                status_raw: "active".into(),
-                current_tier_id: Some("codex_tier".into()),
-                current_tier_kind_raw: Some("backend_profile".into()),
-                chain_attempt_index: 1,
-                trigger_raw: Some("contract_output_failure".into()),
-                created_at: now,
-                updated_at: now,
-                ..crate::test_records::escalation_ledger()
+            &orchestrator,
+            EscalationPauseCase {
+                key: "force",
+                workflow_id: "p058_force_primary",
+                deadline_seconds: 1800,
+                fixed_age_seconds: None,
+                capacity_probes: 0,
+                expected_reason: "escalation_kill_switch_engaged",
             },
         )
-        .await
-        .unwrap();
-        escalation::insert_execution_metadata(
-            &pool,
-            &domain::escalation::EscalationExecutionMetadata {
-                agent_execution_id: failed_exec_id,
-                escalation_ledger_id: "ledger-p058-force".into(),
-                tier_id: "primary_retry".into(),
-                tier_kind_raw: "same_backend_retry".into(),
-                tier_attempt_index: 0,
-                trigger_raw: Some("contract_output_failure".into()),
-                digest_version: Some("escalation_blocker_digest_v1".into()),
-                capacity_probe_counter: 0,
-                created_at: now,
-                updated_at: now,
-                would_select_tier_id: None,
-                would_select_trigger_raw: None,
-                would_select_decision_json: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::work_items::enqueue(
-            &pool,
-            &db::work_item::WorkItem {
-                id: format!("p058-force-invoke:{stage_id}:0"),
-                kind: db::work_item::WorkItemKind::InvokeAgent,
-                payload_json: serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "stage_id": "review",
-                    "stage_execution_id": stage_id.to_string(),
-                    "agent_id": "proposal_reviewer_product_owner",
-                    "provider": "claude_acp",
-                    "backend_profile_id": "claude_product_high",
-                    "model": "sonnet",
-                    "p058_claimed": {
-                        "agent_execution_id": failed_exec_id.to_string()
-                    }
-                })
-                .to_string(),
-                status: db::work_item::WorkItemStatus::Completed,
-                run_id: Some(run_id),
-                stage_id: Some("review".into()),
-                created_at: Utc::now(),
-                scheduled_at: Utc::now(),
-                attempt_count: 1,
-                last_error: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let handled = orchestrator
-            .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
-            .await
-            .unwrap();
-
-        assert!(handled);
-        let refreshed_run = runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("run must remain readable");
-        assert_eq!(refreshed_run.status, RunStatus::Blocked);
-        let refreshed_ledger = escalation::find_ledger_by_id(&pool, "ledger-p058-force")
-            .await
-            .unwrap()
-            .expect("ledger must remain readable");
-        assert_eq!(refreshed_ledger.status_raw, "paused");
-        assert_eq!(
-            refreshed_ledger.pause_reason_raw.as_deref(),
-            Some("escalation_kill_switch_engaged")
-        );
-        let pending_invokes = db::repos::work_items::list_by_run(&pool, run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| {
-                item.kind == db::work_item::WorkItemKind::InvokeAgent
-                    && item.status == db::work_item::WorkItemStatus::Pending
-            })
-            .count();
-        assert_eq!(pending_invokes, 0);
+        .await;
     }
 
     #[tokio::test]
     async fn proposal_058_chain_deadline_elapsed_blocks_escalation_retry() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        let run_id = RunId::new();
-        let workflow_json = r#"{
-            "workflow": {"id": "p058_deadline"},
-            "initial_state": "review",
-            "states": {
-                "review": {
-                    "label": "Review",
-                    "owner": "proposal_reviewer_product_owner",
-                    "type": "end"
-                }
-            }
-        }"#;
-        let catalog_json = r#"{
-            "backend_profiles": {
-                "claude_product_high": {"provider": "claude_acp", "model": "sonnet"},
-                "lead_profile": {"provider": "claude_acp", "model": "sonnet"},
-                "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6"}
-            },
-            "permission_profiles": {"lead_perm": {}},
-            "contracts": {"lead_contract": {"format": "json"}},
-            "agents": [
-                {
-                    "id": "proposal_reviewer_product_owner",
-                    "backend_profile": "claude_product_high",
-                    "output_contract": "proposal_review_v1"
-                },
-                {
-                    "id": "lead_orchestrator",
-                    "system_role": "lead",
-                    "backend_profile": "lead_profile",
-                    "permission_profile": "lead_perm",
-                    "lead_resolution_contract": "lead_contract"
-                }
-            ],
-            "escalation_policies": [
-                {
-                    "policy_id": "reviewer_escalation",
-                    "schema_version": "escalation_policy_v1",
-                    "enabled_default": true,
-                    "applies_to": {"backend_profile_id": "claude_product_high"},
-                    "max_chain_attempts": 3,
-                    "max_chain_wall_clock_seconds": 10,
-                    "triggers": ["contract_output_failure"],
-                    "tiers": [
-                        {"tier_id": "primary_retry", "kind": "same_backend_retry", "max_attempts": 1},
-                        {"tier_id": "codex_tier", "kind": "backend_profile", "backend_profile_id": "codex_architect_high", "max_attempts": 1}
-                    ]
-                }
-            ]
-        }"#;
-        let mut run = test_run(run_id);
-        set_snapshot_quartet(&mut run, workflow_json, catalog_json);
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id,
-                escalation_policy_id, escalation_policy_hash, escalation_tier_id,
-                escalation_tier_kind_raw, escalation_trigger_raw, escalation_digest_version,
-                escalation_ledger_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2,
-                       'reviewer_escalation', 'sha256:p058-deadline', 'primary_retry',
-                       'same_backend_retry', 'contract_output_failure',
-                       'escalation_blocker_digest_v1', 'ledger-p058-deadline')"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("sonnet")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let now = Utc::now();
-        let stale_created_at = now - chrono::Duration::seconds(11);
-        escalation::insert_ledger(
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
+        check_escalation_pause(
             &pool,
-            &domain::escalation::EscalationLedger {
-                id: "ledger-p058-deadline".into(),
-                run_id,
-                stage_id: "review".into(),
-                agent_id: "proposal_reviewer_product_owner".into(),
-                policy_id: "reviewer_escalation".into(),
-                policy_hash: "sha256:p058-deadline".into(),
-                status_raw: "active".into(),
-                current_tier_id: Some("codex_tier".into()),
-                current_tier_kind_raw: Some("backend_profile".into()),
-                chain_attempt_index: 1,
-                trigger_raw: Some("contract_output_failure".into()),
-                created_at: stale_created_at,
-                updated_at: stale_created_at,
-                ..crate::test_records::escalation_ledger()
+            &orchestrator,
+            EscalationPauseCase {
+                key: "deadline",
+                workflow_id: "p058_deadline",
+                deadline_seconds: 10,
+                fixed_age_seconds: Some(11),
+                capacity_probes: 0,
+                expected_reason: "escalation_deadline_elapsed",
             },
         )
-        .await
-        .unwrap();
-        escalation::insert_execution_metadata(
-            &pool,
-            &domain::escalation::EscalationExecutionMetadata {
-                agent_execution_id: failed_exec_id,
-                escalation_ledger_id: "ledger-p058-deadline".into(),
-                tier_id: "primary_retry".into(),
-                tier_kind_raw: "same_backend_retry".into(),
-                tier_attempt_index: 0,
-                trigger_raw: Some("contract_output_failure".into()),
-                digest_version: Some("escalation_blocker_digest_v1".into()),
-                capacity_probe_counter: 0,
-                created_at: stale_created_at,
-                updated_at: stale_created_at,
-                would_select_tier_id: None,
-                would_select_trigger_raw: None,
-                would_select_decision_json: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::work_items::enqueue(
-            &pool,
-            &db::work_item::WorkItem {
-                id: format!("p058-deadline-invoke:{stage_id}:0"),
-                kind: db::work_item::WorkItemKind::InvokeAgent,
-                payload_json: serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "stage_id": "review",
-                    "stage_execution_id": stage_id.to_string(),
-                    "agent_id": "proposal_reviewer_product_owner",
-                    "provider": "claude_acp",
-                    "backend_profile_id": "claude_product_high",
-                    "model": "sonnet",
-                    "p058_claimed": {
-                        "agent_execution_id": failed_exec_id.to_string()
-                    }
-                })
-                .to_string(),
-                status: db::work_item::WorkItemStatus::Completed,
-                run_id: Some(run_id),
-                stage_id: Some("review".into()),
-                created_at: stale_created_at,
-                scheduled_at: stale_created_at,
-                attempt_count: 1,
-                last_error: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let handled = orchestrator
-            .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
-            .await
-            .unwrap();
-
-        assert!(handled);
-        let refreshed_run = runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("run must remain readable");
-        assert_eq!(refreshed_run.status, RunStatus::Blocked);
-        let refreshed_ledger = escalation::find_ledger_by_id(&pool, "ledger-p058-deadline")
-            .await
-            .unwrap()
-            .expect("ledger must remain readable");
-        assert_eq!(refreshed_ledger.status_raw, "paused");
-        assert_eq!(
-            refreshed_ledger.pause_reason_raw.as_deref(),
-            Some("escalation_deadline_elapsed")
-        );
-        let pending_invokes = db::repos::work_items::list_by_run(&pool, run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| {
-                item.kind == db::work_item::WorkItemKind::InvokeAgent
-                    && item.status == db::work_item::WorkItemStatus::Pending
-            })
-            .count();
-        assert_eq!(pending_invokes, 0);
+        .await;
     }
 
     #[tokio::test]
     async fn proposal_058_capacity_probe_threshold_blocks_escalation_retry() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        let run_id = RunId::new();
-        let workflow_json = r#"{
-            "workflow": {"id": "p058_capacity_probe"},
-            "initial_state": "review",
-            "states": {
-                "review": {
-                    "label": "Review",
-                    "owner": "proposal_reviewer_product_owner",
-                    "type": "end"
-                }
-            }
-        }"#;
-        let catalog_json = r#"{
-            "backend_profiles": {
-                "claude_product_high": {"provider": "claude_acp", "model": "sonnet"},
-                "lead_profile": {"provider": "claude_acp", "model": "sonnet"},
-                "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6"}
-            },
-            "permission_profiles": {"lead_perm": {}},
-            "contracts": {"lead_contract": {"format": "json"}},
-            "agents": [
-                {
-                    "id": "proposal_reviewer_product_owner",
-                    "backend_profile": "claude_product_high",
-                    "output_contract": "proposal_review_v1"
-                },
-                {
-                    "id": "lead_orchestrator",
-                    "system_role": "lead",
-                    "backend_profile": "lead_profile",
-                    "permission_profile": "lead_perm",
-                    "lead_resolution_contract": "lead_contract"
-                }
-            ],
-            "escalation_policies": [
-                {
-                    "policy_id": "reviewer_escalation",
-                    "schema_version": "escalation_policy_v1",
-                    "enabled_default": true,
-                    "applies_to": {"backend_profile_id": "claude_product_high"},
-                    "max_chain_attempts": 3,
-                    "max_chain_wall_clock_seconds": 1800,
-                    "triggers": ["contract_output_failure"],
-                    "tiers": [
-                        {"tier_id": "primary_retry", "kind": "same_backend_retry", "max_attempts": 1},
-                        {"tier_id": "codex_tier", "kind": "backend_profile", "backend_profile_id": "codex_architect_high", "max_attempts": 1}
-                    ]
-                }
-            ]
-        }"#;
-        let mut run = test_run(run_id);
-        set_snapshot_quartet(&mut run, workflow_json, catalog_json);
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id,
-                escalation_policy_id, escalation_policy_hash, escalation_tier_id,
-                escalation_tier_kind_raw, escalation_trigger_raw, escalation_digest_version,
-                escalation_ledger_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2,
-                       'reviewer_escalation', 'sha256:p058-capacity', 'primary_retry',
-                       'same_backend_retry', 'contract_output_failure',
-                       'escalation_blocker_digest_v1', 'ledger-p058-capacity')"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("sonnet")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let now = Utc::now();
-        escalation::insert_ledger(
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
+        check_escalation_pause(
             &pool,
-            &domain::escalation::EscalationLedger {
-                id: "ledger-p058-capacity".into(),
-                run_id,
-                stage_id: "review".into(),
-                agent_id: "proposal_reviewer_product_owner".into(),
-                policy_id: "reviewer_escalation".into(),
-                policy_hash: "sha256:p058-capacity".into(),
-                status_raw: "active".into(),
-                current_tier_id: Some("codex_tier".into()),
-                current_tier_kind_raw: Some("backend_profile".into()),
-                chain_attempt_index: 1,
-                trigger_raw: Some("contract_output_failure".into()),
-                created_at: now,
-                updated_at: now,
-                ..crate::test_records::escalation_ledger()
+            &orchestrator,
+            EscalationPauseCase {
+                key: "capacity",
+                workflow_id: "p058_capacity_probe",
+                deadline_seconds: 1800,
+                fixed_age_seconds: Some(0),
+                capacity_probes: 3,
+                expected_reason: "capacity_probe_failed",
             },
         )
-        .await
-        .unwrap();
-        escalation::insert_execution_metadata(
-            &pool,
-            &domain::escalation::EscalationExecutionMetadata {
-                agent_execution_id: failed_exec_id,
-                escalation_ledger_id: "ledger-p058-capacity".into(),
-                tier_id: "primary_retry".into(),
-                tier_kind_raw: "same_backend_retry".into(),
-                tier_attempt_index: 0,
-                trigger_raw: Some("contract_output_failure".into()),
-                digest_version: Some("escalation_blocker_digest_v1".into()),
-                capacity_probe_counter: 3,
-                created_at: now,
-                updated_at: now,
-                would_select_tier_id: None,
-                would_select_trigger_raw: None,
-                would_select_decision_json: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::work_items::enqueue(
-            &pool,
-            &db::work_item::WorkItem {
-                id: format!("p058-capacity-invoke:{stage_id}:0"),
-                kind: db::work_item::WorkItemKind::InvokeAgent,
-                payload_json: serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "stage_id": "review",
-                    "stage_execution_id": stage_id.to_string(),
-                    "agent_id": "proposal_reviewer_product_owner",
-                    "provider": "claude_acp",
-                    "backend_profile_id": "claude_product_high",
-                    "model": "sonnet",
-                    "p058_claimed": {
-                        "agent_execution_id": failed_exec_id.to_string()
-                    }
-                })
-                .to_string(),
-                status: db::work_item::WorkItemStatus::Completed,
-                run_id: Some(run_id),
-                stage_id: Some("review".into()),
-                created_at: now,
-                scheduled_at: now,
-                attempt_count: 1,
-                last_error: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let handled = orchestrator
-            .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
-            .await
-            .unwrap();
-
-        assert!(handled);
-        let refreshed_run = runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("run must remain readable");
-        assert_eq!(refreshed_run.status, RunStatus::Blocked);
-        let refreshed_ledger = escalation::find_ledger_by_id(&pool, "ledger-p058-capacity")
-            .await
-            .unwrap()
-            .expect("ledger must remain readable");
-        assert_eq!(refreshed_ledger.status_raw, "paused");
-        assert_eq!(
-            refreshed_ledger.pause_reason_raw.as_deref(),
-            Some("capacity_probe_failed")
-        );
-        let pending_invokes = db::repos::work_items::list_by_run(&pool, run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| {
-                item.kind == db::work_item::WorkItemKind::InvokeAgent
-                    && item.status == db::work_item::WorkItemStatus::Pending
-            })
-            .count();
-        assert_eq!(pending_invokes, 0);
+        .await;
     }
 
     #[test]
@@ -13103,9 +12468,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_058_pause_tier_blocks_run_and_suppresses_legacy_retry() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
         let run_id = RunId::new();
         let workflow_json = r#"{
             "workflow": {"id": "p058_pause"},
@@ -13397,11 +12760,7 @@ mod tests {
     #[tokio::test]
     async fn agent_context_owner_validation_failure_enqueues_zero_provider_work() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let plan = workflow::compiler::compile(
             root.join("examples/workflows/full-mvp-live.yaml")
@@ -13455,11 +12814,7 @@ mod tests {
     #[tokio::test]
     async fn agent_context_corrupted_frozen_snapshot_enqueues_zero_provider_work() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let plan = workflow::compiler::compile(
             root.join("examples/workflows/full-mvp-live.yaml")
@@ -13495,11 +12850,7 @@ mod tests {
     #[tokio::test]
     async fn agent_context_dynamic_finalizer_failure_enqueues_and_materializes_zero_work() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let plan = workflow::compiler::compile(
             root.join("examples/workflows/full-mvp-live.yaml")
@@ -13675,11 +13026,7 @@ mod tests {
     #[tokio::test]
     async fn agent_context_advance_run_missing_idea_settles_dynamic_stage_atomically() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let plan = workflow::compiler::compile(
             root.join("examples/workflows/full-mvp-live.yaml")
@@ -13800,11 +13147,7 @@ mod tests {
     #[tokio::test]
     async fn agent_context_late_dynamic_finalizer_failure_rolls_back_the_entire_fanout() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let mut plan = workflow::compiler::compile(
             root.join("examples/workflows/full-mvp-live.yaml")
@@ -14032,11 +13375,7 @@ mod tests {
     #[tokio::test]
     async fn agent_context_dynamic_blocked_settlement_is_atomic_under_write_failure() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let run_id = RunId::new();
         let run = test_run(run_id);
         let stage = StageExecution {
@@ -14110,11 +13449,7 @@ mod tests {
     #[tokio::test]
     async fn agent_context_p017_finalizer_failure_preserves_unresolved_conflict_and_zero_work() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let plan = workflow::compiler::compile(
             root.join("examples/workflows/full-mvp-live.yaml")
@@ -14343,8 +13678,7 @@ mod tests {
     #[tokio::test]
     async fn p049_source_capture_failure_blocks_stage_without_queuing_provider_work() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator = Orchestrator::new(pool.clone(), events, WorkQueue::new(pool.clone()));
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
         let tmp = tempfile::tempdir().unwrap();
         let mut run = test_run(RunId::new());
         run.workspace_root = tmp.path().display().to_string();
@@ -15131,12 +14465,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn resolve_base_branch_prefers_frozen_snapshot_over_live_catalog_path() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let mut run = test_run(RunId::new());
         run.agent_catalog_yaml_path = Some("/path/that/must/not/be/read/agents.yaml".to_string());
         run.catalog_snapshot_json = Some(
@@ -15164,12 +14493,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_057_controlled_artifact_does_not_fall_back_to_raw_file_truth() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let idea_id = IdeaId::new();
@@ -15241,11 +14565,7 @@ mod tests {
     #[tokio::test]
     async fn p039_seed_files_do_not_satisfy_exists_or_output_fields() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let mut run = test_run(RunId::new());
@@ -15312,12 +14632,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_057_controlled_exists_uses_active_contract_truth_not_raw_files() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let idea_id = IdeaId::new();
@@ -15405,12 +14720,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn proposal_057_controlled_artifact_fails_closed_without_async_lookup() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let mut run = test_run(RunId::new());
         run.workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -15437,12 +14747,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_exists_unknown_artifact_fails_closed() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let run = test_run(RunId::new());
         let plan = test_plan();
 
@@ -15459,12 +14764,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn test_stale_failed_stage_reentry_is_ignored() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let now = Utc::now();
         let idea = domain::idea::Idea {
             id: IdeaId::new(),
@@ -15595,12 +14895,7 @@ permission_profiles:
     #[tokio::test(flavor = "multi_thread")]
     async fn retry_rows_do_not_skip_the_next_logical_iteration() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         let idea = test_idea(run.idea_id);
@@ -15652,12 +14947,7 @@ permission_profiles:
     #[tokio::test(flavor = "multi_thread")]
     async fn loop_budget_allows_final_cross_state_review_after_refinement() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let now = Utc::now();
         let idea = domain::idea::Idea {
             id: IdeaId::new(),
@@ -15747,12 +15037,7 @@ permission_profiles:
     #[tokio::test(flavor = "multi_thread")]
     async fn loop_budget_blocks_entering_exhausted_loop_state() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let now = Utc::now();
         let idea = domain::idea::Idea {
             id: IdeaId::new(),
@@ -15888,12 +15173,7 @@ permission_profiles:
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_persists_no_match_workflow_conflict() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let now = Utc::now();
         let idea = domain::idea::Idea {
@@ -16035,12 +15315,7 @@ permission_profiles:
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_records_non_blocking_advisory_rejection() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let now = Utc::now();
         let idea = domain::idea::Idea {
@@ -16181,12 +15456,7 @@ permission_profiles:
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_blocks_conflicted_proposal_review_summary() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let now = Utc::now();
         let idea = domain::idea::Idea {
@@ -16295,12 +15565,7 @@ permission_profiles:
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_allows_v2_advisory_follow_ups_without_conflict() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let now = Utc::now();
         let idea = domain::idea::Idea {
@@ -16397,12 +15662,7 @@ permission_profiles:
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_persists_terminal_unverifiable_conflict_history() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let now = Utc::now();
         let idea = domain::idea::Idea {
             id: IdeaId::new(),
@@ -16501,12 +15761,7 @@ permission_profiles:
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_resolves_current_conflict_on_later_legal_transition() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let now = Utc::now();
         let idea = domain::idea::Idea {
             id: IdeaId::new(),
@@ -16616,12 +15871,7 @@ permission_profiles:
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_candidate_transition_evaluation_classifies_unknown_and_missing_inputs() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
         let tmp = tempfile::tempdir().unwrap();
         let mut run = test_run(RunId::new());
         run.workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -16789,11 +16039,7 @@ permission_profiles:
     // selector reproduce the live Codex -> Claude -> Astra failure sequence.
     async fn check_p058_v1_retry_settlement(tamper: Option<&str>) {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(64),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let plan = workflow::compiler::compile(
             root.join("examples/workflows/full-mvp-live.yaml")
