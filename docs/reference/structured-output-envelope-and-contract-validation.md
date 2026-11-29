@@ -295,7 +295,7 @@ High-signal current-head proof owners for this slice include:
 
 - ACP envelope extraction tests in `control-plane/crates/acp/tests/integration.rs`,
 - workflow contract-binding tests in `control-plane/crates/workflow/tests/integration.rs`,
-- executor persistence and validation tests in `control-plane/crates/engine/tests/integration.rs`,
+- executor persistence and validation tests in `control-plane/crates/engine/tests/integration/artifact_outputs.rs`,
 - `proposal-090|p090` fixture and Rust tests for completion extraction and staged repair settlement,
 - projection retry-isolation tests in `control-plane/crates/db/tests/integration.rs`,
 - GraphQL artifact payload tests in `control-plane/crates/graphql-server/src/schema.rs`,

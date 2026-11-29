@@ -70,6 +70,28 @@ cargo() {
 
 PROJECT_PATH="$ROOT_DIR/Chainworks Forge.xcodeproj"
 SCHEME_NAME="Chainworks Forge"
+
+engine_integration_source_paths() {
+  local entrypoint="$ROOT_DIR/control-plane/crates/engine/tests/integration.rs"
+  local included
+  printf '%s\n' "$entrypoint"
+  # Inspect only feature files included by the integration target.
+  while IFS= read -r included; do
+    printf '%s/%s\n' "${entrypoint%/*}" "$included"
+  done < <(sed -nE 's@^include!\("(integration/[[:alnum:]_]+\.rs)"\);$@\1@p' "$entrypoint")
+}
+
+engine_integration_source_has() {
+  local needle="$1"
+  local source
+  while IFS= read -r source; do
+    if grep -q -- "$needle" "$source"; then
+      return 0
+    fi
+  done < <(engine_integration_source_paths)
+  return 1
+}
+
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in
   arm64|x86_64)
@@ -3071,7 +3093,7 @@ PY
     REL_001_TEST="p017_mediation_cancel_run_cascade"
     API_001_MCP_TEST="proposal_017_workflow_conflict_lead_mediation_execution_attempts"
     API_001_GQL_TEST="proposal_017_run_query_exposes_lead_mediation_execution_attempts"
-    if ! grep -q "$REL_001_TEST" "$ROOT_DIR/control-plane/crates/engine/tests/integration.rs"; then
+    if ! engine_integration_source_has "$REL_001_TEST"; then
       die "P017 REL-001 closure missing: expected test $REL_001_TEST in engine integration tests"
     fi
     if ! grep -q "$API_001_MCP_TEST" "$ROOT_DIR/control-plane/crates/mcp-server/src/tools/reports.rs"; then
@@ -3099,7 +3121,7 @@ PY
     if [[ ! -f "$ROOT_DIR/$ARCH_001_DOC" ]]; then
       die "P017 ARCH-001: missing equivalence record at $ARCH_001_DOC"
     fi
-    if ! grep -q "$ARCH_001_TEST" "$ROOT_DIR/control-plane/crates/engine/tests/integration.rs"; then
+    if ! engine_integration_source_has "$ARCH_001_TEST"; then
       die "P017 ARCH-001: missing equivalence proof test $ARCH_001_TEST"
     fi
 
@@ -8765,8 +8787,9 @@ PY
     ;;
   proposal-088|p088)
     log "Proposal 088 gate: code-writer completion handoff and diagnostics"
-    python3 - <<'PY'
+    python3 - "$(engine_integration_source_paths)" <<'PY'
 import json
+import sys
 from pathlib import Path
 
 root = Path.cwd()
@@ -8916,8 +8939,7 @@ for required_term in [
     if required_term not in engine_executor_text:
         raise SystemExit(f"proposal-088: engine executor missing {required_term!r}")
 
-engine_integration = root / "control-plane/crates/engine/tests/integration.rs"
-engine_integration_text = engine_integration.read_text()
+engine_integration_text = "\n".join(Path(path).read_text() for path in sys.argv[1].splitlines())
 for required_term in [
     "proposal_088_code_writer_stale_implementation_active_enters_receipt_path_not_auto_requeue",
     "p088_stale_implementation_active",
@@ -11585,7 +11607,7 @@ PY
     trap p082_emit_interrupted_gate_results EXIT
     # Run the static fixture/matrix contract checks before the focused Rust
     # suites so missing or malformed rollout evidence fails the active gate.
-    python3 - <<'PY'
+    python3 - "$(engine_integration_source_paths)" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -12120,13 +12142,12 @@ if "set_readback_startup_repair" not in cancellation_content or "P082-R14" not i
 if "list_unresolved_for_run(pool" not in cancellation_content or "update_cancellation_settlement_log" not in cancellation_content:
     print("FAILED: cancellation finalization must hold while unresolved side effects exist")
     sys.exit(1)
-integration_test_file = root / "control-plane/crates/engine/tests/integration.rs"
-integration_test_content = integration_test_file.read_text() if integration_test_file.exists() else ""
+engine_integration_content = "\n".join(Path(path).read_text() for path in sys.argv[1].splitlines())
 for required_test in [
     "p082_cancel_run_with_unresolved_side_effect_stays_cancelling_until_reconciled",
     "p082_r14_begin_settlement_persists_startup_repair_summary",
 ]:
-    if required_test not in integration_test_content:
+    if required_test not in engine_integration_content:
         print(f"FAILED: engine integration test file missing P082 production proof test: {required_test}")
         sys.exit(1)
 
@@ -12164,9 +12185,7 @@ if '"P082-R05" => Some(&[SOURCE_KEY_WORK_ITEMS_STARTUP_RECOVERY])' not in rm_con
 # in the engine test files (unit or integration). The approved gate contract requires
 # row-by-row proof for every scenario in the matrix.
 engine_unit_test_file = root / "control-plane/crates/engine/tests/proposal_082_recovery_retry_matrix.rs"
-engine_integration_test_file = root / "control-plane/crates/engine/tests/integration.rs"
 engine_unit_content = engine_unit_test_file.read_text() if engine_unit_test_file.exists() else ""
-engine_integration_content = engine_integration_test_file.read_text() if engine_integration_test_file.exists() else ""
 engine_combined = engine_unit_content + engine_integration_content
 for n in range(1, 18):
     scenario_prefix = f"p082_r{n:02d}_"
@@ -12427,7 +12446,7 @@ PY
     ;;
   proposal-094|p094)
     log "Proposal 094 gate: workflow-owned blocker-boundary contract/readback"
-    python3 - "$ROOT_DIR" <<'PY'
+    python3 - "$ROOT_DIR" "$(engine_integration_source_paths)" <<'PY'
 import pathlib
 import re
 import sys
@@ -12453,7 +12472,7 @@ db_tests = (root / "control-plane/crates/db/tests/proposal_057_contracts.rs").re
 domain_tests = (root / "control-plane/crates/domain/tests/proposal_057_contracts.rs").read_text()
 engine_unit = (root / "control-plane/crates/engine/src/quality_gate_boundary.rs").read_text()
 engine_orchestrator = (root / "control-plane/crates/engine/src/orchestrator.rs").read_text()
-engine_tests = (root / "control-plane/crates/engine/tests/integration.rs").read_text()
+engine_tests = "\n".join(pathlib.Path(path).read_text() for path in sys.argv[2].splitlines())
 workflow_tests = (root / "control-plane/crates/workflow/tests/integration.rs").read_text()
 mcp_tests = (root / "control-plane/crates/mcp-server/tests/proposal_057_contracts.rs").read_text()
 graphql_tests = (root / "control-plane/crates/graphql-server/tests/proposal_057_contracts.rs").read_text()
