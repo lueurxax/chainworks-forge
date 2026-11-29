@@ -31,6 +31,86 @@ struct Fixture {
     _workspace: tempfile::TempDir,
 }
 
+impl Fixture {
+    async fn retry_source_stage(&self) -> anyhow::Result<engine::command_handler::Commanded> {
+        self.handler
+            .handle(
+                Command::RetryStage(RetryStageCmd {
+                    run_id: self.run_id,
+                    stage_id: "state_5_proposal_refined".into(),
+                    consume_quota_budget_now: false,
+                    agent_execution_id: Some(self.source_agent_execution_id),
+                    legacy_discovery_override_policy: None,
+                    legacy_discovery_override_reason: None,
+                    operator_instruction: None,
+                    request_id: Some(uuid::Uuid::new_v4().to_string()),
+                }),
+                CallerContext::test_fixture(),
+            )
+            .await
+    }
+    async fn resume_deadline(
+        &self,
+        caller: CallerContext,
+        reason: &str,
+        idempotency_key: String,
+    ) -> anyhow::Result<engine::command_handler::Commanded> {
+        self.handler
+            .handle(
+                Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd {
+                    run_id: self.run_id,
+                    escalation_ledger_id: LEDGER_ID.into(),
+                    reason: reason.into(),
+                    idempotency_key,
+                }),
+                caller,
+            )
+            .await
+    }
+    async fn resume_chain(
+        &self,
+        caller: CallerContext,
+        tier: &str,
+        reason: &str,
+        instruction: Option<&str>,
+        idempotency_key: String,
+    ) -> anyhow::Result<engine::command_handler::Commanded> {
+        self.handler
+            .handle(
+                Command::ResumeEscalationChain(ResumeEscalationChainCmd {
+                    run_id: self.run_id,
+                    escalation_ledger_id: LEDGER_ID.into(),
+                    target_tier_id: tier.into(),
+                    reason: reason.into(),
+                    operator_instruction: instruction.map(str::to_owned),
+                    idempotency_key,
+                }),
+                caller,
+            )
+            .await
+    }
+    async fn ledger(&self) -> EscalationLedger {
+        escalation_repo::find_ledger_by_id(&self.pool, LEDGER_ID)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+    async fn windows(&self) -> Vec<domain::escalation::EscalationDeadlineWindow> {
+        escalation_repo::find_deadline_windows_by_ledger(&self.pool, LEDGER_ID)
+            .await
+            .unwrap()
+    }
+    async fn pending_invocations(&self) -> impl Iterator<Item = WorkItem> {
+        work_items::list_by_run(&self.pool, self.run_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|item| {
+                item.kind == WorkItemKind::InvokeAgent && item.status == WorkItemStatus::Pending
+            })
+    }
+}
+
 fn snapshot_hash(snapshot: &str) -> String {
     format!("{:x}", Sha256::digest(snapshot.as_bytes()))
 }
@@ -375,30 +455,14 @@ async fn p095_targeted_retry_rehydrates_current_proposal_backlog_before_enqueue(
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
 
     fixture
-        .handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id: fixture.run_id,
-                stage_id: "state_5_proposal_refined".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: Some(fixture.source_agent_execution_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
+        .retry_source_stage()
         .await
         .expect("targeted retry should be scheduled");
 
-    let pending = work_items::list_by_run(&fixture.pool, fixture.run_id)
+    let pending = fixture
+        .pending_invocations()
         .await
-        .unwrap()
-        .into_iter()
-        .find(|item| {
-            item.kind == WorkItemKind::InvokeAgent && item.status == WorkItemStatus::Pending
-        })
+        .next()
         .expect("targeted retry InvokeAgent work item");
     let payload: serde_json::Value = serde_json::from_str(&pending.payload_json).unwrap();
     let prompt = payload["prompt"].as_str().unwrap();
@@ -439,30 +503,14 @@ async fn p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_pro
     .unwrap();
 
     fixture
-        .handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id: fixture.run_id,
-                stage_id: "state_5_proposal_refined".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: Some(fixture.source_agent_execution_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
+        .retry_source_stage()
         .await
         .expect("targeted retry should use the active ledger tier");
 
-    let pending = work_items::list_by_run(&fixture.pool, fixture.run_id)
+    let pending = fixture
+        .pending_invocations()
         .await
-        .unwrap()
-        .into_iter()
-        .find(|item| {
-            item.kind == WorkItemKind::InvokeAgent && item.status == WorkItemStatus::Pending
-        })
+        .next()
         .expect("targeted retry InvokeAgent work item");
     let payload: serde_json::Value = serde_json::from_str(&pending.payload_json).unwrap();
     assert_eq!(
@@ -516,15 +564,10 @@ async fn p058_operator_resume_rejects_malformed_v1_source_prompt_without_mutatio
             .unwrap();
 
     let result = fixture
-        .handler
-        .handle(
-            Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd {
-                run_id: fixture.run_id,
-                escalation_ledger_id: LEDGER_ID.into(),
-                reason: "Malformed V1 source prompt must remain paused".into(),
-                idempotency_key: uuid::Uuid::now_v7().to_string(),
-            }),
+        .resume_deadline(
             operator_caller(),
+            "Malformed V1 source prompt must remain paused",
+            uuid::Uuid::now_v7().to_string(),
         )
         .await;
     let error = match result {
@@ -535,12 +578,7 @@ async fn p058_operator_resume_rejects_malformed_v1_source_prompt_without_mutatio
         .to_string()
         .contains("P058_RESUME_SOURCE_WORK_INVALID"));
 
-    assert!(
-        escalation_repo::find_deadline_windows_by_ledger(&fixture.pool, LEDGER_ID)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(fixture.windows().await.is_empty());
     let stage_count_after: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM stage_executions WHERE run_id = ?1")
             .bind(fixture.run_id.to_string())
@@ -548,20 +586,8 @@ async fn p058_operator_resume_rejects_malformed_v1_source_prompt_without_mutatio
             .await
             .unwrap();
     assert_eq!(stage_count_after, stage_count_before);
-    assert_eq!(
-        work_items::list_by_run(&fixture.pool, fixture.run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| item.kind == WorkItemKind::InvokeAgent
-                && item.status == WorkItemStatus::Pending)
-            .count(),
-        0
-    );
-    let ledger = escalation_repo::find_ledger_by_id(&fixture.pool, LEDGER_ID)
-        .await
-        .unwrap()
-        .unwrap();
+    assert_eq!(fixture.pending_invocations().await.count(), 0);
+    let ledger = fixture.ledger().await;
     assert_eq!(ledger.status_raw, "paused");
     assert_eq!(
         ledger.pause_reason_raw.as_deref(),
@@ -593,15 +619,10 @@ async fn p058_operator_resume_creates_linked_window_and_queues_gemini() {
     let idempotency_key = uuid::Uuid::now_v7().to_string();
 
     let commanded = fixture
-        .handler
-        .handle(
-            Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd {
-                run_id: fixture.run_id,
-                escalation_ledger_id: LEDGER_ID.into(),
-                reason: "Resume the frozen Gemini fallback after operator validation".into(),
-                idempotency_key: idempotency_key.clone(),
-            }),
+        .resume_deadline(
             operator_caller(),
+            "Resume the frozen Gemini fallback after operator validation",
+            idempotency_key.clone(),
         )
         .await
         .unwrap();
@@ -624,18 +645,13 @@ async fn p058_operator_resume_creates_linked_window_and_queues_gemini() {
         _ => panic!("unexpected command result"),
     };
 
-    let ledger = escalation_repo::find_ledger_by_id(&fixture.pool, LEDGER_ID)
-        .await
-        .unwrap()
-        .unwrap();
+    let ledger = fixture.ledger().await;
     assert_eq!(ledger.created_at, fixture.ledger_created_at);
     assert_eq!(ledger.status_raw, "active");
     assert_eq!(ledger.pause_reason_raw, None);
     assert_eq!(ledger.chain_attempt_index, 2);
 
-    let windows = escalation_repo::find_deadline_windows_by_ledger(&fixture.pool, LEDGER_ID)
-        .await
-        .unwrap();
+    let windows = fixture.windows().await;
     assert_eq!(windows.len(), 1);
     assert_eq!(windows[0].id, deadline_window_id);
     assert_eq!(windows[0].tier_id, CURRENT_TIER_ID);
@@ -664,14 +680,7 @@ async fn p058_operator_resume_creates_linked_window_and_queues_gemini() {
         Some(StageSettlementKind::Failed)
     );
 
-    let pending = work_items::list_by_run(&fixture.pool, fixture.run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| {
-            item.kind == WorkItemKind::InvokeAgent && item.status == WorkItemStatus::Pending
-        })
-        .collect::<Vec<_>>();
+    let pending = fixture.pending_invocations().await.collect::<Vec<_>>();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, work_item_id);
     let payload: serde_json::Value = serde_json::from_str(&pending[0].payload_json).unwrap();
@@ -701,15 +710,10 @@ async fn p058_operator_resume_creates_linked_window_and_queues_gemini() {
     }));
 
     let replay = fixture
-        .handler
-        .handle(
-            Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd {
-                run_id: fixture.run_id,
-                escalation_ledger_id: LEDGER_ID.into(),
-                reason: "Resume the frozen Gemini fallback after operator validation".into(),
-                idempotency_key,
-            }),
+        .resume_deadline(
             operator_caller(),
+            "Resume the frozen Gemini fallback after operator validation",
+            idempotency_key,
         )
         .await
         .unwrap();
@@ -726,38 +730,18 @@ async fn p058_operator_resume_creates_linked_window_and_queues_gemini() {
         }
         _ => panic!("unexpected replay result"),
     }
-    assert_eq!(
-        escalation_repo::find_deadline_windows_by_ledger(&fixture.pool, LEDGER_ID)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        work_items::list_by_run(&fixture.pool, fixture.run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| item.kind == WorkItemKind::InvokeAgent
-                && item.status == WorkItemStatus::Pending)
-            .count(),
-        1
-    );
+    assert_eq!(fixture.windows().await.len(), 1);
+    assert_eq!(fixture.pending_invocations().await.count(), 1);
 }
 
 #[tokio::test]
 async fn p058_resume_rejects_non_deadline_pause_without_mutation() {
     let fixture = setup_fixture("provider_session_force_detached").await;
     let result = fixture
-        .handler
-        .handle(
-            Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd {
-                run_id: fixture.run_id,
-                escalation_ledger_id: LEDGER_ID.into(),
-                reason: "Must remain denied".into(),
-                idempotency_key: uuid::Uuid::now_v7().to_string(),
-            }),
+        .resume_deadline(
             operator_caller(),
+            "Must remain denied",
+            uuid::Uuid::now_v7().to_string(),
         )
         .await;
     let error = match result {
@@ -765,31 +749,14 @@ async fn p058_resume_rejects_non_deadline_pause_without_mutation() {
         Err(error) => error,
     };
     assert!(error.to_string().contains("P058_RESUME_REASON_NOT_ALLOWED"));
-    assert!(
-        escalation_repo::find_deadline_windows_by_ledger(&fixture.pool, LEDGER_ID)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    let ledger = escalation_repo::find_ledger_by_id(&fixture.pool, LEDGER_ID)
-        .await
-        .unwrap()
-        .unwrap();
+    assert!(fixture.windows().await.is_empty());
+    let ledger = fixture.ledger().await;
     assert_eq!(ledger.status_raw, "paused");
     assert_eq!(
         ledger.pause_reason_raw.as_deref(),
         Some("provider_session_force_detached")
     );
-    assert_eq!(
-        work_items::list_by_run(&fixture.pool, fixture.run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| item.kind == WorkItemKind::InvokeAgent
-                && item.status == WorkItemStatus::Pending)
-            .count(),
-        0
-    );
+    assert_eq!(fixture.pending_invocations().await.count(), 0);
 }
 
 #[tokio::test]
@@ -801,15 +768,10 @@ async fn p058_resume_requires_operator_at_engine_boundary() {
         "runs.resume_escalation_deadline",
     );
     let result = fixture
-        .handler
-        .handle(
-            Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd {
-                run_id: fixture.run_id,
-                escalation_ledger_id: LEDGER_ID.into(),
-                reason: "Agent must not resume".into(),
-                idempotency_key: uuid::Uuid::now_v7().to_string(),
-            }),
+        .resume_deadline(
             caller,
+            "Agent must not resume",
+            uuid::Uuid::now_v7().to_string(),
         )
         .await;
     let error = match result {
@@ -817,12 +779,7 @@ async fn p058_resume_requires_operator_at_engine_boundary() {
         Err(error) => error,
     };
     assert!(error.to_string().contains("requires operator principal"));
-    assert!(
-        escalation_repo::find_deadline_windows_by_ledger(&fixture.pool, LEDGER_ID)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(fixture.windows().await.is_empty());
 }
 
 #[tokio::test]
@@ -831,19 +788,12 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
     let idempotency_key = uuid::Uuid::now_v7().to_string();
 
     let commanded = fixture
-        .handler
-        .handle(
-            Command::ResumeEscalationChain(ResumeEscalationChainCmd {
-                run_id: fixture.run_id,
-                escalation_ledger_id: LEDGER_ID.into(),
-                target_tier_id: CURRENT_TIER_ID.into(),
-                reason: "Open one audited recovery attempt after provider validation".into(),
-                operator_instruction: Some(
-                    "Remove only fields rejected by the rollout contract validator.".into(),
-                ),
-                idempotency_key: idempotency_key.clone(),
-            }),
+        .resume_chain(
             chain_operator_caller(),
+            CURRENT_TIER_ID,
+            "Open one audited recovery attempt after provider validation",
+            Some("Remove only fields rejected by the rollout contract validator."),
+            idempotency_key.clone(),
         )
         .await
         .unwrap();
@@ -876,10 +826,7 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
         Some("state_5_proposal_refined")
     );
 
-    let ledger = escalation_repo::find_ledger_by_id(&fixture.pool, LEDGER_ID)
-        .await
-        .unwrap()
-        .unwrap();
+    let ledger = fixture.ledger().await;
     assert_eq!(ledger.created_at, fixture.ledger_created_at);
     assert_eq!(ledger.status_raw, "active");
     assert_eq!(ledger.current_tier_id.as_deref(), Some(CURRENT_TIER_ID));
@@ -890,9 +837,7 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
     assert_eq!(ledger.pause_reason_raw, None);
     assert_eq!(ledger.chain_attempt_index, 4);
 
-    let windows = escalation_repo::find_deadline_windows_by_ledger(&fixture.pool, LEDGER_ID)
-        .await
-        .unwrap();
+    let windows = fixture.windows().await;
     assert_eq!(windows.len(), 1);
     assert_eq!(windows[0].id, window_id);
     assert_eq!(windows[0].tier_id, CURRENT_TIER_ID);
@@ -911,14 +856,7 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
         .as_deref()
         .is_some_and(|reason| reason.starts_with("p058_chain_resume:")));
 
-    let pending = work_items::list_by_run(&fixture.pool, fixture.run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| {
-            item.kind == WorkItemKind::InvokeAgent && item.status == WorkItemStatus::Pending
-        })
-        .collect::<Vec<_>>();
+    let pending = fixture.pending_invocations().await.collect::<Vec<_>>();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, work_item_id);
     let payload: serde_json::Value = serde_json::from_str(&pending[0].payload_json).unwrap();
@@ -986,19 +924,12 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
         .any(|event| event.event_kind_raw == "escalation.chain_window_resumed"));
 
     let replay = fixture
-        .handler
-        .handle(
-            Command::ResumeEscalationChain(ResumeEscalationChainCmd {
-                run_id: fixture.run_id,
-                escalation_ledger_id: LEDGER_ID.into(),
-                target_tier_id: CURRENT_TIER_ID.into(),
-                reason: "Open one audited recovery attempt after provider validation".into(),
-                operator_instruction: Some(
-                    "Remove only fields rejected by the rollout contract validator.".into(),
-                ),
-                idempotency_key,
-            }),
+        .resume_chain(
             chain_operator_caller(),
+            CURRENT_TIER_ID,
+            "Open one audited recovery attempt after provider validation",
+            Some("Remove only fields rejected by the rollout contract validator."),
+            idempotency_key,
         )
         .await
         .unwrap();
@@ -1006,30 +937,19 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
         replay.result,
         CommandResult::EscalationChainResumed { replayed: true, .. }
     ));
-    assert_eq!(
-        escalation_repo::find_deadline_windows_by_ledger(&fixture.pool, LEDGER_ID)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(fixture.windows().await.len(), 1);
 }
 
 #[tokio::test]
 async fn p058_exhausted_chain_resume_rejects_invalid_tier_without_mutation() {
     let fixture = setup_exhausted_chain_fixture().await;
     let result = fixture
-        .handler
-        .handle(
-            Command::ResumeEscalationChain(ResumeEscalationChainCmd {
-                run_id: fixture.run_id,
-                escalation_ledger_id: LEDGER_ID.into(),
-                target_tier_id: "human_pause".into(),
-                reason: "Must remain denied".into(),
-                operator_instruction: None,
-                idempotency_key: uuid::Uuid::now_v7().to_string(),
-            }),
+        .resume_chain(
             chain_operator_caller(),
+            "human_pause",
+            "Must remain denied",
+            None,
+            uuid::Uuid::now_v7().to_string(),
         )
         .await;
     let error = match result {
@@ -1039,26 +959,9 @@ async fn p058_exhausted_chain_resume_rejects_invalid_tier_without_mutation() {
     assert!(error
         .to_string()
         .contains("P058_CHAIN_RESUME_TIER_NOT_SUPPORTED"));
-    assert!(
-        escalation_repo::find_deadline_windows_by_ledger(&fixture.pool, LEDGER_ID)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        work_items::list_by_run(&fixture.pool, fixture.run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| item.kind == WorkItemKind::InvokeAgent
-                && item.status == WorkItemStatus::Pending)
-            .count(),
-        0
-    );
-    let ledger = escalation_repo::find_ledger_by_id(&fixture.pool, LEDGER_ID)
-        .await
-        .unwrap()
-        .unwrap();
+    assert!(fixture.windows().await.is_empty());
+    assert_eq!(fixture.pending_invocations().await.count(), 0);
+    let ledger = fixture.ledger().await;
     assert_eq!(ledger.status_raw, "paused");
     assert_eq!(
         ledger.pause_reason_raw.as_deref(),
@@ -1070,17 +973,12 @@ async fn p058_exhausted_chain_resume_rejects_invalid_tier_without_mutation() {
 async fn p058_exhausted_chain_resume_rejects_invalid_instruction_without_mutation() {
     let fixture = setup_exhausted_chain_fixture().await;
     let result = fixture
-        .handler
-        .handle(
-            Command::ResumeEscalationChain(ResumeEscalationChainCmd {
-                run_id: fixture.run_id,
-                escalation_ledger_id: LEDGER_ID.into(),
-                target_tier_id: CURRENT_TIER_ID.into(),
-                reason: "Must remain denied".into(),
-                operator_instruction: Some("   ".into()),
-                idempotency_key: uuid::Uuid::now_v7().to_string(),
-            }),
+        .resume_chain(
             chain_operator_caller(),
+            CURRENT_TIER_ID,
+            "Must remain denied",
+            Some("   "),
+            uuid::Uuid::now_v7().to_string(),
         )
         .await;
     let error = match result {
@@ -1090,22 +988,8 @@ async fn p058_exhausted_chain_resume_rejects_invalid_instruction_without_mutatio
     assert!(error
         .to_string()
         .contains("operator_instruction validation"));
-    assert!(
-        escalation_repo::find_deadline_windows_by_ledger(&fixture.pool, LEDGER_ID)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        work_items::list_by_run(&fixture.pool, fixture.run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| item.kind == WorkItemKind::InvokeAgent
-                && item.status == WorkItemStatus::Pending)
-            .count(),
-        0
-    );
+    assert!(fixture.windows().await.is_empty());
+    assert_eq!(fixture.pending_invocations().await.count(), 0);
 }
 
 #[tokio::test]
@@ -1117,17 +1001,12 @@ async fn p058_exhausted_chain_resume_requires_operator_at_engine_boundary() {
         "runs.resume_escalation_chain",
     );
     let result = fixture
-        .handler
-        .handle(
-            Command::ResumeEscalationChain(ResumeEscalationChainCmd {
-                run_id: fixture.run_id,
-                escalation_ledger_id: LEDGER_ID.into(),
-                target_tier_id: CURRENT_TIER_ID.into(),
-                reason: "Agent must not resume".into(),
-                operator_instruction: None,
-                idempotency_key: uuid::Uuid::now_v7().to_string(),
-            }),
+        .resume_chain(
             caller,
+            CURRENT_TIER_ID,
+            "Agent must not resume",
+            None,
+            uuid::Uuid::now_v7().to_string(),
         )
         .await;
     let error = match result {
