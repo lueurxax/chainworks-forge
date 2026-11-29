@@ -25,6 +25,17 @@ Earlier implementation plans remain available in Git. See
 [P033 ACP-only transport](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-04-10-p033-goose-removal-implementation.md),
 [P047 session reuse and cancellation](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-04-15-p047-session-reuse-and-cancellation-settlement.md).
 
+Current implementation audits for open proposals include
+[P037 R2](proposals/037-acp-execution-supervision-and-idle-watchdog_IMPLEMENTATION_AUDIT_R2.md) and
+[P077 R6](proposals/077-bounded-implementation-closeout-readiness-gates_IMPLEMENTATION_AUDIT_R6.md).
+Earlier revisions remain available in Git.
+
+- P037 [R1](https://github.com/lueurxax/chainworks-forge/blob/8196204054ed8f6208153d36acddabfc5715dbb7/docs/proposals/037-acp-execution-supervision-and-idle-watchdog_IMPLEMENTATION_AUDIT_R1.md)
+- P077 [R1](https://github.com/lueurxax/chainworks-forge/blob/8196204054ed8f6208153d36acddabfc5715dbb7/docs/proposals/077-bounded-implementation-closeout-readiness-gates_IMPLEMENTATION_AUDIT_R1.md), [R2](https://github.com/lueurxax/chainworks-forge/blob/8196204054ed8f6208153d36acddabfc5715dbb7/docs/proposals/077-bounded-implementation-closeout-readiness-gates_IMPLEMENTATION_AUDIT_R2.md), [R3](https://github.com/lueurxax/chainworks-forge/blob/8196204054ed8f6208153d36acddabfc5715dbb7/docs/proposals/077-bounded-implementation-closeout-readiness-gates_IMPLEMENTATION_AUDIT_R3.md), [R4](https://github.com/lueurxax/chainworks-forge/blob/8196204054ed8f6208153d36acddabfc5715dbb7/docs/proposals/077-bounded-implementation-closeout-readiness-gates_IMPLEMENTATION_AUDIT_R4.md), [R5](https://github.com/lueurxax/chainworks-forge/blob/8196204054ed8f6208153d36acddabfc5715dbb7/docs/proposals/077-bounded-implementation-closeout-readiness-gates_IMPLEMENTATION_AUDIT_R5.md)
+
+For offline lookup, take the commit and original path from an archive link and
+run `git show '<commit>:<path>'` from the repository.
+
 ## Features
 
 The canonical source of truth for implemented behavior is [`reference/`](reference). High-signal entry points grouped by feature area:
@@ -143,7 +154,7 @@ Runnable agent catalogs and workflow presets live under [`../examples`](../examp
 ## Research and Product
 
 - [research/chainworks_core_idea.md](research/chainworks_core_idea.md) — product vision and positioning
-- [research/goose_swiftui_agent_architecture_research.md](research/goose_swiftui_agent_architecture_research.md) — architecture research notes
+- [Goose and SwiftUI prototype study](https://github.com/lueurxax/chainworks-forge/blob/8196204054ed8f6208153d36acddabfc5715dbb7/docs/research/goose_swiftui_agent_architecture_research.md) — historical architecture research. See the [ACP runtime contract](reference/acp-runtime-transport.md) for current behavior.
 - [ps/chainworks-forge-mvp.md](ps/chainworks-forge-mvp.md) — MVP problem statement
 
 ## Brand
