@@ -5,6 +5,9 @@
 /// - Column is nullable, new rows default to NULL
 /// - update_toolchain_mapping_diagnostics writes and reads back correctly
 /// - find_by_id returns the stored JSON
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
 use chrono::Utc;
 use db::pool::create_pool;
 use db::repos::{agent_executions, ideas, runs, stages};
@@ -37,11 +40,9 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> AgentExecutionId {
             id: idea_id,
             title: "P066 test".into(),
             body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..test_records::idea()
         },
     )
     .await
@@ -58,32 +59,7 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> AgentExecutionId {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..test_records::run()
         },
     )
     .await
@@ -99,17 +75,8 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> AgentExecutionId {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..test_records::stage_execution()
         },
     )
     .await
@@ -124,45 +91,8 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> AgentExecutionId {
             provider: "claude".to_string(),
             model: Some("claude-sonnet-4-6".to_string()),
             started_at: Utc::now(),
-            completed_at: None,
             status: AgentStatus::Running,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..test_records::agent_execution()
         },
     )
     .await

@@ -1,3 +1,6 @@
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
 use chrono::Utc;
 use db::pool::create_pool;
 use db::repos::{artifact_contracts, ideas, runs};
@@ -161,32 +164,9 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/artifacts".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("state_11_manual_release".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
         chainworks_meta_root: Some("/tmp/chainworks/run-1".into()),
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     }
 }
 
@@ -203,11 +183,9 @@ async fn seed_run_with_meta(pool: &sqlx::SqlitePool, meta_root: Option<String>) 
             id: idea_id,
             title: "Idea".into(),
             body: "Body".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..test_records::idea()
         },
     )
     .await

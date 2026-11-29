@@ -1,3 +1,6 @@
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
 use chrono::Utc;
 use db::pool::create_pool;
 use db::repos::{
@@ -55,11 +58,9 @@ async fn insert_p017_run(pool: &sqlx::SqlitePool) -> RunId {
         id: IdeaId::new(),
         title: "P017".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(pool, &idea).await.unwrap();
     let run = Run {
@@ -71,32 +72,7 @@ async fn insert_p017_run(pool: &sqlx::SqlitePool) -> RunId {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(pool, &run).await.unwrap();
     run.id
@@ -107,11 +83,9 @@ async fn insert_p051_test_agent_execution(pool: &sqlx::SqlitePool) -> AgentExecu
         id: IdeaId::new(),
         title: "Idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(pool, &idea).await.unwrap();
 
@@ -124,32 +98,7 @@ async fn insert_p051_test_agent_execution(pool: &sqlx::SqlitePool) -> AgentExecu
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(pool, &run).await.unwrap();
 
@@ -161,17 +110,10 @@ async fn insert_p051_test_agent_execution(pool: &sqlx::SqlitePool) -> AgentExecu
         status: StageStatus::Running,
         iteration: 1,
         attempt_number: 1,
-        settlement_kind: None,
         started_at: Utc::now(),
-        completed_at: None,
         owner_agent: Some("xcode_agent".into()),
         provider: Some("codex".into()),
-        model: None,
-        stage_type: None,
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..test_records::stage_execution()
     };
     stages::insert(pool, &stage).await.unwrap();
 
@@ -180,48 +122,10 @@ async fn insert_p051_test_agent_execution(pool: &sqlx::SqlitePool) -> AgentExecu
         stage_execution_id: Some(stage.id),
         agent_id: "xcode_agent".into(),
         provider: "codex".into(),
-        model: None,
 
         started_at: Utc::now(),
-        completed_at: None,
         status: AgentStatus::Running,
-        owner_execution_lineage_id: None,
-        session_lineage_id: None,
-        session_generation_id: None,
-        rehydrated_from_checkpoint_artifact_id: None,
-        invocation_owner_key: None,
-        session_reuse_scope: None,
-        session_family_id: None,
-        session_reuse_disposition: None,
-        session_reset_reason: None,
-        backend_profile_id: None,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
-        owner_kind: None,
-        owner_id: None,
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..test_records::agent_execution()
     };
     agent_executions::insert(pool, &execution).await.unwrap();
 
@@ -234,50 +138,16 @@ async fn p017_mediation_owned_agent_execution_does_not_require_stage_execution()
     let now = Utc::now();
     let execution = AgentExecution {
         id: AgentExecutionId::new(),
-        stage_execution_id: None,
         agent_id: "lead_orchestrator".into(),
         provider: "codex".into(),
         model: Some("test-model".into()),
         started_at: now,
-        completed_at: None,
         status: AgentStatus::Running,
         owner_execution_lineage_id: Some("mediation-001".into()),
-        session_lineage_id: None,
-        session_generation_id: None,
-        rehydrated_from_checkpoint_artifact_id: None,
-        invocation_owner_key: None,
-        session_reuse_scope: None,
-        session_family_id: None,
-        session_reuse_disposition: None,
-        session_reset_reason: None,
-        backend_profile_id: None,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
         owner_kind: Some("lead_conflict_mediation".into()),
         owner_id: Some("mediation-001".into()),
         lead_mediation_record_id: Some("mediation-001".into()),
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..test_records::agent_execution()
     };
 
     agent_executions::insert(&pool, &execution)
@@ -304,50 +174,16 @@ async fn p017_mediation_owned_retry_budget_and_artifact_claims_are_owner_keyed()
     let now = Utc::now();
     let execution = AgentExecution {
         id: AgentExecutionId::new(),
-        stage_execution_id: None,
         agent_id: "lead_orchestrator".into(),
         provider: "codex".into(),
         model: Some("test-model".into()),
         started_at: now,
-        completed_at: None,
         status: AgentStatus::Running,
         owner_execution_lineage_id: Some("mediation-claim-001".into()),
-        session_lineage_id: None,
-        session_generation_id: None,
-        rehydrated_from_checkpoint_artifact_id: None,
-        invocation_owner_key: None,
-        session_reuse_scope: None,
-        session_family_id: None,
-        session_reuse_disposition: None,
-        session_reset_reason: None,
-        backend_profile_id: None,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
         owner_kind: Some("lead_conflict_mediation".into()),
         owner_id: Some("mediation-claim-001".into()),
         lead_mediation_record_id: Some("mediation-claim-001".into()),
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..test_records::agent_execution()
     };
     agent_executions::insert(&pool, &execution).await.unwrap();
 
@@ -454,11 +290,9 @@ async fn session_generation_usage_update_persists_budget_snapshot_fields() {
         id: IdeaId::new(),
         title: "Idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -471,32 +305,7 @@ async fn session_generation_usage_update_persists_budget_snapshot_fields() {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -602,11 +411,10 @@ async fn steward_run_metadata_and_project_key_roundtrip() {
         id: IdeaId::new(),
         title: "Steward idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
         project_key: Some("crypto-savings".into()),
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -625,19 +433,9 @@ async fn steward_run_metadata_and_project_key_roundtrip() {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("start".into()),
         workflow_yaml_path: Some("/tmp/workflow.yaml".into()),
         agent_catalog_yaml_path: Some("/tmp/catalog.yaml".into()),
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
         workflow_family: Some("mvp_live".into()),
         project_key: Some("crypto-savings".into()),
         risk_class: Some("high".into()),
@@ -646,11 +444,7 @@ async fn steward_run_metadata_and_project_key_roundtrip() {
         catalog_snapshot_hash: Some("b".repeat(64)),
         workflow_snapshot_json: Some(r#"{"workflow":{"id":"wf-steward"}}"#.into()),
         catalog_snapshot_json: Some(r#"{"agents":[]}"#.into()),
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -721,11 +515,10 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
             id: idea_id,
             title: "Steward DB idea".into(),
             body: "body".into(),
-            workspace_root_path: None,
             project_key: Some("crypto-savings".into()),
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..test_records::idea()
         },
     )
     .await
@@ -742,18 +535,6 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
             artifact_root: "/tmp/art".into(),
             started_at: now,
             completed_at: Some(now),
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
             workflow_family: Some("mvp_live".into()),
             project_key: Some("crypto-savings".into()),
             risk_class: Some("high".into()),
@@ -762,11 +543,7 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
             catalog_snapshot_hash: Some("b".repeat(64)),
             workflow_snapshot_json: Some("{}".into()),
             catalog_snapshot_json: Some("{}".into()),
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..test_records::run()
         },
     )
     .await
@@ -831,11 +608,9 @@ async fn agent_execution_provenance_round_trips_without_lineage_joins() {
         id: IdeaId::new(),
         title: "Idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -848,32 +623,8 @@ async fn agent_execution_provenance_round_trips_without_lineage_joins() {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
         cancellation_settlement_log: Some("[{\"agent_execution_id\":\"ae-1\"}]".into()),
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -885,17 +636,10 @@ async fn agent_execution_provenance_round_trips_without_lineage_joins() {
         status: StageStatus::Running,
         iteration: 1,
         attempt_number: 1,
-        settlement_kind: None,
         started_at: Utc::now(),
-        completed_at: None,
         owner_agent: Some("proposal_writer".into()),
         provider: Some("claude".into()),
-        model: None,
-        stage_type: None,
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..test_records::stage_execution()
     };
     stages::insert(&pool, &stage).await.unwrap();
 
@@ -906,7 +650,6 @@ async fn agent_execution_provenance_round_trips_without_lineage_joins() {
         provider: "claude".into(),
         model: Some("sonnet".into()),
         started_at: Utc::now(),
-        completed_at: None,
         status: AgentStatus::Running,
         owner_execution_lineage_id: Some("stage-execution-lineage-1".into()),
         session_lineage_id: Some("lineage-1".into()),
@@ -917,34 +660,7 @@ async fn agent_execution_provenance_round_trips_without_lineage_joins() {
         session_family_id: Some("proposal_authoring_loop".into()),
         session_reuse_disposition: Some("reused_after_resume".into()),
         session_reset_reason: Some("operator_reset".into()),
-        backend_profile_id: None,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
-        owner_kind: None,
-        owner_id: None,
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..test_records::agent_execution()
     };
     agent_executions::insert(&pool, &execution).await.unwrap();
 
@@ -994,11 +710,9 @@ async fn proposal_048_persistence_fields_round_trip() {
         id: IdeaId::new(),
         title: "Idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -1011,32 +725,8 @@ async fn proposal_048_persistence_fields_round_trip() {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
         delivery_preflight_json: Some(r#"{"passed":true}"#.into()),
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -1054,11 +744,10 @@ async fn proposal_048_persistence_fields_round_trip() {
         owner_agent: Some("agent-p048".into()),
         provider: Some("codex".into()),
         model: Some("gpt-5.4".into()),
-        stage_type: None,
         validation_failure_json: Some(r#"{"failureClass":"output_contract_mismatch"}"#.into()),
         evidence_packet_json: Some(r#"{"failure_summary":"bad output"}"#.into()),
         recovery_snapshot_json: Some(r#"{"action":"retry_failed_agent"}"#.into()),
-        retry_reason: None,
+        ..test_records::stage_execution()
     };
     stages::insert(&pool, &stage).await.unwrap();
 
@@ -1071,15 +760,6 @@ async fn proposal_048_persistence_fields_round_trip() {
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
         status: AgentStatus::Failed,
-        owner_execution_lineage_id: None,
-        session_lineage_id: None,
-        session_generation_id: None,
-        rehydrated_from_checkpoint_artifact_id: None,
-        invocation_owner_key: None,
-        session_reuse_scope: None,
-        session_family_id: None,
-        session_reuse_disposition: None,
-        session_reset_reason: None,
         backend_profile_id: Some("codex_with_mcp".into()),
         requested_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
         predicted_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
@@ -1091,25 +771,8 @@ async fn proposal_048_persistence_fields_round_trip() {
         actual_mcp_observation_json: Some(
             r#"{"source":"not_started_blocked_before_session_new"}"#.into(),
         ),
-        actual_xcode_runtime_observation_json: None,
         mcp_session_startup_latency_ms: Some(42),
-        owner_kind: None,
-        owner_id: None,
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..test_records::agent_execution()
     };
     agent_executions::insert(&pool, &execution).await.unwrap();
 
@@ -1167,11 +830,9 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
         id: IdeaId::new(),
         title: "Idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -1184,32 +845,7 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -1221,17 +857,10 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
         status: StageStatus::Running,
         iteration: 1,
         attempt_number: 1,
-        settlement_kind: None,
         started_at: Utc::now(),
-        completed_at: None,
         owner_agent: Some("xcode_agent".into()),
         provider: Some("codex".into()),
-        model: None,
-        stage_type: None,
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..test_records::stage_execution()
     };
     stages::insert(&pool, &stage).await.unwrap();
 
@@ -1240,47 +869,9 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
         stage_execution_id: Some(stage.id),
         agent_id: "xcode_agent".into(),
         provider: "codex".into(),
-        model: None,
         started_at: Utc::now(),
-        completed_at: None,
         status: AgentStatus::Running,
-        owner_execution_lineage_id: None,
-        session_lineage_id: None,
-        session_generation_id: None,
-        rehydrated_from_checkpoint_artifact_id: None,
-        invocation_owner_key: None,
-        session_reuse_scope: None,
-        session_family_id: None,
-        session_reuse_disposition: None,
-        session_reset_reason: None,
-        backend_profile_id: None,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
-        owner_kind: None,
-        owner_id: None,
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..test_records::agent_execution()
     };
     agent_executions::insert(&pool, &execution).await.unwrap();
 
@@ -1577,11 +1168,9 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
         id: IdeaId::new(),
         title: "Idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -1594,32 +1183,7 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -1636,12 +1200,7 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
         completed_at: Some(Utc::now()),
         owner_agent: Some("reviewer".into()),
         provider: Some("claude".into()),
-        model: None,
-        stage_type: None,
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..test_records::stage_execution()
     };
     let successful_retry = StageExecution {
         id: StageExecutionId::new(),
@@ -1656,12 +1215,7 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
         completed_at: Some(Utc::now()),
         owner_agent: Some("reviewer".into()),
         provider: Some("claude".into()),
-        model: None,
-        stage_type: None,
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..test_records::stage_execution()
     };
     stages::insert(&pool, &failed_attempt).await.unwrap();
     stages::insert(&pool, &successful_retry).await.unwrap();
@@ -1671,94 +1225,20 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
         stage_execution_id: Some(failed_attempt.id),
         agent_id: "reviewer".into(),
         provider: "claude".into(),
-        model: None,
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
         status: AgentStatus::Failed,
-        owner_execution_lineage_id: None,
-        session_lineage_id: None,
-        session_generation_id: None,
-        rehydrated_from_checkpoint_artifact_id: None,
-        invocation_owner_key: None,
-        session_reuse_scope: None,
-        session_family_id: None,
-        session_reuse_disposition: None,
-        session_reset_reason: None,
-        backend_profile_id: None,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
-        owner_kind: None,
-        owner_id: None,
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..test_records::agent_execution()
     };
     let retry_agent_execution = AgentExecution {
         id: AgentExecutionId::new(),
         stage_execution_id: Some(successful_retry.id),
         agent_id: "reviewer".into(),
         provider: "claude".into(),
-        model: None,
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
         status: AgentStatus::Completed,
-        owner_execution_lineage_id: None,
-        session_lineage_id: None,
-        session_generation_id: None,
-        rehydrated_from_checkpoint_artifact_id: None,
-        invocation_owner_key: None,
-        session_reuse_scope: None,
-        session_family_id: None,
-        session_reuse_disposition: None,
-        session_reset_reason: None,
-        backend_profile_id: None,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
-        owner_kind: None,
-        owner_id: None,
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..test_records::agent_execution()
     };
     agent_executions::insert(&pool, &failed_agent_execution)
         .await
@@ -1858,11 +1338,9 @@ async fn test_idea_insert_and_find() {
         id: IdeaId::new(),
         title: "Test Idea".into(),
         body: "Body content".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Draft,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.expect("insert failed");
     let found = ideas::find_by_id(&pool, idea.id)
@@ -1879,11 +1357,9 @@ async fn test_run_insert_and_find() {
         id: IdeaId::new(),
         title: "Idea for run".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -1896,32 +1372,7 @@ async fn test_run_insert_and_find() {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
     let found = runs::find_by_id(&pool, run.id).await.unwrap();
@@ -1936,11 +1387,9 @@ async fn test_run_status_update() {
         id: IdeaId::new(),
         title: "Idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
     let run = Run {
@@ -1952,32 +1401,7 @@ async fn test_run_status_update() {
         workspace_root: "/tmp".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
     runs::update_status(&pool, run.id, RunStatus::Running)
@@ -2001,11 +1425,9 @@ async fn test_projection_parity_after_rebuild() {
         id: IdeaId::new(),
         title: "Parity idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -2018,32 +1440,7 @@ async fn test_projection_parity_after_rebuild() {
         workspace_root: "/tmp/parity".into(),
         artifact_root: "/tmp/parity/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -2059,14 +1456,7 @@ async fn test_projection_parity_after_rebuild() {
         settlement_kind: Some(domain::stage::StageSettlementKind::Completed),
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
-        owner_agent: None,
-        provider: None,
-        model: None,
-        stage_type: None,
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..test_records::stage_execution()
     };
     let failed_stage = StageExecution {
         id: StageExecutionId::new(),
@@ -2079,14 +1469,7 @@ async fn test_projection_parity_after_rebuild() {
         settlement_kind: Some(domain::stage::StageSettlementKind::Failed),
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
-        owner_agent: None,
-        provider: None,
-        model: None,
-        stage_type: None,
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..test_records::stage_execution()
     };
     stages::insert(&pool, &completed_stage).await.unwrap();
     stages::insert(&pool, &failed_stage).await.unwrap();
@@ -2223,11 +1606,9 @@ async fn test_projection_status_uses_canonical_run_when_summary_lags() {
         id: IdeaId::new(),
         title: "Lagging summary idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -2240,32 +1621,8 @@ async fn test_projection_status_uses_canonical_run_when_summary_lags() {
         workspace_root: "/tmp/lag".into(),
         artifact_root: "/tmp/lag/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("review".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
     projections::rebuild_all_for_run(&pool, run.id)
@@ -2307,11 +1664,9 @@ async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary
         id: IdeaId::new(),
         title: "Lagging approval summary idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -2324,32 +1679,8 @@ async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary
         workspace_root: "/tmp/approval-lag".into(),
         artifact_root: "/tmp/approval-lag/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("manual_gate".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -2481,11 +1812,9 @@ async fn test_file_backed_sqlite_durability_across_restart() {
             id: idea_id,
             title: "Durable idea".into(),
             body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..test_records::idea()
         };
         ideas::insert(&pool, &idea).await.unwrap();
 
@@ -2498,32 +1827,7 @@ async fn test_file_backed_sqlite_durability_across_restart() {
             workspace_root: tmp.path().to_string_lossy().into_owned(),
             artifact_root: tmp.path().to_string_lossy().into_owned(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..test_records::run()
         };
         runs::insert(&pool, &run).await.unwrap();
 
@@ -2538,14 +1842,7 @@ async fn test_file_backed_sqlite_durability_across_restart() {
             settlement_kind: Some(StageSettlementKind::Completed),
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -2650,11 +1947,9 @@ async fn test_projection_parity_matches_canonical_repo_values() {
         id: idea_id,
         title: "Parity harness idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -2667,32 +1962,7 @@ async fn test_projection_parity_matches_canonical_repo_values() {
         workspace_root: "/tmp/ph".into(),
         artifact_root: "/tmp/ph/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -2727,14 +1997,7 @@ async fn test_projection_parity_matches_canonical_repo_values() {
             } else {
                 None
             },
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..test_records::stage_execution()
         };
         stages::insert(&pool, &s).await.unwrap();
     }
@@ -2854,11 +2117,9 @@ async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
         id: IdeaId::new(),
         title: "Cold idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -2871,32 +2132,7 @@ async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
         workspace_root: "/tmp/cold".into(),
         artifact_root: "/tmp/cold/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -2919,11 +2155,9 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
         id: IdeaId::new(),
         title: "Idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -2936,7 +2170,6 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
         cancellation_requested_at: Some(Utc::now()),
         cancellation_settled_at: Some(Utc::now()),
         cancellation_settlement_log: Some(
@@ -2962,28 +2195,7 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
             ])
             .to_string(),
         ),
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -3008,11 +2220,9 @@ async fn rebuild_all_for_run_refreshes_run_state_projection_status() {
         id: IdeaId::new(),
         title: "Idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -3025,32 +2235,8 @@ async fn rebuild_all_for_run_refreshes_run_state_projection_status() {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("state_1".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -3095,11 +2281,9 @@ async fn test_approval_inbox_projection_parity_vs_canonical() {
             id: idea_id,
             title: "Approval parity idea".into(),
             body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..test_records::idea()
         },
     )
     .await
@@ -3116,32 +2300,7 @@ async fn test_approval_inbox_projection_parity_vs_canonical() {
             workspace_root: "/tmp/ap".into(),
             artifact_root: "/tmp/ap/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..test_records::run()
         },
     )
     .await
