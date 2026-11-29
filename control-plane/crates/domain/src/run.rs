@@ -39,39 +39,17 @@ pub enum RunStatus {
     Cancelling,
 }
 
-impl std::fmt::Display for RunStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RunStatus::Pending => write!(f, "pending"),
-            RunStatus::Ready => write!(f, "ready"),
-            RunStatus::Running => write!(f, "running"),
-            RunStatus::WaitingApproval => write!(f, "waiting_approval"),
-            RunStatus::Blocked => write!(f, "blocked"),
-            RunStatus::Completed => write!(f, "completed"),
-            RunStatus::Failed => write!(f, "failed"),
-            RunStatus::Cancelled => write!(f, "cancelled"),
-            RunStatus::Cancelling => write!(f, "cancelling"),
-        }
-    }
-}
-
-impl std::str::FromStr for RunStatus {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "pending" => Ok(RunStatus::Pending),
-            "ready" => Ok(RunStatus::Ready),
-            "running" => Ok(RunStatus::Running),
-            "waiting_approval" => Ok(RunStatus::WaitingApproval),
-            "blocked" => Ok(RunStatus::Blocked),
-            "completed" => Ok(RunStatus::Completed),
-            "failed" => Ok(RunStatus::Failed),
-            "cancelled" => Ok(RunStatus::Cancelled),
-            "cancelling" => Ok(RunStatus::Cancelling),
-            other => Err(format!("Unknown RunStatus: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    RunStatus, "Unknown RunStatus: ";
+    Pending => "pending",
+    Ready => "ready",
+    Running => "running",
+    WaitingApproval => "waiting_approval",
+    Blocked => "blocked",
+    Completed => "completed",
+    Failed => "failed",
+    Cancelled => "cancelled",
+    Cancelling => "cancelling",
 }
 
 impl RunStatus {

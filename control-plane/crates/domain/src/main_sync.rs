@@ -26,26 +26,11 @@ pub enum WorktreeAccessMode {
     Write,
 }
 
-impl std::fmt::Display for WorktreeAccessMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::None => write!(f, "none"),
-            Self::Read => write!(f, "read"),
-            Self::Write => write!(f, "write"),
-        }
-    }
-}
-
-impl std::str::FromStr for WorktreeAccessMode {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "none" => Ok(Self::None),
-            "read" => Ok(Self::Read),
-            "write" => Ok(Self::Write),
-            other => Err(format!("unknown worktree_access_mode: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    WorktreeAccessMode, "unknown worktree_access_mode: ";
+    None => "none",
+    Read => "read",
+    Write => "write",
 }
 
 impl Default for WorktreeAccessMode {
@@ -72,30 +57,13 @@ pub enum BarrierStatus {
     Failed,
 }
 
-impl std::fmt::Display for BarrierStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Pending => write!(f, "pending"),
-            Self::Active => write!(f, "active"),
-            Self::Released => write!(f, "released"),
-            Self::Stolen => write!(f, "stolen"),
-            Self::Failed => write!(f, "failed"),
-        }
-    }
-}
-
-impl std::str::FromStr for BarrierStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "pending" => Ok(Self::Pending),
-            "active" => Ok(Self::Active),
-            "released" => Ok(Self::Released),
-            "stolen" => Ok(Self::Stolen),
-            "failed" => Ok(Self::Failed),
-            other => Err(format!("unknown barrier_status: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    BarrierStatus, "unknown barrier_status: ";
+    Pending => "pending",
+    Active => "active",
+    Released => "released",
+    Stolen => "stolen",
+    Failed => "failed",
 }
 
 /// Identifies the system owner that holds or requests a barrier.
@@ -163,40 +131,18 @@ pub enum MainSyncAttemptStatus {
     RecoveryRequired,
 }
 
-impl std::fmt::Display for MainSyncAttemptStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Pending => write!(f, "pending"),
-            Self::WaitingForBarrier => write!(f, "waiting_for_barrier"),
-            Self::Inspecting => write!(f, "inspecting"),
-            Self::NoOp => write!(f, "no_op"),
-            Self::Preserving => write!(f, "preserving"),
-            Self::Merging => write!(f, "merging"),
-            Self::Succeeded => write!(f, "succeeded"),
-            Self::Conflicted => write!(f, "conflicted"),
-            Self::Failed => write!(f, "failed"),
-            Self::RecoveryRequired => write!(f, "recovery_required"),
-        }
-    }
-}
-
-impl std::str::FromStr for MainSyncAttemptStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "pending" => Ok(Self::Pending),
-            "waiting_for_barrier" => Ok(Self::WaitingForBarrier),
-            "inspecting" => Ok(Self::Inspecting),
-            "no_op" => Ok(Self::NoOp),
-            "preserving" => Ok(Self::Preserving),
-            "merging" => Ok(Self::Merging),
-            "succeeded" => Ok(Self::Succeeded),
-            "conflicted" => Ok(Self::Conflicted),
-            "failed" => Ok(Self::Failed),
-            "recovery_required" => Ok(Self::RecoveryRequired),
-            other => Err(format!("unknown main_sync_attempt_status: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    MainSyncAttemptStatus, "unknown main_sync_attempt_status: ";
+    Pending => "pending",
+    WaitingForBarrier => "waiting_for_barrier",
+    Inspecting => "inspecting",
+    NoOp => "no_op",
+    Preserving => "preserving",
+    Merging => "merging",
+    Succeeded => "succeeded",
+    Conflicted => "conflicted",
+    Failed => "failed",
+    RecoveryRequired => "recovery_required",
 }
 
 /// Resolver terminal result for a conflict-resolution pass.

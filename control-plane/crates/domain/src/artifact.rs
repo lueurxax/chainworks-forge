@@ -12,29 +12,12 @@ pub enum ArtifactFormat {
     Report,
 }
 
-impl std::fmt::Display for ArtifactFormat {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ArtifactFormat::Json => write!(f, "json"),
-            ArtifactFormat::Markdown => write!(f, "markdown"),
-            ArtifactFormat::Diff => write!(f, "diff"),
-            ArtifactFormat::Report => write!(f, "report"),
-        }
-    }
-}
-
-impl std::str::FromStr for ArtifactFormat {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "json" => Ok(ArtifactFormat::Json),
-            "markdown" => Ok(ArtifactFormat::Markdown),
-            "diff" => Ok(ArtifactFormat::Diff),
-            "report" => Ok(ArtifactFormat::Report),
-            other => Err(format!("Unknown ArtifactFormat: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    ArtifactFormat, "Unknown ArtifactFormat: ";
+    Json => "json",
+    Markdown => "markdown",
+    Diff => "diff",
+    Report => "report",
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -23,30 +23,13 @@ pub enum SystemExecutionStatus {
     Failed,
 }
 
-impl std::fmt::Display for SystemExecutionStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Queued => write!(f, "queued"),
-            Self::Running => write!(f, "running"),
-            Self::Succeeded => write!(f, "succeeded"),
-            Self::Blocked => write!(f, "blocked"),
-            Self::Failed => write!(f, "failed"),
-        }
-    }
-}
-
-impl std::str::FromStr for SystemExecutionStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "queued" => Ok(Self::Queued),
-            "running" => Ok(Self::Running),
-            "succeeded" => Ok(Self::Succeeded),
-            "blocked" => Ok(Self::Blocked),
-            "failed" => Ok(Self::Failed),
-            other => Err(format!("Unknown SystemExecutionStatus: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    SystemExecutionStatus, "Unknown SystemExecutionStatus: ";
+    Queued => "queued",
+    Running => "running",
+    Succeeded => "succeeded",
+    Blocked => "blocked",
+    Failed => "failed",
 }
 
 /// A system-executed task record (P060 §6). Owns the task lifecycle for
@@ -78,26 +61,11 @@ pub enum RoutingReceiptStatus {
     Blocked,
 }
 
-impl std::fmt::Display for RoutingReceiptStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Succeeded => write!(f, "succeeded"),
-            Self::Failed => write!(f, "failed"),
-            Self::Blocked => write!(f, "blocked"),
-        }
-    }
-}
-
-impl std::str::FromStr for RoutingReceiptStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "succeeded" => Ok(Self::Succeeded),
-            "failed" => Ok(Self::Failed),
-            "blocked" => Ok(Self::Blocked),
-            other => Err(format!("Unknown RoutingReceiptStatus: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    RoutingReceiptStatus, "Unknown RoutingReceiptStatus: ";
+    Succeeded => "succeeded",
+    Failed => "failed",
+    Blocked => "blocked",
 }
 
 /// A RoutingReceipt is created for every terminal routing outcome.
@@ -474,26 +442,11 @@ pub fn resolve_effective_routing_mode(
     }
 }
 
-impl std::fmt::Display for ReviewRoutingMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Dynamic => write!(f, "dynamic"),
-            Self::LegacyFixed => write!(f, "legacy_fixed"),
-            Self::ShadowDynamic => write!(f, "shadow_dynamic"),
-        }
-    }
-}
-
-impl std::str::FromStr for ReviewRoutingMode {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "dynamic" => Ok(Self::Dynamic),
-            "legacy_fixed" => Ok(Self::LegacyFixed),
-            "shadow_dynamic" => Ok(Self::ShadowDynamic),
-            other => Err(format!("Unknown ReviewRoutingMode: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    ReviewRoutingMode, "Unknown ReviewRoutingMode: ";
+    Dynamic => "dynamic",
+    LegacyFixed => "legacy_fixed",
+    ShadowDynamic => "shadow_dynamic",
 }
 
 // ── ReviewRoutingOptions (RunStartOptionsV2.review_routing) ──────────
@@ -619,36 +572,16 @@ pub enum RoutingFailureKind {
     MissingOutputContract,
 }
 
-impl std::fmt::Display for RoutingFailureKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::OverrideConflict => write!(f, "override_conflict"),
-            Self::MandatoryOverflow => write!(f, "mandatory_overflow"),
-            Self::DisabledRolloutWave => write!(f, "disabled_rollout_wave"),
-            Self::UnknownAgent => write!(f, "unknown_agent"),
-            Self::PlaceholderResolvedAgent => write!(f, "placeholder_resolved_agent"),
-            Self::MalformedRoutingMetadata => write!(f, "malformed_routing_metadata"),
-            Self::MixedVersionSnapshot => write!(f, "mixed_version_snapshot"),
-            Self::MissingOutputContract => write!(f, "missing_output_contract"),
-        }
-    }
-}
-
-impl std::str::FromStr for RoutingFailureKind {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "override_conflict" => Ok(Self::OverrideConflict),
-            "mandatory_overflow" => Ok(Self::MandatoryOverflow),
-            "disabled_rollout_wave" => Ok(Self::DisabledRolloutWave),
-            "unknown_agent" => Ok(Self::UnknownAgent),
-            "placeholder_resolved_agent" => Ok(Self::PlaceholderResolvedAgent),
-            "malformed_routing_metadata" => Ok(Self::MalformedRoutingMetadata),
-            "mixed_version_snapshot" => Ok(Self::MixedVersionSnapshot),
-            "missing_output_contract" => Ok(Self::MissingOutputContract),
-            other => Err(format!("Unknown RoutingFailureKind: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    RoutingFailureKind, "Unknown RoutingFailureKind: ";
+    OverrideConflict => "override_conflict",
+    MandatoryOverflow => "mandatory_overflow",
+    DisabledRolloutWave => "disabled_rollout_wave",
+    UnknownAgent => "unknown_agent",
+    PlaceholderResolvedAgent => "placeholder_resolved_agent",
+    MalformedRoutingMetadata => "malformed_routing_metadata",
+    MixedVersionSnapshot => "mixed_version_snapshot",
+    MissingOutputContract => "missing_output_contract",
 }
 
 #[cfg(test)]

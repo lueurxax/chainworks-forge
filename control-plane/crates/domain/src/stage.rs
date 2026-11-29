@@ -16,37 +16,16 @@ pub enum StageStatus {
     Skipped,
 }
 
-impl std::fmt::Display for StageStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            StageStatus::Pending => write!(f, "pending"),
-            StageStatus::Ready => write!(f, "ready"),
-            StageStatus::Running => write!(f, "running"),
-            StageStatus::WaitingApproval => write!(f, "waiting_approval"),
-            StageStatus::Blocked => write!(f, "blocked"),
-            StageStatus::Completed => write!(f, "completed"),
-            StageStatus::Failed => write!(f, "failed"),
-            StageStatus::Skipped => write!(f, "skipped"),
-        }
-    }
-}
-
-impl std::str::FromStr for StageStatus {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "pending" => Ok(StageStatus::Pending),
-            "ready" => Ok(StageStatus::Ready),
-            "running" => Ok(StageStatus::Running),
-            "waiting_approval" => Ok(StageStatus::WaitingApproval),
-            "blocked" => Ok(StageStatus::Blocked),
-            "completed" => Ok(StageStatus::Completed),
-            "failed" => Ok(StageStatus::Failed),
-            "skipped" => Ok(StageStatus::Skipped),
-            other => Err(format!("Unknown StageStatus: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    StageStatus, "Unknown StageStatus: ";
+    Pending => "pending",
+    Ready => "ready",
+    Running => "running",
+    WaitingApproval => "waiting_approval",
+    Blocked => "blocked",
+    Completed => "completed",
+    Failed => "failed",
+    Skipped => "skipped",
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,27 +36,11 @@ pub enum StageSettlementKind {
     Failed,
 }
 
-impl std::fmt::Display for StageSettlementKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            StageSettlementKind::Completed => write!(f, "completed"),
-            StageSettlementKind::Skipped => write!(f, "skipped"),
-            StageSettlementKind::Failed => write!(f, "failed"),
-        }
-    }
-}
-
-impl std::str::FromStr for StageSettlementKind {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "completed" => Ok(StageSettlementKind::Completed),
-            "skipped" => Ok(StageSettlementKind::Skipped),
-            "failed" => Ok(StageSettlementKind::Failed),
-            other => Err(format!("Unknown StageSettlementKind: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    StageSettlementKind, "Unknown StageSettlementKind: ";
+    Completed => "completed",
+    Skipped => "skipped",
+    Failed => "failed",
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -143,33 +143,14 @@ impl EffectKind {
     }
 }
 
-impl std::fmt::Display for EffectKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            EffectKind::GitCommit => write!(f, "git_commit"),
-            EffectKind::GitPush => write!(f, "git_push"),
-            EffectKind::BuildArchive => write!(f, "build_archive"),
-            EffectKind::ConnectUpload => write!(f, "connect_upload"),
-            EffectKind::TagCreate => write!(f, "tag_create"),
-            EffectKind::ArtifactPublish => write!(f, "artifact_publish"),
-        }
-    }
-}
-
-impl std::str::FromStr for EffectKind {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "git_commit" => Ok(EffectKind::GitCommit),
-            "git_push" => Ok(EffectKind::GitPush),
-            "build_archive" => Ok(EffectKind::BuildArchive),
-            "connect_upload" => Ok(EffectKind::ConnectUpload),
-            "tag_create" => Ok(EffectKind::TagCreate),
-            "artifact_publish" => Ok(EffectKind::ArtifactPublish),
-            other => Err(format!("unknown EffectKind: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    EffectKind, "unknown EffectKind: ";
+    GitCommit => "git_commit",
+    GitPush => "git_push",
+    BuildArchive => "build_archive",
+    ConnectUpload => "connect_upload",
+    TagCreate => "tag_create",
+    ArtifactPublish => "artifact_publish",
 }
 
 // ── SideEffectStatus ─────────────────────────────────────────────────────────
@@ -233,37 +214,16 @@ impl SideEffectStatus {
     }
 }
 
-impl std::fmt::Display for SideEffectStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SideEffectStatus::Prepared => write!(f, "prepared"),
-            SideEffectStatus::Executing => write!(f, "executing"),
-            SideEffectStatus::ExternallyObserved => write!(f, "externally_observed"),
-            SideEffectStatus::NeedsReconciliation => write!(f, "needs_reconciliation"),
-            SideEffectStatus::Settled => write!(f, "settled"),
-            SideEffectStatus::Reconciled => write!(f, "reconciled"),
-            SideEffectStatus::Conflict => write!(f, "conflict"),
-            SideEffectStatus::Unrecoverable => write!(f, "unrecoverable"),
-        }
-    }
-}
-
-impl std::str::FromStr for SideEffectStatus {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "prepared" => Ok(SideEffectStatus::Prepared),
-            "executing" => Ok(SideEffectStatus::Executing),
-            "externally_observed" => Ok(SideEffectStatus::ExternallyObserved),
-            "needs_reconciliation" => Ok(SideEffectStatus::NeedsReconciliation),
-            "settled" => Ok(SideEffectStatus::Settled),
-            "reconciled" => Ok(SideEffectStatus::Reconciled),
-            "conflict" => Ok(SideEffectStatus::Conflict),
-            "unrecoverable" => Ok(SideEffectStatus::Unrecoverable),
-            other => Err(format!("unknown SideEffectStatus: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    SideEffectStatus, "unknown SideEffectStatus: ";
+    Prepared => "prepared",
+    Executing => "executing",
+    ExternallyObserved => "externally_observed",
+    NeedsReconciliation => "needs_reconciliation",
+    Settled => "settled",
+    Reconciled => "reconciled",
+    Conflict => "conflict",
+    Unrecoverable => "unrecoverable",
 }
 
 // ── SideEffect row ───────────────────────────────────────────────────────────

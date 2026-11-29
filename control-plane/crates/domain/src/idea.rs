@@ -11,27 +11,11 @@ pub enum IdeaStatus {
     Archived,
 }
 
-impl std::fmt::Display for IdeaStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            IdeaStatus::Draft => write!(f, "draft"),
-            IdeaStatus::Active => write!(f, "active"),
-            IdeaStatus::Archived => write!(f, "archived"),
-        }
-    }
-}
-
-impl std::str::FromStr for IdeaStatus {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "draft" => Ok(IdeaStatus::Draft),
-            "active" => Ok(IdeaStatus::Active),
-            "archived" => Ok(IdeaStatus::Archived),
-            other => Err(format!("Unknown IdeaStatus: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    IdeaStatus, "Unknown IdeaStatus: ";
+    Draft => "draft",
+    Active => "active",
+    Archived => "archived",
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
