@@ -130,9 +130,10 @@ effects sent. It proves current service inspection, not a combined provider run,
 cold launch, project-open consent or checkout isolation. The final process probe
 at 10:03:24 UTC found no exact `Xcode` IDE process (exit 1, zero matches).
 
-Machine-readable records:
-[source identity](xcode-headless-completion-source-2026-09-20.json) and
-[verification, baseline comparisons and native observation](xcode-headless-completion-verification-2026-09-20.json).
+The [historical capture index](xcode-headless-historical-captures.md) records Git
+objects and SHA-256 checksums for the original captures. This iteration’s records:
+[source identity](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless-completion-source-2026-09-20.json) and
+[verification, baseline comparisons and native observation](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless-completion-verification-2026-09-20.json).
 
 ## Deployment Boundary
 

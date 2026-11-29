@@ -113,13 +113,13 @@ or suppressed. Workspace compilation, workspace formatting and tracked diff
 whitespace checks pass.
 
 That broad run predates the final journal-acknowledgement correction. Its
-[55-file source manifest](xcode-headless-trusted-runtime-source-2026-09-20.json)
+[55-file source manifest](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless-trusted-runtime-source-2026-09-20.json)
 is retained unchanged. Only the controller and its test file then changed;
 the final full 20-case controller suite and workspace compilation passed on
-the [final source manifest](xcode-headless-trusted-runtime-final-source-2026-09-20.json).
+the [final source manifest](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless-trusted-runtime-final-source-2026-09-20.json).
 The broad suite was not rerun after this bounded internal-adapter correction.
 Do not attribute its 18-case controller binary to the later 20-case source.
-The [verification record](xcode-headless-trusted-runtime-verification-2026-09-20.json)
+The [verification record](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless-trusted-runtime-verification-2026-09-20.json)
 pins both source identities, counts, failure names and log hashes.
 
 Behavioral RED was observed for controller dispatch/binding, shared revocation,

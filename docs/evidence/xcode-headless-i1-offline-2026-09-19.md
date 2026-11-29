@@ -17,7 +17,7 @@ Swift source, catalog, service configuration or permission change was made.
 Baseline HEAD: `a096b8831f0db7f17d1ffe426851c49a65b8b000`.
 Changes are uncommitted in the isolated `xcode-headless-i1` worktree, not the
 original checkout. HEAD alone does not identify these build inputs.
-The [machine-readable manifest](xcode-headless-i1-offline-2026-09-19.json)
+The [machine-readable manifest](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless-i1-offline-2026-09-19.json)
 pins all 573 build-input files and the final test-log checksums.
 The reviewed parent/I1 specifications are unchanged:
 

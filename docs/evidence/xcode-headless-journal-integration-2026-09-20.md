@@ -103,7 +103,7 @@ Before the new baseline runs, all 1,810 tracked archive entries matched the
 source HEAD's Git blob hashes. The baseline runs used a separate managed target,
 not a revert or shared-target overwrite. All 59 newly observed integration,
 parity and release failures reproduced there. The six earlier library failures
-are retained in the [September 19 verification](xcode-headless-offline-verification-2026-09-19.json).
+are retained in the [September 19 verification](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless-offline-verification-2026-09-19.json).
 No failure newly attributable to this patch was observed; unrelated baseline
 failures were not repaired or suppressed. Typical observed baseline failures
 include incomplete frozen snapshot fixtures, missing artifact source claims,
@@ -115,8 +115,8 @@ checks pass. Existing warning messages were not rewritten. The
 found no actionable correctness defect and records two remaining combined
 lifecycle test gaps. No full-migration or merge-readiness claim follows.
 
-The [41-file source manifest](xcode-headless-journal-source-2026-09-20.json) and
-[verification record](xcode-headless-journal-verification-2026-09-20.json) pin the
+The [41-file source manifest](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless-journal-source-2026-09-20.json) and
+[verification record](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless-journal-verification-2026-09-20.json) pin the
 uncommitted inputs, result counts, failure names and local log hashes. Logs remain
 under `.superpowers/sdd/2026-09-20-xcode-headless-journal-integration/`.
 The installed Chainworks daemon, its production DB and authorization policy,
