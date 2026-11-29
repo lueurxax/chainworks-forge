@@ -149,4 +149,4 @@ release receipt or full-migration release pass is fabricated from these results.
 
 See [runtime and operator guide](../reference/xcode-headless-runtime.md),
 [broker reference](../reference/xcode-mcp-bridge-pool.md) and the
-[completion plan](../superpowers/plans/2026-09-20-xcode-headless-completion.md).
+[completion plan](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-09-20-xcode-headless-completion.md).

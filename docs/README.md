@@ -20,6 +20,11 @@ If you are new to the repo, read these in order:
 - [roadmap/2026-05-06-main-roadmap-update.md](roadmap/2026-05-06-main-roadmap-update.md) — current sequencing update after the latest `main` stabilization work
 - [roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md](roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md) — bounded proposal sequence for deferred Agent Skills and eval hardening
 
+Earlier implementation plans remain available in Git. See
+[P024 run surfaces](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-04-03-proposal-024-implementation.md),
+[P033 ACP-only transport](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-04-10-p033-goose-removal-implementation.md),
+[P047 session reuse and cancellation](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-04-15-p047-session-reuse-and-cancellation-settlement.md).
+
 ## Features
 
 The canonical source of truth for implemented behavior is [`reference/`](reference). High-signal entry points grouped by feature area:
