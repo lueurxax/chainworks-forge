@@ -653,38 +653,6 @@ private struct P031DaemonIdeaDetail: View {
     }
 }
 
-private struct P031DaemonIdeaRunRow: View {
-    let run: P031RunRowReadModel
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(run.workflowTitle)
-                .font(.subheadline.weight(.medium))
-                .lineLimit(1)
-            Spacer()
-            if let pending = run.pendingApprovals, pending > 0 {
-                Image(systemName: "checkmark.seal.fill")
-                    .foregroundStyle(ForgeStatusColor.approval)
-                    .font(.caption)
-                Text("\(pending)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            Text(P031DaemonIdeasModel.displayStatus(run.status))
-                .font(.caption2.weight(.bold))
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(.quaternary)
-                .clipShape(Capsule())
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.quaternary.opacity(0.5))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .accessibilityIdentifier("idea-run-row-\(run.id)")
-    }
-}
-
 @MainActor
 private final class P031DaemonIdeasModel: ObservableObject {
     @Published private(set) var ideas: [P031IdeaReadModel] = []
