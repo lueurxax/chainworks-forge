@@ -317,7 +317,7 @@ The durable ledger uses three primary tables in the SQLite database:
 | `control-plane/crates/engine/src/worktree.rs` | `RepoSafetyGuard` effective-list inspection |
 | `control-plane/crates/engine/src/executor.rs` | Native release agent routing |
 | `control-plane/crates/engine/tests/release.rs` | Release-execution integration coverage |
-| `control-plane/crates/engine/tests/integration.rs` | Post-approval orchestration coverage |
+| `control-plane/crates/engine/tests/integration/approval_and_release.rs` | Post-approval orchestration coverage |
 
 ## Related Docs
 
