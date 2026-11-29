@@ -3,18 +3,10 @@ use std::sync::Arc;
 use async_graphql::Request;
 use chrono::Utc;
 use db::pool::create_pool;
-use db::repos::{code_writer_completion_receipts, ideas, runs, stages, work_items};
+use db::repos::work_items;
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
-use domain::agent::{AgentExecution, AgentStatus};
-use domain::code_writer_completion::{
-    CodeWriterCompletionOutputDecisionRecord, CodeWriterCompletionReceiptRecord,
-    CodeWriterCompletionTextCaptureRecord, CodeWriterOutputSettlementRow,
-};
 use domain::commands::{CallerContext, CallerSurface, Command, RetryStageCmd};
-use domain::idea::{Idea, IdeaStatus};
-use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
-use domain::run::{Run, RunStatus};
-use domain::stage::{StageExecution, StageStatus};
+use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 use domain::PrincipalClass;
 use engine::command_handler::{CommandHandler, CommandResult};
 use engine::event_bus;
@@ -22,43 +14,19 @@ use engine::lifecycle_reporter::LifecycleReporter;
 use engine::work_queue::WorkQueue;
 use graphql_server::schema::build_schema;
 
-fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
-    Run {
-        id: run_id,
-        idea_id,
-        status: RunStatus::Ready,
-        workflow_id: "wf-p088".into(),
-        workflow_title: "P088".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: Some("state_code".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
-    }
+#[path = "../../../test-support/northbound/completion.rs"]
+mod fixtures;
+
+async fn seed_receipt(
+    pool: &sqlx::SqlitePool,
+) -> (RunId, StageExecutionId, AgentExecutionId, String) {
+    fixtures::seed_receipt(
+        pool,
+        "p088-receipt-readback",
+        "terminal_response_capture_truncated_before_output",
+        1,
+    )
+    .await
 }
 
 fn operator_caller() -> CallerContext {
@@ -74,300 +42,6 @@ fn operator_caller() -> CallerContext {
         mcp_idempotency_request_hash: None,
         boundary_row_id: None,
     }
-}
-
-async fn seed_receipt(
-    pool: &sqlx::SqlitePool,
-) -> (RunId, StageExecutionId, AgentExecutionId, String) {
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-    let agent_execution_id = AgentExecutionId::new();
-    let receipt_id = "p088-receipt-readback".to_string();
-
-    ideas::insert(
-        pool,
-        &Idea {
-            id: idea_id,
-            title: "P088 idea".into(),
-            body: "Body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        pool,
-        &StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "state_code".into(),
-            label: "Code".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            owner_agent: Some("code_writer".into()),
-            provider: Some("junie".into()),
-            model: Some("junie-default".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        },
-    )
-    .await
-    .unwrap();
-    db::repos::agent_executions::insert(
-        pool,
-        &AgentExecution {
-            id: agent_execution_id,
-            stage_execution_id: Some(stage_execution_id),
-            agent_id: "code_writer".into(),
-            provider: "junie".into(),
-            model: Some("junie-default".into()),
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            status: AgentStatus::Failed,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: Some("session-generation-p088".into()),
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
-        },
-    )
-    .await
-    .unwrap();
-
-    let receipt = CodeWriterCompletionReceiptRecord {
-        id: receipt_id.clone(),
-        run_id,
-        stage_execution_id,
-        agent_execution_id,
-        session_generation_id: Some("session-generation-p088".into()),
-        original_runtime_receipt_id: Some("runtime-original".into()),
-        completion_repair_runtime_receipt_id: Some("runtime-repair".into()),
-        provider: "junie".into(),
-        model: Some("junie-default".into()),
-        completion_mode: Some("code_writer_completion_repair_turn".into()),
-        published_at: None,
-        activation_source: "p037_idle_terminalization".into(),
-        ingestion_boundary_failure: Some(
-            "terminal_response_capture_truncated_before_output".into(),
-        ),
-        work_change_kind: Some("current_attempt_diff".into()),
-        pre_prompt_worktree_fingerprint_path: Some(".chainworks/p088/pre.json".into()),
-        post_prompt_worktree_fingerprint_path: Some(".chainworks/p088/post.json".into()),
-        pre_prompt_worktree_fingerprint_sha256: Some("sha256:pre".into()),
-        post_prompt_worktree_fingerprint_sha256: Some("sha256:post".into()),
-        current_attempt_changed_path_count: 2,
-        preexisting_dirty_path_count: 1,
-        completion_status: "missing_required_outputs".into(),
-        failure_class: Some("terminal_response_completed_missing_required_outputs".into()),
-        provider_runtime_family: Some("junie_acp".into()),
-        completion_boundary_subtype: Some("junie_repair_outputs_partially_materialized".into()),
-        final_payload_status: Some("present".into()),
-        progress_before_handoff: Some("worktree_diff_detected".into()),
-        runtime_preflight_phase: Some("passed".into()),
-        runtime_tool_path_preflight_json: Some(
-            serde_json::json!({"status": "passed", "provider_launched": true}).to_string(),
-        ),
-        final_completion_payload_capture_json: Some(
-            serde_json::json!({
-                "schema": "p090_final_completion_payload_capture_v1",
-                "status": "captured",
-                "capture_record_ref": "original:0",
-                "redacted_text_artifact_path": ".chainworks/p090/final-payload.redacted.txt",
-                "failure_envelope_authority": "provider_claim_rejected"
-            })
-            .to_string(),
-        ),
-        engine_failure_envelope_json: Some(
-            serde_json::json!({
-                "schema_version": "code_writer_engine_failure.v1",
-                "source": "engine_synthesized",
-                "completion_boundary_subtype": "provider_authored_engine_failure_spoof_rejected"
-            })
-            .to_string(),
-        ),
-        repair_failure_envelope_json: Some(
-            serde_json::json!({
-                "schema_version": "code_writer_repair_failure.v1",
-                "source": "engine_synthesized",
-                "completion_boundary_subtype": "junie_repair_outputs_partially_materialized"
-            })
-            .to_string(),
-        ),
-        repair_materialization_summary_json: Some(
-            serde_json::json!({
-                "schema": "p090_repair_materialization_summary_v1",
-                "fresh_count": 1,
-                "malformed_count": 1
-            })
-            .to_string(),
-        ),
-        repair_materialization_mode: Some("staged_per_output".into()),
-        strict_final_payload_enabled: true,
-        staged_repair_settlement_enabled: true,
-        terminal_response_status: Some("completed".into()),
-        completion_turn_attempted: true,
-        completion_turn_result: Some("unknown_future_completion_result".into()),
-        completion_text_capture_count: 1,
-        completion_text_absence_count: 0,
-        completion_repair_text_status: Some("captured".into()),
-        completion_repair_raw_text_artifact_path: Some(".chainworks/p088/raw.txt".into()),
-        completion_repair_redacted_text_artifact_path: Some(".chainworks/p088/redacted.txt".into()),
-        completion_repair_text_absence_reason: None,
-        fresh_required_output_count: 1,
-        stale_required_output_count: 1,
-        missing_required_output_count: 1,
-        control_plane_output_count: 1,
-        completion_repair_turn_count: 1,
-        generic_repair_turn_count: 0,
-        missing_outputs: vec!["implementation_progress".into()],
-        stale_outputs: vec!["implementation_self_assessment".into()],
-        transcript_status: Some("unavailable".into()),
-        transcript_absence_reason: Some("session_reuse_without_terminal_capture".into()),
-        receipt_artifact_path: Some(".chainworks/p088/receipt.json".into()),
-        failed_stage_evidence_path: Some(".chainworks/p088/failed-stage.json".into()),
-        created_at: Utc::now(),
-    };
-    let text_capture = CodeWriterCompletionTextCaptureRecord {
-        receipt_id: receipt_id.clone(),
-        prompt_kind: "completion_repair".into(),
-        turn_index: 1,
-        terminal_response_status: Some("completed".into()),
-        completion_text_status: "captured".into(),
-        completion_text_capture_source: Some("streamed_update_tail".into()),
-        completion_text_raw_byte_limit: Some(65536),
-        completion_text_captured_byte_count: Some(128),
-        completion_text_truncated: false,
-        extraction_input_truncated: true,
-        extraction_input_sha256: Some("sha256:input".into()),
-        raw_text_artifact_path: Some(".chainworks/p090/final-payload.raw.txt".into()),
-        redacted_text_artifact_path: Some(".chainworks/p090/final-payload.redacted.txt".into()),
-        text_absence_reason: None,
-        created_at: Utc::now(),
-    };
-    let output_decision = CodeWriterCompletionOutputDecisionRecord {
-        receipt_id: receipt_id.clone(),
-        output_name: "implementation_self_assessment".into(),
-        contract_id: Some("implementation_self_assessment_v2".into()),
-        canonical_path: "implementation/self-assessment.json".into(),
-        pre_prompt_sha256: Some("sha256:stale".into()),
-        post_prompt_sha256: Some("sha256:fresh".into()),
-        content_sha256: Some("sha256:fresh".into()),
-        settlement_source: Some("provider_envelope".into()),
-        validation_status: Some("fresh".into()),
-        rejection_reason: Some("unknown_future_rejection".into()),
-    };
-    let rows = vec![
-        CodeWriterOutputSettlementRow {
-            id: format!("{receipt_id}:implementation_progress"),
-            receipt_id: receipt_id.clone(),
-            run_id,
-            stage_id: "state_code".into(),
-            stage_execution_id,
-            agent_execution_id,
-            session_generation_id: Some("session-generation-p088".into()),
-            repair_attempt: 1,
-            output_name: "implementation_progress".into(),
-            contract_id: "implementation_progress".into(),
-            source_kind: "chainworks_output".into(),
-            source_generation_owner: "agent".into(),
-            candidate_digest: Some("sha256:progress".into()),
-            staging_path: Some(".chainworks/p090/staged/progress.md".into()),
-            canonical_path: "implementation/progress.md".into(),
-            canonical_before_sha256: None,
-            canonical_after_sha256: Some("sha256:progress".into()),
-            decision: "accepted".into(),
-            rejection_reason: None,
-            materialization_state: "committed".into(),
-            active_pointer_generation_id: Some("session-generation-p090".into()),
-            created_at: Utc::now(),
-            committed_at: Some(Utc::now()),
-        },
-        CodeWriterOutputSettlementRow {
-            id: format!("{receipt_id}:implementation_self_assessment"),
-            receipt_id: receipt_id.clone(),
-            run_id,
-            stage_id: "state_code".into(),
-            stage_execution_id,
-            agent_execution_id,
-            session_generation_id: Some("session-generation-p088".into()),
-            repair_attempt: 1,
-            output_name: "implementation_self_assessment".into(),
-            contract_id: "implementation_self_assessment_v2".into(),
-            source_kind: "chainworks_output".into(),
-            source_generation_owner: "agent".into(),
-            candidate_digest: Some("sha256:malformed".into()),
-            staging_path: Some(".chainworks/p090/staged/self-assessment.json".into()),
-            canonical_path: "implementation/self-assessment.json".into(),
-            canonical_before_sha256: Some("sha256:old".into()),
-            canonical_after_sha256: None,
-            decision: "rejected".into(),
-            rejection_reason: Some("malformed_json".into()),
-            materialization_state: "not_materialized".into(),
-            active_pointer_generation_id: None,
-            created_at: Utc::now(),
-            committed_at: None,
-        },
-    ];
-    code_writer_completion_receipts::upsert_with_runtime_receipts_and_settlement_rows(
-        pool,
-        &receipt,
-        &[text_capture],
-        &[output_decision],
-        &rows,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-
-    (run_id, stage_execution_id, agent_execution_id, receipt_id)
 }
 
 async fn seed_p088_source_invoke_work_item(
