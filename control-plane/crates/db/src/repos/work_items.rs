@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::sqlite::SqliteRow;
+use sqlx::{Executor, Row, Sqlite, SqlitePool, Transaction};
 use std::time::Instant;
 
 use domain::agent::{AgentStatus, ArtifactSourceClaimState};
@@ -11,7 +12,7 @@ use domain::retry_authority::AdvanceRunPayloadV1;
 
 use crate::pool::log_write_transaction;
 use crate::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
-use crate::writer::begin_registered_immediate_transaction;
+use crate::writer::{begin_registered_immediate_transaction, begin_repository_transaction};
 
 use super::scheduler;
 
@@ -24,16 +25,7 @@ fn indexable_due_timestamp(now: DateTime<Utc>) -> String {
 
 pub async fn enqueue(pool: &SqlitePool, item: &WorkItem) -> Result<()> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.enqueue",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.enqueue",
-        ),
-        "work_items.enqueue",
-    )
-    .await?;
+    let mut tx = begin_repository_transaction(pool, "work_items.enqueue").await?;
     enqueue_tx(&mut tx, item).await?;
     tx.commit().await?;
     log_write_transaction("work_items.enqueue", tx_started);
@@ -84,17 +76,9 @@ pub async fn claim_next_non_invoke(pool: &SqlitePool) -> Result<Option<WorkItem>
 async fn claim_next_where(pool: &SqlitePool, kind_predicate: &str) -> Result<Option<WorkItem>> {
     // Use a transaction to atomically select and update the next pending item.
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.claim_next",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.claim_next",
-        ),
-        "work_items.claim_next",
-    )
-    .await
-    .context("begin claim_next transaction")?;
+    let mut tx = begin_repository_transaction(pool, "work_items.claim_next")
+        .await
+        .context("begin claim_next transaction")?;
 
     let now = indexable_due_timestamp(Utc::now());
     let pending_status = WorkItemStatus::Pending.to_string();
@@ -189,18 +173,9 @@ async fn claim_next_where(pool: &SqlitePool, kind_predicate: &str) -> Result<Opt
     tx.commit().await.context("commit claim_next")?;
     log_write_transaction("work_items.claim_next", tx_started);
 
-    let item = parse_work_item_row(
-        row.get("id"),
-        row.get("kind"),
-        row.get("payload_json"),
-        running_status,
-        row.get("run_id"),
-        row.get("stage_id"),
-        row.get("created_at"),
-        row.get("scheduled_at"),
-        row.get::<i64, _>("attempt_count") + 1,
-        row.get("last_error"),
-    )?;
+    let mut item = parse_work_item_row(row)?;
+    item.status = WorkItemStatus::Running;
+    item.attempt_count += 1;
     Ok(Some(item))
 }
 
@@ -273,44 +248,19 @@ pub async fn select_pending_invoke_agents_for_start(
     now: DateTime<Utc>,
     limit: i64,
 ) -> Result<Vec<WorkItem>> {
-    let pending_status = WorkItemStatus::Pending.to_string();
-    let invoke_kind = WorkItemKind::InvokeAgent.to_string();
-    let now = indexable_due_timestamp(now);
-    let rows = sqlx::query(
-        r#"SELECT id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, attempt_count, last_error
-           FROM work_items
-           WHERE status = ?1 AND scheduled_at <= ?2 AND kind = ?3
-           ORDER BY scheduled_at ASC, rowid ASC
-           LIMIT ?4"#,
-    )
-    .bind(&pending_status)
-    .bind(&now)
-    .bind(&invoke_kind)
-    .bind(limit)
-    .fetch_all(pool)
-    .await
-    .context("select pending InvokeAgent work items")?;
-
-    rows.into_iter()
-        .map(|row| {
-            parse_work_item_row(
-                row.get("id"),
-                row.get("kind"),
-                row.get("payload_json"),
-                row.get("status"),
-                row.get("run_id"),
-                row.get("stage_id"),
-                row.get("created_at"),
-                row.get("scheduled_at"),
-                row.get("attempt_count"),
-                row.get("last_error"),
-            )
-        })
-        .collect()
+    select_pending_invoke_agents(pool, now, limit).await
 }
 
 pub async fn select_pending_invoke_agents_for_start_tx(
     tx: &mut Transaction<'_, Sqlite>,
+    now: DateTime<Utc>,
+    limit: i64,
+) -> Result<Vec<WorkItem>> {
+    select_pending_invoke_agents(&mut **tx, now, limit).await
+}
+
+async fn select_pending_invoke_agents<'e>(
+    executor: impl Executor<'e, Database = Sqlite>,
     now: DateTime<Utc>,
     limit: i64,
 ) -> Result<Vec<WorkItem>> {
@@ -328,26 +278,11 @@ pub async fn select_pending_invoke_agents_for_start_tx(
     .bind(&now)
     .bind(&invoke_kind)
     .bind(limit)
-    .fetch_all(&mut **tx)
+    .fetch_all(executor)
     .await
     .context("select pending InvokeAgent work items")?;
 
-    rows.into_iter()
-        .map(|row| {
-            parse_work_item_row(
-                row.get("id"),
-                row.get("kind"),
-                row.get("payload_json"),
-                row.get("status"),
-                row.get("run_id"),
-                row.get("stage_id"),
-                row.get("created_at"),
-                row.get("scheduled_at"),
-                row.get("attempt_count"),
-                row.get("last_error"),
-            )
-        })
-        .collect()
+    rows.into_iter().map(parse_work_item_row).collect()
 }
 
 pub async fn list_pending_invoke_agents_for_run_stage_tx(
@@ -371,22 +306,7 @@ pub async fn list_pending_invoke_agents_for_run_stage_tx(
     .await
     .context("list pending InvokeAgent work items for run stage")?;
 
-    rows.into_iter()
-        .map(|row| {
-            parse_work_item_row(
-                row.get("id"),
-                row.get("kind"),
-                row.get("payload_json"),
-                row.get("status"),
-                row.get("run_id"),
-                row.get("stage_id"),
-                row.get("created_at"),
-                row.get("scheduled_at"),
-                row.get("attempt_count"),
-                row.get("last_error"),
-            )
-        })
-        .collect()
+    rows.into_iter().map(parse_work_item_row).collect()
 }
 
 pub async fn release_pending_invoke_agent_quota_wait_tx(
@@ -468,18 +388,7 @@ pub async fn mark_claimed_running_tx(
     .await
     .context("load claimed work item")?;
 
-    parse_work_item_row(
-        row.get("id"),
-        row.get("kind"),
-        row.get("payload_json"),
-        row.get("status"),
-        row.get("run_id"),
-        row.get("stage_id"),
-        row.get("created_at"),
-        row.get("scheduled_at"),
-        row.get("attempt_count"),
-        row.get("last_error"),
-    )
+    parse_work_item_row(row)
 }
 
 pub async fn update_payload_json_tx(
@@ -507,16 +416,7 @@ pub async fn requeue_running_preclaimed_invoke_for_stage(
     stage_id: &str,
 ) -> Result<usize> {
     let stage_execution_id = stage_execution_id.to_string();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_preclaimed_invoke",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_preclaimed_invoke",
-        ),
-        "work_items.requeue_preclaimed_invoke",
-    )
-    .await?;
+    let mut tx = begin_repository_transaction(pool, "work_items.requeue_preclaimed_invoke").await?;
     let requeued = requeue_running_preclaimed_invoke_for_stage_tx(
         &mut tx,
         run_id,
@@ -656,13 +556,8 @@ pub async fn settle_terminal_preclaimed_invoke_agent_executions(
     }
 
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
+    let mut tx = begin_repository_transaction(
         pool,
-        crate::writer::class_a_operation(
-            "work_items.settle_terminal_preclaimed_invoke_agent_executions",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.settle_terminal_preclaimed_invoke_agent_executions",
-        ),
         "work_items.settle_terminal_preclaimed_invoke_agent_executions",
     )
     .await?;
@@ -918,16 +813,8 @@ pub async fn requeue_running_advance_by_run(
     reason: &str,
 ) -> Result<u64> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_running_advance_by_run",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_running_advance_by_run",
-        ),
-        "work_items.requeue_running_advance_by_run",
-    )
-    .await?;
+    let mut tx =
+        begin_repository_transaction(pool, "work_items.requeue_running_advance_by_run").await?;
     let requeued = requeue_running_advance_by_run_tx(&mut tx, run_id, scheduled_at, reason).await?;
     tx.commit()
         .await
@@ -1055,13 +942,8 @@ pub async fn complete_targeted_advance_runs_with_existing_invokes(
     reason: &str,
 ) -> Result<u64> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
+    let mut tx = begin_repository_transaction(
         pool,
-        crate::writer::class_a_operation(
-            "work_items.complete_targeted_advance_runs_with_existing_invokes",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.complete_targeted_advance_runs_with_existing_invokes",
-        ),
         "work_items.complete_targeted_advance_runs_with_existing_invokes",
     )
     .await?;
@@ -1149,13 +1031,8 @@ pub async fn requeue_stale_running_targeted_advance_items(
     reason: &str,
 ) -> Result<u64> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
+    let mut tx = begin_repository_transaction(
         pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_stale_running_targeted_advance_items",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_stale_running_targeted_advance_items",
-        ),
         "work_items.requeue_stale_running_targeted_advance_items",
     )
     .await?;
@@ -1223,16 +1100,9 @@ pub async fn requeue_stale_running_advance_items(
     reason: &str,
 ) -> Result<u64> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_stale_running_advance_items",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_stale_running_advance_items",
-        ),
-        "work_items.requeue_stale_running_advance_items",
-    )
-    .await?;
+    let mut tx =
+        begin_repository_transaction(pool, "work_items.requeue_stale_running_advance_items")
+            .await?;
     let requeued =
         requeue_stale_running_advance_items_tx(&mut tx, stale_before, scheduled_at, reason).await?;
     tx.commit()
@@ -1392,13 +1262,8 @@ pub async fn requeue_running_steward_analysis_on_startup(
     reason: &str,
 ) -> Result<u64> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
+    let mut tx = begin_repository_transaction(
         pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_running_steward_analysis_on_startup",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_running_steward_analysis_on_startup",
-        ),
         "work_items.requeue_running_steward_analysis_on_startup",
     )
     .await?;
@@ -1450,16 +1315,8 @@ pub async fn requeue_running_invoke_agent_on_startup(
     reason: &str,
 ) -> Result<u64> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_running_invoke_on_startup",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_running_invoke_on_startup",
-        ),
-        "work_items.requeue_running_invoke_on_startup",
-    )
-    .await?;
+    let mut tx =
+        begin_repository_transaction(pool, "work_items.requeue_running_invoke_on_startup").await?;
     let requeued =
         requeue_running_invoke_agent_on_startup_tx(&mut tx, scheduled_at, reason).await?;
     tx.commit()
@@ -1591,8 +1448,6 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
     .await
     .context("load running InvokeAgent work items on startup")?;
 
-    let pending = WorkItemStatus::Pending.to_string();
-    let running = WorkItemStatus::Running.to_string();
     let scheduled_at_rfc3339 = scheduled_at.to_rfc3339();
     let mut requeued = 0_u64;
     for row in rows {
@@ -1631,25 +1486,9 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
                     }),
                 );
             }
-            let updated = sqlx::query(
-                r#"UPDATE work_items
-                   SET status = ?1,
-                       payload_json = ?2,
-                       started_at = NULL,
-                       completed_at = NULL,
-                       failed_at = NULL,
-                       last_error = ?3
-                   WHERE id = ?4 AND status = ?5"#,
-            )
-            .bind(&pending)
-            .bind(serde_json::to_string(&payload)?)
-            .bind(reason)
-            .bind(&item_id)
-            .bind(&running)
-            .execute(&mut **tx)
-            .await
-            .context("requeue running InvokeAgent work item on startup (no journal)")?
-            .rows_affected();
+            let updated = requeue_startup_invoke_tx(tx, &item_id, &payload, reason)
+                .await
+                .context("requeue running InvokeAgent work item on startup (no journal)")?;
             if updated > 0 {
                 settle_host_cleanup_after_startup_requeue_tx(
                     tx,
@@ -1795,25 +1634,9 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
                         }),
                     );
                 }
-                let updated = sqlx::query(
-                    r#"UPDATE work_items
-                       SET status = ?1,
-                           payload_json = ?2,
-                           started_at = NULL,
-                           completed_at = NULL,
-                           failed_at = NULL,
-                           last_error = ?3
-                       WHERE id = ?4 AND status = ?5"#,
-                )
-                .bind(&pending)
-                .bind(serde_json::to_string(&payload)?)
-                .bind(reason)
-                .bind(&item_id)
-                .bind(&running)
-                .execute(&mut **tx)
-                .await
-                .context("replay startup requeue for InvokeAgent work item")?
-                .rows_affected();
+                let updated = requeue_startup_invoke_tx(tx, &item_id, &payload, reason)
+                    .await
+                    .context("replay startup requeue for InvokeAgent work item")?;
                 if updated > 0 {
                     settle_host_cleanup_after_startup_requeue_tx(
                         tx,
@@ -1911,25 +1734,9 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
                 }),
             );
         }
-        let updated = sqlx::query(
-            r#"UPDATE work_items
-               SET status = ?1,
-                   payload_json = ?2,
-                   started_at = NULL,
-                   completed_at = NULL,
-                   failed_at = NULL,
-                   last_error = ?3
-               WHERE id = ?4 AND status = ?5"#,
-        )
-        .bind(&pending)
-        .bind(serde_json::to_string(&payload)?)
-        .bind(reason)
-        .bind(&item_id)
-        .bind(&running)
-        .execute(&mut **tx)
-        .await
-        .context("requeue running InvokeAgent work item on startup")?
-        .rows_affected();
+        let updated = requeue_startup_invoke_tx(tx, &item_id, &payload, reason)
+            .await
+            .context("requeue running InvokeAgent work item on startup")?;
         if updated > 0 {
             settle_host_cleanup_after_startup_requeue_tx(
                 tx,
@@ -1946,6 +1753,32 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
         requeued += updated;
     }
     Ok(requeued)
+}
+
+async fn requeue_startup_invoke_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    id: &str,
+    payload: &serde_json::Value,
+    reason: &str,
+) -> Result<u64> {
+    let result = sqlx::query(
+        r#"UPDATE work_items
+           SET status = ?1,
+               payload_json = ?2,
+               started_at = NULL,
+               completed_at = NULL,
+               failed_at = NULL,
+               last_error = ?3
+           WHERE id = ?4 AND status = ?5"#,
+    )
+    .bind("pending")
+    .bind(serde_json::to_string(payload)?)
+    .bind(reason)
+    .bind(id)
+    .bind("running")
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 async fn settle_host_cleanup_after_startup_requeue_tx(
@@ -2234,13 +2067,8 @@ pub async fn requeue_stale_starting_invoke_agent_sessions(
     reason: &str,
 ) -> Result<u64> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
+    let mut tx = begin_repository_transaction(
         pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_stale_starting_invoke_agent_sessions",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_stale_starting_invoke_agent_sessions",
-        ),
         "work_items.requeue_stale_starting_invoke_agent_sessions",
     )
     .await?;
@@ -2270,16 +2098,9 @@ pub async fn requeue_stale_pre_session_invoke_agents(
     reason: &str,
 ) -> Result<u64> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_stale_pre_session_invoke_agents",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_stale_pre_session_invoke_agents",
-        ),
-        "work_items.requeue_stale_pre_session_invoke_agents",
-    )
-    .await?;
+    let mut tx =
+        begin_repository_transaction(pool, "work_items.requeue_stale_pre_session_invoke_agents")
+            .await?;
     let requeued = requeue_stale_pre_session_invoke_agents_tx(
         &mut tx,
         scheduled_at,
@@ -2327,8 +2148,6 @@ pub async fn requeue_stale_pre_session_invoke_agents_tx(
     .await
     .context("load stale pre-session InvokeAgent work")?;
 
-    let pending = WorkItemStatus::Pending.to_string();
-    let running = WorkItemStatus::Running.to_string();
     let scheduled_at_rfc3339 = scheduled_at.to_rfc3339();
     let standard_stale_cutoff_rfc3339 = standard_stale_cutoff.to_rfc3339();
     let xcode_stale_cutoff_rfc3339 = xcode_stale_cutoff.to_rfc3339();
@@ -2444,25 +2263,9 @@ pub async fn requeue_stale_pre_session_invoke_agents_tx(
                 }),
             );
         }
-        let updated = sqlx::query(
-            r#"UPDATE work_items
-               SET status = ?1,
-                   payload_json = ?2,
-                   started_at = NULL,
-                   completed_at = NULL,
-                   failed_at = NULL,
-                   last_error = ?3
-               WHERE id = ?4 AND status = ?5"#,
-        )
-        .bind(&pending)
-        .bind(serde_json::to_string(&payload)?)
-        .bind(reason)
-        .bind(&item_id)
-        .bind(&running)
-        .execute(&mut **tx)
-        .await
-        .context("requeue stale pre-session InvokeAgent work item")?
-        .rows_affected();
+        let updated = requeue_startup_invoke_tx(tx, &item_id, &payload, reason)
+            .await
+            .context("requeue stale pre-session InvokeAgent work item")?;
         requeued += updated;
     }
     Ok(requeued)
@@ -2505,8 +2308,6 @@ pub async fn requeue_stale_starting_invoke_agent_sessions_tx(
     .await
     .context("load stale starting InvokeAgent sessions")?;
 
-    let pending = WorkItemStatus::Pending.to_string();
-    let running = WorkItemStatus::Running.to_string();
     let scheduled_at_rfc3339 = scheduled_at.to_rfc3339();
     let mut requeued = 0_u64;
 
@@ -2672,25 +2473,9 @@ pub async fn requeue_stale_starting_invoke_agent_sessions_tx(
                 }),
             );
         }
-        let updated = sqlx::query(
-            r#"UPDATE work_items
-               SET status = ?1,
-                   payload_json = ?2,
-                   started_at = NULL,
-                   completed_at = NULL,
-                   failed_at = NULL,
-                   last_error = ?3
-               WHERE id = ?4 AND status = ?5"#,
-        )
-        .bind(&pending)
-        .bind(serde_json::to_string(&payload)?)
-        .bind(reason)
-        .bind(&item_id)
-        .bind(&running)
-        .execute(&mut **tx)
-        .await
-        .context("requeue stale starting InvokeAgent work item")?
-        .rows_affected();
+        let updated = requeue_startup_invoke_tx(tx, &item_id, &payload, reason)
+            .await
+            .context("requeue stale starting InvokeAgent work item")?;
         requeued += updated;
 
         let notes = serde_json::json!({
@@ -2717,16 +2502,8 @@ pub async fn cancel_pending_or_running_advance_by_run(
     reason: &str,
 ) -> Result<u64> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.cancel_advance_for_parked_cursor",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.cancel_advance_for_parked_cursor",
-        ),
-        "work_items.cancel_advance_for_parked_cursor",
-    )
-    .await?;
+    let mut tx =
+        begin_repository_transaction(pool, "work_items.cancel_advance_for_parked_cursor").await?;
     let cancelled =
         cancel_pending_or_running_advance_by_run_tx(&mut tx, run_id, completed_at, reason).await?;
     tx.commit()
@@ -2855,16 +2632,8 @@ pub async fn requeue_running_invoke_agent_by_stage_for_host_interruption(
     scheduled_at: DateTime<Utc>,
 ) -> Result<Vec<String>> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_host_interruption_invoke",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_host_interruption_invoke",
-        ),
-        "work_items.requeue_host_interruption_invoke",
-    )
-    .await?;
+    let mut tx =
+        begin_repository_transaction(pool, "work_items.requeue_host_interruption_invoke").await?;
     let requeued = requeue_running_invoke_agent_by_stage_for_host_interruption_tx(
         &mut tx,
         run_id,
@@ -3111,16 +2880,9 @@ pub async fn requeue_running_invoke_agent_after_active_prompt_close(
     reason: &str,
 ) -> Result<bool> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_active_prompt_closed_invoke",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_active_prompt_closed_invoke",
-        ),
-        "work_items.requeue_active_prompt_closed_invoke",
-    )
-    .await?;
+    let mut tx =
+        begin_repository_transaction(pool, "work_items.requeue_active_prompt_closed_invoke")
+            .await?;
     let requeued = requeue_running_invoke_agent_after_active_prompt_close_tx(
         &mut tx,
         work_item_id,
@@ -3264,16 +3026,7 @@ pub async fn complete_attempt_with_capacity(
     capacity: &InvokeAgentCapacityConfig,
 ) -> Result<scheduler::RefreshQueueSummariesResult> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.complete",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.complete",
-        ),
-        "work_items.complete",
-    )
-    .await?;
+    let mut tx = begin_repository_transaction(pool, "work_items.complete").await?;
     let now = Utc::now().to_rfc3339();
     let status = WorkItemStatus::Completed.to_string();
     let mut refresh_scheduler = false;
@@ -3603,16 +3356,7 @@ pub async fn fail_attempt_with_capacity(
     capacity: &InvokeAgentCapacityConfig,
 ) -> Result<scheduler::RefreshQueueSummariesResult> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.fail",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.fail",
-        ),
-        "work_items.fail",
-    )
-    .await?;
+    let mut tx = begin_repository_transaction(pool, "work_items.fail").await?;
     let now = Utc::now().to_rfc3339();
     let status = WorkItemStatus::Failed.to_string();
     let existing =
@@ -4233,16 +3977,9 @@ pub async fn requeue_attempt_after_transient_persistence_contention(
     expected_agent_execution_id: Option<AgentExecutionId>,
 ) -> Result<bool> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_transient_persistence_contention",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_transient_persistence_contention",
-        ),
-        "work_items.requeue_transient_persistence_contention",
-    )
-    .await?;
+    let mut tx =
+        begin_repository_transaction(pool, "work_items.requeue_transient_persistence_contention")
+            .await?;
     let row = sqlx::query(
         r#"SELECT attempt_count, kind, payload_json FROM work_items WHERE id = ?1 AND status = ?2"#,
     )
@@ -4373,16 +4110,7 @@ pub async fn is_current_invoke_agent_attempt_tx(
 
 pub async fn cancel_running_by_run(pool: &SqlitePool, run_id: RunId) -> Result<()> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.cancel_running_by_run",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.cancel_running_by_run",
-        ),
-        "work_items.cancel_running_by_run",
-    )
-    .await?;
+    let mut tx = begin_repository_transaction(pool, "work_items.cancel_running_by_run").await?;
     cancel_running_by_run_tx(&mut tx, run_id, Utc::now()).await?;
     tx.commit()
         .await
@@ -4509,81 +4237,36 @@ pub async fn find_by_id(pool: &SqlitePool, id: &str) -> Result<Option<WorkItem>>
     .await
     .context("find work item by id")?;
 
-    row.map(|r| {
-        parse_work_item_row(
-            r.get("id"),
-            r.get("kind"),
-            r.get("payload_json"),
-            r.get("status"),
-            r.get("run_id"),
-            r.get("stage_id"),
-            r.get("created_at"),
-            r.get("scheduled_at"),
-            r.get("attempt_count"),
-            r.get("last_error"),
-        )
-    })
-    .transpose()
+    row.map(parse_work_item_row).transpose()
 }
 
 pub async fn list_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<WorkItem>> {
-    let run_id_str = run_id.to_string();
-    let rows = sqlx::query(
-        r#"SELECT id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, attempt_count, last_error
-           FROM work_items WHERE run_id = ?1 ORDER BY created_at ASC"#,
-    )
-    .bind(run_id_str)
-    .fetch_all(pool)
-    .await
-    .context("list work items by run")?;
-
-    rows.into_iter()
-        .map(|r| {
-            parse_work_item_row(
-                r.get("id"),
-                r.get("kind"),
-                r.get("payload_json"),
-                r.get("status"),
-                r.get("run_id"),
-                r.get("stage_id"),
-                r.get("created_at"),
-                r.get("scheduled_at"),
-                r.get("attempt_count"),
-                r.get("last_error"),
-            )
-        })
-        .collect()
+    list_work_items_for_run(pool, run_id, "list work items by run").await
 }
 
 pub async fn list_by_run_tx(
     tx: &mut Transaction<'_, Sqlite>,
     run_id: RunId,
 ) -> Result<Vec<WorkItem>> {
+    list_work_items_for_run(&mut **tx, run_id, "list work items by run in transaction").await
+}
+
+async fn list_work_items_for_run<'e>(
+    executor: impl Executor<'e, Database = Sqlite>,
+    run_id: RunId,
+    context: &'static str,
+) -> Result<Vec<WorkItem>> {
+    let run_id_str = run_id.to_string();
     let rows = sqlx::query(
         r#"SELECT id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, attempt_count, last_error
            FROM work_items WHERE run_id = ?1 ORDER BY created_at ASC"#,
     )
-    .bind(run_id.to_string())
-    .fetch_all(&mut **tx)
+    .bind(run_id_str)
+    .fetch_all(executor)
     .await
-    .context("list work items by run in transaction")?;
+    .context(context)?;
 
-    rows.into_iter()
-        .map(|row| {
-            parse_work_item_row(
-                row.get("id"),
-                row.get("kind"),
-                row.get("payload_json"),
-                row.get("status"),
-                row.get("run_id"),
-                row.get("stage_id"),
-                row.get("created_at"),
-                row.get("scheduled_at"),
-                row.get("attempt_count"),
-                row.get("last_error"),
-            )
-        })
-        .collect()
+    rows.into_iter().map(parse_work_item_row).collect()
 }
 
 pub async fn list_by_status(pool: &SqlitePool, status: WorkItemStatus) -> Result<Vec<WorkItem>> {
@@ -4596,36 +4279,15 @@ pub async fn list_by_status(pool: &SqlitePool, status: WorkItemStatus) -> Result
     .await
     .context("list work items by status")?;
 
-    rows.into_iter()
-        .map(|r| {
-            parse_work_item_row(
-                r.get("id"),
-                r.get("kind"),
-                r.get("payload_json"),
-                r.get("status"),
-                r.get("run_id"),
-                r.get("stage_id"),
-                r.get("created_at"),
-                r.get("scheduled_at"),
-                r.get("attempt_count"),
-                r.get("last_error"),
-            )
-        })
-        .collect()
+    rows.into_iter().map(parse_work_item_row).collect()
 }
 
-fn parse_work_item_row(
-    id: String,
-    kind: String,
-    payload_json: String,
-    status: String,
-    run_id: Option<String>,
-    stage_id: Option<String>,
-    created_at: String,
-    scheduled_at: String,
-    attempt_count: i64,
-    last_error: Option<String>,
-) -> Result<WorkItem> {
+fn parse_work_item_row(row: SqliteRow) -> Result<WorkItem> {
+    let kind: String = row.get("kind");
+    let status: String = row.get("status");
+    let run_id: Option<String> = row.get("run_id");
+    let created_at: String = row.get("created_at");
+    let scheduled_at: String = row.get("scheduled_at");
     let kind_val: WorkItemKind = kind.parse().map_err(|e: String| anyhow::anyhow!(e))?;
     let status_val: WorkItemStatus = status.parse().map_err(|e: String| anyhow::anyhow!(e))?;
     let run_id_val: Option<RunId> = run_id
@@ -4643,16 +4305,16 @@ fn parse_work_item_row(
         .with_timezone(&Utc);
 
     Ok(WorkItem {
-        id,
+        id: row.get("id"),
         kind: kind_val,
-        payload_json,
+        payload_json: row.get("payload_json"),
         status: status_val,
         run_id: run_id_val,
-        stage_id,
+        stage_id: row.get("stage_id"),
         created_at: created_at_dt,
         scheduled_at: scheduled_at_dt,
-        attempt_count,
-        last_error,
+        attempt_count: row.get("attempt_count"),
+        last_error: row.get("last_error"),
     })
 }
 
@@ -5889,7 +5551,9 @@ mod tests {
     async fn p091_claim_next_quarantines_malformed_typed_advance_and_claims_next() {
         let pool = test_pool().await;
         let run_id = RunId::new();
-        let now = Utc::now();
+        let now = DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
         enqueue(
             &pool,
             &WorkItem {
@@ -5954,7 +5618,9 @@ mod tests {
     async fn p091_claim_next_quarantines_source_work_item_only_retry_advance() {
         let pool = test_pool().await;
         let run_id = RunId::new();
-        let now = Utc::now();
+        let now = DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
         enqueue(
             &pool,
             &WorkItem {
