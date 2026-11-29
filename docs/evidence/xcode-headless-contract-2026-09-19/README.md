@@ -25,7 +25,13 @@ or proof that Apple's implementation lacks enforcement.
 | --- | --- |
 | [mcp-2025-06-18.json](mcp-2025-06-18.json) | Exact initialize and tools/list exchanges; request offered 2025-11-25 and server selected 2025-06-18 |
 | [mcp-2024-11-05.json](mcp-2024-11-05.json) | Exact metadata exchanges offering the previously used 2024-11-05 protocol |
-| [schema-index.json](schema-index.json) | Derived per-tool fields, requirements, source pointers and inventory counts; not authorization policy |
+| [Archived schema index](https://github.com/lueurxax/chainworks-forge/blob/82b1d72581e6503e5e19a40e5a1164b2b9f2ae3b/docs/evidence/xcode-headless-contract-2026-09-19/schema-index.json) | Derived per-tool fields, requirements, source pointers and inventory counts for these two unchanged captures |
+
+From a checkout with the original commit, read the exact archived index offline.
+
+```sh
+git show 82b1d72581e6503e5e19a40e5a1164b2b9f2ae3b:docs/evidence/xcode-headless-contract-2026-09-19/schema-index.json
+```
 
 Captured installation: Xcode 27.0, build `27A266a`; server `xcode-tools`,
 version `25317`. Host PID 29224, UID 501, start identity
