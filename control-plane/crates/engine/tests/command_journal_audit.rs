@@ -14,15 +14,17 @@
 //!
 //! The commands themselves may fail (e.g. cancelling a non-existent run) —
 //! the journal INSERT happens before execution so it's unaffected.
+//! P083 lifecycle replays preserve the original transactional journal entry.
 
 use chrono::Utc;
 use db::pool::create_pool;
 use domain::commands::{
     ApproveStageCmd, CallerContext, CallerSurface, CancelRunCmd, Command,
-    OverrideArtifactContractCmd, PrincipalClass, RunStewardAnalysisCmd, StartRunCmd,
+    OverrideArtifactContractCmd, P083RollbackExecutionCmd, P083SetEnforcementModeCmd,
+    PrincipalClass, RunStewardAnalysisCmd, StartRunCmd,
 };
 use domain::ids::{IdeaId, RunId};
-use engine::command_handler::CommandHandler;
+use engine::command_handler::{CommandHandler, CommandResult};
 use engine::event_bus;
 use engine::work_queue::WorkQueue;
 use sqlx::{Row, SqlitePool};
@@ -307,4 +309,109 @@ async fn test_command_journal_caller_columns_nullable_for_pre_p029_rows() {
     // And CallerSurface::Mcp round-trips through the display impl as "mcp".
     assert_eq!(CallerSurface::Mcp.to_string(), "mcp");
     assert_eq!(CallerSurface::Graphql.to_string(), "graphql");
+}
+
+#[tokio::test]
+async fn p083_mode_commands_replay_original_journal_without_repeating_writes() {
+    const PRIMARY: &str = "11111111-1111-4111-8111-111111111111";
+    const ALIAS: &str = "22222222-2222-4222-8222-222222222222";
+
+    for tool in ["p083.rollback_execution", "p083.set_enforcement_mode"] {
+        let pool = test_pool().await;
+        let handler = make_handler(pool.clone());
+        let command = |request_id: &str, reason: &str| match tool {
+            "p083.rollback_execution" => Command::P083RollbackExecution(P083RollbackExecutionCmd {
+                request_id: request_id.into(),
+                target_enforcement_mode: "permissive".into(),
+                reason: reason.into(),
+            }),
+            _ => Command::P083SetEnforcementMode(P083SetEnforcementModeCmd {
+                request_id: request_id.into(),
+                target_mode: "permissive".into(),
+                reason: reason.into(),
+            }),
+        };
+        let caller = |class: PrincipalClass, request_id: &str| {
+            CallerContext::mcp("mode-operator", &class, tool).with_request_id(request_id)
+        };
+        let mut original_journal = None;
+        for (request_id, reason) in [
+            (PRIMARY, "original reason"),
+            (PRIMARY, "same request retried"),
+            (ALIAS, "same intent with a new request"),
+        ] {
+            let recorded = handler
+                .handle(
+                    command(request_id, reason),
+                    caller(PrincipalClass::Operator, request_id),
+                )
+                .await
+                .unwrap();
+            let (mode, journal, canonical_request_id) = match recorded.result {
+                CommandResult::P083RollbackExecutionScheduled {
+                    rollback_mode: mode,
+                    journal_id,
+                    idempotency_request_id,
+                }
+                | CommandResult::P083EnforcementModeSet {
+                    enforcement_mode: mode,
+                    journal_id,
+                    idempotency_request_id,
+                } => (mode, journal_id, idempotency_request_id),
+                _ => panic!("unexpected result for {tool}"),
+            };
+            assert_eq!(mode, "permissive");
+            assert_eq!(canonical_request_id, PRIMARY);
+            assert_eq!(
+                &journal,
+                original_journal.get_or_insert(recorded.journal_id)
+            );
+        }
+        let denial = handler
+            .handle(
+                command(ALIAS, "unauthorized replay"),
+                caller(PrincipalClass::Agent, ALIAS),
+            )
+            .await
+            .err()
+            .expect("agent cannot replay a mode command");
+        assert_eq!(
+            denial.to_string(),
+            "forbidden: P083 lifecycle commands require operator principal"
+        );
+
+        let journal_rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, result_status FROM command_journal")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            journal_rows,
+            vec![(original_journal.unwrap(), "completed".into())]
+        );
+        let leases: Vec<(String, String)> =
+            sqlx::query_as("SELECT request_id, lease_state FROM command_idempotency")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(leases, vec![(PRIMARY.into(), "committed".into())]);
+        let aliases: Vec<(String, String)> =
+            sqlx::query_as("SELECT request_id, canonical_request_id FROM command_request_aliases")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(aliases, vec![(ALIAS.into(), PRIMARY.into())]);
+        let audit_counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM p083_rollback_audit),
+                    (SELECT COUNT(*) FROM p083_enforcement_mode_transition_journal)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if tool == "p083.rollback_execution" {
+            assert_eq!(audit_counts, (1, 0));
+        } else {
+            assert_eq!(audit_counts, (0, 1));
+        }
+    }
 }
