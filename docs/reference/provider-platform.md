@@ -4,18 +4,9 @@ Stable reference for the multi-provider, settings, diagnostics, and pilot-readin
 
 ## Purpose
 
-The provider layer is part of the product, not hidden glue.
-
-The app must be able to:
-
-- configure real provider families,
-- persist machine-local runtime settings,
-- validate the environment before run start,
-- freeze provider bindings into the run snapshot,
-- normalize receipts and costs,
-- and onboard a fresh machine without tribal knowledge.
-
-This document records that implemented baseline as a reference contract.
+The Rust control plane resolves provider bindings, launches ACP providers, and
+records execution and usage. The Swift operator shell presents provider capacity
+and readiness from daemon projections.
 
 Related stable docs:
 
@@ -61,95 +52,12 @@ Runtime transport selection and per-agent MCP policy are adjacent contracts, but
 
 ## Core components
 
-The provider-platform baseline consists of:
-
 | Component | Responsibility |
 |---|---|
-| `ProviderRegistry` | In-memory runtime registry of configured providers and their latest derived health |
-| `ProviderAdapter` layer | Provider-family execution adapters behind the engine boundary |
-| `BackendProfileResolverV2` | Resolve catalog backend profiles against configured providers and overrides |
-| `AppConfigurationStore` | Persist non-secret machine-local runtime configuration |
-| `ProviderSettingsStore` | Persist configured providers and provider preferences |
-| `KeychainSecretStore` | Persist secrets outside plain app storage |
-| `PreflightService` / diagnostics | Validate provider/platform/workspace readiness before start |
-| `SettingsTransferService` | Import/export secret-safe settings packages |
-| `SupportBundleExporter` | Export diagnostic bundles distinct from settings transfer |
-| `FirstRunSetupWizard` | Guided machine bootstrap |
-| `SettingsView` System Readiness segment | Operator-facing health summary for the provider/platform slice (formerly `PilotReadinessView`, now under Settings in the consolidated operator shell) |
-
-## Durable configuration model
-
-Two persisted non-secret stores plus Keychain form the configuration baseline:
-
-1. `AppConfigurationStore`
-2. `ProviderSettingsStore`
-3. `KeychainSecretStore`
-
-`AppConfiguration` owns:
-
-- `runStorageBasePath`
-- `worktreeBasePath`
-- `workflowSourcePath`
-- `agentCatalogSourcePath`
-- `supportBundleExportPath`
-- `activeConfigurationSource`
-
-`ProviderSettings` owns:
-
-- configured providers,
-- preferred providers by family,
-- notification preferences,
-- preflight policy.
-
-Secrets never live in YAML or plain app storage.
-
-## Configuration precedence
-
-After the provider-platform baseline lands, persisted settings become the canonical runtime source of truth.
-
-Environment variables are allowed only as:
-
-- first-run seeding,
-- or explicit development override.
-
-The serialized configuration sources are:
-
-- `persisted_settings`
-- `seeded_from_env`
-- `development_env_override`
-
-Diagnostics and preflight must show which source is active.
-
-## Provider registry and health
-
-`ConfiguredProvider` is durable configuration.
-`ProviderHealthSnapshot` is derived runtime state.
-
-Health is refreshed:
-
-- on app launch,
-- on explicit diagnostics runs,
-- before preflight-backed run start,
-- after provider settings change.
-
-Health is not treated as persisted truth across relaunch.
-
-The capability model covers:
-
-- streaming,
-- tools,
-- structured output,
-- effort control,
-- session resume,
-- file editing,
-- sandbox hints.
-
-Those capabilities are consumed by:
-
-- diagnostics,
-- backend profile validation,
-- run-start warnings,
-- adapter behavior.
+| Workflow compiler | Resolve catalog backend profiles and freeze planned bindings |
+| ACP adapters | Launch provider sessions and interpret runtime evidence |
+| Engine scheduler | Enforce provider capacity and persist execution state |
+| Settings | Show provider and scheduler health from control-plane readback |
 
 ## Immutable provider bindings
 
@@ -221,13 +129,11 @@ Preflight categories:
 - `warn` -> diagnostic amber; external start advised only with caution
 - `fail` -> diagnostic red; external start likely to fail
 
-Preflight reads from persisted configuration stores, not ad hoc path state.
-
-Preflight consumes ACP-era adapter health, persisted provider configuration, and runtime compatibility truth directly from the provider platform and runtime layers.
+The daemon owns runtime readiness and admission. See the [control-plane reference](rust-control-plane.md) for provider launch and preflight behavior.
 
 ## Usage receipts
 
-Providers expose different billing and usage shapes, so the app normalizes them into a common receipt surface.
+The control plane records provider usage in a common receipt surface.
 
 Per provider-backed `AgentExecution`, the system records:
 
@@ -244,48 +150,12 @@ Per provider-backed `AgentExecution`, the system records:
 
 This makes cost and performance visible in operator surfaces without discarding provider-specific truth.
 
-## Settings transfer and support bundles
+## Settings and readiness
 
-Settings transfer and support export are separate products.
+The Settings tab shows system readiness, provider capacity, and runtime
+diagnostics. See [macOS operator navigation](macos-operator-navigation.md#settings)
+for the operator surface.
 
-Settings transfer:
-
-- uses `chainworks-settings.json`,
-- includes `transferSchemaVersion`,
-- includes app configuration and provider settings,
-- never exports secrets,
-- carries secret placeholders and remediation on import.
-
-Support bundles:
-
-- are diagnostic exports,
-- can include reports, logs, provider verification summary, configuration summary without secrets, artifact index, app version, and adapter versions,
-- are not interchangeable with settings transfer.
-
-## First-run and pilot-readiness surfaces
-
-The provider-platform baseline includes:
-
-- `FirstRunSetupWizard`
-- `ProviderSettingsView`
-- `PreflightReportView`
-- `SettingsView` System Readiness segment (successor to the former `PilotReadinessView`)
-- `ProviderSetupEvidencePanel`
-
-Those surfaces cover:
-
-- workspace/YAML selection,
-- provider configuration,
-- provider verification,
-- ACP runtime readiness and provider diagnostics,
-- sample-run bootstrap (Diagnostic-only),
-- current provider/YAML/workspace health,
-- configuration source,
-- last successful run,
-- blocked runs,
-- pending approvals (Diagnostic-only).
-
-The goal is to make the system operable on a fresh machine, not just understandable to someone already living in the codebase.
 ## Boundaries
 
 This reference intentionally stops at provider/platform readiness.

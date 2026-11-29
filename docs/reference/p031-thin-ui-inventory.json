@@ -117,14 +117,6 @@
       "reason": "Provider settings remain outside P031 workflow-truth UI scope."
     },
     {
-      "path": "Chainworks Forge/Views/ProviderSetupEvidencePanel.swift",
-      "reason": "Provider setup evidence remains outside P031 workflow-truth UI scope."
-    },
-    {
-      "path": "Chainworks Forge/Views/ProviderTroubleshootingPanel.swift",
-      "reason": "Provider troubleshooting remains outside P031 workflow-truth UI scope."
-    },
-    {
       "path": "Chainworks Forge/Views/ReleaseGateView.swift",
       "reason": "Release gate surface remains outside P031 governed workflow read surfaces."
     },

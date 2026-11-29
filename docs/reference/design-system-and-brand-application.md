@@ -109,8 +109,6 @@ The same system is carried into:
 - `ProviderSettingsView`
 - `SettingsView` System Readiness segment (successor to the former `PilotReadinessView`)
 - `FirstRunSetupWizard`
-- `ProviderSetupEvidencePanel`
-- `ProviderTroubleshootingPanel`
 
 ### Recovery and supporting surfaces
 
