@@ -11,6 +11,7 @@ use domain::escalation::{
     EscalationTierKind,
 };
 use domain::ids::{AgentExecutionId, RunId};
+use workflow::escalation_policy::{AppliesToYaml, EscalationPolicyYaml};
 
 async fn insert_minimal_run(pool: &sqlx::SqlitePool, run_id: RunId) {
     use chrono::Utc;
@@ -1192,24 +1193,14 @@ async fn p058_insert_event_tx_rejects_oversized_tier_and_trigger_fields() {
     );
 }
 
-/// P058 SEC-003: validate_policies_for_ambiguous_bindings returns diagnostics when two
-/// policies share the same (agent_id, backend_profile_id, stage_id) binding tuple.
-#[test]
-fn p058_compile_rejects_ambiguous_policy_bindings() {
-    use workflow::escalation_policy::{
-        validate_policies_for_ambiguous_bindings, AppliesToYaml, EscalationPolicyYaml,
-        EscalationTierYaml, EscalationTriggerYaml,
-    };
+fn same_backend_retry_policy(policy_id: &str, applies_to: AppliesToYaml) -> EscalationPolicyYaml {
+    use workflow::escalation_policy::{EscalationTierYaml, EscalationTriggerYaml};
 
-    let make_policy = |policy_id: &str, agent_id: &str| EscalationPolicyYaml {
-        policy_id: policy_id.to_string(),
+    EscalationPolicyYaml {
+        policy_id: policy_id.into(),
         schema_version: "escalation_policy_v1".into(),
         enabled_default: false,
-        applies_to: AppliesToYaml {
-            agent_id: Some(agent_id.into()),
-            backend_profile_id: None,
-            stage_id: None,
-        },
+        applies_to,
         max_chain_attempts: 3,
         max_chain_wall_clock_seconds: 3600,
         triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
@@ -1219,6 +1210,24 @@ fn p058_compile_rejects_ambiguous_policy_bindings() {
             backend_profile_id: None,
             max_attempts: Some(2),
         }],
+    }
+}
+
+/// P058 SEC-003: validate_policies_for_ambiguous_bindings returns diagnostics when two
+/// policies share the same (agent_id, backend_profile_id, stage_id) binding tuple.
+#[test]
+fn p058_compile_rejects_ambiguous_policy_bindings() {
+    use workflow::escalation_policy::validate_policies_for_ambiguous_bindings;
+
+    let make_policy = |policy_id: &str, agent_id: &str| {
+        same_backend_retry_policy(
+            policy_id,
+            AppliesToYaml {
+                agent_id: Some(agent_id.into()),
+                backend_profile_id: None,
+                stage_id: None,
+            },
+        )
     };
 
     let policies = vec![
@@ -1248,29 +1257,17 @@ fn p058_compile_rejects_ambiguous_policy_bindings() {
 /// P058 SEC-003: distinct agent_id bindings are NOT ambiguous.
 #[test]
 fn p058_compile_allows_distinct_policy_bindings() {
-    use workflow::escalation_policy::{
-        validate_policies_for_ambiguous_bindings, AppliesToYaml, EscalationPolicyYaml,
-        EscalationTierYaml, EscalationTriggerYaml,
-    };
+    use workflow::escalation_policy::validate_policies_for_ambiguous_bindings;
 
-    let make_policy = |policy_id: &str, agent_id: &str| EscalationPolicyYaml {
-        policy_id: policy_id.to_string(),
-        schema_version: "escalation_policy_v1".into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
-            agent_id: Some(agent_id.into()),
-            backend_profile_id: None,
-            stage_id: None,
-        },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![EscalationTierYaml {
-            tier_id: "retry".into(),
-            kind: "same_backend_retry".into(),
-            backend_profile_id: None,
-            max_attempts: Some(2),
-        }],
+    let make_policy = |policy_id: &str, agent_id: &str| {
+        same_backend_retry_policy(
+            policy_id,
+            AppliesToYaml {
+                agent_id: Some(agent_id.into()),
+                backend_profile_id: None,
+                stage_id: None,
+            },
+        )
     };
 
     let policies = vec![
@@ -1290,49 +1287,27 @@ fn p058_compile_allows_distinct_policy_bindings() {
 /// are ambiguous when the agent uses that profile (equal-specificity binding_precedence rule).
 #[test]
 fn p058_compile_rejects_cross_axis_ambiguous_bindings() {
-    use workflow::escalation_policy::{
-        validate_policies_for_ambiguous_bindings, AppliesToYaml, EscalationPolicyYaml,
-        EscalationTierYaml, EscalationTriggerYaml,
-    };
-
-    let tier = || EscalationTierYaml {
-        tier_id: "retry".into(),
-        kind: "same_backend_retry".into(),
-        backend_profile_id: None,
-        max_attempts: Some(2),
-    };
+    use workflow::escalation_policy::validate_policies_for_ambiguous_bindings;
 
     // Policy A binds to agent_id "code_writer" (no backend_profile_id, no stage_id).
-    let policy_by_agent = EscalationPolicyYaml {
-        policy_id: "by_agent".into(),
-        schema_version: "escalation_policy_v1".into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
+    let policy_by_agent = same_backend_retry_policy(
+        "by_agent",
+        AppliesToYaml {
             agent_id: Some("code_writer".into()),
             backend_profile_id: None,
             stage_id: None,
         },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![tier()],
-    };
+    );
 
     // Policy B binds to backend_profile_id "claude_builder" (no agent_id, no stage_id).
-    let policy_by_profile = EscalationPolicyYaml {
-        policy_id: "by_profile".into(),
-        schema_version: "escalation_policy_v1".into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
+    let policy_by_profile = same_backend_retry_policy(
+        "by_profile",
+        AppliesToYaml {
             agent_id: None,
             backend_profile_id: Some("claude_builder".into()),
             stage_id: None,
         },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![tier()],
-    };
+    );
 
     // code_writer uses claude_builder — cross-axis ambiguity.
     let mut agent_to_profile = std::collections::HashMap::new();
@@ -1361,48 +1336,26 @@ fn p058_compile_rejects_cross_axis_ambiguous_bindings() {
 /// NOT ambiguous (the agent uses a different profile, so only one policy can match).
 #[test]
 fn p058_compile_allows_cross_axis_non_overlapping_bindings() {
-    use workflow::escalation_policy::{
-        validate_policies_for_ambiguous_bindings, AppliesToYaml, EscalationPolicyYaml,
-        EscalationTierYaml, EscalationTriggerYaml,
-    };
+    use workflow::escalation_policy::validate_policies_for_ambiguous_bindings;
 
-    let tier = || EscalationTierYaml {
-        tier_id: "retry".into(),
-        kind: "same_backend_retry".into(),
-        backend_profile_id: None,
-        max_attempts: Some(2),
-    };
-
-    let policy_by_agent = EscalationPolicyYaml {
-        policy_id: "by_agent".into(),
-        schema_version: "escalation_policy_v1".into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
+    let policy_by_agent = same_backend_retry_policy(
+        "by_agent",
+        AppliesToYaml {
             agent_id: Some("code_writer".into()),
             backend_profile_id: None,
             stage_id: None,
         },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![tier()],
-    };
+    );
 
     // Policy targets a DIFFERENT profile than code_writer uses.
-    let policy_by_different_profile = EscalationPolicyYaml {
-        policy_id: "by_different_profile".into(),
-        schema_version: "escalation_policy_v1".into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
+    let policy_by_different_profile = same_backend_retry_policy(
+        "by_different_profile",
+        AppliesToYaml {
             agent_id: None,
             backend_profile_id: Some("some_other_profile".into()),
             stage_id: None,
         },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![tier()],
-    };
+    );
 
     // code_writer uses claude_builder; some_other_profile is for a different agent.
     let mut agent_to_profile = std::collections::HashMap::new();
@@ -1420,49 +1373,27 @@ fn p058_compile_allows_cross_axis_non_overlapping_bindings() {
 /// {stage_id, backend_profile_id} with matching agent+profile in the same stage is ambiguous.
 #[test]
 fn p058_compile_rejects_stage_scoped_cross_axis_ambiguous_bindings() {
-    use workflow::escalation_policy::{
-        validate_policies_for_ambiguous_bindings, AppliesToYaml, EscalationPolicyYaml,
-        EscalationTierYaml, EscalationTriggerYaml,
-    };
-
-    let tier = || EscalationTierYaml {
-        tier_id: "retry".into(),
-        kind: "same_backend_retry".into(),
-        backend_profile_id: None,
-        max_attempts: Some(2),
-    };
+    use workflow::escalation_policy::validate_policies_for_ambiguous_bindings;
 
     // Policy A: {stage_id=state_3, agent_id=code_writer}
-    let policy_stage_agent = EscalationPolicyYaml {
-        policy_id: "stage_agent_policy".into(),
-        schema_version: "escalation_policy_v1".into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
+    let policy_stage_agent = same_backend_retry_policy(
+        "stage_agent_policy",
+        AppliesToYaml {
             stage_id: Some("state_3".into()),
             agent_id: Some("code_writer".into()),
             backend_profile_id: None,
         },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![tier()],
-    };
+    );
 
     // Policy B: {stage_id=state_3, backend_profile_id=claude_builder}
-    let policy_stage_profile = EscalationPolicyYaml {
-        policy_id: "stage_profile_policy".into(),
-        schema_version: "escalation_policy_v1".into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
+    let policy_stage_profile = same_backend_retry_policy(
+        "stage_profile_policy",
+        AppliesToYaml {
             stage_id: Some("state_3".into()),
             agent_id: None,
             backend_profile_id: Some("claude_builder".into()),
         },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![tier()],
-    };
+    );
 
     // code_writer uses claude_builder — both policies match agent in state_3.
     let mut agent_to_profile = std::collections::HashMap::new();
@@ -1491,48 +1422,26 @@ fn p058_compile_rejects_stage_scoped_cross_axis_ambiguous_bindings() {
 /// stages are NOT ambiguous.
 #[test]
 fn p058_compile_allows_stage_scoped_bindings_for_different_stages() {
-    use workflow::escalation_policy::{
-        validate_policies_for_ambiguous_bindings, AppliesToYaml, EscalationPolicyYaml,
-        EscalationTierYaml, EscalationTriggerYaml,
-    };
+    use workflow::escalation_policy::validate_policies_for_ambiguous_bindings;
 
-    let tier = || EscalationTierYaml {
-        tier_id: "retry".into(),
-        kind: "same_backend_retry".into(),
-        backend_profile_id: None,
-        max_attempts: Some(2),
-    };
-
-    let policy_stage_a = EscalationPolicyYaml {
-        policy_id: "stage_a_agent".into(),
-        schema_version: "escalation_policy_v1".into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
+    let policy_stage_a = same_backend_retry_policy(
+        "stage_a_agent",
+        AppliesToYaml {
             stage_id: Some("state_3".into()),
             agent_id: Some("code_writer".into()),
             backend_profile_id: None,
         },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![tier()],
-    };
+    );
 
     // Different stage — no overlap.
-    let policy_stage_b = EscalationPolicyYaml {
-        policy_id: "stage_b_profile".into(),
-        schema_version: "escalation_policy_v1".into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
+    let policy_stage_b = same_backend_retry_policy(
+        "stage_b_profile",
+        AppliesToYaml {
             stage_id: Some("state_5".into()),
             agent_id: None,
             backend_profile_id: Some("claude_builder".into()),
         },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![tier()],
-    };
+    );
 
     let mut agent_to_profile = std::collections::HashMap::new();
     agent_to_profile.insert("code_writer", "claude_builder");
@@ -1550,30 +1459,16 @@ fn p058_compile_allows_stage_scoped_bindings_for_different_stages() {
 #[test]
 fn p058_compile_rejects_unsafe_side_effect_stage_binding() {
     use std::collections::HashSet;
-    use workflow::escalation_policy::{
-        validate_policies_for_unsafe_stage_bindings, AppliesToYaml, EscalationPolicyYaml,
-        EscalationTierYaml, EscalationTriggerYaml,
-    };
+    use workflow::escalation_policy::validate_policies_for_unsafe_stage_bindings;
 
-    let policy = EscalationPolicyYaml {
-        policy_id: "unsafe_release_policy".into(),
-        schema_version: "escalation_policy_v1".into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
+    let policy = same_backend_retry_policy(
+        "unsafe_release_policy",
+        AppliesToYaml {
             agent_id: None,
             backend_profile_id: None,
             stage_id: Some("state_11_manual_release".into()),
         },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![EscalationTierYaml {
-            tier_id: "retry".into(),
-            kind: "same_backend_retry".into(),
-            backend_profile_id: None,
-            max_attempts: Some(2),
-        }],
-    };
+    );
 
     let mut unsafe_stage_ids = HashSet::new();
     unsafe_stage_ids.insert("state_11_manual_release".into());
@@ -1599,30 +1494,16 @@ fn p058_compile_rejects_unsafe_side_effect_stage_binding() {
 #[test]
 fn p058_compile_allows_safe_stage_binding() {
     use std::collections::HashSet;
-    use workflow::escalation_policy::{
-        validate_policies_for_unsafe_stage_bindings, AppliesToYaml, EscalationPolicyYaml,
-        EscalationTierYaml, EscalationTriggerYaml,
-    };
+    use workflow::escalation_policy::validate_policies_for_unsafe_stage_bindings;
 
-    let policy = EscalationPolicyYaml {
-        policy_id: "safe_impl_policy".into(),
-        schema_version: "escalation_policy_v1".into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
+    let policy = same_backend_retry_policy(
+        "safe_impl_policy",
+        AppliesToYaml {
             agent_id: Some("code_writer".into()),
             backend_profile_id: None,
             stage_id: None,
         },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![EscalationTierYaml {
-            tier_id: "retry".into(),
-            kind: "same_backend_retry".into(),
-            backend_profile_id: None,
-            max_attempts: Some(2),
-        }],
-    };
+    );
 
     let mut unsafe_stage_ids = HashSet::new();
     unsafe_stage_ids.insert("state_11_manual_release".into());
@@ -2540,21 +2421,29 @@ async fn setup_shadow_test_exec(pool: &sqlx::SqlitePool) -> AgentExecutionId {
     exec_id
 }
 
+async fn write_shadow_columns(
+    tier_id: Option<&str>,
+    trigger_raw: Option<&str>,
+    decision_json: Option<&str>,
+) -> anyhow::Result<()> {
+    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let exec_id = setup_shadow_test_exec(&pool).await;
+    let mut tx = pool.begin().await.unwrap();
+    escalation::update_shadow_escalation_columns_tx(
+        &mut tx,
+        &exec_id.to_string(),
+        tier_id,
+        trigger_raw,
+        decision_json,
+    )
+    .await
+}
+
 /// BLOCK-2 / P058-SEC-M1: tier_id must reject sk-* credential prefix.
 #[tokio::test]
 async fn p058_shadow_json_rejects_sk_credential_in_tier_id() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let exec_id = setup_shadow_test_exec(&pool).await;
     let bad = r#"{"tier_id": "sk-abcdef1234567890", "policy_id": "p1"}"#;
-    let mut tx = pool.begin().await.unwrap();
-    let result = escalation::update_shadow_escalation_columns_tx(
-        &mut tx,
-        &exec_id.to_string(),
-        None,
-        None,
-        Some(bad),
-    )
-    .await;
+    let result = write_shadow_columns(None, None, Some(bad)).await;
     assert!(
         result.is_err(),
         "sk-* credential in tier_id must be rejected"
@@ -2569,18 +2458,8 @@ async fn p058_shadow_json_rejects_sk_credential_in_tier_id() {
 /// BLOCK-2 / P058-SEC-M1: trigger_raw must reject Bearer token prefix.
 #[tokio::test]
 async fn p058_shadow_json_rejects_bearer_token_in_trigger_raw() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let exec_id = setup_shadow_test_exec(&pool).await;
     let bad = r#"{"trigger_raw": "Bearer eyJhbGciOiJIUzI1NiJ9", "policy_id": "p1"}"#;
-    let mut tx = pool.begin().await.unwrap();
-    let result = escalation::update_shadow_escalation_columns_tx(
-        &mut tx,
-        &exec_id.to_string(),
-        None,
-        None,
-        Some(bad),
-    )
-    .await;
+    let result = write_shadow_columns(None, None, Some(bad)).await;
     assert!(
         result.is_err(),
         "Bearer token in trigger_raw must be rejected"
@@ -2595,18 +2474,8 @@ async fn p058_shadow_json_rejects_bearer_token_in_trigger_raw() {
 /// BLOCK-2 / P058-SEC-M1: tier_kind_raw must reject absolute Unix path.
 #[tokio::test]
 async fn p058_shadow_json_rejects_absolute_path_in_tier_kind_raw() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let exec_id = setup_shadow_test_exec(&pool).await;
     let bad = r#"{"tier_kind_raw": "same_backend_retry", "tier_id": "/Users/user/secret.txt"}"#;
-    let mut tx = pool.begin().await.unwrap();
-    let result = escalation::update_shadow_escalation_columns_tx(
-        &mut tx,
-        &exec_id.to_string(),
-        None,
-        None,
-        Some(bad),
-    )
-    .await;
+    let result = write_shadow_columns(None, None, Some(bad)).await;
     assert!(result.is_err(), "absolute path in tier_id must be rejected");
     let msg = result.unwrap_err().to_string();
     assert!(
@@ -2618,18 +2487,8 @@ async fn p058_shadow_json_rejects_absolute_path_in_tier_kind_raw() {
 /// BLOCK-2 / P058-SEC-M1: chain_attempt_index must be a number, not a string.
 #[tokio::test]
 async fn p058_shadow_json_rejects_string_chain_attempt_index() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let exec_id = setup_shadow_test_exec(&pool).await;
     let bad = r#"{"chain_attempt_index": "two", "policy_id": "p1"}"#;
-    let mut tx = pool.begin().await.unwrap();
-    let result = escalation::update_shadow_escalation_columns_tx(
-        &mut tx,
-        &exec_id.to_string(),
-        None,
-        None,
-        Some(bad),
-    )
-    .await;
+    let result = write_shadow_columns(None, None, Some(bad)).await;
     assert!(
         result.is_err(),
         "string chain_attempt_index must be rejected"
@@ -2644,18 +2503,8 @@ async fn p058_shadow_json_rejects_string_chain_attempt_index() {
 /// BLOCK-2 / P058-SEC-M1: redaction_version in shadow JSON must be in known allowlist.
 #[tokio::test]
 async fn p058_shadow_json_rejects_unknown_redaction_version() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let exec_id = setup_shadow_test_exec(&pool).await;
     let bad = r#"{"redaction_version": "arbitrary_v99", "policy_id": "p1"}"#;
-    let mut tx = pool.begin().await.unwrap();
-    let result = escalation::update_shadow_escalation_columns_tx(
-        &mut tx,
-        &exec_id.to_string(),
-        None,
-        None,
-        Some(bad),
-    )
-    .await;
+    let result = write_shadow_columns(None, None, Some(bad)).await;
     assert!(
         result.is_err(),
         "unknown redaction_version in shadow JSON must be rejected"
@@ -2670,18 +2519,8 @@ async fn p058_shadow_json_rejects_unknown_redaction_version() {
 /// BLOCK-2 / P058-SEC-M1: timestamp_utc must not accept prose or credential-shaped strings.
 #[tokio::test]
 async fn p058_shadow_json_rejects_prose_in_timestamp_utc() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let exec_id = setup_shadow_test_exec(&pool).await;
     let bad = r#"{"timestamp_utc": "Bearer sk-abc not a timestamp", "policy_id": "p1"}"#;
-    let mut tx = pool.begin().await.unwrap();
-    let result = escalation::update_shadow_escalation_columns_tx(
-        &mut tx,
-        &exec_id.to_string(),
-        None,
-        None,
-        Some(bad),
-    )
-    .await;
+    let result = write_shadow_columns(None, None, Some(bad)).await;
     assert!(result.is_err(), "prose in timestamp_utc must be rejected");
     let msg = result.unwrap_err().to_string();
     assert!(
@@ -2693,12 +2532,7 @@ async fn p058_shadow_json_rejects_prose_in_timestamp_utc() {
 /// BLOCK-2 / P058-SEC-M1: would_select_tier_id column input rejects sk-* credential prefix.
 #[tokio::test]
 async fn p058_shadow_column_tier_id_rejects_credential_prefix() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let exec_id = setup_shadow_test_exec(&pool).await;
-    let mut tx = pool.begin().await.unwrap();
-    let result = escalation::update_shadow_escalation_columns_tx(
-        &mut tx,
-        &exec_id.to_string(),
+    let result = write_shadow_columns(
         Some("sk-abcdef1234567890"), // credential-shaped tier_id input
         None,
         None,
@@ -2718,12 +2552,7 @@ async fn p058_shadow_column_tier_id_rejects_credential_prefix() {
 /// BLOCK-2 / P058-SEC-M1: would_select_trigger_raw column input rejects absolute path.
 #[tokio::test]
 async fn p058_shadow_column_trigger_raw_rejects_absolute_path() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let exec_id = setup_shadow_test_exec(&pool).await;
-    let mut tx = pool.begin().await.unwrap();
-    let result = escalation::update_shadow_escalation_columns_tx(
-        &mut tx,
-        &exec_id.to_string(),
+    let result = write_shadow_columns(
         None,
         Some("/Users/user/tokens.json"), // absolute path as trigger
         None,
@@ -2743,12 +2572,7 @@ async fn p058_shadow_column_trigger_raw_rejects_absolute_path() {
 /// BLOCK-2 / P058-SEC-M1: would_select_trigger_raw column input rejects whitespace prose.
 #[tokio::test]
 async fn p058_shadow_column_trigger_raw_rejects_prose() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let exec_id = setup_shadow_test_exec(&pool).await;
-    let mut tx = pool.begin().await.unwrap();
-    let result = escalation::update_shadow_escalation_columns_tx(
-        &mut tx,
-        &exec_id.to_string(),
+    let result = write_shadow_columns(
         None,
         Some("This is a raw agent transcript line with prose"), // prose
         None,
@@ -2768,17 +2592,8 @@ async fn p058_shadow_column_trigger_raw_rejects_prose() {
 /// BLOCK-2 / P058-SEC-M1: would_select_tier_id column input accepts valid identifier.
 #[tokio::test]
 async fn p058_shadow_column_inputs_accept_valid_identifiers() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let exec_id = setup_shadow_test_exec(&pool).await;
-    let mut tx = pool.begin().await.unwrap();
-    let result = escalation::update_shadow_escalation_columns_tx(
-        &mut tx,
-        &exec_id.to_string(),
-        Some("primary_retry"),
-        Some("contract_output_failure"),
-        None,
-    )
-    .await;
+    let result =
+        write_shadow_columns(Some("primary_retry"), Some("contract_output_failure"), None).await;
     assert!(
         result.is_ok(),
         "valid identifier column inputs must be accepted; got: {:?}",
