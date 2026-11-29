@@ -12,6 +12,75 @@
 mod fixture {
     use std::os::unix::fs::PermissionsExt;
 
+    // These helpers run inside the generated Python subprocess. Keep each fixture's
+    // protocol messages, side effects, and exit behavior in its scenario.
+    const ACP_PREAMBLE: &str = r#"#!/usr/bin/env python3
+import json
+import sys
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + '\n')
+    sys.stdout.flush()
+
+
+def recv_strict():
+    line = sys.stdin.readline().strip()
+    return json.loads(line) if line else None
+
+
+def recv():
+    try:
+        return recv_strict()
+    except json.JSONDecodeError:
+        return None
+
+
+def require(method=None):
+    message = recv()
+    if message is None or (method is not None and message.get("method") != method):
+        sys.exit(1)
+    return message
+
+
+def reply(message, result):
+    send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+
+def initialize(**fields):
+    reply(require(), {"protocolVersion": 1, **fields})
+
+
+def open_session(session_id, method=None):
+    message = require(method)
+    reply(message, {"sessionId": session_id})
+
+
+def finish_prompt(message, session_id):
+    reply(message, {"stopReason": "end_turn", "sessionId": session_id})
+
+
+def read_trailing_message():
+    try:
+        recv()
+    except Exception:
+        pass
+
+
+"#;
+
+    fn write_script(script: std::path::PathBuf, code: impl AsRef<str>) -> String {
+        std::fs::write(&script, code.as_ref()).unwrap();
+        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).unwrap();
+        script.to_string_lossy().into_owned()
+    }
+
+    fn write_acp_script(script: std::path::PathBuf, body: impl AsRef<str>) -> String {
+        write_script(script, [ACP_PREAMBLE, body.as_ref()].concat())
+    }
+
     /// Write a fixture ACP server script that:
     /// 1. Completes the ACP handshake (initialize → session/new → session/prompt)
     /// 2. Creates `result.json` inside the `cwd` it receives from `session/new`
@@ -20,44 +89,17 @@ mod fixture {
     /// 5. Reads (and ignores) `session/close`, then exits 0
     pub fn create_success_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_success.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize(serverInfo={"name": "test-fixture", "version": "0.0.1"})
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-# Phase 1: initialize
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"],
-      "result": {"protocolVersion": 1, "serverInfo": {"name": "test-fixture", "version": "0.0.1"}}})
-
-# Phase 2: session/new  — capture cwd for artifact creation
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "fixture-session-success"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
 # Phase 3: session/prompt — create artifact then respond
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 artifact_path = os.path.join(cwd, "result.json")
 try:
@@ -70,22 +112,13 @@ except OSError as e:
 send({"jsonrpc": "2.0", "method": "session/update",
       "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": "Done."}}})
 
-# Terminal response
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 
-# Phase 4: session/close (best-effort read)
-try:
-    recv()
-except Exception:
-    pass
+read_trailing_message()
 
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server that emits prompt progress, waits briefly,
@@ -93,41 +126,16 @@ sys.exit(0)
     /// this to prove live prompt activity is observable before settlement.
     pub fn create_delayed_prompt_progress_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_delayed_prompt_progress.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os, time
+        let code = r#"import os, time
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize(serverInfo={"name": "progress-fixture", "version": "0.0.1"})
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"],
-      "result": {"protocolVersion": 1, "serverInfo": {"name": "progress-fixture", "version": "0.0.1"}}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "fixture-session-delayed-progress"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 send({"jsonrpc": "2.0", "method": "session/update",
       "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": "working..."}}})
@@ -136,20 +144,13 @@ time.sleep(2.0)
 artifact_path = os.path.join(cwd, "result.json")
 with open(artifact_path, "w") as f:
     f.write('{"ok": true}\n')
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 
-try:
-    recv()
-except Exception:
-    pass
+read_trailing_message()
 
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     pub fn create_set_mode_script(
@@ -158,135 +159,52 @@ sys.exit(0)
     ) -> String {
         let script = tmpdir.join("acp_set_mode.py");
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, pathlib
+            r#"import pathlib
 
 observed_mode_path = pathlib.Path({observed_mode_path:?})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+recv = recv_strict
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    return json.loads(stripped)
+initialize()
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": 1}}}})
-
-msg = recv()
-if msg is None or msg.get("method") != "session/new":
-    sys.exit(1)
 session_id = "fixture-session-set-mode"
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+open_session(session_id, "session/new")
 
-msg = recv()
-if msg is None or msg.get("method") != "session/set_mode":
-    sys.exit(1)
+msg = require("session/set_mode")
 observed_mode_path.write_text(msg.get("params", {{}}).get("modeId", ""))
 send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{}}}})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/prompt":
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+msg = require("session/prompt")
+finish_prompt(msg, session_id)
 
 recv()
 sys.exit(0)
 "#,
             observed_mode_path = observed_mode_path.to_string_lossy().to_string(),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     pub fn create_reject_required_config_option_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_reject_required_config.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize(serverInfo={"name": "required-config-fixture", "version": "0.0.1"})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"],
-      "result": {"protocolVersion": 1, "serverInfo": {"name": "required-config-fixture", "version": "0.0.1"}}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-required-config"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None or msg.get("method") != "session/set_config_option":
-    sys.exit(1)
+msg = require("session/set_config_option")
 send({"jsonrpc": "2.0", "id": msg["id"],
       "error": {"code": -32000, "message": "model unavailable"}})
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     pub fn create_model_config_alias_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_model_config_alias.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize(serverInfo={"name": "model-config-fixture", "version": "0.0.1"})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"],
-      "result": {"protocolVersion": 1, "serverInfo": {"name": "model-config-fixture", "version": "0.0.1"}}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 session_id = "fixture-session-model-config"
 send({"jsonrpc": "2.0", "id": msg["id"],
       "result": {
@@ -300,9 +218,7 @@ send({"jsonrpc": "2.0", "id": msg["id"],
           ]
       }})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/set_config_option":
-    sys.exit(1)
+msg = require("session/set_config_option")
 params = msg.get("params", {})
 if params.get("configId") != "model" or params.get("value") != "default":
     send({"jsonrpc": "2.0", "id": msg["id"],
@@ -311,11 +227,7 @@ if params.get("configId") != "model" or params.get("value") != "default":
 send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     pub fn create_exact_best_effort_config_script(
@@ -329,26 +241,19 @@ sys.exit(0)
             "acp_exact_config_applied.py"
         });
         let code = format!(
-            r#"#!/usr/bin/env python3
-import json, pathlib, sys
+            r#"import pathlib
 
 observed_path = pathlib.Path({observed_path:?})
 rejection_code = {rejection_code}
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
 
 def recv():
     line = sys.stdin.readline()
     return json.loads(line) if line else None
 
 msg = recv()
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": 1}}}})
+reply(msg, {{"protocolVersion": 1}})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/new":
-    sys.exit(1)
+msg = require("session/new")
 model = msg.get("params", {{}}).get("model")
 session_id = "fixture-session-exact-config"
 send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{
@@ -363,9 +268,7 @@ send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{
     }}]
 }}}})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/set_config_option":
-    sys.exit(1)
+msg = require("session/set_config_option")
 params = msg.get("params", {{}})
 observed_path.write_text(json.dumps({{"model": model, "config": params}}))
 if rejection_code is not None:
@@ -373,10 +276,8 @@ if rejection_code is not None:
 else:
     send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{}}}})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/prompt":
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+msg = require("session/prompt")
+finish_prompt(msg, session_id)
 recv()
 sys.exit(0)
 "#,
@@ -385,11 +286,7 @@ sys.exit(0)
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "None".to_string()),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     pub fn create_config_wire_recorder_script(
@@ -398,35 +295,26 @@ sys.exit(0)
     ) -> String {
         let script = tmpdir.join("acp_config_wire_recorder.py");
         let code = format!(
-            r#"#!/usr/bin/env python3
-import json, pathlib, sys
+            r#"import pathlib
 
 observed_path = pathlib.Path({observed_path:?})
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
 
 def recv():
     line = sys.stdin.readline()
     return json.loads(line) if line else None
 
 msg = recv()
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": 1}}}})
+reply(msg, {{"protocolVersion": 1}})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/new":
-    sys.exit(1)
+msg = require("session/new")
 model = msg.get("params", {{}}).get("model")
 session_id = "fixture-session-config-wire-recorder"
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+reply(msg, {{"sessionId": session_id}})
 
 configs = []
 prompt_count = 0
 while True:
-    msg = recv()
-    if msg is None:
-        sys.exit(1)
+    msg = require()
     method = msg.get("method")
     if method == "session/set_config_option":
         configs.append(msg.get("params", {{}}))
@@ -448,66 +336,26 @@ while True:
 "#,
             observed_path = observed_path.to_string_lossy(),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&script, permissions).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that completes the handshake but
     /// returns a JSON-RPC error for `session/prompt`, triggering `AgentStatus::Failed`.
     pub fn create_fail_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_fail.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize(mcpCapabilities={"http": True})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-# Phase 1: initialize
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {
-    "protocolVersion": 1,
-    "mcpCapabilities": {"http": True}
-}})
-
-# Phase 2: session/new
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-fail"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
 # Phase 3: session/prompt — return error response
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 send({"jsonrpc": "2.0", "id": msg["id"],
       "error": {"code": -32000, "message": "Agent execution failed (fixture)"}})
 
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that completes session/new, then
@@ -563,11 +411,7 @@ if close_msg and close_msg.get("method") == "session/close":
         f.write("closed\n")
 "#
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_script(script, code)
     }
 
     /// Write a fixture ACP server that enters `session/prompt` and waits for
@@ -632,11 +476,7 @@ while True:
 sys.exit(0)
 "#
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_script(script, code)
     }
 
     /// Write a fixture ACP server whose parent exits during `session/prompt`
@@ -695,11 +535,7 @@ if pid == 0:
 os._exit(42)
 "#
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_script(script, code)
     }
 
     /// Write a fixture ACP server whose parent exits before responding to
@@ -743,112 +579,48 @@ if pid == 0:
 os._exit(42)
 "#
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_script(script, code)
     }
 
     /// Write a fixture ACP server script that overwrites a pre-existing
     /// canonical output file instead of creating a brand-new one.
     pub fn create_overwrite_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_overwrite.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize()
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "fixture-session-overwrite"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 artifact_path = os.path.join(cwd, "canonical.json")
 with open(artifact_path, "w") as f:
     f.write('{"overwritten": true}\n')
 
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that leaves an existing declared
     /// output untouched during `session/prompt`.
     pub fn create_noop_prompt_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_noop_prompt.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-noop"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+msg = require()
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that creates one file during
@@ -861,94 +633,40 @@ sys.exit(0)
         let script = tmpdir.join("acp_initialize_artifact.py");
         let initialize_artifact = initialize_artifact.to_string_lossy();
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, os
+            r#"import os
 
 INITIALIZE_ARTIFACT = {initialize_artifact:?}
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 with open(INITIALIZE_ARTIFACT, "w") as f:
     f.write('{{"phase": "initialize"}}\n')
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": 1}}}})
+reply(msg, {{"protocolVersion": 1}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {{}}).get("cwd", "/tmp")
 session_id = "fixture-session-initialize-artifact"
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+reply(msg, {{"sessionId": session_id}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 with open(os.path.join(cwd, "prompt_created.json"), "w") as f:
     f.write('{{"phase": "prompt"}}\n')
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that emits a CHAINWORKS_OUTPUT
     /// envelope over `session/update` without writing any filesystem artifact.
     pub fn create_envelope_only_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_envelope_only.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-envelope"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 send({
     "jsonrpc": "2.0",
@@ -968,53 +686,22 @@ send({
     }
 })
 
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that emits a CHAINWORKS_OUTPUT
     /// envelope only in the terminal session/prompt result output field.
     pub fn create_terminal_output_envelope_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_terminal_output_envelope.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-terminal-output-envelope"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 send({
     "jsonrpc": "2.0",
@@ -1032,11 +719,7 @@ send({
 })
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that emits P084-like required
@@ -1044,39 +727,12 @@ sys.exit(0)
     /// output field.
     pub fn create_p084_like_stringified_terminal_output_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_p084_like_stringified_terminal_output.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-p084-like-stringified-output"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 payload = {
     "CHAINWORKS_OUTPUT": {
@@ -1120,50 +776,19 @@ send({
 })
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that emits a JSON-object
     /// CHAINWORKS_OUTPUT envelope over `session/update`.
     pub fn create_json_object_envelope_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_json_object_envelope.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-json-envelope"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 payload = {
     "CHAINWORKS_OUTPUT": {
@@ -1182,14 +807,10 @@ send({
     }
 })
 
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a Codex-like fixture that records a native session-store
@@ -1197,41 +818,17 @@ sys.exit(0)
     /// sending a terminal ACP session/prompt response.
     pub fn create_codex_task_complete_without_terminal_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_codex_task_complete_without_terminal.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 from pathlib import Path
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize()
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "codex-fixture-session-store-terminal"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 target_path = os.path.join(cwd, "audit", "proposal-vs-implementation.json")
 payload = {
@@ -1258,11 +855,7 @@ session_path.write_text(json.dumps(session_line) + "\n")
 
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a Codex-like fixture that returns a generic JSON-RPC prompt
@@ -1270,40 +863,15 @@ sys.exit(0)
     /// Codex session store.
     pub fn create_codex_credits_exhausted_prompt_error_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_codex_credits_exhausted_prompt_error.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 from pathlib import Path
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize()
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "codex-fixture-credits-exhausted"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 session_line = {
     "timestamp": "2026-06-15T08:00:00.000Z",
@@ -1328,162 +896,67 @@ send({"jsonrpc": "2.0", "id": msg["id"],
       "error": {"code": -32603, "message": "Internal error"}})
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that keeps a single session alive
     /// across two prompt turns and exits only after `session/close`.
     pub fn create_reuse_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_reuse.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize()
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "fixture-session-reuse"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-with open(os.path.join(cwd, "first.json"), "w") as f:
-    f.write('{"turn": 1}\n')
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+for turn, name in enumerate(("first.json", "second.json"), 1):
+    msg = require()
+    with open(os.path.join(cwd, name), "w") as f:
+        f.write(f'{{"turn": {turn}}}\n')
+    finish_prompt(msg, session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-with open(os.path.join(cwd, "second.json"), "w") as f:
-    f.write('{"turn": 2}\n')
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
-
-msg = recv()
-if msg is None or msg.get("method") != "session/close":
-    sys.exit(1)
+msg = require("session/close")
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that exits cleanly after the first
     /// prompt even though the manager was asked to keep the session alive.
     pub fn create_exits_after_first_prompt_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_exits_after_first_prompt.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize()
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "fixture-session-exits-after-first-prompt"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 with open(os.path.join(cwd, "first.json"), "w") as f:
     f.write('{"turn": 1}\n')
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that emits provider usage telemetry
     /// over a session/update notification before completing the prompt.
     pub fn create_usage_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_usage.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-usage"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 send({
     "jsonrpc": "2.0",
@@ -1502,14 +975,10 @@ send({
     }
 })
 
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture that supports only the ACP initialize probe. It records
@@ -1526,14 +995,9 @@ sys.exit(0)
             "probe-stdio-count.txt"
         });
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, pathlib
+            r#"import pathlib
 
 marker = pathlib.Path({marker:?})
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
 
 line = sys.stdin.readline()
 if not line:
@@ -1541,15 +1005,11 @@ if not line:
 msg = json.loads(line)
 with marker.open("a") as f:
     f.write("initialize\n")
-send({{
-    "jsonrpc": "2.0",
-    "id": msg["id"],
-    "result": {{
+reply(msg, {{
         "protocolVersion": 1,
         "serverInfo": {{"name": "probe-fixture", "version": "0.0.1"}},
         "mcpCapabilities": {{"http": {http_mcp}}}
-    }}
-}})
+    }})
 
 for _ in sys.stdin:
     pass
@@ -1558,11 +1018,7 @@ sys.exit(0)
             marker = marker.to_string_lossy(),
             http_mcp = if http_mcp { "True" } else { "False" },
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture that advertises HTTP MCP during the probe process, then
@@ -1574,63 +1030,31 @@ sys.exit(0)
     ) -> String {
         let script = tmpdir.join("acp_broker_attach.py");
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, pathlib
+            r#"import pathlib
 
 capture_path = pathlib.Path({capture_path:?})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+recv = recv_strict
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    return json.loads(stripped)
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{
-    "jsonrpc": "2.0",
-    "id": msg["id"],
-    "result": {{
-        "protocolVersion": 1,
-        "serverInfo": {{"name": "broker-attach-fixture", "version": "0.0.1"}},
-        "mcpCapabilities": {{"http": True}}
-    }}
-}})
+initialize(serverInfo={{"name": "broker-attach-fixture", "version": "0.0.1"}}, mcpCapabilities={{"http": True}})
 
 msg = recv()
 if msg is None:
     sys.exit(0)
 capture_path.write_text(json.dumps(msg.get("params", {{}})))
 session_id = "fixture-session-broker-attach"
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+reply(msg, {{"sessionId": session_id}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+msg = require()
+finish_prompt(msg, session_id)
 
-try:
-    recv()
-except Exception:
-    pass
+read_trailing_message()
 
 sys.exit(0)
 "#,
             capture_path = capture_path.to_string_lossy(),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Like `create_broker_attach_session_script`, but fails the real
@@ -1642,37 +1066,14 @@ sys.exit(0)
     ) -> String {
         let script = tmpdir.join("acp_broker_attach_requires_warmup.py");
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, pathlib
+            r#"import pathlib
 
 capture_path = pathlib.Path({capture_path:?})
 warmup_marker_path = pathlib.Path({warmup_marker_path:?})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+recv = recv_strict
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    return json.loads(stripped)
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{
-    "jsonrpc": "2.0",
-    "id": msg["id"],
-    "result": {{
-        "protocolVersion": 1,
-        "serverInfo": {{"name": "broker-attach-warmup-fixture", "version": "0.0.1"}},
-        "mcpCapabilities": {{"http": True}}
-    }}
-}})
+initialize(serverInfo={{"name": "broker-attach-warmup-fixture", "version": "0.0.1"}}, mcpCapabilities={{"http": True}})
 
 msg = recv()
 if msg is None:
@@ -1682,28 +1083,19 @@ if not warmup_marker_path.exists():
     sys.exit(2)
 capture_path.write_text(json.dumps(msg.get("params", {{}})))
 session_id = "fixture-session-broker-attach-warmup"
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+reply(msg, {{"sessionId": session_id}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+msg = require()
+finish_prompt(msg, session_id)
 
-try:
-    recv()
-except Exception:
-    pass
+read_trailing_message()
 
 sys.exit(0)
 "#,
             capture_path = capture_path.to_string_lossy(),
             warmup_marker_path = warmup_marker_path.to_string_lossy(),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Like `create_broker_attach_session_script`, but keeps the session
@@ -1716,48 +1108,21 @@ sys.exit(0)
     ) -> String {
         let script = tmpdir.join("acp_broker_attach_blocking_close.py");
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, pathlib, time
+            r#"import pathlib, time
 
 close_seen_path = pathlib.Path({close_seen_path:?})
 allow_close_path = pathlib.Path({allow_close_path:?})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+recv = recv_strict
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    return json.loads(stripped)
+initialize(serverInfo={{"name": "broker-attach-blocking-close", "version": "0.0.1"}}, mcpCapabilities={{"http": True}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{
-    "jsonrpc": "2.0",
-    "id": msg["id"],
-    "result": {{
-        "protocolVersion": 1,
-        "serverInfo": {{"name": "broker-attach-blocking-close", "version": "0.0.1"}},
-        "mcpCapabilities": {{"http": True}}
-    }}
-}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 session_id = "fixture-session-" + str(msg["id"])
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+reply(msg, {{"sessionId": session_id}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+msg = require()
+finish_prompt(msg, session_id)
 
 msg = recv()
 if msg is not None and msg.get("method") == "session/close":
@@ -1771,11 +1136,7 @@ sys.exit(0)
             close_seen_path = close_seen_path.to_string_lossy(),
             allow_close_path = allow_close_path.to_string_lossy(),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 }
 
