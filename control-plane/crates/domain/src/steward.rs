@@ -11,31 +11,13 @@ pub enum StewardAnalysisStatus {
     Superseded,
 }
 
-impl std::fmt::Display for StewardAnalysisStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            StewardAnalysisStatus::Running => write!(f, "running"),
-            StewardAnalysisStatus::Completed => write!(f, "completed"),
-            StewardAnalysisStatus::Inconclusive => write!(f, "inconclusive"),
-            StewardAnalysisStatus::Failed => write!(f, "failed"),
-            StewardAnalysisStatus::Superseded => write!(f, "superseded"),
-        }
-    }
-}
-
-impl std::str::FromStr for StewardAnalysisStatus {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "running" => Ok(Self::Running),
-            "completed" => Ok(Self::Completed),
-            "inconclusive" => Ok(Self::Inconclusive),
-            "failed" => Ok(Self::Failed),
-            "superseded" => Ok(Self::Superseded),
-            other => Err(format!("Unknown StewardAnalysisStatus: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    StewardAnalysisStatus, "Unknown StewardAnalysisStatus: ";
+    Running => "running",
+    Completed => "completed",
+    Inconclusive => "inconclusive",
+    Failed => "failed",
+    Superseded => "superseded",
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,27 +28,11 @@ pub enum CohortQuality {
     Weak,
 }
 
-impl std::fmt::Display for CohortQuality {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CohortQuality::Strong => write!(f, "strong"),
-            CohortQuality::Acceptable => write!(f, "acceptable"),
-            CohortQuality::Weak => write!(f, "weak"),
-        }
-    }
-}
-
-impl std::str::FromStr for CohortQuality {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "strong" => Ok(Self::Strong),
-            "acceptable" => Ok(Self::Acceptable),
-            "weak" => Ok(Self::Weak),
-            other => Err(format!("Unknown CohortQuality: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    CohortQuality, "Unknown CohortQuality: ";
+    Strong => "strong",
+    Acceptable => "acceptable",
+    Weak => "weak",
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

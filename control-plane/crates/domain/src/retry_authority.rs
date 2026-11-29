@@ -13,27 +13,11 @@ pub enum RetryAuthorityEntryKind {
     HistoricalOrphanRecovery,
 }
 
-impl std::fmt::Display for RetryAuthorityEntryKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::FullStageRetry => write!(f, "full_stage_retry"),
-            Self::TargetedAgentRetry => write!(f, "targeted_agent_retry"),
-            Self::HistoricalOrphanRecovery => write!(f, "historical_orphan_recovery"),
-        }
-    }
-}
-
-impl std::str::FromStr for RetryAuthorityEntryKind {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "full_stage_retry" => Ok(Self::FullStageRetry),
-            "targeted_agent_retry" => Ok(Self::TargetedAgentRetry),
-            "historical_orphan_recovery" => Ok(Self::HistoricalOrphanRecovery),
-            other => Err(format!("Unknown RetryAuthorityEntryKind: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    RetryAuthorityEntryKind, "Unknown RetryAuthorityEntryKind: ";
+    FullStageRetry => "full_stage_retry",
+    TargetedAgentRetry => "targeted_agent_retry",
+    HistoricalOrphanRecovery => "historical_orphan_recovery",
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,31 +30,13 @@ pub enum RetryAuthorityState {
     Invalid,
 }
 
-impl std::fmt::Display for RetryAuthorityState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Active => write!(f, "active"),
-            Self::Terminalized => write!(f, "terminalized"),
-            Self::Superseded => write!(f, "superseded"),
-            Self::RecoveredOrphan => write!(f, "recovered_orphan"),
-            Self::Invalid => write!(f, "invalid"),
-        }
-    }
-}
-
-impl std::str::FromStr for RetryAuthorityState {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "active" => Ok(Self::Active),
-            "terminalized" => Ok(Self::Terminalized),
-            "superseded" => Ok(Self::Superseded),
-            "recovered_orphan" => Ok(Self::RecoveredOrphan),
-            "invalid" => Ok(Self::Invalid),
-            other => Err(format!("Unknown RetryAuthorityState: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    RetryAuthorityState, "Unknown RetryAuthorityState: ";
+    Active => "active",
+    Terminalized => "terminalized",
+    Superseded => "superseded",
+    RecoveredOrphan => "recovered_orphan",
+    Invalid => "invalid",
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

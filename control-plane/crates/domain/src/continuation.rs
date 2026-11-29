@@ -41,24 +41,10 @@ pub enum ContinuationTriggerKind {
     LeadAuto,
 }
 
-impl std::fmt::Display for ContinuationTriggerKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ContinuationTriggerKind::OperatorMcp => write!(f, "operator_mcp"),
-            ContinuationTriggerKind::LeadAuto => write!(f, "lead_auto"),
-        }
-    }
-}
-
-impl std::str::FromStr for ContinuationTriggerKind {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "operator_mcp" => Ok(ContinuationTriggerKind::OperatorMcp),
-            "lead_auto" => Ok(ContinuationTriggerKind::LeadAuto),
-            other => Err(format!("unknown ContinuationTriggerKind: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    ContinuationTriggerKind, "unknown ContinuationTriggerKind: ";
+    OperatorMcp => "operator_mcp",
+    LeadAuto => "lead_auto",
 }
 
 /// P086: Lifecycle status of a continuation row.

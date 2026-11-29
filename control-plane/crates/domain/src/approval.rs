@@ -13,31 +13,13 @@ pub enum ApprovalDecision {
     Expired,
 }
 
-impl std::fmt::Display for ApprovalDecision {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ApprovalDecision::Pending => write!(f, "pending"),
-            ApprovalDecision::Requested => write!(f, "requested"),
-            ApprovalDecision::Granted => write!(f, "granted"),
-            ApprovalDecision::Rejected => write!(f, "rejected"),
-            ApprovalDecision::Expired => write!(f, "expired"),
-        }
-    }
-}
-
-impl std::str::FromStr for ApprovalDecision {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "pending" => Ok(ApprovalDecision::Pending),
-            "requested" => Ok(ApprovalDecision::Requested),
-            "granted" => Ok(ApprovalDecision::Granted),
-            "rejected" => Ok(ApprovalDecision::Rejected),
-            "expired" => Ok(ApprovalDecision::Expired),
-            other => Err(format!("Unknown ApprovalDecision: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    ApprovalDecision, "Unknown ApprovalDecision: ";
+    Pending => "pending",
+    Requested => "requested",
+    Granted => "granted",
+    Rejected => "rejected",
+    Expired => "expired",
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

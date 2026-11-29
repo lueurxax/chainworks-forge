@@ -11,6 +11,7 @@ pub mod codex_model_variant_policy;
 pub mod commands;
 pub mod continuation;
 pub mod discovery;
+mod enum_text;
 pub mod error_sanitizer;
 pub mod escalation;
 pub mod events;

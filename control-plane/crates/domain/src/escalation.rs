@@ -14,28 +14,12 @@ pub enum EscalationTierKind {
     Pause,
 }
 
-impl std::fmt::Display for EscalationTierKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            EscalationTierKind::SameBackendRetry => write!(f, "same_backend_retry"),
-            EscalationTierKind::BackendProfile => write!(f, "backend_profile"),
-            EscalationTierKind::LeadMediation => write!(f, "lead_mediation"),
-            EscalationTierKind::Pause => write!(f, "pause"),
-        }
-    }
-}
-
-impl std::str::FromStr for EscalationTierKind {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "same_backend_retry" => Ok(EscalationTierKind::SameBackendRetry),
-            "backend_profile" => Ok(EscalationTierKind::BackendProfile),
-            "lead_mediation" => Ok(EscalationTierKind::LeadMediation),
-            "pause" => Ok(EscalationTierKind::Pause),
-            other => Err(format!("Unknown EscalationTierKind: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    EscalationTierKind, "Unknown EscalationTierKind: ";
+    SameBackendRetry => "same_backend_retry",
+    BackendProfile => "backend_profile",
+    LeadMediation => "lead_mediation",
+    Pause => "pause",
 }
 
 /// Stable trigger vocabulary for escalation_policy_v1.

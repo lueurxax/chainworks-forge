@@ -12,29 +12,12 @@ pub enum AgentStatus {
     Cancelled,
 }
 
-impl std::fmt::Display for AgentStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            AgentStatus::Running => write!(f, "running"),
-            AgentStatus::Completed => write!(f, "completed"),
-            AgentStatus::Failed => write!(f, "failed"),
-            AgentStatus::Cancelled => write!(f, "cancelled"),
-        }
-    }
-}
-
-impl std::str::FromStr for AgentStatus {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "running" => Ok(AgentStatus::Running),
-            "completed" => Ok(AgentStatus::Completed),
-            "failed" => Ok(AgentStatus::Failed),
-            "cancelled" => Ok(AgentStatus::Cancelled),
-            other => Err(format!("Unknown AgentStatus: {other}")),
-        }
-    }
+crate::enum_text::impl_text_codec! {
+    AgentStatus, "Unknown AgentStatus: ";
+    Running => "running",
+    Completed => "completed",
+    Failed => "failed",
+    Cancelled => "cancelled",
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
