@@ -1243,7 +1243,7 @@ Important:
 
 - `p042` is accepted as an alias
 - this is the canonical implementation-ready proof path for [local-daemon-lifecycle-supervision-and-packaging.md](local-daemon-lifecycle-supervision-and-packaging.md)
-- the saved green evidence log is `docs/evidence/042-local-daemon-lifecycle/proposal-042-gate-20260420T063230Z.log`
+- the [recorded 2026-04-20 gate result](../evidence/042-local-daemon-lifecycle/README.md#implementation-evidence) links to the original passing log
 - release packaging readiness is a separate release-host lane, not part of normal implementation readiness
 
 ### `proposal-042-packaging|p042-packaging`
