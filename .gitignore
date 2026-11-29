@@ -75,3 +75,6 @@ scripts/packaging.env
 /CHAINWORKS_OUTPUT
 /chainworks_output.json
 /tmp_chainworks_output.json
+
+# Materialized by the P082 gate and its Rust fixture test.
+/docs/evidence/rollout-contract/operator-readback/p082-full-surface.fixture.json
