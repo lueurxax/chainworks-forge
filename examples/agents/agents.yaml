@@ -1920,8 +1920,8 @@ agents:
       usually_pair_with: [proposal_reviewer_api_contract]
       close_alternatives: [proposal_reviewer_rust_architect]
       strong_proposal_keywords: [auth, authorization, permission, secret, secrets, token, redaction, trust-boundary, unsafe, deserialization, privacy]
-      strong_repo_files: [control-plane/crates/auth/src/lib.rs, control-plane/crates/mcp-server/src/request_context.rs, control-plane/crates/domain/src/routing.rs, Chainworks Forge/Providers/KeychainSecretStore.swift]
-      strong_repo_symbols: [Principal, PrincipalClass, CapabilityToolId, KeychainSecretStore, trust_boundary]
+      strong_repo_files: [control-plane/crates/auth/src/lib.rs, control-plane/crates/mcp-server/src/request_context.rs, control-plane/crates/domain/src/routing.rs]
+      strong_repo_symbols: [Principal, PrincipalClass, CapabilityToolId, trust_boundary]
       score_weights: *p060_score_weights
     prompt: "Review the proposal as a security engineer. Focus on auth, secrets, trust boundaries, unsafe/FFI, deserialization, public interfaces, and leakage risk. Output only the proposal_review_v1 contract."
   - id: proposal_reviewer_api_contract
