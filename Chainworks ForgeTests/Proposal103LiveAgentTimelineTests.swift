@@ -100,18 +100,8 @@ struct Proposal103LiveAgentTimelineTests {
             status: "running",
             statusText: "In Progress",
             isCurrent: true,
-            iterationText: nil,
             attemptText: "Attempt 1",
-            startedLabel: "10:00",
-            completedLabel: nil,
-            durationLabel: nil,
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            startedLabel: "10:00"
         )
 
         let agent = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
@@ -186,18 +176,8 @@ struct Proposal103LiveAgentTimelineTests {
             status: "running",
             statusText: "In Progress",
             isCurrent: true,
-            iterationText: nil,
             attemptText: nil,
-            startedLabel: "10:15",
-            completedLabel: nil,
-            durationLabel: nil,
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            startedLabel: "10:15"
         )
 
         let agent1 = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
@@ -374,18 +354,8 @@ struct Proposal103LiveAgentTimelineTests {
             status: "running",
             statusText: "In Progress",
             isCurrent: true,
-            iterationText: nil,
             attemptText: "Attempt 2",
-            startedLabel: "10:00",
-            completedLabel: nil,
-            durationLabel: nil,
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            startedLabel: "10:00"
         )
         let agent = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
             id: agentID,
@@ -509,18 +479,8 @@ struct Proposal103LiveAgentTimelineTests {
             status: "running",
             statusText: "In Progress",
             isCurrent: true,
-            iterationText: nil,
             attemptText: nil,
-            startedLabel: "10:00",
-            completedLabel: nil,
-            durationLabel: nil,
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            startedLabel: "10:00"
         )
         let agent = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
             id: agentID,
@@ -797,18 +757,8 @@ struct Proposal103LiveAgentTimelineTests {
             status: "running",
             statusText: "In Progress",
             isCurrent: true,
-            iterationText: nil,
             attemptText: "Attempt 2",
-            startedLabel: "10:00",
-            completedLabel: nil,
-            durationLabel: nil,
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            startedLabel: "10:00"
         )
         let agent = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
             id: agentID,
@@ -1013,18 +963,8 @@ struct Proposal103LiveAgentTimelineTests {
             status: "running",
             statusText: "In Progress",
             isCurrent: true,
-            iterationText: nil,
             attemptText: "Attempt 1",
-            startedLabel: "10:00",
-            completedLabel: nil,
-            durationLabel: nil,
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            startedLabel: "10:00"
         )
 
         let agent1 = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
@@ -1122,18 +1062,8 @@ struct Proposal103LiveAgentTimelineTests {
             status: "running",
             statusText: "In Progress",
             isCurrent: true,
-            iterationText: nil,
             attemptText: "Attempt 2",
-            startedLabel: "10:00",
-            completedLabel: nil,
-            durationLabel: nil,
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            startedLabel: "10:00"
         )
 
         let agent = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
@@ -1666,7 +1596,6 @@ struct Proposal103LiveAgentTimelineTests {
             agentID: "coder",
             sessionID: "sess-1",
             isCollapsed: false,
-            isStreaming: false,
             isTerminal: true,
             providerID: "codex",
             attemptIndex: 1,
@@ -1682,19 +1611,10 @@ struct Proposal103LiveAgentTimelineTests {
             status: "running",
             statusText: "In Progress",
             isCurrent: true,
-            iterationText: nil,
             attemptText: nil,
             attemptNumber: 1,
             startedLabel: "10:00:00",
-            completedLabel: nil,
-            durationLabel: "10s",
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            durationLabel: "10s"
         )
 
         let groups = P103TimelineComposer.composeStageGroups(
@@ -1744,19 +1664,10 @@ struct Proposal103LiveAgentTimelineTests {
             status: "running",
             statusText: "In Progress",
             isCurrent: true,
-            iterationText: nil,
             attemptText: nil,
             attemptNumber: 1,
             startedLabel: "10:00:00",
-            completedLabel: nil,
-            durationLabel: "10m",
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            durationLabel: "10m"
         )
 
         let groups = P103TimelineComposer.composeStageGroups(
@@ -1961,18 +1872,8 @@ struct Proposal103LiveAgentTimelineTests {
             status: "running",
             statusText: "In Progress",
             isCurrent: true,
-            iterationText: nil,
             attemptText: "Attempt 1",
-            startedLabel: "10:00",
-            completedLabel: nil,
-            durationLabel: nil,
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            startedLabel: "10:00"
         )
 
         // Current active agent in attempt 1 with new execution ID
@@ -2111,18 +2012,8 @@ struct Proposal103LiveAgentTimelineTests {
             status: "running",
             statusText: "In Progress",
             isCurrent: true,
-            iterationText: nil,
             attemptText: nil,
-            startedLabel: nil,
-            completedLabel: nil,
-            durationLabel: nil,
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            startedLabel: nil
         )
 
         // Entry with an orphan stageID not present in topology
@@ -2541,14 +2432,7 @@ struct Proposal103LiveAgentTimelineTests {
             attemptNumber: 1,
             startedLabel: "10:00:00",
             completedLabel: "10:01:00",
-            durationLabel: "1m",
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            durationLabel: "1m"
         )
 
         let groups = P103TimelineComposer.composeStageGroups(
@@ -2761,16 +2645,9 @@ struct Proposal103LiveAgentTimelineTests {
                 timestamp: baseDate.addingTimeInterval(Double(i)),
                 rawDetail: nil,
                 rawDetailBytes: nil,
-                rawDetailTruncated: false,
-                rawDetailHandle: nil,
-                rawDetailDigest: nil,
                 fullRawAvailable: false,
-                detailDigest: nil,
                 detailCharCount: 10,
                 chunkCount: 1,
-                isStreaming: false,
-                isTerminal: false,
-                stateLabel: nil,
                 attemptIndex: 1,
                 agentExecutionID: "exec-coder-1",
                 stageExecutionID: "stage-1-1",
@@ -3049,18 +2926,8 @@ struct Proposal103LiveAgentTimelineTests {
             status: "failed",
             statusText: "Failed",
             isCurrent: true,
-            iterationText: nil,
             attemptText: "Attempt 1",
-            startedLabel: "10:00",
-            completedLabel: nil,
-            durationLabel: nil,
-            evidenceLabels: [],
-            artifactCount: 0,
-            communicationCount: 0,
-            approvalRequired: false,
-            occurrences: [],
-            hiddenOccurrenceCount: 0,
-            transitions: []
+            startedLabel: "10:00"
         )
 
         let agent1 = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
