@@ -28,8 +28,8 @@ fixture revision adds two templates, for 575 files. The original offline
 
 ## R5 Evidence Composition
 
-Latest immutable [report](xcode-headless/iteration-1/f39670ec-af8f-4032-bda7-73f04d419f54/report.json)
-and [manifest](xcode-headless/iteration-1/f39670ec-af8f-4032-bda7-73f04d419f54/manifest.json):
+Latest immutable [report](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless/iteration-1/f39670ec-af8f-4032-bda7-73f04d419f54/report.json)
+and [manifest](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless/iteration-1/f39670ec-af8f-4032-bda7-73f04d419f54/manifest.json):
 `cases = [NotRun, Pass, Pass, Pass, Pass, Pass, NotRun, Pass]`,
 `outcome = Partial`, `error = null`, `deviations = []`,
 `unresolved_open = false`. I1-01 and I1-07 are offline cases, deliberately not
@@ -124,8 +124,8 @@ does not erase the uncertain open record. Both fixture directories remain.
 ## Historical First-Open Evidence And Per-Case Result
 
 Immutable generated attempt files:
-[report](xcode-headless/iteration-1/d43e6994-9c85-4222-b73b-91d140ef4256/report.json),
-[manifest](xcode-headless/iteration-1/d43e6994-9c85-4222-b73b-91d140ef4256/manifest.json).
+[report](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless/iteration-1/d43e6994-9c85-4222-b73b-91d140ef4256/report.json),
+[manifest](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless/iteration-1/d43e6994-9c85-4222-b73b-91d140ef4256/manifest.json).
 Report SHA-256: `c7cc9998868bcc691f0b39099b0f1964a058592e2e669312f9e8025074639884`.
 Private intent, uncertainty and inspection records remain outside the repo.
 
@@ -225,11 +225,11 @@ newline as an empty second editor line: `totalLines = 2`, `linesRead = 2`,
 `startLine = 1`, `fileSize = 8`, and content
 `"     1\tCW_I1_A\n     2\t"`. No B read or reconnect followed that rejection.
 
-The immutable [report](xcode-headless/iteration-1/fea2590b-e612-43b0-9735-008b15ac3532/report.json)
+The immutable [report](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless/iteration-1/fea2590b-e612-43b0-9735-008b15ac3532/report.json)
 remains `Refuted`, with `i1_read_mismatch`, I1-05 `Fail`, and zero verified
 reads. Its SHA-256 is
 `22157a6bf2d8d87dc579c06d71b9d7bab8b26613508375ced0d24ac458a71ac8`;
-the [manifest](xcode-headless/iteration-1/fea2590b-e612-43b0-9735-008b15ac3532/manifest.json)
+the [manifest](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless/iteration-1/fea2590b-e612-43b0-9735-008b15ac3532/manifest.json)
 has SHA-256 `b76a394172700f21bbd533b5e7c1d5f3e678b3eefb132c2aef5415c57a930b76`.
 The refuted assumption is the harness's read representation, not evidence of
 cross-project routing. This clarification does not retroactively pass that run.

@@ -88,11 +88,11 @@ failure was not hidden or addressed by a source change.
 Logs are retained under `.superpowers/sdd/2026-09-19-xcode-headless-offline/`.
 Two initial mistyped test filters selected zero tests; they are not counted as
 verification. Their exact tests were subsequently run and passed.
-The [32-file source manifest](xcode-headless-offline-source-2026-09-19.json)
+The [32-file source manifest](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless-offline-source-2026-09-19.json)
 pins all changed/new implementation and fixture inputs relative to HEAD. It
 includes historical I1 additions plus newer offline foundations. It is evidence,
 not a production authority digest, a commit or a release receipt.
-The [verification record](xcode-headless-offline-verification-2026-09-19.json)
+The [verification record](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/evidence/xcode-headless-offline-verification-2026-09-19.json)
 contains result counts and hashes of the retained local logs, including failures.
 Final static validation matched all 32 source files, 13 log hashes and six
 current document pins; 82 local links in 19 headless Markdown documents resolve.
