@@ -265,8 +265,8 @@ struct AgentDefinition: Codable, Sendable, Identifiable {
 struct BackendProfile: Codable, Sendable {
     let provider: String
     let model: String
-    let effort: String
-    let temperature: Double
+    let effort: String?
+    let temperature: Double?
     let maxTurns: Int
     let structuredOutput: String
     /// Canonical runtime-owned MCP requirement set (P033).
@@ -285,8 +285,8 @@ struct BackendProfile: Codable, Sendable {
     init(
         provider: String,
         model: String,
-        effort: String,
-        temperature: Double,
+        effort: String?,
+        temperature: Double?,
         maxTurns: Int,
         structuredOutput: String,
         mcp: [String] = [],
@@ -306,8 +306,8 @@ struct BackendProfile: Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         provider = try container.decode(String.self, forKey: .provider)
         model = try container.decode(String.self, forKey: .model)
-        effort = try container.decode(String.self, forKey: .effort)
-        temperature = try container.decode(Double.self, forKey: .temperature)
+        effort = try container.decodeIfPresent(String.self, forKey: .effort)
+        temperature = try container.decodeIfPresent(Double.self, forKey: .temperature)
         maxTurns = try container.decode(Int.self, forKey: .maxTurns)
         structuredOutput = try container.decode(String.self, forKey: .structuredOutput)
         mcp = Array(Set(try container.decodeIfPresent([String].self, forKey: .mcp) ?? [])).sorted()

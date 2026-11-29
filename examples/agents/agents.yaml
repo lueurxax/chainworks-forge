@@ -575,22 +575,6 @@ runtime_profiles:
       - session_resume
     transport_kind: acp_stdio
     mcp_realization_path: acp_native
-  auggie_cli_acp:
-    capability_class: control_capable
-    adapter_family: auggie_cli_acp
-    requires:
-      - streaming
-      - tools
-    transport_kind: acp_stdio
-    mcp_realization_path: acp_native
-  junie_cli_acp:
-    capability_class: control_capable
-    adapter_family: junie_cli_acp
-    requires:
-      - streaming
-      - tools
-    transport_kind: acp_stdio
-    mcp_realization_path: acp_native
 backend_profiles:
   claude_orchestrator_high:
     provider: claude_acp

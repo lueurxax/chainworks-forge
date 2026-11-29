@@ -7554,26 +7554,39 @@ async fn test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet()
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
     run.current_state = Some("state_10_implementation_refined".into());
-    run.catalog_snapshot_json = Some(
-        serde_json::json!({
-            "backend_profiles": {
-                "junie_code_editor_acp": {
-                    "provider": "junie",
-                    "model": "junie-default",
-                    "effort": "high",
-                    "max_turns": 24
-                },
-                "claude_builder_high": {
-                    "provider": "claude_acp",
-                    "model": "sonnet",
-                    "effort": "high",
-                    "max_turns": 24,
-                    "temperature": 0.1
-                }
+    let workflow_json = serde_json::json!({
+        "workflow": {"id": "frozen_junie"},
+        "initial_state": "state_10_implementation_refined",
+        "states": {
+            "state_10_implementation_refined": {
+                "label": "Implementation refined", "owner": "code_writer", "type": "end"
             }
-        })
-        .to_string(),
-    );
+        }
+    })
+    .to_string();
+    let catalog_json = serde_json::json!({
+        "backend_profiles": {
+            "junie_code_editor_acp": {
+                "provider": "junie", "model": "junie-default", "effort": "high", "max_turns": 24
+            },
+            "claude_builder_high": {
+                "provider": "claude_acp", "model": "sonnet", "effort": "high",
+                "max_turns": 24, "temperature": 0.1
+            }
+        },
+        "permission_profiles": {"lead": {}},
+        "contracts": {"lead_resolution": {"format": "json"}},
+        "agents": [
+            {"id": "code_writer", "backend_profile": "junie_code_editor_acp"},
+            {"id": "lead", "system_role": "lead", "backend_profile": "claude_builder_high",
+             "permission_profile": "lead", "lead_resolution_contract": "lead_resolution"}
+        ]
+    })
+    .to_string();
+    run.workflow_snapshot_hash = Some(sha256_hex(&workflow_json));
+    run.catalog_snapshot_hash = Some(sha256_hex(&catalog_json));
+    run.workflow_snapshot_json = Some(workflow_json);
+    run.catalog_snapshot_json = Some(catalog_json);
     runs::insert(&pool, &run).await.unwrap();
 
     let mut old_stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);

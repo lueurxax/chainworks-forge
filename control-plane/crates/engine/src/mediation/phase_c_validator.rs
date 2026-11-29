@@ -4,6 +4,7 @@
 //! Runtime preflight: Verifies provider availability and profile configuration
 //! before a mediation-eligible run starts.
 
+use domain::provider::ProviderFamily;
 use serde::{Deserialize, Serialize};
 
 use super::lead_resolver::{LeadResolution, PhaseBLeadResolver};
@@ -106,8 +107,9 @@ pub fn run_runtime_preflight(
         },
     });
 
-    // Check 2: Provider is a recognized first-party ACP provider
-    let provider_valid = matches!(provider, "claude" | "codex" | "gemini" | "auggie" | "junie");
+    // Check 2: Provider is available to newly admitted runs.
+    let provider_valid =
+        ProviderFamily::resolve(provider).is_ok_and(ProviderFamily::is_admitted_for_new_runs);
     checks.push(PreflightCheck {
         id: "provider_available".to_string(),
         passed: provider_valid,
@@ -115,7 +117,7 @@ pub fn run_runtime_preflight(
             None
         } else {
             Some(format!(
-                "Provider '{}' is not a recognized first-party ACP provider",
+                "Provider '{}' is unavailable for new runs",
                 provider
             ))
         },
@@ -292,6 +294,34 @@ mod tests {
         );
         assert_eq!(result.outcome, PhaseCValidationOutcome::Pass);
         assert!(result.checks.iter().all(|c| c.passed));
+    }
+
+    #[test]
+    fn runtime_preflight_uses_new_run_provider_availability() {
+        let (agents, catalog) = make_test_catalog("lead_agent", "custom", None);
+        for (provider, expected) in [
+            ("claude_agent_acp", true),
+            ("gemini_cli_acp", true),
+            ("openai_codex", true),
+            ("auggie", false),
+            ("auggie_acp", false),
+            ("junie", false),
+            ("junie_acp", false),
+        ] {
+            let result = run_runtime_preflight(
+                "lead_agent",
+                provider,
+                Some("test-model"),
+                &agents,
+                &catalog,
+            );
+            let check = result
+                .checks
+                .iter()
+                .find(|check| check.id == "provider_available")
+                .expect("provider availability preflight check");
+            assert_eq!(check.passed, expected, "{provider}");
+        }
     }
 
     #[test]

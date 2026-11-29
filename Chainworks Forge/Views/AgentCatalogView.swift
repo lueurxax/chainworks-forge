@@ -179,7 +179,9 @@ struct AgentCatalogView: View {
                 if let profile = catalog.backendProfiles[agent.backendProfile] {
                     LabeledContent("Provider", value: profile.provider)
                     LabeledContent("Model", value: profile.model)
-                    LabeledContent("Effort", value: profile.effort)
+                    if let effort = profile.effort {
+                        LabeledContent("Effort", value: effort)
+                    }
                     LabeledContent("Max Turns", value: "\(profile.maxTurns)")
                 }
             }

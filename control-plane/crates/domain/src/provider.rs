@@ -24,6 +24,11 @@ impl ProviderFamily {
         ProviderFamily::Junie,
     ];
 
+    /// Which recognized provider families may be selected by newly admitted runs.
+    pub fn is_admitted_for_new_runs(self) -> bool {
+        matches!(self, Self::Claude | Self::Gemini | Self::Codex)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             ProviderFamily::Claude => "claude",
