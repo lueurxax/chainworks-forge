@@ -487,7 +487,7 @@ pub async fn retire_terminal_heartbeats(pool: &SqlitePool) -> Result<usize> {
 }
 
 /// One row from `p080_readback_heartbeats_v1`, augmented with epoch and last event metadata.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReadbackHeartbeatRow {
     pub run_id: String,
     pub stage_id: String,
@@ -541,7 +541,7 @@ pub async fn list_readback_page_with_offset(
     let offset = offset as i64;
     let include_recent_repaired = filter.include_recent_repaired as i64;
 
-    let rows: Vec<(String, String, String, String, i64, String, String, String, i64, Option<String>)> = sqlx::query_as(
+    sqlx::query_as::<_, ReadbackHeartbeatRow>(
         r#"
         SELECT h.run_id, h.stage_id, h.work_item_id, h.stale_class,
                h.projection_generation, h.projection_updated_at,
@@ -576,36 +576,7 @@ pub async fn list_readback_page_with_offset(
     .bind(offset)
     .fetch_all(pool)
     .await
-    .context("p080 list_readback_page")?;
-
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                run_id,
-                stage_id,
-                work_item_id,
-                stale_class,
-                projection_generation,
-                projection_updated_at,
-                projection_integrity,
-                readback_json,
-                recurrence_epoch,
-                last_repair_event_id,
-            )| ReadbackHeartbeatRow {
-                run_id,
-                stage_id,
-                work_item_id,
-                stale_class,
-                projection_generation,
-                projection_updated_at,
-                projection_integrity,
-                readback_json,
-                recurrence_epoch,
-                last_repair_event_id,
-            },
-        )
-        .collect())
+    .context("p080 list_readback_page")
 }
 
 /// Keyset pagination anchor for the approved p080_cursor_v1 contract.
@@ -654,9 +625,8 @@ pub async fn list_readback_page_keyset(
     //     (ts_col = ts AND rid_col = rid AND sid_col > sid)  OR
     //     (ts_col = ts AND rid_col = rid AND sid_col = sid AND wid_col > wid)
     let include_recent_repaired = filter.include_recent_repaired as i64;
-    let rows: Vec<(String, String, String, String, i64, String, String, String, i64, Option<String>)> =
-        sqlx::query_as(
-            r#"
+    sqlx::query_as::<_, ReadbackHeartbeatRow>(
+        r#"
         SELECT h.run_id, h.stage_id, h.work_item_id, h.stale_class,
                h.projection_generation, h.projection_updated_at,
                h.projection_integrity, h.readback_json,
@@ -684,50 +654,21 @@ pub async fn list_readback_page_keyset(
         ORDER  BY h.projection_updated_at DESC, h.run_id ASC, h.stage_id ASC, h.work_item_id ASC
         LIMIT  ?11
         "#,
-        )
-        .bind(filter.run_id.as_deref())
-        .bind(filter.stage_id.as_deref())
-        .bind(filter.work_item_id.as_deref())
-        .bind(filter.stale_class.as_deref())
-        .bind(filter.hold_reason.as_deref())
-        .bind(include_recent_repaired)
-        .bind(after_ts)
-        .bind(after_rid)
-        .bind(after_sid)
-        .bind(after_wid)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-        .context("p080 list_readback_page_keyset")?;
-
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                run_id,
-                stage_id,
-                work_item_id,
-                stale_class,
-                projection_generation,
-                projection_updated_at,
-                projection_integrity,
-                readback_json,
-                recurrence_epoch,
-                last_repair_event_id,
-            )| ReadbackHeartbeatRow {
-                run_id,
-                stage_id,
-                work_item_id,
-                stale_class,
-                projection_generation,
-                projection_updated_at,
-                projection_integrity,
-                readback_json,
-                recurrence_epoch,
-                last_repair_event_id,
-            },
-        )
-        .collect())
+    )
+    .bind(filter.run_id.as_deref())
+    .bind(filter.stage_id.as_deref())
+    .bind(filter.work_item_id.as_deref())
+    .bind(filter.stale_class.as_deref())
+    .bind(filter.hold_reason.as_deref())
+    .bind(include_recent_repaired)
+    .bind(after_ts)
+    .bind(after_rid)
+    .bind(after_sid)
+    .bind(after_wid)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .context("p080 list_readback_page_keyset")
 }
 
 /// Look up a single readback heartbeat row by the 4-tuple key.
@@ -738,18 +679,7 @@ pub async fn get_readback(
     work_item_id: &str,
     stale_class: &str,
 ) -> Result<Option<ReadbackHeartbeatRow>> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        String,
-        i64,
-        String,
-        String,
-        String,
-        i64,
-        Option<String>,
-    )> = sqlx::query_as(
+    sqlx::query_as::<_, ReadbackHeartbeatRow>(
         r#"
             SELECT h.run_id, h.stage_id, h.work_item_id, h.stale_class,
                    h.projection_generation, h.projection_updated_at,
@@ -775,33 +705,7 @@ pub async fn get_readback(
     .bind(stale_class)
     .fetch_optional(pool)
     .await
-    .context("p080 get_readback")?;
-
-    Ok(row.map(
-        |(
-            run_id,
-            stage_id,
-            work_item_id,
-            stale_class,
-            projection_generation,
-            projection_updated_at,
-            projection_integrity,
-            readback_json,
-            recurrence_epoch,
-            last_repair_event_id,
-        )| ReadbackHeartbeatRow {
-            run_id,
-            stage_id,
-            work_item_id,
-            stale_class,
-            projection_generation,
-            projection_updated_at,
-            projection_integrity,
-            readback_json,
-            recurrence_epoch,
-            last_repair_event_id,
-        },
-    ))
+    .context("p080 get_readback")
 }
 
 /// Return the current global max `projection_generation` across all heartbeat rows

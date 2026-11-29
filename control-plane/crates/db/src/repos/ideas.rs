@@ -72,19 +72,7 @@ pub async fn find_by_id(pool: &SqlitePool, id: IdeaId) -> Result<Option<Idea>> {
     .await
     .context("find idea by id")?;
 
-    row.map(|r| {
-        parse_idea_row(
-            r.get("id"),
-            r.get("title"),
-            r.get("body"),
-            r.get("workspace_root_path"),
-            r.get("project_key"),
-            r.get("status"),
-            r.get("created_at"),
-            r.get("archived_at"),
-        )
-    })
-    .transpose()
+    row.map(parse_idea_row).transpose()
 }
 
 pub async fn find_by_id_tx(tx: &mut Transaction<'_, Sqlite>, id: IdeaId) -> Result<Option<Idea>> {
@@ -98,19 +86,7 @@ pub async fn find_by_id_tx(tx: &mut Transaction<'_, Sqlite>, id: IdeaId) -> Resu
     .await
     .context("find idea by id")?;
 
-    row.map(|r| {
-        parse_idea_row(
-            r.get("id"),
-            r.get("title"),
-            r.get("body"),
-            r.get("workspace_root_path"),
-            r.get("project_key"),
-            r.get("status"),
-            r.get("created_at"),
-            r.get("archived_at"),
-        )
-    })
-    .transpose()
+    row.map(parse_idea_row).transpose()
 }
 
 pub async fn list(pool: &SqlitePool, include_archived: bool) -> Result<Vec<Idea>> {
@@ -132,20 +108,7 @@ pub async fn list(pool: &SqlitePool, include_archived: bool) -> Result<Vec<Idea>
         .context("list ideas (non-archived)")?
     };
 
-    rows.into_iter()
-        .map(|r| {
-            parse_idea_row(
-                r.get("id"),
-                r.get("title"),
-                r.get("body"),
-                r.get("workspace_root_path"),
-                r.get("project_key"),
-                r.get("status"),
-                r.get("created_at"),
-                r.get("archived_at"),
-            )
-        })
-        .collect()
+    rows.into_iter().map(parse_idea_row).collect()
 }
 
 pub async fn update_status(pool: &SqlitePool, id: IdeaId, status: IdeaStatus) -> Result<()> {
@@ -189,16 +152,15 @@ pub async fn update_status_tx(
     Ok(())
 }
 
-fn parse_idea_row(
-    id: String,
-    title: String,
-    body: String,
-    workspace_root_path: Option<String>,
-    project_key: Option<String>,
-    status: String,
-    created_at: String,
-    archived_at: Option<String>,
-) -> Result<Idea> {
+fn parse_idea_row(row: sqlx::sqlite::SqliteRow) -> Result<Idea> {
+    let id: String = row.get("id");
+    let title: String = row.get("title");
+    let body: String = row.get("body");
+    let workspace_root_path: Option<String> = row.get("workspace_root_path");
+    let project_key: Option<String> = row.get("project_key");
+    let status: String = row.get("status");
+    let created_at: String = row.get("created_at");
+    let archived_at: Option<String> = row.get("archived_at");
     let idea_id: IdeaId = id.parse::<uuid::Uuid>().context("parse idea id")?.into();
     let idea_status: IdeaStatus = status.parse().map_err(|e: String| anyhow::anyhow!(e))?;
     let created_at_dt: DateTime<Utc> = DateTime::parse_from_rfc3339(&created_at)

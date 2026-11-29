@@ -383,29 +383,7 @@ pub async fn find_by_stage_tx(
 }
 
 pub async fn list_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<AgentExecution>> {
-    // P017: Include both stage-owned and mediation-owned executions for a run.
-    let prefixed_select_cols = SELECT_COLS
-        .split(',')
-        .map(|col| format!("ae.{}", col.trim()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let query = format!(
-        "SELECT {prefixed_select_cols}
-         FROM agent_executions ae
-         LEFT JOIN stage_executions se ON se.id = ae.stage_execution_id
-         LEFT JOIN lead_conflict_mediations lcm
-             ON ae.owner_kind = 'lead_conflict_mediation'
-             AND ae.lead_mediation_record_id = lcm.id
-         WHERE se.run_id = ? OR lcm.run_id = ?
-         ORDER BY ae.started_at ASC"
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(run_id.to_string())
-        .bind(run_id.to_string())
-        .fetch_all(pool)
-        .await?;
-
-    rows.iter().map(parse_agent_execution_row).collect()
+    query_by_run(pool, run_id).await
 }
 
 pub async fn list_running_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<AgentExecution>> {
@@ -434,6 +412,14 @@ pub async fn list_by_run_tx(
     tx: &mut Transaction<'_, Sqlite>,
     run_id: RunId,
 ) -> Result<Vec<AgentExecution>> {
+    query_by_run(&mut **tx, run_id).await
+}
+
+/// Include both stage-owned and mediation-owned executions.
+async fn query_by_run<'e>(
+    reader: impl sqlx::Executor<'e, Database = Sqlite>,
+    run_id: RunId,
+) -> Result<Vec<AgentExecution>> {
     // P017: Include both stage-owned and mediation-owned executions for a run.
     let prefixed_select_cols = SELECT_COLS
         .split(',')
@@ -453,7 +439,7 @@ pub async fn list_by_run_tx(
     let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(run_id.to_string())
         .bind(run_id.to_string())
-        .fetch_all(&mut **tx)
+        .fetch_all(reader)
         .await?;
 
     rows.iter().map(parse_agent_execution_row).collect()
