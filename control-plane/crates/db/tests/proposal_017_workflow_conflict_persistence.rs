@@ -1,3 +1,6 @@
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
 use chrono::{Duration, Utc};
 use db::pool::create_pool;
 use db::repos::{ideas, runs, stages, workflow_conflicts};
@@ -29,11 +32,9 @@ async fn seed_run_and_stage(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId
         id: IdeaId::new(),
         title: "P017 idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: now,
-        archived_at: None,
+        ..test_records::idea()
     };
     ideas::insert(pool, &idea).await.unwrap();
 
@@ -46,32 +47,8 @@ async fn seed_run_and_stage(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/artifacts".into(),
         started_at: now,
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("state_4_proposal_reviewed".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     };
     runs::insert(pool, &run).await.unwrap();
 
@@ -83,17 +60,11 @@ async fn seed_run_and_stage(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId
         status: StageStatus::Blocked,
         iteration: 1,
         attempt_number: 1,
-        settlement_kind: None,
         started_at: now,
-        completed_at: None,
         owner_agent: Some("proposal_reviewer".into()),
         provider: Some("codex".into()),
         model: Some("test-model".into()),
-        stage_type: None,
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..test_records::stage_execution()
     };
     stages::insert(pool, &stage).await.unwrap();
     (run.id, stage.id)
