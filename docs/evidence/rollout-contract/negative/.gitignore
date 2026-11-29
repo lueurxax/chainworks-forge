@@ -1,0 +1,25 @@
+# Generated P080 contracts listed in ../p080-negative-fixtures.sha256
+/p080-acp-prompt-stale-delegated-to-p037.json
+/p080-crash-recovery-cutpoints.json
+/p080-current-backlog-traceability.json
+/p080-dedup-replay-fenced-by-auth-policy-generation-rollout-and-class.json
+/p080-diagnostic-redaction-all-lanes.json
+/p080-feature-flags-rollout-controls.json
+/p080-full-sqlite-migration-shape.json
+/p080-future-macos-diagnostics-ui-contract.json
+/p080-graphql-pagination-subscription-semantics.json
+/p080-graphql-sdl-contract.json
+/p080-mcp-auth-before-dedup-and-writes.json
+/p080-mcp-parser-resource-limits.json
+/p080-mcp-schema-contract.json
+/p080-migration-rollout-evidence.json
+/p080-operator-runbook-matrix.json
+/p080-permanent-hold-cooldown-policy.json
+/p080-phase-promotion-criteria.json
+/p080-process-control-security.json
+/p080-redaction-pattern-matrix.json
+/p080-rollout-control-fail-closed.json
+/p080-run-report-and-release-receipt-artifact-contract.json
+/p080-secret-like-redaction-matrix.json
+/p080-timeout-backpressure-hierarchy.json
+/p080-version-negotiation-compatibility.json
