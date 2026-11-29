@@ -1,0 +1,91 @@
+# Repository size and agent context, November 2026
+
+The November 29 baseline is commit `ffce8f65`. The same cloc 2.08 file universe as the previous cleanup contains 704,994 physical lines, including 629,561 code, 22,171 comment and 53,262 blank lines. A 30% reduction requires removing at least 211,499 physical lines and retaining at most 493,495. Keep the same denominator when measuring subsequent work.
+
+## Where the lines are
+
+| Disjoint group | Physical lines |
+| --- | ---: |
+| Rust, including tests and examples | 473,786 |
+| Markdown | 84,560 |
+| Swift, including tests | 54,468 |
+| JSON | 51,179 |
+| Other cloc languages | 41,001 |
+
+All of `docs/` accounts for 126,431 lines across languages. This includes executable fixtures, pinned schema captures and active specifications. Two versioned MCP captures account for 8,437 lines. Their bytes participate in contract checks. The P082 readback fixture accounts for 4,226 lines. A prototype reconstructs the same parsed JSON from 971 lines, but external readers consume the expanded file at its tracked path. The prototype would change that contract.
+
+A syntax-tree pass over all 450 Rust source files identified approximately 232,007 test lines from integration-test files and explicit test-only functions and modules. Some test-only modules live in separate files under `src/`. The classification is deliberately an approximation. The engine accounts for about 91,888 of these lines, the database layer for 43,883, MCP for 23,749 and ACP for 22,803.
+
+## What can be consolidated
+
+- Removing every extra byte-identical, cloc-counted file would save at most 1,945 lines before accommodating distinct consumers.
+- Counting each later matched line once, exact sequences of at least 16 trimmed, nonblank lines cover 26,174 repeated Rust lines. An eight-line threshold finds 59,206. In JSON the same thresholds find 16,416 and 20,855. These are gross matches, including assertions and intentionally independent golden data.
+- Across 450 Rust files, replacing literals with placeholders and retaining identifier names and operators finds 6,780 test and 1,254 other lines in repeated function bodies of eight or more lines. Different literal values can describe different behavior. This measurement overlaps the line scan.
+- Grouping test struct literals by crate, type spelling and field sequence finds 15,321 physical lines occupied by common field values before charging for shared defaults. The estimate includes cross-target differences and overlaps the clone counts. The implemented fixture packages below are measured net savings.
+- Top-level statements in integration files and explicit test modules span 192,494 distinct lines. They include 39,133 assertion lines, 45,048 lines in other asynchronous statements, 21,004 in statements constructing JSON, 18,306 in record literals and 7,276 in direct literal SQL operations. Among the latter, 1,861 gross lines use identical SQL and execution methods across multiple statements. Setup, authorization and observable side effects still require independent verification.
+- An identifier search found 45 unannotated Rust functions or methods of at least eight lines with a single matching name in the measured source and documentation corpus. They occupy 887 lines. The set includes GraphQL resolvers reached via generated schema registration and public library methods. A bare name count would misclassify those APIs.
+
+## Measured changes
+
+| Step | Commit | Physical lines | Step change | cloc code |
+| --- | --- | ---: | ---: | ---: |
+| Baseline | `ffce8f65` | 704,994 | — | 629,561 |
+| Archive deferred mission design | `55e8992a` | 691,432 | -13,562 | 616,923 |
+| Share request setup in ACP integration tests | `a374477f` | 690,319 | -1,113 | 615,809 |
+| Archive 23 historical Xcode proof captures | `a59790ce` | 684,782 | -5,537 | 610,280 |
+| Restore the full historical catalog and workflow graph | `9476fb6a` | 689,408 | +4,626 | 614,906 |
+| Remove unused Swift views and redundant timeline defaults | `c4d039b9` | 688,760 | -648 | 614,293 |
+| Share string mappings for 22 domain enums | `c5ef84d6` | 688,400 | -360 | 613,964 |
+| Share domain record fixtures in engine tests | `1819c7af` | 685,861 | -2,539 | 611,397 |
+| Reuse the records in DB tests | `49a4ce4e` | 684,552 | -1,309 | 610,078 |
+| Share parity fixtures across five GraphQL/MCP test families | `b3e02a2f` | 683,335 | -1,217 | 608,867 |
+| Send one copy of the idea and test legacy rendering | `bb3d5a4e` | 683,372 | +37 | 608,913 |
+| Share the run projection query across three scopes | `abdea8ca` | 683,246 | -126 | 608,786 |
+| Archive eight completed implementation plans | `ed7b1c73` | 681,841 | -1,405 | 607,617 |
+| Add this research report | this revision | 681,932 | +91 | 607,680 |
+
+The eight plans have current reference owners or recorded closeouts, with links pinned to their historical blobs. The first-green-run plan remains available locally because its live acceptance evidence could not be established.
+
+The original 4,692-line catalog was restored byte-for-byte. A second Rust consumer constructs its filename across multiple source lines, replays the snapshot and checks historical prompts. A 1,158-line prototype passed the two direct tests but omitted three workflow transition destinations. Its reduction did not qualify.
+
+The Rust request fixture kept the 77 ACP test cases, including a pre-existing ignored manual case. The Swift change passed 54 P103 tests. The DB fixture change passed all 107 tests in its affected targets. The northbound change passed 40 tests across the ten transport-specific targets. The query consolidation passed 12 projection tests. The domain change preserved 109 persisted spellings and the existing invalid-input error text. Historical and fresh prompt checks run through the `agent-context-skills` gate.
+
+The integrated Swift fast gate passed all 164 tests. The broad engine run over the changed targets also exercised long-standing failing tests. Their names were compared with the baseline in separate worktrees.
+
+## Actual agent input
+
+A local provider-free probe rendered the normalizer task in the bundled full workflow and exercised the owner prompt renderer on the same frozen plan. Each paired rendering shared the run, plan and input text. The V1 mission already carries the authoritative request. The change removes the second copy and keeps the legacy inline request for older plans.
+
+| Idea body, bytes | Task before | Task after | Owner before | Owner after |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 7,745 | 6,708 | 6,819 | 5,782 |
+| 8,192 | 22,081 | 13,876 | 21,155 | 12,950 |
+| 16,320 | 38,337 | 22,004 | 37,411 | 21,078 |
+
+The 8,192-byte case cuts the normalizer prompt by 37.2%. This is a serialized UTF-8 byte measurement on a synthetic body. Provider token billing, latency and output quality require paired live observations.
+
+## Architectural scope of the remaining target
+
+The measured changes cover about one tenth of the requested reduction. Even all 126,431 documentation lines plus the 59,206 Rust lines in the eight-line clone scan would leave a shortfall of 25,862. Both gross values include active contracts and distinct scenarios.
+
+A hypothetical allocation of the original 211,499-line target would require 100,000 test lines (43% of classified Rust tests), 90,000 other Rust lines (37% of the rest of Rust) and 21,499 lines from other languages. These numbers describe the scale of a replacement architecture. A savings estimate requires representative implementations that actually achieve those rates.
+
+Two whole-slice experiments measure the limits of specific designs. A SQL fixture pilot for `work_items.rs` reduced the entire 8,513-line file by 223 lines (2.62%). Its tests contained 787 direct INSERT lines in total. The scoped P058 readback prototype moved common querying into a neutral database layer while keeping both wire adapters. The combined implementation grew by 39 physical lines. Both prototypes stayed outside the rollout.
+
+The complete Swift models, views and P031 boundary plus the Rust GraphQL/MCP source tree together contain 97,135 physical lines, including tests. The P031 Swift boundary contains 2,356 cloc code lines of decoding DTOs and GraphQL documents before accounting for any schema or generators. In P066, legacy rows are intentionally presented differently by GraphQL and MCP. P089 already shares a typed model. These observations limit extrapolation from a single readback.
+
+Further production rewrites should begin with one end-to-end subsystem and a single owner for its data model. Preserve transport authorization, redaction, pagination, subscription behavior and typed Swift decoding. Compare the old and new results for operator, read-only, redacted, historical and missing-data cases. Score the entire slice including helpers, tests and generators. Extrapolate only to files with the same structure.
+
+For test-heavy slices, preserve case names, checked scenarios and assertions. Compare inserted records and side effects as well as test counts. The historical catalog regression demonstrates why matching a path by text or passing one consumer's tests is insufficient. For agent-facing work, record prompt and tool-result bytes on a representative workflow alongside repository cloc. Measure provider input tokens, latency and cost separately when an identical workload is available.
+
+## Reproducing cloc
+
+From a clean checkout of a reported revision, list regular tracked files and nonignored additions, excluding symlinks. Pass the paths to cloc without content deduplication. This project has no tracked names containing newlines.
+
+```sh
+git ls-files -z --cached --others --exclude-standard |
+  python3 -c 'import os,sys; from pathlib import Path; paths=sorted(set(os.fsdecode(s) for s in sys.stdin.buffer.read().split(b"\0") if s)); print("\n".join(s for s in paths if Path(s).is_file() and not Path(s).is_symlink()))' > /tmp/chainworks-cloc-paths
+cloc --quiet --timeout=0 --skip-uniqueness --list-file=/tmp/chainworks-cloc-paths --json
+```
+
+Sum `SUM.blank`, `SUM.comment` and `SUM.code`. Moving source to a different directory keeps it in the count. Use this same file universe for subsequent measurements.
