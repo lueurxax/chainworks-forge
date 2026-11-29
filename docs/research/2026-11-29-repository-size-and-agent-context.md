@@ -108,7 +108,8 @@ At `7d2fd38a6` the repository contained 674,477 physical lines. The engine accou
 | Shared ACP subprocess fixture handshake | `dcfc0bcfc` | 664,279 | −639 |
 | Shorter agent instructions and audit | `18e8fed4a` | 664,024 | −255 |
 | Archive two historical gate transcripts | `1e12b09fc` | 664,030 | +6 |
-| Deterministic queue fixtures and final audit | this revision | 664,060 | +30 |
+| Deterministic queue fixtures and audit | `4beacb396` | 664,060 | +30 |
+| Align two P057 fixtures with their trusted artifact root | this revision | 664,053 | -7 |
 
 The executor entry fell from 32,774 to 21,913 lines. Its output-discovery module owns its own tests. Frozen fallback routing was compared across 6,930 input combinations. The engine integration entry fell from 21,667 to 308 lines across the round. Each of its 15 scenario files is at most 2,176 lines. All 216 test names still run through the original exact-name selectors. The split adds 22 lines across the repository.
 
@@ -119,8 +120,8 @@ Codex's root instructions fell from 13,386 to 5,302 UTF-8 bytes. Claude's root i
 
 The dated P029 and P042 gate transcripts contained 10,009 newline-terminated lines (1,060,715 bytes). The default cloc file types skip these logs, so only the six lines added to the evidence pointers affect the repository metric. Both transcripts can be reconstructed byte-for-byte from the pinned Git revision.
 
-The full 216-case engine integration target was executed in separate baseline and final checkouts. Both runs used eight test threads and a 16 MiB Rust thread stack. The baseline had 44 failures and the final run had 32. The integration cases keep their existing names and assertions. Fresh queue entries become eligible at a whole-second cutoff. Tests expecting an eligible entry now use the existing bounded polling helper. The post-run interval test checks the pending queue before the cutoff to catch an early enqueue.
+The full 216-case engine integration target was executed in separate baseline and final checkouts. Both runs used eight test threads and a 16 MiB Rust thread stack. The baseline had 44 failures and the run at `4beacb396` had 32. Two subsequent focused P057 tests passed after resolving their fixture outputs under the configured trusted root. The integration cases keep their existing names and assertions. Fresh queue entries become eligible at a whole-second cutoff. Tests expecting an eligible entry now use the existing bounded polling helper. The post-run interval test checks the pending queue before the cutoff to catch an early enqueue.
 
 The 4,226-line P082 readback fixture contains 144 occurrences of a matrix with 18 distinct rows. A prototype data representation recovers all 215,618 original bytes using 887 input lines before charging for the materializer. Both the gate and direct Cargo tests open the existing JSON path. The published fixture retains its original path, format and contents.
 
-Against the original 704,994-line baseline, the measured total reduction is 40,934 (5.81%). Reaching 493,495 lines would require another 170,565. The original code and test semantics limit extrapolation from the completed pilots.
+Against the original 704,994-line baseline, the measured total reduction is 40,941 (5.81%). Reaching 493,495 lines would require another 170,558. The original code and test semantics limit extrapolation from the completed pilots.
