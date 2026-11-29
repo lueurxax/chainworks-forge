@@ -269,7 +269,6 @@ use domain::side_effect::{EffectKind, PrepareEffectIntent};
 
 const ACTIVE_PROMPT_CLOSE_AUTO_RECOVERY_MAX_ATTEMPTS: i64 = 3;
 const SESSION_IDENTITY_CONFLICT_AUTO_RECOVERY_MAX_ATTEMPTS: i64 = 1;
-const JUNIE_PROVIDER_CAPACITY_RETRY_DELAY_SECONDS: i64 = 15;
 const DEFAULT_PROVIDER_QUOTA_RETRY_DELAY_SECONDS: i64 = 30 * 60;
 const APPROVED_PROPOSAL_OUTPUT_NAME: &str = "approved_proposal";
 const IMPLEMENTATION_STARTED_STAGE_ID: &str = "state_7_implementation_started";
@@ -480,7 +479,6 @@ fn acp_prompt_progress_kind_label(kind: &acp::AcpPromptProgressKind) -> &'static
 
 struct DbAcpProviderLaunchGate {
     pool: SqlitePool,
-    capacity: domain::provider::InvokeAgentCapacityConfig,
 }
 
 #[cfg(test)]
@@ -523,10 +521,7 @@ mod p039_launch_tests {
         )
         .await
         .unwrap();
-        let gate = DbAcpProviderLaunchGate {
-            pool: pool.clone(),
-            capacity: Default::default(),
-        };
+        let gate = DbAcpProviderLaunchGate { pool: pool.clone() };
         for provider in ["codex", "claude", "gemini", "auggie", "junie"] {
             let req:acp::ExecutionRequest=serde_json::from_value(serde_json::json!({"run_id":run,"stage_id":"s","agent_id":"writer","provider":provider,"workspace_root":"/repo","prompt":"test"})).unwrap();
             let error = gate
@@ -553,29 +548,10 @@ impl acp::adapters::AcpProviderLaunchGate for DbAcpProviderLaunchGate {
     async fn before_provider_launch(
         &self,
         req: &acp::ExecutionRequest,
-        runtime_tool_path_preflight_json: Option<&str>,
+        _runtime_tool_path_preflight_json: Option<&str>,
     ) -> Result<()> {
         db::repos::run_continuations::check_source_guard(&self.pool, &req.run_id.to_string())
             .await?;
-        if req.provider != "junie" {
-            return Ok(());
-        }
-        let Some(agent_execution_id) = req.agent_execution_id else {
-            return Ok(());
-        };
-        let capacity = invoke_agent_start_capacity_from_domain(&self.capacity);
-        let acquired = p090_claim_junie_provider_launch_lease(
-            &self.pool,
-            agent_execution_id,
-            &capacity,
-            runtime_tool_path_preflight_json,
-        )
-        .await?;
-        if !acquired {
-            anyhow::bail!(
-                "p090_junie_provider_capacity_exhausted_after_preflight: provider cap reached before launch"
-            );
-        }
         Ok(())
     }
 }
@@ -1555,13 +1531,7 @@ async fn invoke_item_has_start_capacity(
     let total_active: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
            FROM agent_executions ae
-           LEFT JOIN agent_execution_runtime_facts arf ON arf.agent_execution_id = ae.id
-           WHERE ae.status = ?1
-             AND NOT (
-               COALESCE(ae.provider_family, ae.provider) = 'junie'
-               AND arf.runtime_preflight_phase IN ('preflight_running', 'preflight_remediating')
-               AND COALESCE(arf.runtime_preflight_provider_launched, 0) = 0
-             )"#,
+           WHERE ae.status = ?1"#,
     )
     .bind(&running_status)
     .fetch_one(pool)
@@ -1575,13 +1545,7 @@ async fn invoke_item_has_start_capacity(
             r#"SELECT COUNT(*)
                FROM agent_executions ae
                INNER JOIN stage_executions se ON se.id = ae.stage_execution_id
-               LEFT JOIN agent_execution_runtime_facts arf ON arf.agent_execution_id = ae.id
-               WHERE ae.status = ?1 AND se.run_id = ?2
-                 AND NOT (
-                   COALESCE(ae.provider_family, ae.provider) = 'junie'
-                   AND arf.runtime_preflight_phase IN ('preflight_running', 'preflight_remediating')
-                   AND COALESCE(arf.runtime_preflight_provider_launched, 0) = 0
-                 )"#,
+               WHERE ae.status = ?1 AND se.run_id = ?2"#,
         )
         .bind(&running_status)
         .bind(run_id.to_string())
@@ -1596,13 +1560,7 @@ async fn invoke_item_has_start_capacity(
         let provider_active: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*)
                FROM agent_executions ae
-               LEFT JOIN agent_execution_runtime_facts arf ON arf.agent_execution_id = ae.id
-               WHERE ae.status = ?1 AND COALESCE(ae.provider_family, ae.provider) = ?2
-                 AND NOT (
-                   COALESCE(ae.provider_family, ae.provider) = 'junie'
-                   AND arf.runtime_preflight_phase IN ('preflight_running', 'preflight_remediating')
-                   AND COALESCE(arf.runtime_preflight_provider_launched, 0) = 0
-                 )"#,
+               WHERE ae.status = ?1 AND COALESCE(ae.provider_family, ae.provider) = ?2"#,
         )
         .bind(&running_status)
         .bind(&provider_family)
@@ -2092,22 +2050,6 @@ async fn claim_invoke_agent_work_item_with_start(
     let mut facts =
         domain::agent::AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
     facts.session_reuse_reason = Some("legacy_unknown".into());
-    if p090_junie_preflight_records_diagnostics(&provider) {
-        facts.runtime_preflight_phase = Some("preflight_running".into());
-        facts.runtime_preflight_attempt_count = Some(1);
-        facts.runtime_preflight_provider_launched = Some(false);
-        facts.runtime_preflight_json = Some(
-            serde_json::json!({
-                "schema": "p090_runtime_tool_path_preflight_v1",
-                "status": "preflight_running",
-                "attempt_count": 1,
-                "provider_launched": false,
-                "enforcement_enabled": p090_junie_preflight_enforce_enabled(&provider),
-                "lifecycle_phases": ["preflight_running"]
-            })
-            .to_string(),
-        );
-    }
     agent_execution_runtime_facts::upsert_tx(&mut tx, &facts).await?;
 
     artifact_contracts::insert_source_generation_claim_tx(
@@ -4047,101 +3989,6 @@ fn declared_artifact_digest(path: &Path) -> Result<(String, i64)> {
     Ok((format!("{:x}", digest.finalize()), size))
 }
 
-pub async fn run_production_declared_output_settlement_for_canary(
-    declared_outputs: &[DeclaredOutput],
-    expected_outputs: &[ExpectedOutputSpec],
-    discovered_artifacts: &[acp::DiscoveredArtifact],
-    pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],
-    worktree_root: Option<&str>,
-    worktree_write_enabled: bool,
-) -> Result<serde_json::Value> {
-    let manifest_status = generate_changed_files_manifest_if_declared(
-        declared_outputs,
-        worktree_root,
-        worktree_write_enabled,
-    )
-    .await?;
-    let settlement = settle_agent_outputs_from_discovery_decisions(
-        declared_outputs,
-        expected_outputs,
-        discovered_artifacts,
-        pre_prompt_expected_outputs,
-    )?;
-    let decisions_by_name: HashMap<&str, &OutputDiscoveryDecision> = settlement
-        .decisions
-        .iter()
-        .map(|decision| (decision.output_name.as_str(), decision))
-        .collect();
-    let declared_outputs_readback = declared_outputs
-        .iter()
-        .map(|declared| {
-            let decision = decisions_by_name
-                .get(declared.output_name.as_str())
-                .copied();
-            let (materialized, size_bytes, sha256) =
-                declared_output_materialization_readback(&declared.target_path);
-            serde_json::json!({
-                "output_name": declared.output_name,
-                "canonical_path": declared.target_path,
-                "contract_id": declared.schema.as_ref().map(|schema| schema.contract_id.as_str()),
-                "required": true,
-                "materialized": materialized,
-                "settlement_decision": decision.map(|decision| enum_snake_value(decision.status)),
-                "freshness": decision.and_then(|decision| {
-                    (decision.reason == OutputDiscoveryReason::ProviderEnvelope
-                        || decision.reason == OutputDiscoveryReason::ControlPlaneGenerated
-                        || decision.reason == OutputDiscoveryReason::ExactPathChanged)
-                        .then_some("current_attempt")
-                }),
-                "source_kind": decision.and_then(|decision| decision.diagnostics.get("source_kind").cloned()),
-                "reason": decision.map(|decision| enum_snake_value(decision.reason)),
-                "provenance": decision.and_then(|decision| decision.provenance.map(enum_snake_value)),
-                "generated_by": decision.and_then(|decision| decision.generated_by.clone()),
-                "source_generation_owner": if expected_outputs
-                    .iter()
-                    .find(|spec| spec.output_name == declared.output_name)
-                    .map(|spec| spec.source_generation_owner == SourceGenerationOwner::ControlPlane)
-                    .unwrap_or(false)
-                {
-                    "control_plane"
-                } else {
-                    "agent"
-                },
-                "contributes_to_junie_capability": declared.output_name != "changed_files_manifest",
-                "sha256": sha256,
-                "size_bytes": size_bytes,
-            })
-        })
-        .collect::<Vec<_>>();
-    Ok(serde_json::json!({
-        "schema_version": "p089_production_declared_output_settlement_v1",
-        "settlement_boundary": "engine::executor::generate_changed_files_manifest_if_declared_then_settle_agent_outputs_from_discovery_decisions",
-        "materialization_owner": "engine_executor",
-        "changed_files_manifest_status": manifest_status.map(|status| enum_snake_value(status)),
-        "decisions": settlement.decisions,
-        "declared_outputs": declared_outputs_readback,
-        "accepted_aggregate_bytes": settlement.accepted_aggregate_bytes,
-        "aggregate_cap_hit": settlement.aggregate_cap_hit,
-        "idempotency_key": settlement.idempotency_key,
-    }))
-}
-
-fn declared_output_materialization_readback(path: &str) -> (bool, Option<u64>, Option<String>) {
-    let path = Path::new(path);
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return (false, None, None);
-    };
-    if metadata.is_dir() {
-        return (true, None, None);
-    }
-    if !metadata.is_file() {
-        return (false, None, None);
-    }
-    std::fs::read(path)
-        .map(|bytes| (true, Some(bytes.len() as u64), Some(sha256_digest(&bytes))))
-        .unwrap_or((false, None, None))
-}
-
 fn exact_path_rejection_for_spec(
     spec: &ExpectedOutputSpec,
     source_path: Option<&str>,
@@ -5440,11 +5287,6 @@ fn is_session_identity_conflict_error_message(message: &str) -> bool {
     classification.transport_error_code.as_deref() == Some("ACP_SESSION_IDENTITY_CONFLICT")
 }
 
-fn is_junie_post_preflight_provider_capacity_error(provider: &str, message: &str) -> bool {
-    provider == "junie"
-        && message.contains("p090_junie_provider_capacity_exhausted_after_preflight")
-}
-
 fn is_work_item_requeued(error: &Error) -> bool {
     error.downcast_ref::<WorkItemRequeued>().is_some()
 }
@@ -6634,10 +6476,7 @@ impl BackgroundExecutor {
             pool: pool.clone(),
             events: events.clone(),
         }));
-        acp.set_provider_launch_gate(Arc::new(DbAcpProviderLaunchGate {
-            pool: pool.clone(),
-            capacity: work_queue.invoke_agent_capacity_config(),
-        }));
+        acp.set_provider_launch_gate(Arc::new(DbAcpProviderLaunchGate { pool: pool.clone() }));
         let db_writer = Arc::new(DbWriter::new(pool.clone()));
         Self {
             pool,
@@ -6688,10 +6527,7 @@ impl BackgroundExecutor {
             pool: pool.clone(),
             events: events.clone(),
         }));
-        acp.set_provider_launch_gate(Arc::new(DbAcpProviderLaunchGate {
-            pool: pool.clone(),
-            capacity: work_queue.invoke_agent_capacity_config(),
-        }));
+        acp.set_provider_launch_gate(Arc::new(DbAcpProviderLaunchGate { pool: pool.clone() }));
         let db_writer = db_writer.unwrap_or_else(|| Arc::new(DbWriter::new(pool.clone())));
         Self {
             pool,
@@ -11861,70 +11697,6 @@ impl BackgroundExecutor {
         Ok(true)
     }
 
-    async fn auto_requeue_junie_provider_capacity_after_preflight(
-        &self,
-        item: &WorkItem,
-        claimed: &ClaimedInvokeAgentStart,
-        run_id: RunId,
-        stage_id: &str,
-        agent_id: &str,
-        provider: &str,
-        error: &Error,
-        completed_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool> {
-        let message = error.to_string();
-        if !is_junie_post_preflight_provider_capacity_error(provider, &message) {
-            return Ok(false);
-        }
-
-        let retry_at =
-            completed_at + chrono::Duration::seconds(JUNIE_PROVIDER_CAPACITY_RETRY_DELAY_SECONDS);
-        let mut runtime_facts =
-            runtime_facts_for_acp_error(claimed.agent_execution_id, error, completed_at);
-        runtime_facts.retry_after = Some(retry_at);
-        agent_executions::update_completed(
-            &self.pool,
-            claimed.agent_execution_id,
-            AgentStatus::Failed,
-            completed_at,
-        )
-        .await?;
-        agent_execution_runtime_facts::upsert(&self.pool, &runtime_facts).await?;
-
-        let requeued = work_items::requeue_running_invoke_agent_after_provider_capacity_wait(
-            &self.pool,
-            &item.id,
-            &claimed.artifact_claim_key,
-            retry_at,
-            "junie_provider_capacity_after_preflight",
-        )
-        .await?;
-        if !requeued {
-            return Ok(false);
-        }
-
-        self.work_queue.refresh_scheduler_projection().await?;
-        let _ = self
-            .events
-            .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                run_id,
-                stage_id: stage_id.to_string(),
-                agent_id: agent_id.to_string(),
-                provider: provider.to_string(),
-                event_kind: "provider_capacity_requeued_after_preflight".to_string(),
-            });
-        warn!(
-            run_id = %run_id,
-            stage_id = %stage_id,
-            agent_id = %agent_id,
-            agent_execution_id = %claimed.agent_execution_id,
-            work_item_id = %item.id,
-            retry_at = %retry_at,
-            "Junie post-preflight provider capacity exhausted; requeued InvokeAgent instead of failing stage"
-        );
-        Ok(true)
-    }
-
     async fn run_loop(self: &Arc<Self>) {
         info!("BackgroundExecutor: starting work loop");
         loop {
@@ -13326,20 +13098,6 @@ impl BackgroundExecutor {
                             provider: provider.clone(),
                             event_kind: "session_started".to_string(),
                         });
-
-                    if let Err(error) =
-                        p090_prepare_junie_preflight_remediation(&self.pool, agent_exec_id, &req)
-                            .await
-                    {
-                        warn!(
-                            run_id = %run_id,
-                            stage_id = %stage_id,
-                            agent_id = %agent_id,
-                            agent_execution_id = %agent_exec_id,
-                            error = %error,
-                            "P090 Junie preflight remediation preparation failed; adapter preflight will enforce final launch decision"
-                        );
-                    }
                 }
 
                 let execution_result = match admission {
@@ -13410,27 +13168,6 @@ impl BackgroundExecutor {
                         }
                         if let Some(claimed) = preclaimed_start.as_ref() {
                             if self
-                                .auto_requeue_junie_provider_capacity_after_preflight(
-                                    &item,
-                                    claimed,
-                                    run_id,
-                                    &stage_id,
-                                    &agent_id,
-                                    &provider,
-                                    &error,
-                                    completed_at,
-                                )
-                                .await?
-                            {
-                                return Err(WorkItemRequeued {
-                                    work_item_id: item.id.clone(),
-                                    reason: "junie_provider_capacity_after_preflight",
-                                }
-                                .into());
-                            }
-                        }
-                        if let Some(claimed) = preclaimed_start.as_ref() {
-                            if self
                                 .auto_requeue_session_identity_conflict_before_prompt(
                                     &item,
                                     claimed,
@@ -13474,14 +13211,8 @@ impl BackgroundExecutor {
                                 .into());
                             }
                         }
-                        let mut runtime_facts =
+                        let runtime_facts =
                             runtime_facts_for_acp_error(agent_exec_id, &error, completed_at);
-                        let p090_error_preflight_json =
-                            p090_runtime_tool_path_preflight_json_from_error(&provider, &error);
-                        p090_enrich_runtime_facts_with_preflight_json(
-                            &mut runtime_facts,
-                            p090_error_preflight_json.as_deref(),
-                        );
                         if let Err(update_error) = agent_executions::update_completed(
                             &self.pool,
                             agent_exec_id,
@@ -13632,7 +13363,7 @@ impl BackgroundExecutor {
                                         None,
                                         None,
                                         None,
-                                        p090_error_preflight_json,
+                                        None,
                                         false,
                                         0,
                                         p088_operator_retry_completion_recovery,
@@ -16918,9 +16649,7 @@ impl BackgroundExecutor {
                         p088_completion_repair_runtime_receipt.as_ref(),
                         p088_completion_repair_runtime_prompt_receipt.as_ref(),
                         p090_staged_repair_materialization,
-                        result.runtime_tool_path_preflight_json.clone().or_else(|| {
-                            p090_runtime_tool_path_preflight_json_for_success(&provider)
-                        }),
+                        result.runtime_tool_path_preflight_json.clone(),
                         p088_completion_turn_attempted,
                         output_contract_repair_turn_count,
                         p088_operator_retry_completion_recovery,
@@ -22338,14 +22067,6 @@ fn p090_staged_repair_settlement_enabled(provider: &str) -> bool {
     p090_staged_repair_settlement_requested(provider) && !p090_staged_repair_disabled(provider)
 }
 
-fn p090_junie_preflight_enforce_enabled(provider: &str) -> bool {
-    provider == "junie"
-}
-
-fn p090_junie_preflight_records_diagnostics(provider: &str) -> bool {
-    provider == "junie"
-}
-
 fn p090_staged_repair_disabled(provider: &str) -> bool {
     let _ = provider;
     false
@@ -22503,7 +22224,8 @@ fn p090_runtime_preflight_phase(
     if provider != "junie" {
         return "not_recorded".to_string();
     }
-    p090_preflight_status(runtime_tool_path_preflight_json).unwrap_or_else(|| "passed".to_string())
+    p090_preflight_status(runtime_tool_path_preflight_json)
+        .unwrap_or_else(|| "not_recorded".to_string())
 }
 
 fn p090_preflight_status(runtime_tool_path_preflight_json: Option<&str>) -> Option<String> {
@@ -22516,27 +22238,6 @@ fn p090_preflight_status_from_json(json: &str) -> Option<String> {
         .and_then(|value| {
             value
                 .get("status")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        })
-}
-
-fn p090_preflight_attempt_count_from_json(json: &str) -> Option<i64> {
-    serde_json::from_str::<serde_json::Value>(json)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("attempt_count")
-                .and_then(serde_json::Value::as_i64)
-        })
-}
-
-fn p090_preflight_remediation_from_json(json: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(json)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("remediation_applied")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string)
         })
@@ -22571,241 +22272,6 @@ fn p090_enrich_runtime_facts_with_preflight_json(
         .get("provider_launched")
         .and_then(serde_json::Value::as_bool)
         .or(facts.runtime_preflight_provider_launched);
-}
-
-async fn p090_prepare_junie_preflight_remediation(
-    pool: &SqlitePool,
-    agent_execution_id: domain::ids::AgentExecutionId,
-    req: &acp::ExecutionRequest,
-) -> Result<()> {
-    if req.provider != "junie" {
-        return Ok(());
-    }
-
-    let remediation = if req.worktree_write_enabled
-        && req
-            .worktree_root
-            .as_deref()
-            .is_some_and(|root| !Path::new(root).is_dir())
-        && Path::new(&req.workspace_root).is_dir()
-    {
-        Some("wrong_cwd_workspace_root")
-    } else if let Some(runtime_cache) = p090_junie_runtime_cache_dir(req) {
-        if !runtime_cache.is_dir() {
-            std::fs::create_dir_all(&runtime_cache).with_context(|| {
-                format!(
-                    "create P090 Junie runtime cache directory {}",
-                    runtime_cache.display()
-                )
-            })?;
-            Some("runtime_home_cache_rebuilt")
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let Some(remediation) = remediation else {
-        return Ok(());
-    };
-
-    let now = chrono::Utc::now();
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
-    facts.runtime_preflight_phase = Some("preflight_remediating".into());
-    facts.runtime_preflight_attempt_count = Some(2);
-    facts.runtime_preflight_remediation = Some(remediation.to_string());
-    facts.runtime_preflight_provider_launched = Some(false);
-    facts.runtime_preflight_json = Some(
-        serde_json::json!({
-            "schema": "p090_runtime_tool_path_preflight_v1",
-            "status": "preflight_remediating",
-            "attempt_count": 2,
-            "remediation_applied": remediation,
-            "provider_launched": false,
-            "enforcement_enabled": p090_junie_preflight_enforce_enabled("junie"),
-            "failed_operation_class": if remediation == "runtime_home_cache_rebuilt" { "read_runtime_home" } else { "read_project_file" },
-            "redacted_path_class": if remediation == "runtime_home_cache_rebuilt" { "junie_runtime_cache" } else { "provider_execution_root" },
-            "failure_category": if remediation == "runtime_home_cache_rebuilt" { "runtime_home_unwritable" } else { "wrong_cwd_or_missing_project_root" },
-            "remediation_hint": if remediation == "runtime_home_cache_rebuilt" { "rebuilt Junie ACP runtime cache directory" } else { "retry with canonical workspace root" },
-            "lifecycle_phases": ["preflight_running", "preflight_remediating"]
-        })
-        .to_string(),
-    );
-    agent_execution_runtime_facts::upsert(pool, &facts).await?;
-    Ok(())
-}
-
-fn p090_junie_runtime_cache_dir(req: &acp::ExecutionRequest) -> Option<PathBuf> {
-    req.chainworks_meta_root
-        .as_deref()
-        .map(PathBuf::from)
-        .map(|root| root.join("acp-runtime/junie/cache"))
-}
-
-async fn p090_claim_junie_provider_launch_lease(
-    pool: &SqlitePool,
-    agent_execution_id: domain::ids::AgentExecutionId,
-    capacity: &InvokeAgentCapacityConfig,
-    runtime_tool_path_preflight_json: Option<&str>,
-) -> Result<bool> {
-    let mut tx =
-        db::writer::begin_repository_transaction(pool, "p090.claim_junie_provider_launch_lease")
-            .await?;
-    let running_status = AgentStatus::Running.to_string();
-    let execution = sqlx::query(
-        r#"SELECT status, COALESCE(provider_family, provider) AS provider_family
-           FROM agent_executions
-           WHERE id = ?1"#,
-    )
-    .bind(agent_execution_id.to_string())
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some(execution) = execution else {
-        tx.rollback().await?;
-        return Ok(false);
-    };
-    let status: String = execution.get("status");
-    let provider_family: String = execution.get("provider_family");
-    if status != running_status || provider_family != "junie" {
-        tx.commit().await?;
-        return Ok(true);
-    }
-
-    if let Some(provider_cap) = capacity.provider_caps.get("junie") {
-        let provider_active: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)
-               FROM agent_executions ae
-               LEFT JOIN agent_execution_runtime_facts arf ON arf.agent_execution_id = ae.id
-               WHERE ae.status = ?1
-                 AND COALESCE(ae.provider_family, ae.provider) = 'junie'
-                 AND ae.id != ?2
-                 AND NOT (
-                   arf.runtime_preflight_phase IN ('preflight_running', 'preflight_remediating')
-                   AND COALESCE(arf.runtime_preflight_provider_launched, 0) = 0
-                 )"#,
-        )
-        .bind(&running_status)
-        .bind(agent_execution_id.to_string())
-        .fetch_one(&mut **tx)
-        .await?;
-        if provider_active as usize >= *provider_cap {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-    }
-
-    let now = chrono::Utc::now();
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
-    let launch_json = p090_runtime_tool_path_preflight_json_mark_provider_launched(
-        runtime_tool_path_preflight_json,
-    );
-    facts.runtime_preflight_phase = launch_json
-        .as_deref()
-        .and_then(p090_preflight_status_from_json)
-        .or_else(|| Some("passed".to_string()));
-    facts.runtime_preflight_attempt_count = launch_json
-        .as_deref()
-        .and_then(p090_preflight_attempt_count_from_json);
-    facts.runtime_preflight_remediation = launch_json
-        .as_deref()
-        .and_then(p090_preflight_remediation_from_json);
-    facts.runtime_preflight_provider_launched = Some(true);
-    facts.runtime_preflight_json = launch_json;
-    agent_execution_runtime_facts::upsert_tx(&mut tx, &facts).await?;
-    tx.commit().await?;
-    Ok(true)
-}
-
-fn p090_runtime_tool_path_preflight_json_mark_provider_launched(
-    runtime_tool_path_preflight_json: Option<&str>,
-) -> Option<String> {
-    runtime_tool_path_preflight_json.map(|json| {
-        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(json) else {
-            return json.to_string();
-        };
-        if let Some(object) = value.as_object_mut() {
-            object.insert("provider_launched".to_string(), serde_json::json!(true));
-        }
-        serde_json::to_string(&value).unwrap_or_else(|_| json.to_string())
-    })
-}
-
-fn p090_runtime_tool_path_preflight_json_for_success(provider: &str) -> Option<String> {
-    (provider == "junie").then(|| {
-        serde_json::json!({
-            "schema": "p090_runtime_tool_path_preflight_v1",
-            "status": "passed",
-            "attempt_count": 1,
-            "remediation_applied": null,
-            "provider_launched": true,
-            "enforcement_enabled": p090_junie_preflight_enforce_enabled(provider),
-            "failed_operation_class": null,
-            "redacted_path_class": null,
-            "failure_category": null,
-            "remediation_hint": null,
-            "lifecycle_phases": ["preflight_running", "passed"]
-        })
-        .to_string()
-    })
-}
-
-fn p090_runtime_tool_path_preflight_json_from_error(
-    provider: &str,
-    error: &anyhow::Error,
-) -> Option<String> {
-    if provider != "junie" {
-        return None;
-    }
-    let message = error.to_string();
-    let (operation, path_class, category, hint) =
-        if message.contains("missing_provider_execution_root") {
-            (
-                "read_project_file",
-                "provider_execution_root",
-                "wrong_cwd_or_missing_project_root",
-                "retry with the canonical worktree/project root",
-            )
-        } else if message.contains("missing_chainworks_meta_root") {
-            (
-                "write_output_dir",
-                "chainworks_meta_root",
-                "runtime_home_unwritable",
-                "repair or recreate the run metadata directory",
-            )
-        } else if message.contains("Operation not permitted") {
-            (
-                "read_project_file",
-                "project_root",
-                "operation_not_permitted",
-                "repair macOS privacy/sandbox access for the project root",
-            )
-        } else if message.to_ascii_lowercase().contains("permission denied") {
-            (
-                "read_project_file",
-                "project_root",
-                "permission_denied",
-                "repair filesystem permissions for the project root",
-            )
-        } else {
-            return None;
-        };
-    Some(
-        serde_json::json!({
-            "schema": "p090_runtime_tool_path_preflight_v1",
-            "status": "failed_no_launch",
-            "attempt_count": 1,
-            "remediation_applied": null,
-            "provider_launched": false,
-            "enforcement_enabled": p090_junie_preflight_enforce_enabled(provider),
-            "failed_operation_class": operation,
-            "redacted_path_class": path_class,
-            "failure_category": category,
-            "remediation_hint": hint,
-            "lifecycle_phases": ["preflight_running", "failed_no_launch"]
-        })
-        .to_string(),
-    )
 }
 
 fn p090_final_payload_status(
@@ -28984,19 +28450,26 @@ plain progress line without gate evidence";
     }
 
     #[test]
-    fn proposal_090_junie_preflight_permission_error_maps_to_no_launch_subtype() {
-        let error = anyhow::anyhow!(
-            "missing_provider_execution_root: ACP provider cwd /private/project does not exist or is not a directory"
+    fn proposal_090_historical_junie_preflight_failure_preserves_no_launch_subtype() {
+        let preflight_json = r#"{
+            "schema": "p090_runtime_tool_path_preflight_v1",
+            "status": "failed_no_launch",
+            "attempt_count": 1,
+            "provider_launched": false,
+            "redacted_path_class": "provider_execution_root"
+        }"#;
+        let mut facts = AgentExecutionRuntimeFacts::defaults_for(
+            domain::ids::AgentExecutionId::new(),
+            chrono::Utc::now(),
         );
-        let preflight_json =
-            p090_runtime_tool_path_preflight_json_from_error("junie", &error).unwrap();
-        let preflight: serde_json::Value = serde_json::from_str(&preflight_json).unwrap();
-
-        assert_eq!(preflight["status"], "failed_no_launch");
-        assert_eq!(preflight["provider_launched"], false);
-        assert_eq!(preflight["redacted_path_class"], "provider_execution_root");
+        p090_enrich_runtime_facts_with_preflight_json(&mut facts, Some(preflight_json));
+        assert_eq!(facts.runtime_preflight_provider_launched, Some(false));
         assert_eq!(
-            p090_runtime_preflight_phase("junie", Some(&preflight_json)),
+            facts.runtime_preflight_json.as_deref(),
+            Some(preflight_json)
+        );
+        assert_eq!(
+            p090_runtime_preflight_phase("junie", Some(preflight_json)),
             "failed_no_launch"
         );
         assert_eq!(
@@ -29009,7 +28482,7 @@ plain progress line without gate evidence";
                 None,
                 false,
                 "missing_required_outputs",
-                Some(preflight_json.as_str()),
+                Some(preflight_json),
                 P090ProviderFailureEnvelopeClaim::None,
             ),
             "junie_runtime_tool_path_failure_before_publication"
@@ -29017,212 +28490,46 @@ plain progress line without gate evidence";
     }
 
     #[test]
-    fn proposal_090_successful_junie_receipt_records_passed_preflight_without_new_agent_status() {
-        let preflight_json = p090_runtime_tool_path_preflight_json_for_success("junie").unwrap();
-        let preflight: serde_json::Value = serde_json::from_str(&preflight_json).unwrap();
-
-        assert_eq!(preflight["status"], "passed");
-        assert_eq!(preflight["provider_launched"], true);
-        assert_eq!(preflight["enforcement_enabled"], true);
-        assert_eq!(
-            p090_runtime_preflight_phase("junie", Some(&preflight_json)),
-            "passed"
+    fn proposal_090_historical_junie_receipt_preserves_passed_preflight() {
+        let preflight_json = r#"{
+            "schema": "p090_runtime_tool_path_preflight_v1",
+            "status": "passed",
+            "attempt_count": 2,
+            "remediation_applied": "runtime_home_cache_rebuilt",
+            "provider_launched": true,
+            "enforcement_enabled": true
+        }"#;
+        let mut facts = AgentExecutionRuntimeFacts::defaults_for(
+            domain::ids::AgentExecutionId::new(),
+            chrono::Utc::now(),
         );
-        assert_eq!(p090_runtime_preflight_phase("codex", None), "not_recorded");
-    }
-
-    #[tokio::test]
-    async fn proposal_090_runtime_cache_remediation_persists_intermediate_preflight_phase() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-        db::writer::register_shared_writer(
-            &pool,
-            std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-        )
-        .await
-        .unwrap();
-        let agent_execution_id = domain::ids::AgentExecutionId::new();
-        let now = chrono::Utc::now();
-        agent_executions::insert(
-            &pool,
-            &domain::agent::AgentExecution {
-                id: agent_execution_id,
-                agent_id: "code_writer".into(),
-                provider: "junie".into(),
-                model: Some("junie".into()),
-                status: AgentStatus::Running,
-                started_at: now,
-                session_generation_id: Some("session-generation-p090".into()),
-                invocation_owner_key: Some("code_writer".into()),
-                session_reuse_disposition: Some("fresh".into()),
-                owner_kind: Some("lead_conflict_mediation".into()),
-                owner_id: Some("mediation-p090".into()),
-                ..crate::test_records::agent_execution()
-            },
-        )
-        .await
-        .unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let meta_root = tmp.path().join(".chainworks/runs/run-1");
-        let req = acp::ExecutionRequest {
-            agent_execution_id: Some(agent_execution_id),
-            run_id: RunId::new(),
-            stage_execution_id: None,
-            stage_id: "implementation".into(),
-            attempt_number: 1,
-            agent_id: "code_writer".into(),
-            provider: "junie".into(),
-            model: Some("junie".into()),
-            effort: None,
-            workspace_root: tmp.path().to_string_lossy().into_owned(),
-            prompt: "test".into(),
-            worktree_root: None,
-            worktree_write_enabled: false,
-            worktree_strategy: None,
-            expected_output_paths: Vec::new(),
-            expected_outputs: Vec::new(),
-            keep_session_alive: false,
-            reuse_existing_session: false,
-            session_generation_id: Some("session-generation-p090".into()),
-            provider_session_id: None,
-            provider_runtime_home: None,
-            mcp_servers: Vec::new(),
-            chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            legacy_broad_discovery_policy: Default::default(),
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
-            owner_kind: "stage_execution".into(),
-            owner_id: None,
-            origin_stage_id: None,
-            origin_stage_execution_id: None,
-            mediation_record_id: None,
-            toolchain_home: None,
-            toolchain_go_scope_enabled: false,
-
-            approved_metadata_root: None,
-            p079_repair_canonical_paths: None,
-            input_manifest: None,
-        };
-
-        p090_prepare_junie_preflight_remediation(&pool, agent_execution_id, &req)
-            .await
-            .unwrap();
-
-        let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_execution_id)
-            .await
-            .unwrap()
-            .expect("runtime facts must be persisted");
-        assert_eq!(
-            facts.runtime_preflight_phase.as_deref(),
-            Some("preflight_remediating")
-        );
+        p090_enrich_runtime_facts_with_preflight_json(&mut facts, Some(preflight_json));
+        assert_eq!(facts.runtime_preflight_provider_launched, Some(true));
         assert_eq!(facts.runtime_preflight_attempt_count, Some(2));
         assert_eq!(
             facts.runtime_preflight_remediation.as_deref(),
             Some("runtime_home_cache_rebuilt")
         );
-        assert_eq!(facts.runtime_preflight_provider_launched, Some(false));
-        assert!(meta_root.join("acp-runtime/junie/cache").is_dir());
-    }
-
-    #[tokio::test]
-    async fn proposal_090_junie_provider_launch_lease_is_atomic_after_preflight() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-        db::writer::register_shared_writer(
-            &pool,
-            std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-        )
-        .await
-        .unwrap();
-        let now = chrono::Utc::now();
-        let first_execution_id = domain::ids::AgentExecutionId::new();
-        let second_execution_id = domain::ids::AgentExecutionId::new();
-        for agent_execution_id in [first_execution_id, second_execution_id] {
-            agent_executions::insert(
-                &pool,
-                &domain::agent::AgentExecution {
-                    id: agent_execution_id,
-                    agent_id: "code_writer".into(),
-                    provider: "junie".into(),
-                    model: Some("junie".into()),
-                    status: AgentStatus::Running,
-                    started_at: now,
-                    session_generation_id: Some(format!("session-{agent_execution_id}")),
-                    invocation_owner_key: Some("code_writer".into()),
-                    session_reuse_disposition: Some("fresh".into()),
-                    owner_kind: Some("lead_conflict_mediation".into()),
-                    owner_id: Some("mediation-p090".into()),
-                    ..crate::test_records::agent_execution()
-                },
-            )
-            .await
-            .unwrap();
-            let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
-            facts.runtime_preflight_phase = Some("preflight_running".into());
-            facts.runtime_preflight_attempt_count = Some(1);
-            facts.runtime_preflight_provider_launched = Some(false);
-            agent_execution_runtime_facts::upsert(&pool, &facts)
-                .await
-                .unwrap();
-        }
-
-        let capacity = InvokeAgentCapacityConfig {
-            max_active_total: 10,
-            max_active_per_run: 10,
-            max_active_xcode_mcp: 10,
-            provider_caps: HashMap::from([("junie".to_string(), 1)]),
-        };
-        let preflight_json = p090_runtime_tool_path_preflight_json_for_success("junie").unwrap();
-
-        assert!(
-            p090_claim_junie_provider_launch_lease(
-                &pool,
-                first_execution_id,
-                &capacity,
-                Some(&preflight_json)
-            )
-            .await
-            .unwrap(),
-            "first Junie execution should acquire the provider launch lease"
-        );
-        assert!(
-            !p090_claim_junie_provider_launch_lease(
-                &pool,
-                second_execution_id,
-                &capacity,
-                Some(&preflight_json)
-            )
-            .await
-            .unwrap(),
-            "second Junie execution must wait while provider cap=1 is leased"
-        );
-
-        let first_facts =
-            agent_execution_runtime_facts::find_by_execution_id(&pool, first_execution_id)
-                .await
-                .unwrap()
-                .unwrap();
-        let second_facts =
-            agent_execution_runtime_facts::find_by_execution_id(&pool, second_execution_id)
-                .await
-                .unwrap()
-                .unwrap();
-        assert_eq!(first_facts.runtime_preflight_provider_launched, Some(true));
         assert_eq!(
-            second_facts.runtime_preflight_provider_launched,
-            Some(false)
+            facts.runtime_preflight_json.as_deref(),
+            Some(preflight_json)
         );
+        assert_eq!(
+            p090_runtime_preflight_phase("junie", Some(preflight_json)),
+            "passed"
+        );
+        assert_eq!(p090_runtime_preflight_phase("codex", None), "not_recorded");
+        assert_eq!(p090_runtime_preflight_phase("junie", None), "not_recorded");
     }
 
     #[test]
-    fn proposal_090_junie_runtime_hardening_is_always_enabled() {
+    fn proposal_090_historical_junie_strict_classification_and_codex_staged_repair() {
         assert!(p090_strict_final_payload_enabled("junie"));
         assert!(p090_staged_repair_settlement_requested("junie"));
         assert!(p090_staged_repair_settlement_enabled("junie"));
-        assert!(p090_junie_preflight_enforce_enabled("junie"));
         assert!(!p090_staged_repair_disabled("junie"));
         assert!(!p090_strict_final_payload_enabled("codex"));
         assert!(p090_staged_repair_settlement_enabled("codex"));
-        assert!(!p090_junie_preflight_enforce_enabled("codex"));
     }
 
     #[test]

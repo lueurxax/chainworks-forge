@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use domain::provider::{InvokeAgentCapacityConfig, ProviderFamily};
 
 const GLOBAL_CAP_ENV: &str = "CHAINWORKS_INVOKE_AGENT_GLOBAL_CAP";
@@ -14,6 +12,7 @@ pub fn load_invoke_agent_capacity_config_from_env() -> InvokeAgentCapacityConfig
     invoke_agent_capacity_config_from_lookup(|key| std::env::var(key).ok())
 }
 
+// boundary-no-op: provider retirement preserves receipt schemas and caller authorization.
 pub fn invoke_agent_capacity_config_from_lookup(
     lookup: impl Fn(&str) -> Option<String>,
 ) -> InvokeAgentCapacityConfig {
@@ -28,13 +27,12 @@ pub fn invoke_agent_capacity_config_from_lookup(
         .map(|value| clamp_cap(XCODE_MCP_CAP_ENV, value, MAX_XCODE_MCP_CAP))
         .unwrap_or(defaults.xcode_mcp_active_invocations);
 
-    let mut provider_caps = BTreeMap::new();
-    for family in ProviderFamily::ALL {
+    let mut provider_caps = defaults.provider_caps;
+    for (&family, cap) in &mut provider_caps {
         let env_key = provider_cap_env_key(family);
-        let cap = lookup_usize(&lookup, &env_key)
-            .map(|value| clamp_cap(&env_key, value, MAX_PROVIDER_CAP))
-            .unwrap_or_else(|| defaults.provider_cap(family));
-        provider_caps.insert(family, cap);
+        if let Some(value) = lookup_usize(&lookup, &env_key) {
+            *cap = clamp_cap(&env_key, value, MAX_PROVIDER_CAP);
+        }
     }
 
     InvokeAgentCapacityConfig {
@@ -85,8 +83,8 @@ mod tests {
         assert_eq!(config.provider_cap(ProviderFamily::Claude), 8);
         assert_eq!(config.provider_cap(ProviderFamily::Gemini), 4);
         assert_eq!(config.provider_cap(ProviderFamily::Codex), 10);
-        assert_eq!(config.provider_cap(ProviderFamily::Auggie), 1);
-        assert_eq!(config.provider_cap(ProviderFamily::Junie), 1);
+        assert!(!config.provider_caps.contains_key(&ProviderFamily::Auggie));
+        assert!(!config.provider_caps.contains_key(&ProviderFamily::Junie));
     }
 
     #[test]
@@ -97,6 +95,8 @@ mod tests {
             "CHAINWORKS_INVOKE_AGENT_XCODE_MCP_CAP" => Some("6".into()),
             "CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_GEMINI" => Some("2".into()),
             "CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_CODEX" => Some("5".into()),
+            "CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_AUGGIE"
+            | "CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_JUNIE" => Some("3".into()),
             _ => None,
         });
 
@@ -106,6 +106,7 @@ mod tests {
         assert_eq!(config.provider_cap(ProviderFamily::Claude), 8);
         assert_eq!(config.provider_cap(ProviderFamily::Gemini), 2);
         assert_eq!(config.provider_cap(ProviderFamily::Codex), 5);
+        assert_eq!(config.provider_caps.len(), 3);
     }
 
     #[test]

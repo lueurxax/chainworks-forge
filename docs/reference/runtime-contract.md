@@ -114,5 +114,5 @@ The system uses a bounded discovery model to minimize startup latency and ensure
 
 MVP provider boundary:
 
-- required now: `codex_acp`, `claude_acp`, `gemini_acp`, with optional `auggie` and `junie` families when configured
+- live runtime families: `codex_acp`, `claude_acp`, and `gemini_acp`
 - post-MVP via provider adapter extension: additional backends beyond the MVP provider set

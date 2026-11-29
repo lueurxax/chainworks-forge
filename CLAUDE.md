@@ -62,7 +62,7 @@ The daemon requires a bearer token for MCP auth (P029). On first start, it auto-
 
 ### Run lifecycle
 
-An `Idea` + YAML `Workflow` + YAML `AgentCatalog` compiles into a **`RunPlanSnapshot`** (frozen at run start — workflow, catalog, provider bindings, path templates all captured together for drift detection on resume). The Swift app is the operator shell and state/artifact reader. Live provider execution is owned by the Rust control plane, which dispatches ACP subprocess sessions through provider-specific adapters for Claude / Codex / Gemini / Auggie / Junie.
+An `Idea` + YAML `Workflow` + YAML `AgentCatalog` compiles into a **`RunPlanSnapshot`** (frozen at run start — workflow, catalog, provider bindings, path templates all captured together for drift detection on resume). The Swift app is the operator shell and state/artifact reader. Live provider execution is owned by the Rust control plane, which dispatches ACP subprocess sessions through provider-specific adapters for Claude, Codex, and Gemini.
 
 Key engine pieces (under `Chainworks Forge/Engine/`):
 
@@ -97,7 +97,7 @@ daemon ─┬─► graphql-server ─┐
 - `auth` — bearer principals, principal-table loading, caller-class derivation, and shared boundary authorization helpers
 - `workflow` — parses `examples/workflows/*.yaml` + `examples/agents/*.yaml`, builds `RunPlan` with resolved `ResolvedAgent { provider, model, effort, prompt }`
 - `engine` — `Orchestrator` (state machine), `BackgroundExecutor` (work-queue worker), `CommandHandler` (writes to `command_journal`), `MediationSettlementService`, `RecoveryService`
-- `acp` — JSON-RPC 2.0 ndjson transport with permission auto-grant, 5 provider adapters
+- `acp` — JSON-RPC 2.0 ndjson transport with permission auto-grant and three live provider adapters
 - `graphql-server` — async-graphql + axum; queries, mutations, subscriptions; workflow conflict readback
 - `mcp-server` — MCP Streamable HTTP transport (POST /mcp) + stdio fallback; mixed inbox (`approvals.list`) for stage approvals and mediation confirmations
 
@@ -149,6 +149,6 @@ Key entry points:
 
 ## Agent Output Contract Handling
 
-**Contract-Aware Output Repair and Provider Fallback** is implemented for the current safe repair/recovery scope. The SQLite migration, domain types, repair-event and lease repos, GraphQL/MCP/run-report readback, Swift evidence DTOs, read-only macOS inspector surfacing, MCP runtime receipt sanitization, crash-consistent materialization, Junie plan-evidence capture/redaction, bounded transcript/provider-envelope recovery, and deterministic fixture same-session repair are wired. Production same-session repair remains fail-closed for advisory-only providers until enforceable sandbox/permission restrictions exist. Controlled provider fallback dispatch, projection artifact rebuild/sweep, and independent plan-evidence purge are future work.
+**Contract-Aware Output Repair and Provider Fallback** is implemented for the current safe repair/recovery scope. The SQLite migration, domain types, repair-event and lease repos, GraphQL/MCP/run-report readback, Swift evidence DTOs, read-only macOS inspector surfacing, MCP runtime receipt sanitization, crash-consistent materialization, historical Junie plan-evidence readback, bounded transcript/provider-envelope recovery, and deterministic fixture same-session repair are wired. Production same-session repair remains fail-closed for advisory-only providers until enforceable sandbox/permission restrictions exist. Controlled provider fallback dispatch, projection artifact rebuild/sweep, and independent plan-evidence purge are future work.
 
 For more details, refer to [`docs/reference/output-contracts-failure-evidence-and-recovery.md`](docs/reference/output-contracts-failure-evidence-and-recovery.md).

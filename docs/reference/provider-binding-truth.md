@@ -232,8 +232,10 @@ deep review/security roles, and Gemini 3.8 Flash for fast review/docs work.
 Astra/high is a final critical fallback, not the default for every task.
 Gemini 3.5 Flash Lite handles routing and release operations.
 The retained Luna profile stays at `high`, including its historical
-`codex_ops_low` identifier. Unused Junie/Auggie profiles and the Junie startup
-requirement are removed from this catalog, not from provider support.
+`codex_ops_low` identifier. That catalog refresh removed unused Junie and
+Auggie backend profiles and the Junie startup requirement. Live provider
+retirement happened separately. See the
+[provider platform](provider-platform.md) for current admission.
 
 All 25 agents retain their prompts, skills, contracts, permissions, and
 session/approval boundaries. Twelve P058 policies now have three

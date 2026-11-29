@@ -96,15 +96,13 @@ Implementation: `control-plane/crates/engine/src/orchestrator.rs` (resolver func
 
 ACP agent subprocesses need `CHAINWORKS_META_ROOT` in their process environment so that `${CHAINWORKS_META_ROOT:-.chainworks}` in YAML artifact paths resolves correctly when the agent's tool calls (Read, Write, Grep) operate on files.
 
-The `ExecutionRequest` struct carries `chainworks_meta_root: Option<String>`. Each of the five ACP adapters reads this field and injects `CHAINWORKS_META_ROOT` as an absolute path into the subprocess environment at spawn time.
+The `ExecutionRequest` struct carries `chainworks_meta_root: Option<String>`. Each live ACP adapter reads this field and injects `CHAINWORKS_META_ROOT` as an absolute path into the subprocess environment at spawn time.
 
 | Adapter | File |
 |---|---|
 | Claude | `control-plane/crates/acp/src/adapters/claude.rs` |
 | Codex | `control-plane/crates/acp/src/adapters/codex.rs` |
 | Gemini | `control-plane/crates/acp/src/adapters/gemini.rs` |
-| Auggie | `control-plane/crates/acp/src/adapters/auggie.rs` |
-| Junie | `control-plane/crates/acp/src/adapters/junie.rs` |
 
 When `chainworks_meta_root` is a relative path (e.g. `.chainworks/runs/{run_id}`), each adapter resolves it to an absolute path by prepending `workspace_root` before injecting the env var.
 
@@ -205,7 +203,7 @@ Implementation: `control-plane/crates/graphql-server/src/types/run.rs` (GraphQL 
 | `engine` | `crates/engine/src/orchestrator.rs` | `resolve_path_template` accepts `meta_root`; all artifact call sites pass it; `normalize_path_for_worktree` exempts meta-root paths |
 | `engine` | `crates/engine/src/executor.rs` | `ExecutionRequest` population; `normalize_artifacts` source isolation; `resolve_release_artifact_path` passes meta root |
 | `acp` | `crates/acp/src/lib.rs` | `ExecutionRequest.chainworks_meta_root` field |
-| `acp` | `crates/acp/src/adapters/*.rs` | All five adapters inject `CHAINWORKS_META_ROOT` env var |
+| `acp` | `crates/acp/src/adapters/*.rs` | All live adapters inject `CHAINWORKS_META_ROOT` env var |
 | `graphql-server` | `crates/graphql-server/src/types/run.rs` | Read-only `chainworksMetaRoot` on GraphQL `Run` |
 | `mcp-server` | `crates/mcp-server/src/tools/runs.rs` | Full and projection readback carry the field |
 

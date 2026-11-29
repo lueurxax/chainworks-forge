@@ -55,7 +55,7 @@ The canonical source of truth for implemented behavior is [`reference/`](referen
 
 ### ACP transport and sessions
 
-- [reference/acp-runtime-transport.md](reference/acp-runtime-transport.md) — ACP transport contract, adapter families (Claude/Gemini/Codex/Auggie/Junie), runtime selection, Junie structured-output canary proof, Junie code-writer preflight/launch gating, and capacity management
+- [reference/acp-runtime-transport.md](reference/acp-runtime-transport.md) — ACP transport contract, adapter families (Claude, Gemini, Codex), runtime selection, historical Junie canary evidence, and capacity management
 - [reference/bounded-tool-output-and-safe-search-policy.md](reference/bounded-tool-output-and-safe-search-policy.md) — Runtime-owned safe-search policy: generated-root denylist, typed preflight denial, provider wrapper caps, output-budget classification, quarantine behavior, and `runtime.health.toolOutputGuard` readback
 - [reference/acp-runtime-transport.md#toolchain-cache-mapping](reference/acp-runtime-transport.md#toolchain-cache-mapping) — Provider toolchain cache mapping: Xcode/Go isolation, environment redirection, and exclusive serialization
 - [reference/xcode-mcp-bridge-pool.md](reference/xcode-mcp-bridge-pool.md) — Brokered Xcode MCP leases, host-user Xcode boundary, shim dispatch, runtime observations, and broker health
@@ -65,7 +65,7 @@ The canonical source of truth for implemented behavior is [`reference/`](referen
 
 ### Outputs, contracts, and feedback
 
-- [reference/structured-output-envelope-and-contract-validation.md](reference/structured-output-envelope-and-contract-validation.md) — Named envelopes, contract binding, validation, Junie canary proof, failure substrate
+- [reference/structured-output-envelope-and-contract-validation.md](reference/structured-output-envelope-and-contract-validation.md) — Named envelopes, contract binding, validation, and durable failure evidence
 - [reference/output-contracts-failure-evidence-and-recovery.md](reference/output-contracts-failure-evidence-and-recovery.md) — Catalog-backed output contracts, quality-gate blocker boundary contracts/readback, implementation self-assessment and handoff, P088 code-writer completion freshness/receipt recovery, failed-stage evidence, staged repair settlement, and narrow recovery
 - [reference/implementation-closeout-readiness.md](reference/implementation-closeout-readiness.md) — Active closeout readiness authority, state-9 release routing, readback, rollout evidence, and retained gate aliases
 - [reference/managed-temporary-artifact-inventory.md](reference/managed-temporary-artifact-inventory.md) — Read-only and dry-run-only managed temporary artifact inventory slice, GraphQL/MCP/report readback, ByteCountString validation, path redaction contract, and scanner boundaries

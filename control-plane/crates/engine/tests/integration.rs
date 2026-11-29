@@ -15591,21 +15591,6 @@ struct ActivePromptCloseOnceAdapter {
     attempts: AtomicUsize,
 }
 
-struct JuniePostPreflightCapacityAdapter;
-
-#[async_trait::async_trait]
-impl acp::adapters::AcpAdapter for JuniePostPreflightCapacityAdapter {
-    fn provider_name(&self) -> &str {
-        "junie"
-    }
-
-    async fn execute(&self, _req: acp::ExecutionRequest) -> anyhow::Result<acp::ExecutionResult> {
-        anyhow::bail!(
-            "p090_junie_provider_capacity_exhausted_after_preflight: provider cap reached before launch"
-        )
-    }
-}
-
 #[async_trait::async_trait]
 impl acp::adapters::AcpAdapter for ActivePromptCloseOnceAdapter {
     fn provider_name(&self) -> &str {
@@ -15737,95 +15722,6 @@ impl acp::adapters::AcpAdapter for P088StaleImplementationActiveAdapter {
         )
         .into())
     }
-}
-
-#[tokio::test]
-async fn test_junie_post_preflight_capacity_requeues_without_failing_stage() {
-    use acp::AcpRuntimeManager;
-    use engine::executor::BackgroundExecutor;
-
-    let pool = test_pool().await;
-    let workspace_root = tempfile::tempdir().unwrap();
-    let workspace_root = workspace_root.path().display().to_string();
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
-    let now = Utc::now();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = workspace_root.clone();
-    run.artifact_root = workspace_root.clone();
-    runs::insert(&pool, &run).await.unwrap();
-
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "implementation_refined".into();
-    stage.started_at = now;
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        JuniePostPreflightCapacityAdapter,
-    )]));
-    let executor =
-        BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp, events);
-
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("implementation_refined".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implementation_refined",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "code_writer",
-                "provider": "junie",
-                "prompt": "continue implementation",
-                "legacy_broad_discovery_policy": "workflow_opt_in",
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "code_writer",
-                "declared_outputs": [],
-            }),
-        )
-        .await
-        .unwrap();
-
-    assert!(executor.process_next_item().await.unwrap());
-
-    let items = work_items::list_by_run(&pool, run_id).await.unwrap();
-    let invoke = items
-        .iter()
-        .find(|item| item.kind == db::work_item::WorkItemKind::InvokeAgent)
-        .expect("InvokeAgent work item should remain available for retry");
-    assert_eq!(invoke.status, db::work_item::WorkItemStatus::Pending);
-    assert!(
-        !items
-            .iter()
-            .any(|item| item.id.starts_with("advance-after-invoke:")),
-        "capacity backpressure must not enqueue post-failure AdvanceRun"
-    );
-
-    let payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
-    assert!(payload.get("p058_claimed").is_none());
-    assert_eq!(
-        payload
-            .pointer("/acp_provider_capacity_recovery/reason")
-            .and_then(|value| value.as_str()),
-        Some("junie_provider_capacity_after_preflight")
-    );
-
-    let executions = agent_executions::find_by_stage(&pool, stage_exec_id)
-        .await
-        .unwrap();
-    assert_eq!(executions.len(), 1);
-    assert_eq!(executions[0].status, AgentStatus::Failed);
 }
 
 #[tokio::test]

@@ -636,7 +636,6 @@ fn stage_external_provider_session_store(
 ) -> Result<Option<ProviderSessionStoreCapture>> {
     match canonical_provider_for_capture(&context.provider).as_deref() {
         Some("claude") => stage_claude_session_store(context),
-        Some("junie") => stage_junie_session_store(context),
         _ => Ok(None),
     }
 }
@@ -646,7 +645,6 @@ fn canonical_provider_for_capture(provider: &str) -> Option<&'static str> {
     match provider.as_str() {
         "codex" => Some("codex"),
         "claude" | "claude-code" | "claude_code" => Some("claude"),
-        "junie" => Some("junie"),
         _ => None,
     }
 }
@@ -674,37 +672,6 @@ fn stage_claude_session_store(
         provider: "claude".to_string(),
         staging_root: staging_root.to_string_lossy().into_owned(),
         captured_subdirs: vec![format!("projects/{}", relative.to_string_lossy())],
-    }))
-}
-
-fn stage_junie_session_store(
-    context: &ProviderSessionStoreArchiveContext,
-) -> Result<Option<ProviderSessionStoreCapture>> {
-    let Some(provider_session_id) = non_empty(context.provider_session_id.as_deref()) else {
-        return Ok(None);
-    };
-    let sessions_root = junie_sessions_root();
-    if !sessions_root.exists() {
-        return Ok(None);
-    }
-    let source = sessions_root.join(provider_session_id);
-    let source = if source.exists() {
-        Some(source)
-    } else {
-        find_dir_named(&sessions_root, provider_session_id)?
-    };
-    let Some(source) = source else {
-        return Ok(None);
-    };
-    let relative = source.strip_prefix(&sessions_root).unwrap_or(&source);
-    let staging_root = pending_session_store_root("junie");
-    let dest = staging_root.join("sessions").join(relative);
-    copy_dir_recursive(&source, &dest)
-        .with_context(|| format!("copy Junie provider session {}", source.display()))?;
-    Ok(Some(ProviderSessionStoreCapture {
-        provider: "junie".to_string(),
-        staging_root: staging_root.to_string_lossy().into_owned(),
-        captured_subdirs: vec![format!("sessions/{}", relative.to_string_lossy())],
     }))
 }
 
@@ -1160,18 +1127,6 @@ fn claude_projects_root() -> PathBuf {
         .join("projects")
 }
 
-fn junie_sessions_root() -> PathBuf {
-    if let Ok(explicit) = std::env::var("CHAINWORKS_JUNIE_SESSION_STORE_ROOT") {
-        if !explicit.is_empty() {
-            return PathBuf::from(explicit);
-        }
-    }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(".junie")
-        .join("sessions")
-}
-
 pub fn finalize_provider_session_store_capture(
     capture: &ProviderSessionStoreCapture,
     preserve_failure: bool,
@@ -1250,7 +1205,6 @@ fn refresh_external_provider_session_store_capture(
 ) -> Result<()> {
     match canonical_provider_for_capture(&capture.provider).as_deref() {
         Some("claude") => refresh_claude_session_store_capture(capture, context),
-        Some("junie") => refresh_junie_session_store_capture(capture, context),
         _ => Ok(()),
     }
 }
@@ -1276,38 +1230,6 @@ fn refresh_claude_session_store_capture(
         .join(relative);
     copy_file(&source, &dest)
         .with_context(|| format!("refresh Claude provider transcript {}", source.display()))?;
-    Ok(())
-}
-
-fn refresh_junie_session_store_capture(
-    capture: &ProviderSessionStoreCapture,
-    context: &ProviderSessionStoreArchiveContext,
-) -> Result<()> {
-    let Some(provider_session_id) = non_empty(context.provider_session_id.as_deref()) else {
-        return Ok(());
-    };
-    let sessions_root = junie_sessions_root();
-    if !sessions_root.exists() {
-        return Ok(());
-    }
-    let source = sessions_root.join(provider_session_id);
-    let source = if source.exists() {
-        Some(source)
-    } else {
-        find_dir_named(&sessions_root, provider_session_id)?
-    };
-    let Some(source) = source else {
-        return Ok(());
-    };
-    let relative = source.strip_prefix(&sessions_root).unwrap_or(&source);
-    let dest = Path::new(&capture.staging_root)
-        .join("sessions")
-        .join(relative);
-    if dest.exists() {
-        fs::remove_dir_all(&dest).ok();
-    }
-    copy_dir_recursive(&source, &dest)
-        .with_context(|| format!("refresh Junie provider session {}", source.display()))?;
     Ok(())
 }
 
@@ -1346,15 +1268,7 @@ fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn find_file_named(root: &Path, file_name: &str) -> Result<Option<PathBuf>> {
-    find_entry_named(root, file_name, true)
-}
-
-fn find_dir_named(root: &Path, dir_name: &str) -> Result<Option<PathBuf>> {
-    find_entry_named(root, dir_name, false)
-}
-
-fn find_entry_named(root: &Path, name: &str, want_file: bool) -> Result<Option<PathBuf>> {
+fn find_file_named(root: &Path, name: &str) -> Result<Option<PathBuf>> {
     let mut stack = vec![root.to_path_buf()];
     let mut visited = 0usize;
     while let Some(dir) = stack.pop() {
@@ -1381,9 +1295,7 @@ fn find_entry_named(root: &Path, name: &str, want_file: bool) -> Result<Option<P
             let entry = entry?;
             let file_type = entry.file_type()?;
             let path = entry.path();
-            if entry.file_name().to_string_lossy() == name
-                && ((want_file && file_type.is_file()) || (!want_file && file_type.is_dir()))
-            {
+            if file_type.is_file() && entry.file_name().to_string_lossy() == name {
                 return Ok(Some(path));
             }
             if file_type.is_dir() {
@@ -1997,48 +1909,6 @@ mod tests {
 
         std::env::remove_var("CHAINWORKS_APP_SUPPORT_ROOT");
         std::env::remove_var("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT");
-        std::env::remove_var("CHAINWORKS_SESSION_STORE_ROOT");
-    }
-
-    #[test]
-    fn stage_junie_session_store_copies_native_session_directory() {
-        let _guard = SESSION_STORE_ENV_LOCK.lock().unwrap();
-        let temp = tempdir().unwrap();
-        std::env::set_var(
-            "CHAINWORKS_SESSION_STORE_ROOT",
-            temp.path()
-                .join("pending-root")
-                .to_string_lossy()
-                .to_string(),
-        );
-        std::env::set_var(
-            "CHAINWORKS_JUNIE_SESSION_STORE_ROOT",
-            temp.path()
-                .join("junie-sessions")
-                .to_string_lossy()
-                .to_string(),
-        );
-        write_file(
-            &temp
-                .path()
-                .join("junie-sessions")
-                .join("session-1")
-                .join("events.jsonl"),
-            "{\"kind\":\"AgentMessageUpdatedEvent\"}\n",
-        );
-
-        let capture =
-            stage_external_provider_session_store(&archive_context("junie", Some("session-1")))
-                .unwrap()
-                .expect("capture expected");
-
-        assert_eq!(capture.provider, "junie");
-        assert!(Path::new(&capture.staging_root)
-            .join("sessions")
-            .join("session-1")
-            .join("events.jsonl")
-            .exists());
-        std::env::remove_var("CHAINWORKS_JUNIE_SESSION_STORE_ROOT");
         std::env::remove_var("CHAINWORKS_SESSION_STORE_ROOT");
     }
 

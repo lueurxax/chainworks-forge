@@ -5525,44 +5525,6 @@ async fn runtime_manager_releases_brokered_xcode_lease_when_kept_session_fails()
     );
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn unsupported_brokered_xcode_provider_fails_before_probe_spawn() {
-    use acp::adapters::auggie::AuggieAdapter;
-    use acp::adapters::AcpAdapter;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let marker = tmp.path().join("should-not-spawn.txt");
-    let script = tmp.path().join("auggie_should_not_spawn.sh");
-    std::fs::write(
-        &script,
-        format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-    }
-
-    let adapter = AuggieAdapter::new_with_binary(script.to_string_lossy().into_owned());
-    let req = brokered_xcode_request(&tmp, "auggie");
-    let err = match adapter.open_session(&req).await {
-        Ok(_) => panic!("Auggie must fail closed for brokered Xcode MCP"),
-        Err(err) => err,
-    };
-
-    assert!(
-        err.to_string().contains("provider_http_mcp_unsupported"),
-        "unexpected error: {err:#}"
-    );
-    assert!(
-        !marker.exists(),
-        "unsupported provider must fail before capability probe subprocess launch"
-    );
-}
-
 /// ClaudeAgentAdapter returns AgentStatus::Failed when the ACP session returns
 /// a JSON-RPC error response for session/prompt.
 #[cfg(unix)]
