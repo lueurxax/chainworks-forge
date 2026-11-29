@@ -1,3 +1,7 @@
+#[path = "fixtures/executor_queue.rs"]
+mod executor_queue;
+use executor_queue::process_due_item;
+
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -163,6 +167,53 @@ fn configure_release_plan_paths(run: &mut Run) {
             .to_string_lossy()
             .into_owned(),
     );
+}
+
+// boundary-no-op: the release scenarios use the same queue, executor and caller payloads.
+fn release_executor(pool: &sqlx::SqlitePool) -> (WorkQueue, BackgroundExecutor) {
+    let events = event_bus::new_bus(16);
+    let work_queue = WorkQueue::new(pool.clone());
+    let orchestrator = Arc::new(Orchestrator::new(
+        pool.clone(),
+        events.clone(),
+        work_queue.clone(),
+    ));
+    let executor = BackgroundExecutor::new(
+        pool.clone(),
+        work_queue.clone(),
+        orchestrator,
+        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
+        events,
+    );
+    (work_queue, executor)
+}
+
+async fn enqueue_release_agent(
+    queue: &WorkQueue,
+    run_id: RunId,
+    execution: StageExecutionId,
+    stage: &str,
+    total_tasks: u64,
+) {
+    queue
+        .enqueue(
+            db::work_item::WorkItemKind::InvokeAgent,
+            Some(run_id),
+            Some(stage.into()),
+            serde_json::json!({
+                "run_id": run_id.to_string(),
+                "stage_id": stage,
+                "stage_execution_id": execution.to_string(),
+                "agent_id": stage,
+                "provider": "claude",
+                "model": "test",
+                "effort": "low",
+                "session_reuse_scope": null,
+                "total_tasks": total_tasks,
+            }),
+        )
+        .await
+        .unwrap();
 }
 
 async fn persist_json_artifact<T: serde::Serialize>(
@@ -395,62 +446,27 @@ async fn background_executor_routes_release_agents_natively() {
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(16);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let (work_queue, executor) = release_executor(&pool);
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("commit_and_push_to_github".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "commit_and_push_to_github",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "commit_and_push_to_github",
-                "provider": "claude",
-                "model": "test",
-                "effort": "low",
-                "session_reuse_scope": null,
-                "total_tasks": 2,
-            }),
-        )
-        .await
-        .unwrap();
+    enqueue_release_agent(
+        &work_queue,
+        run_id,
+        stage_exec_id,
+        "commit_and_push_to_github",
+        2,
+    )
+    .await;
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("build_archive_and_push_connect".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "build_archive_and_push_connect",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "build_archive_and_push_connect",
-                "provider": "claude",
-                "model": "test",
-                "effort": "low",
-                "session_reuse_scope": null,
-                "total_tasks": 2,
-            }),
-        )
-        .await
-        .unwrap();
+    enqueue_release_agent(
+        &work_queue,
+        run_id,
+        stage_exec_id,
+        "build_archive_and_push_connect",
+        2,
+    )
+    .await;
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let after_git = artifacts::list_by_run(&pool, run_id).await.unwrap();
     let release_manifest = after_git
@@ -469,9 +485,9 @@ async fn background_executor_routes_release_agents_natively() {
         .ends_with(".chainworks/release/git-push.json"));
     assert!(!after_git.iter().any(|a| a.name == "delivery_receipt"));
 
-    assert!(executor.process_next_item().await.unwrap());
-    assert!(executor.process_next_item().await.unwrap());
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let final_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
     let release_bundle_manifest = final_artifacts
@@ -541,42 +557,18 @@ async fn background_executor_release_uses_provisioned_run_branch_over_stale_deli
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(16);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let (work_queue, executor) = release_executor(&pool);
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("commit_and_push_to_github".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "commit_and_push_to_github",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "commit_and_push_to_github",
-                "provider": "claude",
-                "model": "test",
-                "effort": "low",
-                "session_reuse_scope": null,
-                "total_tasks": 1,
-            }),
-        )
-        .await
-        .unwrap();
+    enqueue_release_agent(
+        &work_queue,
+        run_id,
+        stage_exec_id,
+        "commit_and_push_to_github",
+        1,
+    )
+    .await;
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
     let receipt_artifact = artifacts
@@ -634,43 +626,18 @@ async fn background_executor_persists_delivery_receipt_on_git_failure() {
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(16);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let (work_queue, executor) = release_executor(&pool);
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("commit_and_push_to_github".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "commit_and_push_to_github",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "commit_and_push_to_github",
-                "provider": "claude",
-                "model": "test",
-                "effort": "low",
-                "session_reuse_scope": null,
-                "total_tasks": 1,
-            }),
-        )
-        .await
-        .unwrap();
+    enqueue_release_agent(
+        &work_queue,
+        run_id,
+        stage_exec_id,
+        "commit_and_push_to_github",
+        1,
+    )
+    .await;
 
-    let err = executor
-        .process_next_item()
+    let err = process_due_item(&executor)
         .await
         .expect_err("git step should fail");
     assert!(err
@@ -748,66 +715,30 @@ async fn background_executor_persists_delivery_receipt_on_publish_failure() {
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(16);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let (work_queue, executor) = release_executor(&pool);
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("commit_and_push_to_github".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "commit_and_push_to_github",
-                "stage_execution_id": git_stage_exec_id.to_string(),
-                "agent_id": "commit_and_push_to_github",
-                "provider": "claude",
-                "model": "test",
-                "effort": "low",
-                "session_reuse_scope": null,
-                "total_tasks": 1,
-            }),
-        )
-        .await
-        .unwrap();
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("build_archive_and_push_connect".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "build_archive_and_push_connect",
-                "stage_execution_id": publish_stage_exec_id.to_string(),
-                "agent_id": "build_archive_and_push_connect",
-                "provider": "claude",
-                "model": "test",
-                "effort": "low",
-                "session_reuse_scope": null,
-                "total_tasks": 1,
-            }),
-        )
-        .await
-        .unwrap();
+    enqueue_release_agent(
+        &work_queue,
+        run_id,
+        git_stage_exec_id,
+        "commit_and_push_to_github",
+        1,
+    )
+    .await;
+    enqueue_release_agent(
+        &work_queue,
+        run_id,
+        publish_stage_exec_id,
+        "build_archive_and_push_connect",
+        1,
+    )
+    .await;
 
-    assert!(executor.process_next_item().await.unwrap());
-    assert!(executor.process_next_item().await.unwrap());
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
-    let err = executor
-        .process_next_item()
+    let err = process_due_item(&executor)
         .await
         .expect_err("publish step should fail with invalid release mode");
     assert!(err.to_string().contains("unsupported release mode"));
@@ -943,20 +874,7 @@ async fn advance_run_backfills_delivery_receipt_when_terminal_release_lineage_ex
     )
     .await;
 
-    let events = event_bus::new_bus(16);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let (work_queue, executor) = release_executor(&pool);
 
     work_queue
         .enqueue(
@@ -968,7 +886,7 @@ async fn advance_run_backfills_delivery_receipt_when_terminal_release_lineage_ex
         .await
         .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let final_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
     let delivery = final_artifacts
@@ -1012,20 +930,7 @@ async fn advance_run_does_not_backfill_delivery_receipt_without_release_lineage(
     run.current_state = Some("state_12_finalization".into());
     runs::insert(&pool, &run).await.unwrap();
 
-    let events = event_bus::new_bus(16);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let (work_queue, executor) = release_executor(&pool);
 
     work_queue
         .enqueue(
@@ -1037,7 +942,7 @@ async fn advance_run_does_not_backfill_delivery_receipt_without_release_lineage(
         .await
         .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let final_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
     assert!(!final_artifacts
@@ -1075,43 +980,18 @@ async fn background_executor_fails_closed_without_delivery_configuration_json_an
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(16);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let (work_queue, executor) = release_executor(&pool);
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("commit_and_push_to_github".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "commit_and_push_to_github",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "commit_and_push_to_github",
-                "provider": "claude",
-                "model": "test",
-                "effort": "low",
-                "session_reuse_scope": null,
-                "total_tasks": 1,
-            }),
-        )
-        .await
-        .unwrap();
+    enqueue_release_agent(
+        &work_queue,
+        run_id,
+        stage_exec_id,
+        "commit_and_push_to_github",
+        1,
+    )
+    .await;
 
-    let err = executor
-        .process_next_item()
+    let err = process_due_item(&executor)
         .await
         .expect_err("missing delivery config must fail closed");
     assert!(err
@@ -1192,61 +1072,26 @@ async fn background_executor_preserves_existing_delivery_receipt_without_overwri
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(16);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let (work_queue, executor) = release_executor(&pool);
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("commit_and_push_to_github".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "commit_and_push_to_github",
-                "stage_execution_id": git_stage_exec_id.to_string(),
-                "agent_id": "commit_and_push_to_github",
-                "provider": "claude",
-                "model": "test",
-                "effort": "low",
-                "session_reuse_scope": null,
-                "total_tasks": 1,
-            }),
-        )
-        .await
-        .unwrap();
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("build_archive_and_push_connect".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "build_archive_and_push_connect",
-                "stage_execution_id": publish_stage_exec_id.to_string(),
-                "agent_id": "build_archive_and_push_connect",
-                "provider": "claude",
-                "model": "test",
-                "effort": "low",
-                "session_reuse_scope": null,
-                "total_tasks": 1,
-            }),
-        )
-        .await
-        .unwrap();
+    enqueue_release_agent(
+        &work_queue,
+        run_id,
+        git_stage_exec_id,
+        "commit_and_push_to_github",
+        1,
+    )
+    .await;
+    enqueue_release_agent(
+        &work_queue,
+        run_id,
+        publish_stage_exec_id,
+        "build_archive_and_push_connect",
+        1,
+    )
+    .await;
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let preexisting_receipt_path =
         Path::new(&repo_dir).join(".chainworks/release/delivery-receipt.json");
@@ -1308,11 +1153,10 @@ async fn background_executor_preserves_existing_delivery_receipt_without_overwri
     .await
     .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
-    let err = executor
-        .process_next_item()
+    let err = process_due_item(&executor)
         .await
         .expect_err("publish step should fail with invalid release mode");
     assert!(err.to_string().contains("unsupported release mode"));

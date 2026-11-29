@@ -231,14 +231,21 @@ impl Fixture {
     }
 
     pub(crate) async fn new() -> Self {
-        Self::new_with_storage(None).await
+        Self::new_with_storage(None, None).await
+    }
+
+    pub(crate) async fn with_source_rename(destination: &str) -> Self {
+        Self::new_with_storage(None, Some(destination)).await
     }
 
     pub(crate) async fn sharing_storage(other: &Self) -> Self {
-        Self::new_with_storage(Some((other.pool.clone(), other.owned.clone()))).await
+        Self::new_with_storage(Some((other.pool.clone(), other.owned.clone())), None).await
     }
 
-    async fn new_with_storage(storage: Option<(SqlitePool, PathBuf)>) -> Self {
+    async fn new_with_storage(
+        storage: Option<(SqlitePool, PathBuf)>,
+        source_rename: Option<&str>,
+    ) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(temp.path()).unwrap();
         let root = base.join("repo");
@@ -288,6 +295,9 @@ impl Fixture {
             ],
         );
         fs::write(root.join("product.txt"), "dirty source\n").unwrap();
+        if let Some(destination) = source_rename {
+            fs::rename(root.join("product.txt"), root.join(destination)).unwrap();
+        }
         let pool = if let Some((pool, _)) = storage {
             pool
         } else {
