@@ -33,7 +33,6 @@ fn proposal_094_required_metrics_inventory_and_emitters_are_wired() {
         );
     }
 
-    db::metrics::reset_for_tests();
     db::metrics::record_p094_invalid_blocker_claim("missing_evidence");
     db::metrics::record_p094_review_refresh_required("implementation_review");
     db::metrics::record_p094_output_settlement_required_before_boundary("missing_output");
@@ -107,7 +106,6 @@ async fn proposal_094_followup_seed_generation_records_metric() {
     )
     .unwrap();
 
-    db::metrics::reset_for_tests();
     artifact_contracts::upsert_verified_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {

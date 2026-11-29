@@ -89,27 +89,23 @@ pub fn record_continuation_command(
         .as_ref()
         .and_then(serde_json::Value::as_str)
         .unwrap_or("none");
-    increment_counter("run_continuation_admission_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "run_continuation_admission_total",
         &format!("result={result},reason={reason}"),
     );
     if activation {
-        increment_counter("run_continuation_activation_total");
-        increment_counter_with_label(
+        increment_labeled_counter(
             "run_continuation_activation_total",
             &format!("result={result}"),
         );
     }
     if result == "denied" && reason != "none" {
-        increment_counter("run_continuation_hold_total");
-        increment_counter_with_label("run_continuation_hold_total", &format!("reason={reason}"));
+        increment_labeled_counter("run_continuation_hold_total", &format!("reason={reason}"));
     }
 }
 
 pub fn record_continuation_guard_denied() {
-    increment_counter("run_continuation_source_guard_denied_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "run_continuation_source_guard_denied_total",
         "surface=canonical_guard",
     );
@@ -455,8 +451,7 @@ pub fn record_p089_inventory_scan(status: &str, root_kind: &str, mode: &str, dur
         record_p089_metric_health("fail");
         return;
     }
-    increment_counter("temp_artifact_inventory_scan_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_inventory_scan_total",
         &format!("status={status},root_kind={root_kind},mode={mode}"),
     );
@@ -489,13 +484,9 @@ pub fn record_p089_inventory_row(
         "run_output" | "provider_home" | "cache" | "legacy_tmp" | "unknown" => artifact_kind,
         _ => "unknown",
     };
-    increment_counter("temp_artifact_inventory_rows_total");
-    increment_counter_with_label(
-        "temp_artifact_inventory_rows_total",
-        &format!(
+    increment_labeled_counter("temp_artifact_inventory_rows_total", &format!(
             "root_kind={root_kind},manifest_state={manifest_state},lifecycle_classification={lifecycle_classification}"
-        ),
-    );
+        ));
     record_labeled_histogram(
         "temp_artifact_inventory_estimated_bytes",
         &[("root_kind", root_kind), ("artifact_kind", artifact_kind)],
@@ -512,8 +503,7 @@ pub fn record_p089_scan_rejected(reason: &str, mode: &str) {
         record_p089_metric_health("fail");
         return;
     }
-    increment_counter("temp_artifact_inventory_scan_rejected_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_inventory_scan_rejected_total",
         &format!("reason={reason},mode={mode}"),
     );
@@ -531,8 +521,7 @@ pub fn record_p089_cancel(source: &str, terminal_status: &str) {
         record_p089_metric_health("fail");
         return;
     }
-    increment_counter("temp_artifact_inventory_cancel_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_inventory_cancel_total",
         &format!("source={source},terminal_status={terminal_status}"),
     );
@@ -550,8 +539,7 @@ pub fn record_p089_deadline_exceeded(phase: &str, mode: &str) {
         record_p089_metric_health("fail");
         return;
     }
-    increment_counter("temp_artifact_inventory_deadline_exceeded_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_inventory_deadline_exceeded_total",
         &format!("phase={phase},mode={mode}"),
     );
@@ -584,8 +572,7 @@ pub fn record_p089_permit_reclaimed(scope: &str, reason: &str) {
             return;
         }
     };
-    increment_counter("temp_artifact_inventory_permit_reclaimed_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_inventory_permit_reclaimed_total",
         &format!("scope={scope},reason={reason}"),
     );
@@ -596,8 +583,7 @@ pub fn record_p089_dry_run_recommendation(recommendation: &str) {
         record_p089_metric_health("fail");
         return;
     }
-    increment_counter("temp_artifact_dry_run_recommendation_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_dry_run_recommendation_total",
         &format!("recommendation={recommendation}"),
     );
@@ -612,8 +598,7 @@ pub fn record_p089_scan_error(error_code: &str, root_kind: &str, mode: &str) {
         record_p089_metric_health("fail");
         return;
     }
-    increment_counter("temp_artifact_inventory_scan_error_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_inventory_scan_error_total",
         &format!("error_code={error_code},root_kind={root_kind},mode={mode}"),
     );
@@ -624,8 +609,7 @@ pub fn record_p089_mutation_guard(guard_status: &str) {
         record_p089_metric_health("fail");
         return;
     }
-    increment_counter("temp_artifact_inventory_mutation_guard_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_inventory_mutation_guard_total",
         &format!("guard_status={guard_status}"),
     );
@@ -639,8 +623,7 @@ pub fn record_p089_readback_parity(lane: &str, parity_status: &str) {
         record_p089_metric_health("fail");
         return;
     }
-    increment_counter("temp_artifact_inventory_readback_parity_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_inventory_readback_parity_total",
         &format!("lane={lane},parity_status={parity_status}"),
     );
@@ -651,8 +634,7 @@ pub fn record_p089_redaction_failure(lane: &str) {
         record_p089_metric_health("fail");
         return;
     }
-    increment_counter("temp_artifact_inventory_redaction_failure_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_inventory_redaction_failure_total",
         &format!("lane={lane}"),
     );
@@ -663,8 +645,7 @@ pub fn record_p089_remote_ui_accessibility(status: &str) {
         record_p089_metric_health("fail");
         return;
     }
-    increment_counter("temp_artifact_inventory_remote_ui_accessibility_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_inventory_remote_ui_accessibility_total",
         &format!("status={status}"),
     );
@@ -678,8 +659,7 @@ pub fn record_p089_metric_health(status: &str) {
     } else {
         "fail"
     };
-    increment_counter("temp_artifact_inventory_metric_health_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "temp_artifact_inventory_metric_health_total",
         &format!("status={bounded}"),
     );
@@ -715,8 +695,7 @@ pub fn record_p089_gate_pass(status: &str) {
     } else {
         "unknown"
     };
-    increment_counter("p089_temp_inventory_smoke_gate_pass_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "p089_temp_inventory_smoke_gate_pass_total",
         &format!("status={bounded}"),
     );
@@ -743,6 +722,11 @@ pub fn record_projection_backlog(projection: &str, source: &str, rows: u64, byte
 
     m.projection_backlog_rows.insert(key.clone(), rows);
     m.projection_backlog_bytes.insert(key, bytes);
+}
+
+fn increment_labeled_counter(name: &str, label: &str) {
+    increment_counter(name);
+    increment_counter_with_label(name, label);
 }
 
 pub fn increment_counter(name: &str) {
@@ -790,50 +774,41 @@ pub fn record_p081_auth_ambiguous_caller_warn(
     surface_policy_hash: &str,
     transport: &str,
 ) {
-    increment_counter("auth_ambiguous_caller_warn_total");
-    increment_counter_with_label(
-        "auth_ambiguous_caller_warn_total",
-        &format!(
+    increment_labeled_counter("auth_ambiguous_caller_warn_total", &format!(
             "principal_class={principal_class},surface_policy_hash={surface_policy_hash},transport={transport}"
-        ),
-    );
+        ));
 }
 
 pub fn record_p094_blocker_assessment(status: &str, class: &str) {
-    increment_counter("quality_gate_blocker_assessments_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "quality_gate_blocker_assessments_total",
         &format!("status={status},class={class}"),
     );
 }
 
 pub fn record_p094_blocker_validation_rejection(reason: &str) {
-    increment_counter("quality_gate_blocker_validation_rejections_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "quality_gate_blocker_validation_rejections_total",
         &format!("reason={reason}"),
     );
 }
 
 pub fn record_p094_invalid_blocker_claim(claim_class: &str) {
-    increment_counter("invalid_blocker_claims_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "invalid_blocker_claims_total",
         &format!("claim_class={claim_class}"),
     );
 }
 
 pub fn record_p094_blocker_freshness(freshness: &str, owner_class: &str) {
-    increment_counter("quality_gate_blocker_freshness_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "quality_gate_blocker_freshness_total",
         &format!("freshness={freshness},owner_class={owner_class}"),
     );
 }
 
 pub fn record_p094_boundary_approval(decision: &str) {
-    increment_counter("blocker_boundary_approvals_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "blocker_boundary_approvals_total",
         &format!("decision={decision}"),
     );
@@ -841,16 +816,14 @@ pub fn record_p094_boundary_approval(decision: &str) {
 }
 
 pub fn record_p094_implementation_refine_loop_avoided(proposal_id: &str) {
-    increment_counter("implementation_refine_loops_avoided_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "implementation_refine_loops_avoided_total",
         &format!("proposal_id={proposal_id}"),
     );
 }
 
 pub fn record_p094_external_blocker_accepted(blocker_class: &str) {
-    increment_counter("external_blockers_accepted_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "external_blockers_accepted_total",
         &format!("blocker_class={blocker_class}"),
     );
@@ -858,53 +831,46 @@ pub fn record_p094_external_blocker_accepted(blocker_class: &str) {
 }
 
 pub fn record_p094_review_refresh_required(artifact_kind: &str) {
-    increment_counter("review_refresh_required_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "review_refresh_required_total",
         &format!("artifact_kind={artifact_kind}"),
     );
 }
 
 pub fn record_p094_output_settlement_required_before_boundary(reason: &str) {
-    increment_counter("output_settlement_required_before_boundary_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "output_settlement_required_before_boundary_total",
         &format!("reason={reason}"),
     );
 }
 
 pub fn record_p094_followup_seed_created(tail_class: &str) {
-    increment_counter("followup_proposal_seeds_created_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "followup_proposal_seeds_created_total",
         &format!("tail_class={tail_class}"),
     );
 }
 
 pub fn record_p094_boundary_route(status: &str, route: &str) {
-    increment_counter("quality_gate_blocker_boundary_route_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "quality_gate_blocker_boundary_route_total",
         &format!("status={status},route={route}"),
     );
 }
 
 pub fn record_p094_post_boundary_reopen(reason: &str) {
-    increment_counter("post_boundary_reopen_total");
-    increment_counter_with_label("post_boundary_reopen_total", &format!("reason={reason}"));
+    increment_labeled_counter("post_boundary_reopen_total", &format!("reason={reason}"));
 }
 
 pub fn record_p094_repeated_blocker_no_progress(signature: &str) {
-    increment_counter("repeated_blocker_no_progress_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "repeated_blocker_no_progress_total",
         &format!("signature={signature}"),
     );
 }
 
 pub fn record_p094_false_external_blocker_rate(reason: &str) {
-    increment_counter("false_external_blocker_events_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "false_external_blocker_events_total",
         &format!("reason={reason}"),
     );
@@ -912,8 +878,7 @@ pub fn record_p094_false_external_blocker_rate(reason: &str) {
 }
 
 pub fn record_p094_accepted_boundary_later_rejected(reason: &str) {
-    increment_counter("accepted_boundary_later_rejected_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "accepted_boundary_later_rejected_total",
         &format!("reason={reason}"),
     );
@@ -956,40 +921,35 @@ fn percent_or_zero(numerator: u64, denominator: u64) -> u64 {
 }
 
 pub fn record_p081_boundary_no_op_label(repo: &str, month: &str) {
-    increment_counter("boundary_no_op_label_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "boundary_no_op_label_total",
         &format!("repo={repo},month={month}"),
     );
 }
 
 pub fn record_p081_audit_log_rate_limited(transport: &str, reason_code: &str) {
-    increment_counter("audit_log_rate_limited_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "audit_log_rate_limited_total",
         &format!("transport={transport},reason_code={reason_code}"),
     );
 }
 
 pub fn record_p081_audit_log_append_failure(event_type: &str, transport: &str, mode: &str) {
-    increment_counter("audit_log_append_failure_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "audit_log_append_failure_total",
         &format!("event_type={event_type},transport={transport},mode={mode}"),
     );
 }
 
 pub fn record_p081_operator_alert_native_delivery(severity: &str, surface: &str, result: &str) {
-    increment_counter("operator_alert_native_delivery_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "operator_alert_native_delivery_total",
         &format!("severity={severity},surface={surface},result={result}"),
     );
 }
 
 pub fn record_p081_approval_idempotency_duplicate(action: &str, caller_class: &str) {
-    increment_counter("approval_idempotency_duplicate_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "approval_idempotency_duplicate_total",
         &format!("action={action},caller_class={caller_class}"),
     );
@@ -1004,15 +964,11 @@ pub fn record_p081_boundary_decision(
     denial_reason_code: Option<&str>,
     mode: &str,
 ) {
-    increment_counter("boundary_policy_decisions_total");
-    increment_counter_with_label(
-        "boundary_policy_decisions_total",
-        &format!(
+    increment_labeled_counter("boundary_policy_decisions_total", &format!(
             "transport={transport},row_id={},caller_class={caller_class},action_kind={action_kind},decision={decision},denial_reason_code={},shadow_or_enforce={mode}",
             row_id.unwrap_or("none"),
             denial_reason_code.unwrap_or("none")
-        ),
-    );
+        ));
 }
 
 pub fn record_p081_boundary_decision_latency(
@@ -1254,20 +1210,15 @@ pub fn record_p081_boundary_shadow_disagreement(
     matrix_decision: &str,
     denial_reason_code: Option<&str>,
 ) {
-    increment_counter("boundary_policy_shadow_disagreement_total");
-    increment_counter_with_label(
-        "boundary_policy_shadow_disagreement_total",
-        &format!(
+    increment_labeled_counter("boundary_policy_shadow_disagreement_total", &format!(
             "transport={transport},row_id={},caller_class={caller_class},action_kind={action_kind},legacy_decision={legacy_decision},matrix_decision={matrix_decision},denial_reason_code={}",
             row_id.unwrap_or("none"),
             denial_reason_code.unwrap_or("none")
-        ),
-    );
+        ));
 }
 
 pub fn record_p081_boundary_policy_evaluation_error(transport: &str, mode: &str) {
-    increment_counter("boundary_policy_evaluation_error_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "boundary_policy_evaluation_error_total",
         &format!("transport={transport},mode={mode}"),
     );
@@ -1278,8 +1229,7 @@ pub fn record_p081_approval_actionability_false(
     row_id: Option<&str>,
     reason_code: &str,
 ) {
-    increment_counter("approval_actionability_false_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "approval_actionability_false_total",
         &format!(
             "caller_class={caller_class},row_id={},reason_code={reason_code}",
@@ -1355,20 +1305,17 @@ pub fn record_p079_output_repair_attempt(provider_family: &str, initial_failure_
             "provider_mode_mismatch",
         ],
     );
-    increment_counter("p079_output_repair_attempt_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "p079_output_repair_attempt_total",
         &format!("provider_family={provider},initial_failure_class={failure_class}"),
     );
     if failure_class == "provider_mode_mismatch" {
-        increment_counter("p079_provider_mode_mismatch_total");
-        increment_counter_with_label(
+        increment_labeled_counter(
             "p079_provider_mode_mismatch_total",
             &format!("provider_family={provider}"),
         );
     }
-    increment_counter("p079_repair_inflight_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "p079_repair_inflight_total",
         &format!("provider_family={provider}"),
     );
@@ -1422,8 +1369,7 @@ pub fn record_p079_repair_terminal(
             "manual_investigation",
         ],
     );
-    increment_counter("p079_repair_transport_outcome_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "p079_repair_transport_outcome_total",
         &format!(
             "status={status},final_output_settlement={settlement},recommended_next_action={action}"
@@ -1466,8 +1412,7 @@ pub fn record_p079_repair_lease(lease_kind: &str, result: &str) {
         ],
     );
     if lease_kind == "fallback" {
-        increment_counter("p079_fallback_lease_total");
-        increment_counter_with_label("p079_fallback_lease_total", &format!("result={result}"));
+        increment_labeled_counter("p079_fallback_lease_total", &format!("result={result}"));
     }
     if result == "budget_exhausted" {
         let metric = if lease_kind == "fallback" {
@@ -1495,8 +1440,7 @@ pub fn record_p079_transcript_recovery(result: &str) {
             "unattributable_envelope",
         ],
     );
-    increment_counter("p079_transcript_recovery_total");
-    increment_counter_with_label(
+    increment_labeled_counter(
         "p079_transcript_recovery_total",
         &format!("result={result}"),
     );
@@ -1504,8 +1448,7 @@ pub fn record_p079_transcript_recovery(result: &str) {
         result.as_str(),
         "oversized_payload" | "unattributable_envelope"
     ) {
-        increment_counter("p079_recovery_bound_exceeded_total");
-        increment_counter_with_label(
+        increment_labeled_counter(
             "p079_recovery_bound_exceeded_total",
             &format!("result={result}"),
         );
@@ -2023,203 +1966,102 @@ fn bounded_label<'a>(
     }
 }
 
+fn record_bounded_p083_counter(name: &str, labels: &[(&str, &str, &[&str])]) {
+    let mut suffix = String::new();
+    for &(key, value, domain) in labels {
+        if bounded_label(value, domain, name, key).is_none() {
+            return;
+        }
+        if !suffix.is_empty() {
+            suffix.push(',');
+        }
+        suffix.push_str(key);
+        suffix.push('=');
+        suffix.push_str(value);
+    }
+    increment_labeled_counter(name, &suffix);
+}
+
 pub fn record_p083_artifact_lineage_projection_integrity(surface: &str, state: &str) {
-    let Some(s) = bounded_label(
-        surface,
-        SURFACE_DOMAIN,
+    record_bounded_p083_counter(
         "artifact_lineage_projection_integrity_total",
-        "surface",
-    ) else {
-        return;
-    };
-    let Some(st) = bounded_label(
-        state,
-        PROJECTION_STATE_DOMAIN,
-        "artifact_lineage_projection_integrity_total",
-        "state",
-    ) else {
-        return;
-    };
-    increment_counter("artifact_lineage_projection_integrity_total");
-    increment_counter_with_label(
-        "artifact_lineage_projection_integrity_total",
-        &format!("surface={s},state={st}"),
+        &[
+            ("surface", surface, SURFACE_DOMAIN),
+            ("state", state, PROJECTION_STATE_DOMAIN),
+        ],
     );
 }
 
 pub fn record_p083_provider_session_lifecycle(provider: &str, lifecycle_state: &str) {
-    let Some(p) = bounded_label(
-        provider,
-        PROVIDER_DOMAIN,
+    record_bounded_p083_counter(
         "provider_session_lifecycle_total",
-        "provider",
-    ) else {
-        return;
-    };
-    let Some(ls) = bounded_label(
-        lifecycle_state,
-        LIFECYCLE_STATE_DOMAIN,
-        "provider_session_lifecycle_total",
-        "lifecycle_state",
-    ) else {
-        return;
-    };
-    increment_counter("provider_session_lifecycle_total");
-    increment_counter_with_label(
-        "provider_session_lifecycle_total",
-        &format!("provider={p},lifecycle_state={ls}"),
+        &[
+            ("provider", provider, PROVIDER_DOMAIN),
+            ("lifecycle_state", lifecycle_state, LIFECYCLE_STATE_DOMAIN),
+        ],
     );
 }
 
 pub fn record_p083_command_idempotency_lease_acquire(command: &str, outcome: &str) {
-    let Some(c) = bounded_label(
-        command,
-        COMMAND_DOMAIN,
+    record_bounded_p083_counter(
         "command_idempotency_lease_acquire_total",
-        "command",
-    ) else {
-        return;
-    };
-    let Some(o) = bounded_label(
-        outcome,
-        IDEMPOTENCY_OUTCOME_DOMAIN,
-        "command_idempotency_lease_acquire_total",
-        "outcome",
-    ) else {
-        return;
-    };
-    increment_counter("command_idempotency_lease_acquire_total");
-    increment_counter_with_label(
-        "command_idempotency_lease_acquire_total",
-        &format!("command={c},outcome={o}"),
+        &[
+            ("command", command, COMMAND_DOMAIN),
+            ("outcome", outcome, IDEMPOTENCY_OUTCOME_DOMAIN),
+        ],
     );
 }
 
 pub fn record_p083_command_idempotency_replay(command: &str, outcome: &str) {
-    let Some(c) = bounded_label(
-        command,
-        COMMAND_DOMAIN,
+    record_bounded_p083_counter(
         "command_idempotency_replay_total",
-        "command",
-    ) else {
-        return;
-    };
-    let Some(o) = bounded_label(
-        outcome,
-        IDEMPOTENCY_OUTCOME_DOMAIN,
-        "command_idempotency_replay_total",
-        "outcome",
-    ) else {
-        return;
-    };
-    increment_counter("command_idempotency_replay_total");
-    increment_counter_with_label(
-        "command_idempotency_replay_total",
-        &format!("command={c},outcome={o}"),
+        &[
+            ("command", command, COMMAND_DOMAIN),
+            ("outcome", outcome, IDEMPOTENCY_OUTCOME_DOMAIN),
+        ],
     );
 }
 
 pub fn record_p083_shutdown_interrupted_receipt(provider: &str, interrupted_state: &str) {
-    let Some(p) = bounded_label(
-        provider,
-        PROVIDER_DOMAIN,
+    record_bounded_p083_counter(
         "shutdown_interrupted_receipt_total",
-        "provider",
-    ) else {
-        return;
-    };
-    let Some(state) = bounded_label(
-        interrupted_state,
-        INTERRUPTED_STATE_DOMAIN,
-        "shutdown_interrupted_receipt_total",
-        "interrupted_state",
-    ) else {
-        return;
-    };
-    increment_counter("shutdown_interrupted_receipt_total");
-    increment_counter_with_label(
-        "shutdown_interrupted_receipt_total",
-        &format!("provider={p},interrupted_state={state}"),
+        &[
+            ("provider", provider, PROVIDER_DOMAIN),
+            (
+                "interrupted_state",
+                interrupted_state,
+                INTERRUPTED_STATE_DOMAIN,
+            ),
+        ],
     );
 }
 
 pub fn record_p083_shutdown_duplicate_signal_suppressed(provider: &str) {
-    let Some(p) = bounded_label(
-        provider,
-        PROVIDER_DOMAIN,
+    record_bounded_p083_counter(
         "shutdown_duplicate_signal_suppressed_total",
-        "provider",
-    ) else {
-        return;
-    };
-    increment_counter("shutdown_duplicate_signal_suppressed_total");
-    increment_counter_with_label(
-        "shutdown_duplicate_signal_suppressed_total",
-        &format!("provider={p}"),
+        &[("provider", provider, PROVIDER_DOMAIN)],
     );
 }
 
 pub fn record_p083_cancel_late_output_overflow(provider: &str, scope: &str, overflow_kind: &str) {
-    let Some(p) = bounded_label(
-        provider,
-        PROVIDER_DOMAIN,
+    record_bounded_p083_counter(
         "cancel_late_output_overflow_total",
-        "provider",
-    ) else {
-        return;
-    };
-    let Some(sc) = bounded_label(
-        scope,
-        SCOPE_DOMAIN,
-        "cancel_late_output_overflow_total",
-        "scope",
-    ) else {
-        return;
-    };
-    let Some(ok) = bounded_label(
-        overflow_kind,
-        OVERFLOW_KIND_DOMAIN,
-        "cancel_late_output_overflow_total",
-        "overflow_kind",
-    ) else {
-        return;
-    };
-    increment_counter("cancel_late_output_overflow_total");
-    increment_counter_with_label(
-        "cancel_late_output_overflow_total",
-        &format!("provider={p},scope={sc},overflow_kind={ok}"),
+        &[
+            ("provider", provider, PROVIDER_DOMAIN),
+            ("scope", scope, SCOPE_DOMAIN),
+            ("overflow_kind", overflow_kind, OVERFLOW_KIND_DOMAIN),
+        ],
     );
 }
 
 pub fn record_p083_cancel_late_output_dropped(provider: &str, scope: &str, overflow_kind: &str) {
-    let Some(p) = bounded_label(
-        provider,
-        PROVIDER_DOMAIN,
+    record_bounded_p083_counter(
         "cancel_late_output_dropped_total",
-        "provider",
-    ) else {
-        return;
-    };
-    let Some(sc) = bounded_label(
-        scope,
-        SCOPE_DOMAIN,
-        "cancel_late_output_dropped_total",
-        "scope",
-    ) else {
-        return;
-    };
-    let Some(ok) = bounded_label(
-        overflow_kind,
-        OVERFLOW_KIND_DOMAIN,
-        "cancel_late_output_dropped_total",
-        "overflow_kind",
-    ) else {
-        return;
-    };
-    increment_counter("cancel_late_output_dropped_total");
-    increment_counter_with_label(
-        "cancel_late_output_dropped_total",
-        &format!("provider={p},scope={sc},overflow_kind={ok}"),
+        &[
+            ("provider", provider, PROVIDER_DOMAIN),
+            ("scope", scope, SCOPE_DOMAIN),
+            ("overflow_kind", overflow_kind, OVERFLOW_KIND_DOMAIN),
+        ],
     );
 }
 
@@ -2276,90 +2118,42 @@ pub fn record_p083_rollout_contract_run_start_block(
     reason: &str,
     enforcement_mode: &str,
 ) {
-    let Some(pid) = bounded_label(
-        proposal_id,
-        PROPOSAL_ID_DOMAIN,
+    record_bounded_p083_counter(
         "rollout_contract_run_start_block_total",
-        "proposal_id",
-    ) else {
-        return;
-    };
-    let Some(r) = bounded_label(
-        reason,
-        BLOCK_REASON_DOMAIN,
-        "rollout_contract_run_start_block_total",
-        "reason",
-    ) else {
-        return;
-    };
-    let Some(em) = bounded_label(
-        enforcement_mode,
-        ENFORCEMENT_MODE_DOMAIN,
-        "rollout_contract_run_start_block_total",
-        "enforcement_mode",
-    ) else {
-        return;
-    };
-    increment_counter("rollout_contract_run_start_block_total");
-    increment_counter_with_label(
-        "rollout_contract_run_start_block_total",
-        &format!("proposal_id={pid},reason={r},enforcement_mode={em}"),
+        &[
+            ("proposal_id", proposal_id, PROPOSAL_ID_DOMAIN),
+            ("reason", reason, BLOCK_REASON_DOMAIN),
+            (
+                "enforcement_mode",
+                enforcement_mode,
+                ENFORCEMENT_MODE_DOMAIN,
+            ),
+        ],
     );
 }
 
 pub fn record_p083_enforcement_mode_transition(transition: &str, enforcement_mode: &str) {
-    let Some(t) = bounded_label(
-        transition,
-        TRANSITION_DOMAIN,
+    record_bounded_p083_counter(
         "p083_enforcement_mode_transition_total",
-        "transition",
-    ) else {
-        return;
-    };
-    let Some(em) = bounded_label(
-        enforcement_mode,
-        ENFORCEMENT_MODE_DOMAIN,
-        "p083_enforcement_mode_transition_total",
-        "enforcement_mode",
-    ) else {
-        return;
-    };
-    increment_counter("p083_enforcement_mode_transition_total");
-    increment_counter_with_label(
-        "p083_enforcement_mode_transition_total",
-        &format!("transition={t},enforcement_mode={em}"),
+        &[
+            ("transition", transition, TRANSITION_DOMAIN),
+            (
+                "enforcement_mode",
+                enforcement_mode,
+                ENFORCEMENT_MODE_DOMAIN,
+            ),
+        ],
     );
 }
 
 pub fn record_p083_rollback_execution(action: &str, status: &str, reason: &str) {
-    let Some(a) = bounded_label(
-        action,
-        ROLLBACK_ACTION_DOMAIN,
+    record_bounded_p083_counter(
         "p083_rollback_execution_total",
-        "action",
-    ) else {
-        return;
-    };
-    let Some(s) = bounded_label(
-        status,
-        ROLLBACK_STATUS_DOMAIN,
-        "p083_rollback_execution_total",
-        "status",
-    ) else {
-        return;
-    };
-    let Some(r) = bounded_label(
-        reason,
-        ROLLBACK_REASON_DOMAIN,
-        "p083_rollback_execution_total",
-        "reason",
-    ) else {
-        return;
-    };
-    increment_counter("p083_rollback_execution_total");
-    increment_counter_with_label(
-        "p083_rollback_execution_total",
-        &format!("action={a},status={s},reason={r}"),
+        &[
+            ("action", action, ROLLBACK_ACTION_DOMAIN),
+            ("status", status, ROLLBACK_STATUS_DOMAIN),
+            ("reason", reason, ROLLBACK_REASON_DOMAIN),
+        ],
     );
 }
 
@@ -2368,35 +2162,43 @@ pub fn record_p083_provider_cancellation_intent(
     intent_state: &str,
     cancellation_reason: &str,
 ) {
-    let Some(p) = bounded_label(
-        provider,
-        PROVIDER_DOMAIN,
+    record_bounded_p083_counter(
         "provider_cancellation_intent_total",
-        "provider",
-    ) else {
-        return;
-    };
-    let Some(is) = bounded_label(
-        intent_state,
-        INTENT_STATE_DOMAIN,
-        "provider_cancellation_intent_total",
-        "intent_state",
-    ) else {
-        return;
-    };
-    let Some(reason) = bounded_label(
-        cancellation_reason,
-        CANCELLATION_REASON_DOMAIN,
-        "provider_cancellation_intent_total",
-        "cancellation_reason",
-    ) else {
-        return;
-    };
-    increment_counter("provider_cancellation_intent_total");
-    increment_counter_with_label(
-        "provider_cancellation_intent_total",
-        &format!("provider={p},intent_state={is},cancellation_reason={reason}"),
+        &[
+            ("provider", provider, PROVIDER_DOMAIN),
+            ("intent_state", intent_state, INTENT_STATE_DOMAIN),
+            (
+                "cancellation_reason",
+                cancellation_reason,
+                CANCELLATION_REASON_DOMAIN,
+            ),
+        ],
     );
+}
+
+#[cfg(test)]
+pub(crate) static AUDIT_METRICS_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Repair transactions in sibling tests can change the same process-wide recovery gauge.
+#[cfg(test)]
+pub(crate) fn run_repair_metrics_in_child(test: impl Fn()) -> bool {
+    const CHILD: &str = "CHAINWORKS_DB_REPAIR_METRICS_TEST";
+    let (_, name) = std::any::type_name_of_val(&test).split_once("::").unwrap();
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed; 0 failed"),
+        "{name}: {stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    true
 }
 
 #[cfg(test)]
@@ -2533,6 +2335,7 @@ mod tests {
 
     #[test]
     fn proposal_081_required_metric_names_are_declared_and_recordable() {
+        let _guard = AUDIT_METRICS_TEST_LOCK.lock().unwrap();
         for metric in [
             "p081_boundary_policy_enforcement_parity_percent",
             "boundary_policy_decisions_total",
@@ -2689,7 +2492,11 @@ mod tests {
 
     #[test]
     fn proposal_079_required_metric_names_are_declared_and_recordable() {
-        reset_for_tests();
+        if run_repair_metrics_in_child(
+            proposal_079_required_metric_names_are_declared_and_recordable,
+        ) {
+            return;
+        }
 
         for metric in [
             "p079_output_repair_attempt_total",
@@ -2751,17 +2558,19 @@ mod tests {
         );
     }
 
-    // `reset_for_tests` mutates the single process-wide metrics singleton, so any
-    // two tests calling it concurrently (the default `cargo test` behavior) can
-    // corrupt each other's assertions. This lock only serializes the P089 metrics
-    // tests against each other; it does not fix the same latent issue in other
-    // pre-existing tests in this module that call `reset_for_tests` unguarded.
-    static P089_METRICS_TEST_LOCK: Mutex<()> = Mutex::new(());
+    fn fresh_p089_health() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let guard = LOCK.lock().unwrap();
+        let mut m = metrics().lock().unwrap();
+        m.gauges.remove(P089_METRIC_HEALTH_GAUGE);
+        m.counters
+            .remove("temp_artifact_inventory_metric_health_total:status=fail");
+        guard
+    }
 
     #[test]
     fn proposal_089_metrics_are_declared_recordable_and_bounded() {
-        let _guard = P089_METRICS_TEST_LOCK.lock().unwrap();
-        reset_for_tests();
+        let _guard = fresh_p089_health();
         assert_eq!(P089_REQUIRED_METRICS.len(), 17);
 
         record_p089_gate_pass("pass");
@@ -2823,8 +2632,6 @@ mod tests {
 
     #[test]
     fn proposal_089_gate_pass_metric_bounds_out_of_vocabulary_status() {
-        let _guard = P089_METRICS_TEST_LOCK.lock().unwrap();
-        reset_for_tests();
         record_p089_gate_pass("some_future_status");
         assert_eq!(
             get_counter("p089_temp_inventory_smoke_gate_pass_total:status=unknown"),
@@ -2835,8 +2642,7 @@ mod tests {
 
     #[test]
     fn proposal_089_timeout_permit_reclaim_is_healthy_and_counted() {
-        let _guard = P089_METRICS_TEST_LOCK.lock().unwrap();
-        reset_for_tests();
+        let _guard = fresh_p089_health();
         record_p089_metric_health("pass");
 
         record_p089_permit_reclaimed("context", "timeout");
@@ -2868,8 +2674,7 @@ mod tests {
 
     #[test]
     fn proposal_089_metric_health_gauge_is_sticky_across_a_later_pass() {
-        let _guard = P089_METRICS_TEST_LOCK.lock().unwrap();
-        reset_for_tests();
+        let _guard = fresh_p089_health();
         record_p089_metric_health("pass");
         assert_eq!(p089_metric_health_gauge(), Some(1));
 

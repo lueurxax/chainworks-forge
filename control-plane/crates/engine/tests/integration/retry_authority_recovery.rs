@@ -2,6 +2,7 @@
 /// execution for the same stage_id with attempt_number incremented by 1.
 #[tokio::test]
 async fn p091_startup_orphan_repair_enforce_settles_retry_with_recovered_authority() {
+    let _env_lock = P091_ENV_LOCK.lock().await;
     let _mode = EnvVarRestore::set("CHAINWORKS_P091_STARTUP_ORPHAN_REPAIR_MODE", "enforce");
     let _disable = EnvVarRestore::set("CHAINWORKS_P091_DISABLE_STARTUP_ORPHAN_REPAIR", "0");
     let pool = test_pool().await;
@@ -320,6 +321,7 @@ async fn p091_latest_repair_sample_reasons(pool: &sqlx::SqlitePool) -> Vec<Strin
 
 #[tokio::test]
 async fn p091_startup_orphan_repair_preserves_legitimate_waits() {
+    let _env_lock = P091_ENV_LOCK.lock().await;
     let _mode = EnvVarRestore::set("CHAINWORKS_P091_STARTUP_ORPHAN_REPAIR_MODE", "enforce");
     let _disable = EnvVarRestore::set("CHAINWORKS_P091_DISABLE_STARTUP_ORPHAN_REPAIR", "0");
     let pool = test_pool().await;
@@ -452,6 +454,7 @@ async fn p091_startup_orphan_repair_preserves_legitimate_waits() {
 
 #[tokio::test]
 async fn p091_startup_orphan_repair_terminalizes_stale_active_authority() {
+    let _env_lock = P091_ENV_LOCK.lock().await;
     let _mode = EnvVarRestore::set("CHAINWORKS_P091_STARTUP_ORPHAN_REPAIR_MODE", "enforce");
     let _disable = EnvVarRestore::set("CHAINWORKS_P091_DISABLE_STARTUP_ORPHAN_REPAIR", "0");
     let pool = test_pool().await;

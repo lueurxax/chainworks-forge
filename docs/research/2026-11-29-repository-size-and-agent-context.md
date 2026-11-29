@@ -130,3 +130,29 @@ Against the original 704,994-line baseline, the measured total reduction is 41,2
 Six engine lifecycle handlers now share the journal transaction, lease acquisition and final compare-and-set. Rollback and enforcement mode also share the replay path for both current and legacy outcomes. Each command owns its admission, business writes, result and post-commit actions. A journal regression test exercises both commands through the public handler and checks that replay preserves the original journal and avoids duplicate writes. Paired public-handler runs also reproduced an existing ForceReconcile failure on the stock schema because migration 052 rejects the handler’s settlement source. Both versions roll back that transaction.
 
 The final integrated run passed 641 engine unit tests, 8 command-journal tests and 186 of 216 integration cases. The original baseline passed 638 of 641 unit tests and 172 of 216 integration cases. All 30 remaining integration failures occurred on the baseline. The retained P083 gate passed, including migrations, engine, GraphQL, MCP and static contracts. The macOS fast gate passed 170 tests on the queue-fixture revision.
+
+## P082, engine and DB follow-up
+
+| Change | Revision | Physical lines | Removed | cloc code |
+| --- | --- | ---: | ---: | ---: |
+| Starting main | `998b290cc` | 663,697 | — | 590,703 |
+| Generate P082 readback and repair its cancellation fixture | `c75984d85` | 660,291 | 3,406 | 587,285 |
+| Share engine retry, closeout and backpressure setups | `d7f238c41` | 658,726 | 1,565 | 585,722 |
+| Share DB scenario seeds and move work item tests out of the repository implementation | `3b9d0f3ff` | 657,665 | 1,061 | 584,642 |
+| Share release leases and settlement transactions | `fc8e8908d` | 657,250 | 415 | 584,214 |
+| Share SQLite row decoders and pool/transaction readers | `0ac4c3970` | 656,829 | 421 | 583,792 |
+| Reuse ACP subprocess protocol fixtures in engine | `28b5b878f` | 656,573 | 256 | 583,569 |
+| Generate 24 P080 negative rollout contracts | `f3b30cfdf` | 654,719 | 1,854 | 581,705 |
+| Share P058 escalation scenario fixtures | `c88e58b50` | 653,818 | 901 | 580,812 |
+| Consolidate DB metrics and isolate shared test state, including this audit | this revision | 653,647 | 171 | 580,635 |
+
+P082 reconstructs the historical 215,618-byte JSON at its original path before both the canonical gate and the direct engine test read it. Delete the generated file and rerun the exact Cargo test to regenerate it even with a warm build. Its SHA-256 is `4d222c6271c7ecb683a858ff122b0baf2a3904db5a48efc51fb5c2860c3ce5c4`. To export it independently, run `python3 scripts/materialize-p082-fixture.py`. P080's equivalent command is `python3 scripts/materialize-p080-negative-fixtures.py`. Each of its 24 output files has an independent checksum from the original revision. The tracked input, generators and gate wiring count toward cloc. The original expanded files appear on first use.
+
+The engine scenario refactors preserve 331 test selectors and 1,319 ordered assertion expressions in the first package, and another 91 selectors and 384 assertions in P058. The DB suite retains all 87 P082 cases. A paired SQLite comparison verified all columns in 44 representative setup inserts. Seven release scenarios compared persisted state and ordered events, including each adapter failure, a lost lease and transaction rollback. DB reader checks exercised invalid timestamps, uncommitted rows, rollback and both pagination modes. Two engine telemetry fixtures now supply valid required outputs and reach their original token and cost assertions.
+
+The largest groups after cleanup are engine (168,495 physical lines), DB (102,075) and documentation (90,557). The engine executor entry still contained 20,693 lines and the orchestrator 16,503. A byte-exact pilot for the 4,692-line historical catalog saved 1,358 before build integration. Keeping the raw file preserves the archive and compile-time reader contract. The 102 non-Rust test-data files under engine and DB together occupy 2,861 lines. The 7,070 lines of versioned SQL migrations are checksum-bound. At the end of the round, 135 pool/transaction pairs shared 864 gross body lines at 75% similarity or above, when measured on the shorter body. Several similar-looking write paths require different transaction registration and error behavior.
+
+An exact-clone scan across engine and DB on `c88e58b50` found 3,260 repeated production lines and 5,931 test lines in disjoint matches of at least 12 nonblank lines. The threshold of 24 reduced these to 548 and 1,764 respectively. These gross counts precede the cost of calling or parameterizing shared code. The largest engine and DB test family, P039, includes 233 cases across 15,220 cloc code lines. Each future consolidation needs an independent check of its input and outcome. The P080 manifest and narrow Git ignore rules occupy 49 additional physical lines outside the default cloc language set.
+
+The P080 and P082 canonical gates passed on their respective fixture changes. P082 passed again on the final tree, as did all 641 engine library tests, 28 backpressure cases and 12 release cases. The full DB crate passed 870 tests after its scenario refactor. The final DB library passed 448 of 448, and the previously racy metrics group passed 40 of 40 stress runs after failing all 40 on the baseline. Final engine integration passed 189 of 216 with four test threads, compared with 186 of 216 on the starting revision with eight. The same 27 remaining cases failed in both runs. The cancellation, token-budget and cost-budget scenarios now pass. Numerical line coverage, provider tokens, latency and cost were not measured.
+This round removed 10,050 physical lines. The overall reduction from 704,994 is 51,347 (7.28%). Reaching the 30% target of 493,495 requires another 160,152 lines.
