@@ -1,10 +1,7 @@
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifact() {
-    use std::os::unix::fs::PermissionsExt;
 
-    use acp::adapters::claude::ClaudeAgentAdapter;
-    use acp::AcpRuntimeManager;
     use domain::run::Run;
     use engine::executor::BackgroundExecutor;
     use engine::orchestrator::Orchestrator;
@@ -14,38 +11,21 @@ async fn test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifa
     let workspace_root = tmp.path().to_string_lossy().into_owned();
 
     let script = tmp.path().join("acp_envelope_undeclared_fixture.py");
-    std::fs::write(&script, r#"#!/usr/bin/env python3
-import sys, json
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
+    let acp = acp_session::runtime(
+        &script,
+        r#"msg = recv()
 if msg is None: sys.exit(1)
-send({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1}})
+reply(msg, {"protocolVersion": 1})
 
 msg = recv()
 if msg is None: sys.exit(1)
 session_id = "undeclared-envelope-session"
-send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":session_id}})
+reply(msg, {"sessionId": session_id})
 
 msg = recv()
 if msg is None: sys.exit(1)
 send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":"<<<CHAINWORKS_OUTPUT:stdout_only_report>>>{\"summary\":\"ok\"}<<<END_CHAINWORKS_OUTPUT>>>"}]}}}})
-send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn","sessionId":session_id}})
+finish_prompt(msg, session_id)
 
 try:
     recv()
@@ -53,15 +33,8 @@ except Exception:
     pass
 
 sys.exit(0)
-"#).unwrap();
-    let mut perms = std::fs::metadata(&script).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&script, perms).unwrap();
-
-    let fixture_adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(
-        script.to_str().unwrap(),
-    )) as Arc<dyn acp::adapters::AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![fixture_adapter]));
+"#,
+    );
 
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
@@ -131,10 +104,7 @@ sys.exit(0)
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_persists_declared_machine_artifact_under_normalized_name() {
-    use std::os::unix::fs::PermissionsExt;
 
-    use acp::adapters::claude::ClaudeAgentAdapter;
-    use acp::AcpRuntimeManager;
     use domain::run::Run;
     use engine::executor::BackgroundExecutor;
     use engine::orchestrator::Orchestrator;
@@ -145,38 +115,21 @@ async fn test_invoke_agent_persists_declared_machine_artifact_under_normalized_n
     let target_path = tmp.path().join("proposal_review_summary.json");
 
     let script = tmp.path().join("acp_normalized_name_fixture.py");
-    std::fs::write(&script, r#"#!/usr/bin/env python3
-import sys, json
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
+    let acp = acp_session::runtime(
+        &script,
+        r#"msg = recv()
 if msg is None: sys.exit(1)
-send({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1}})
+reply(msg, {"protocolVersion": 1})
 
 msg = recv()
 if msg is None: sys.exit(1)
 session_id = "normalized-name-session"
-send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":session_id}})
+reply(msg, {"sessionId": session_id})
 
 msg = recv()
 if msg is None: sys.exit(1)
 send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":"<<<CHAINWORKS_OUTPUT:review_alias>>>{\"summary\":\"ok\"}<<<END_CHAINWORKS_OUTPUT>>>"}]}}}})
-send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn","sessionId":session_id}})
+finish_prompt(msg, session_id)
 
 try:
     recv()
@@ -184,15 +137,8 @@ except Exception:
     pass
 
 sys.exit(0)
-"#).unwrap();
-    let mut perms = std::fs::metadata(&script).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&script, perms).unwrap();
-
-    let fixture_adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(
-        script.to_str().unwrap(),
-    )) as Arc<dyn acp::adapters::AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![fixture_adapter]));
+"#,
+    );
 
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
@@ -661,10 +607,7 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_imports_implementation_self_assessment_summary() {
-    use std::os::unix::fs::PermissionsExt;
 
-    use acp::adapters::claude::ClaudeAgentAdapter;
-    use acp::AcpRuntimeManager;
     use domain::artifact_contracts::ImplementationSelfAssessmentStatus;
     use domain::run::Run;
     use engine::executor::BackgroundExecutor;
@@ -679,29 +622,15 @@ async fn test_invoke_agent_imports_implementation_self_assessment_summary() {
         .join("self-assessment.json");
 
     let script = tmp.path().join("acp_self_assessment_fixture.py");
-    std::fs::write(&script, r#"#!/usr/bin/env python3
-import sys, json
+    let acp = acp_session::runtime(
+        &script,
+        r#"msg = recv_strict()
+reply(msg, {"protocolVersion": 1})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    return json.loads(stripped)
-
-msg = recv()
-send({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1}})
-
-msg = recv()
+msg = recv_strict()
 send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"self-assessment-session"}})
 
-msg = recv()
+msg = recv_strict()
 payload = {
     "implementation_complete": True,
     "verification_green": False,
@@ -722,19 +651,12 @@ send({
 send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn","sessionId":"self-assessment-session"}})
 
 try:
-    recv()
+    recv_strict()
 except Exception:
     pass
 sys.exit(0)
-"#).unwrap();
-    let mut perms = std::fs::metadata(&script).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&script, perms).unwrap();
-
-    let fixture_adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(
-        script.to_str().unwrap(),
-    )) as Arc<dyn acp::adapters::AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![fixture_adapter]));
+"#,
+    );
 
     let idea_id = IdeaId::new();
     let run_id = RunId::new();

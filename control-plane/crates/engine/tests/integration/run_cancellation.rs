@@ -282,11 +282,8 @@ async fn test_cancel_run_eventually_finalizes_to_cancelled() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_cancel_run_finalize_closes_live_session_via_runtime_manager() {
-    use acp::adapters::claude::ClaudeAgentAdapter;
-    use acp::AcpRuntimeManager;
     use engine::executor::BackgroundExecutor;
     use engine::orchestrator::Orchestrator;
-    use std::os::unix::fs::PermissionsExt;
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -296,51 +293,24 @@ async fn test_cancel_run_finalize_closes_live_session_via_runtime_manager() {
     let meta_root = workspace.join(".chainworks");
     std::fs::create_dir(&meta_root).unwrap();
     let script = workspace.join("acp_cancel_fixture.py");
-    std::fs::write(
+    let acp = acp_session::runtime(
         &script,
-        r#"#!/usr/bin/env python3
-import sys, json
-from pathlib import Path
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
+        r#"from pathlib import Path
 
 msg = recv()
-send({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1}})
+reply(msg, {"protocolVersion": 1})
 msg = recv()
 session_id = "cancel-engine-session"
-send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":session_id}})
+reply(msg, {"sessionId": session_id})
 msg = recv()
 (Path(__file__).parent / ".chainworks/prime.json").write_text('{"status":"ready"}')
-send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn","sessionId":session_id}})
+finish_prompt(msg, session_id)
 msg = recv()
 if msg.get("method") != "session/close":
     sys.exit(1)
 sys.exit(0)
 "#,
-    )
-    .unwrap();
-    let mut perms = std::fs::metadata(&script).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&script, perms).unwrap();
-
-    let fixture_adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(
-        script.to_str().unwrap(),
-    )) as Arc<dyn acp::adapters::AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![fixture_adapter]));
+    );
 
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
@@ -398,15 +368,7 @@ sys.exit(0)
                 "agent_id": "reuse-agent",
                 "provider": "claude",
                 "prompt": "prime session",
-                "declared_outputs": [{
-                    "output_name": "prime",
-                    "target_path": meta_root.join("prime.json"),
-                    "schema": {
-                        "contract_id": "prime_v1", "format": "json", "machine_format": "json",
-                        "validation_mode": "strict_structured",
-                        "normalized_artifact_name": "prime", "required_fields": ["status"]
-                    }
-                }],
+                "declared_outputs": acp_session::output_contract(&meta_root, "prime", "status"),
                 "session_reuse_scope": "same_agent_family_within_run",
                 "session_family_id": "proposal-loop",
             }),

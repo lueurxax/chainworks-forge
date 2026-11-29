@@ -1,3 +1,7 @@
+#[cfg(unix)]
+#[path = "fixtures/acp_session.rs"]
+mod acp_session;
+
 #[path = "fixtures/executor_queue.rs"]
 mod executor_queue;
 use executor_queue::process_due_item;
@@ -286,8 +290,8 @@ fn make_agent_execution(
     }
 }
 
-// boundary-no-op: root-level feature files preserve the original test names,
-// --exact selectors and source checks for each boundary scenario.
+// boundary-no-op: Shared ACP subprocess fixtures exercise the original caller and transport paths.
+// Keep the root selectors for exact-name gate and boundary tests.
 include!("integration/run_admission.rs");
 include!("integration/workflow_conflicts.rs");
 include!("integration/startup_recovery.rs");
