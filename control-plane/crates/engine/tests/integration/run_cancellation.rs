@@ -290,13 +290,17 @@ async fn test_cancel_run_finalize_closes_live_session_via_runtime_manager() {
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
+    let workspace = tmp.path().canonicalize().unwrap();
+    let workspace_root = workspace.to_string_lossy().into_owned();
 
-    let script = tmp.path().join("acp_cancel_fixture.py");
+    let meta_root = workspace.join(".chainworks");
+    std::fs::create_dir(&meta_root).unwrap();
+    let script = workspace.join("acp_cancel_fixture.py");
     std::fs::write(
         &script,
         r#"#!/usr/bin/env python3
 import sys, json
+from pathlib import Path
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + '\n')
@@ -320,6 +324,7 @@ msg = recv()
 session_id = "cancel-engine-session"
 send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":session_id}})
 msg = recv()
+(Path(__file__).parent / ".chainworks/prime.json").write_text('{"status":"ready"}')
 send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn","sessionId":session_id}})
 msg = recv()
 if msg.get("method") != "session/close":
@@ -352,6 +357,7 @@ sys.exit(0)
             workflow_title: "Cancel Workflow".into(),
             workspace_root: workspace_root.clone(),
             artifact_root: workspace_root,
+            chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
             started_at: Utc::now(),
             ..crate::test_records::run()
         },
@@ -392,13 +398,22 @@ sys.exit(0)
                 "agent_id": "reuse-agent",
                 "provider": "claude",
                 "prompt": "prime session",
+                "declared_outputs": [{
+                    "output_name": "prime",
+                    "target_path": meta_root.join("prime.json"),
+                    "schema": {
+                        "contract_id": "prime_v1", "format": "json", "machine_format": "json",
+                        "validation_mode": "strict_structured",
+                        "normalized_artifact_name": "prime", "required_fields": ["status"]
+                    }
+                }],
                 "session_reuse_scope": "same_agent_family_within_run",
                 "session_family_id": "proposal-loop",
             }),
         )
         .await
         .unwrap();
-    let _ = executor.process_next_item().await;
+    assert!(process_due_item(&executor).await.unwrap());
 
     let lineage =
         sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "proposal-loop")

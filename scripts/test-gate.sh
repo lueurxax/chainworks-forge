@@ -11605,6 +11605,7 @@ PY
       fi
     }
     trap p082_emit_interrupted_gate_results EXIT
+    python3 "$ROOT_DIR/scripts/materialize-p082-fixture.py"
     # Run the static fixture/matrix contract checks before the focused Rust
     # suites so missing or malformed rollout evidence fails the active gate.
     python3 - "$(engine_integration_source_paths)" <<'PY'
