@@ -52,6 +52,7 @@ At the current baseline, the product includes:
 - canonical execution-truth, recovery, and report-read behavior for settled attempts,
 - provider settings, diagnostics, and frozen provider bindings,
 - an operator shell with consolidated Runs, Ideas, Definitions, and Settings surfaces; run progress, recovery, comparison, artifact inspection, and approvals,
+- [stage-grouped parallel agent Timeline lanes](macos-operator-navigation.md#timeline) with immutable attempt identity, honest quiet/stream-loss cues, execution-bound escalation and artifacts, and inspection/focus-protected live follow,
 - segmented run surfaces with deterministic pane routing, a focused timeline inspector, and shared hierarchical artifact browsing,
 - a proposal-loop feedback-fidelity layer with review-corpus bundling, backlog carry-forward, writer coverage, and targeted rereview,
 - an implemented Forge design-system and brand-application layer across shell, run, setup, and recovery surfaces,

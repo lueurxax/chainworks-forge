@@ -1,0 +1,34 @@
+{
+  "scenario": "p103-missing-execution-identity",
+  "description": "Presenter attempts to collapse multiple agent executions into a single lane using only stageID/agentID, dropping the stageExecutionID or executionKey and scrambling retried/superseded attempts.",
+  "contract_violation": "missing_execution_identity",
+  "hold_condition": "Presenter must anchor each lane to a stable compound execution key (stageExecutionID + agentExecutionID + attempt) so retried attempts remain distinct.",
+  "simulated_executions": [
+    {
+      "id": "exec-attempt-1",
+      "stageExecutionID": "stage-exec-1",
+      "agentID": "code_writer",
+      "status": "failed",
+      "attempt": 1
+    },
+    {
+      "id": "exec-attempt-2",
+      "stageExecutionID": "stage-exec-2",
+      "agentID": "code_writer",
+      "status": "running",
+      "attempt": 2
+    }
+  ],
+  "simulated_presenter_failure": {
+    "keyed_by": "stageID:agentID",
+    "collapsed_lane_count": 1,
+    "error": "Prior attempt overwritten and state scrambled"
+  },
+  "expected_evaluation": {
+    "status": "rejected",
+    "reason_code": "COMPOUND_EXECUTION_KEY_REQUIRED",
+    "expected_lane_count": 2
+  },
+  "proposal_id": "proposal-103",
+  "proposal_revision_id": "p103-refined-draft-v1"
+}

@@ -2633,6 +2633,22 @@ async fn codex_closed_effort_table_serializes_exactly_one_wire_lane() {
             exact_lane: true,
         },
         Case {
+            name: "sol_6_1_policy_exact",
+            model: Some("gpt-6.1-sol"),
+            effort: Some("high"),
+            expected_model: "gpt-6.1-sol",
+            expected_effort: Some("high"),
+            exact_lane: true,
+        },
+        Case {
+            name: "sol_6_1_policy_ultra",
+            model: Some("gpt-6.1-sol"),
+            effort: Some("ultra"),
+            expected_model: "gpt-6.1-sol",
+            expected_effort: Some("ultra"),
+            exact_lane: true,
+        },
+        Case {
             name: "sol_6_policy_exact",
             model: Some("gpt-6-sol"),
             effort: Some("high"),

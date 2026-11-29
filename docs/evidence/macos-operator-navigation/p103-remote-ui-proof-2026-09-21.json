@@ -1,0 +1,64 @@
+{
+  "schema_version": "p103_remote_ui_proof_v1",
+  "proposal_id": "103",
+  "captured_at": "2026-09-21T23:12:56+03:00",
+  "local_worktree": ".",
+  "local_branch": "main",
+  "local_head": "8c40f71a03cfebff413fbad584131e0bcbe9859b",
+  "remote_host": "test@SMacBook.local",
+  "remote_worktree": "/Users/test/chainworks-remote",
+  "remote_branch": "main",
+  "remote_head": "8c40f71a03cfebff413fbad584131e0bcbe9859b",
+  "commands": {
+    "local": "./scripts/test-gate.sh proposal-103",
+    "remote": "ssh test@SMacBook.local \"cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-103\""
+  },
+  "results": {
+    "local_gate": "passed",
+    "remote_gate": "passed",
+    "remote_result_bundle": "$TMPDIR/chainworks-test-gates/proposal-103-20260921-231113.xcresult",
+    "remote_signing_mode": "ad_hoc_sign_to_run_locally",
+    "keychain_dependency": "not_required"
+  },
+  "remote_ui_test": {
+    "name": "Chainworks_ForgeUITests/testProposal103TimelineStageLanesRemoteProof()",
+    "status": "passed",
+    "duration_seconds": 46.445,
+    "screenshot_path": "docs/evidence/screenshots/P103_TimelineStageLanesRemoteProof.png",
+    "attachment_file": "1C29804A-AE3F-4103-A2DC-18934ABAFBA6.png",
+    "suggested_human_readable_name": "P103_TimelineStageLanesRemoteProof_0_4B992FF1-BF6A-4556-AED7-894D9E187309.png"
+  },
+  "focused_test_counts": {
+    "total": 47,
+    "passed": 47,
+    "failed": 0,
+    "proposal_103_unit_tests": "40/40",
+    "p031_read_boundary_tests": "6/6",
+    "runtime_timeline_recovery_tests": "1/1",
+    "remote_ui_tests": "1/1"
+  },
+  "remote_proof_matrix": {
+    "direct_surface_bootstraps": "passed",
+    "timeline_workbench_card_renders": "passed",
+    "concurrent_coder_reviewer_lanes_rendered": "passed",
+    "compound_voiceover_accessibility_labels": "passed",
+    "stage_header_collapse_and_expand_toggle": "passed",
+    "entry_toggle_reveals_expanded_controls": "passed",
+    "lineage_verified_artifact_chip_rendered": "passed",
+    "floating_follow_live_control_revealed_on_hold": "passed",
+    "keyboard_space_navigation_expands_entry": "passed",
+    "artifact_chip_click_navigates_to_viewer": "passed",
+    "follow_live_click_resumes_autoscroll": "passed"
+  },
+  "proof_points": [
+    "P103 direct debug surface bootstrapped cleanly on remote host test@SMacBook.local.",
+    "Concurrent agent execution lanes rendered side-by-side with distinct agent, provider, and stage identities.",
+    "Compound VoiceOver accessibility labels rendered properly with agent and stage naming.",
+    "Stage header toggled between expanded and collapsed states, updating accessible state labels.",
+    "Entry inspection activated hold, preventing autoscroll and revealing the floating Follow live control.",
+    "Keyboard activation via Space expanded and collapsed entry details without focus loss.",
+    "Lineage-verified output artifact chip rendered and successfully navigated to the artifact viewer card.",
+    "Clicking Follow live successfully resumed live stream following and dismissed the floating control.",
+    "All 47 tests passed with zero failures in canonical proposal-103 test gate on the remote host."
+  ]
+}

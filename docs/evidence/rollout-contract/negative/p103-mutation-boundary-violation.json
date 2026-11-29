@@ -1,0 +1,17 @@
+{
+  "scenario": "p103-mutation-boundary-violation",
+  "description": "A timeline view or adapter attempts to invoke a GraphQL mutation or control-plane command directly, violating the P072 UI action boundary and P103 read-only presentation requirement.",
+  "contract_violation": "mutation_boundary_violation",
+  "hold_condition": "Timeline components must remain strictly read-only over GraphQL queries and subscriptions; no mutation calls are permitted in timeline code paths.",
+  "simulated_call_site": {
+    "view": "P103TimelineWorkbenchCard",
+    "attempted_mutation": "cancelExecution",
+    "authorized_mutations": ["approveApproval", "rejectApproval"]
+  },
+  "expected_evaluation": {
+    "status": "rejected",
+    "reason_code": "MUTATION_NOT_PERMITTED_IN_TIMELINE"
+  },
+  "proposal_id": "proposal-103",
+  "proposal_revision_id": "p103-refined-draft-v1"
+}

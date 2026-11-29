@@ -70,6 +70,9 @@ These are not active workstreams:
   - Post-implementation expansion and soak evidence lives in P093.
 - **P036/P085** macOS operator navigation and thin-client affordance baseline.
   - Treat as implemented UI/read-model baseline unless a new delta proposal explicitly says otherwise.
+- **P103** live-agent Timeline UX and readability (retained historical alias).
+  - Stage-grouped parallel execution lanes, attempt-safe readback, honest observation cues, and protected reading/focus are implemented in [macos-operator-navigation.md](reference/macos-operator-navigation.md#timeline).
+  - Native UI proof and the matched source inventory are retained in [Timeline lane closeout evidence](evidence/macos-operator-navigation/p103-closeout-2026-09-22.md); proof gate aliases remain documented in [test-gates.md](reference/test-gates.md#proposal-103p103-retained-historical-alias).
 - **P088** code-writer completion freshness and repair diagnostics.
   - Current-attempt worktree evidence, bounded same-session completion publication, canonical receipt recovery, and `implementationCompletion` readback are reference-owned.
   - Operational truth lives in [output-contracts-failure-evidence-and-recovery.md](reference/output-contracts-failure-evidence-and-recovery.md#code-writer-completion-freshness-and-repair-p088-retained-alias); `proposal-088`/`p088` are retained proof aliases only.
@@ -85,6 +88,8 @@ These are not active workstreams:
 
 ## Now
 
+P070 blocked-run recovery is decomposed into [four bounded prerequisite lanes](roadmap/2026-09-20-p070-unblocking-decomposition.md): rollback contract, daemon inventory adapter, release-authority mapping, and dependency/freeze reconciliation. Child launches are authorized; manual approvals, reviewed integration and exact-base evidence still gate parent reassessment. This does not replace P070-A or reopen the full consolidation scope.
+
 Keep this queue small and execute it in order:
 
 - **Maintain a green default branch and explicit release health.**
@@ -93,6 +98,7 @@ Keep this queue small and execute it in order:
 - **P070-A** narrow typed invocation/settlement seam.
   - Extract only the typed boundary needed by P095 while preserving external behavior.
   - Do not implement the full P070 consolidation and do not add more P079/P086/P088/P095 branching to central `executor.rs` or `orchestrator.rs`.
+  - Separate blocked-run prerequisite: [rollback-disposition contract extraction](roadmap/2026-09-20-p070-first-architecture-prerequisite.md). First bounded step toward removing MCP's GraphQL dependency; scope selected only, not implemented. Inventory and request-correlation relocation remain separate steps, and neither existing P070 run is automatically unblocked.
 - **P095** two-phase agent invocation and deferred output settlement.
   - This remains proposal-level design and starts only after, or directly on, P070-A.
   - First implementation scope is `code_writer` only: work turn, deterministic server readback, output collection, then settlement.
@@ -115,13 +121,19 @@ After the current typed-seam and code-writer slice stabilizes:
   - This number belongs to continuation scale/soak work, not timeline UX.
 - **P038** MCP-only run compaction, only if natural-run artifact noise remains high.
   - Preserve storage/write-budget and side-effect evidence; GraphQL remains readback-only.
-- **P103** [live-agent timeline UX and readability](proposals/103-live-agent-timeline-ux-and-readability.md), only if dogfood still shows poor active-agent visibility.
 - **P100** [P058 release evidence and macOS runtime proof](proposals/100-p058-release-evidence-and-macos-runtime-proof.md), only when release-host evidence is actually needed.
 
 ## Parked / Conditional
 
 Do not start these without explicit authorization and a new bounded review:
 
+- **P107-P109: Jev bounded advisory experiments** (imported drafts, not implementation-approved).
+  - [P107: review-finding triage and shadow evaluation](proposals/107-jev-review-finding-triage-and-shadow-evaluation.md): bounded HTTP client, receipt/egress controls, fake fixtures and offline evaluation first; live shadow and advisory promotion require separate evidence and authorization.
+  - [P108: supplementary context reranking](proposals/108-jev-supplementary-context-reranking.md): compare baseline/Jev/fusion without changing the protected required context.
+  - [P109: advisory proposal semantic lint](proposals/109-jev-advisory-proposal-semantic-lint.md): bounded warnings only; no blocking reviewer or additional refine loop.
+  - Sequence: P107 shared transport/receipt/egress foundation -> independent P108 and P109 experiments. Neither depends on promotion of P107's matching classifier; qualify production modes separately.
+  - These experiments do not gate existing runs or displace recovery/output-settlement fixes. P073 freeze remains in force; import is not permission to start implementation or external inference.
+  - Software closeout and evidence-based promotion are separate decisions. Current integration owners, rollout contracts and executable gates still require readiness review. See the [author's package overview](proposals/jev/README.md) and [research sources](proposals/jev/RESEARCH_SOURCES.md).
 - **P105** deterministic GitHub pull-request publication; this is high-authority external side-effect work and waits for P070/P095 plus release-safety review.
 - destructive temporary-artifact cleanup;
 - mutable authority overlays;
@@ -214,7 +226,6 @@ Conditional operator/product lanes:
 
 ```text
 P089 managed temp artifact inventory read-only smoke slice; lifecycle deletion remains parked
-P103 live timeline readability if active-agent visibility remains poor
 P038 compaction if natural-run artifact noise remains high
 P100 P058 release evidence when release-host proof is needed
 P032 dogfood/productization runs in the main lane

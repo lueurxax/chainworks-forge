@@ -274,6 +274,7 @@ const DEFAULT_PROVIDER_QUOTA_RETRY_DELAY_SECONDS: i64 = 30 * 60;
 const APPROVED_PROPOSAL_OUTPUT_NAME: &str = "approved_proposal";
 const IMPLEMENTATION_STARTED_STAGE_ID: &str = "state_7_implementation_started";
 const FREEZE_PROPOSAL_TASK_NAME: &str = "freeze_proposal_and_provision_worktree";
+const LEGACY_FREEZE_PROPOSAL_TASK_NAME: &str = "freeze_approved_proposal_and_prepare_worktree";
 const XCODE_SHIM_REQUIRES_FRESH_SESSION_REASON: &str = "xcode_shim_requires_fresh_session";
 
 #[derive(Debug)]
@@ -13123,6 +13124,7 @@ impl BackgroundExecutor {
                         &stage_id,
                         &task_name,
                         has_existing_approved_proposal,
+                        run.workflow_snapshot_json.as_deref(),
                     )
                 };
                 if suppressed_approved_proposal {
@@ -20550,11 +20552,13 @@ fn suppress_duplicate_approved_proposal_output(
     stage_id: &str,
     task_name: &str,
     has_existing_approved_proposal: bool,
+    frozen_workflow_snapshot: Option<&str>,
 ) -> bool {
     if !should_suppress_duplicate_approved_proposal_output(
         stage_id,
         task_name,
         has_existing_approved_proposal,
+        frozen_workflow_snapshot,
     ) {
         return false;
     }
@@ -20589,10 +20593,23 @@ fn should_suppress_duplicate_approved_proposal_output(
     stage_id: &str,
     task_name: &str,
     has_existing_approved_proposal: bool,
+    frozen_workflow_snapshot: Option<&str>,
 ) -> bool {
-    has_existing_approved_proposal
-        && stage_id == IMPLEMENTATION_STARTED_STAGE_ID
-        && task_name == FREEZE_PROPOSAL_TASK_NAME
+    if !has_existing_approved_proposal || stage_id != IMPLEMENTATION_STARTED_STAGE_ID {
+        return false;
+    }
+    match task_name {
+        FREEZE_PROPOSAL_TASK_NAME => true,
+        // The P039 preparation task reuses the old spelling and has its own
+        // approval-binding check. Only the historical workflow used it without that profile.
+        LEGACY_FREEZE_PROPOSAL_TASK_NAME => frozen_workflow_snapshot.is_some_and(|snapshot| {
+            serde_json::from_str::<serde_json::Value>(snapshot).is_ok_and(|workflow| {
+                workflow["workflow"]["id"] == "proposal_to_release"
+                    && workflow.get("blocked_run_continuation").is_none()
+            })
+        }),
+        _ => false,
+    }
 }
 
 fn should_ignore_undeclared_envelope_artifact(name: &str) -> bool {
@@ -25762,6 +25779,43 @@ plain progress line without gate evidence";
     }
 
     #[test]
+    fn legacy_state_7_freeze_reuses_only_an_existing_approved_proposal() {
+        let snapshot = Some(r#"{"workflow":{"id":"proposal_to_release"}}"#);
+        assert!(should_suppress_duplicate_approved_proposal_output(
+            IMPLEMENTATION_STARTED_STAGE_ID,
+            LEGACY_FREEZE_PROPOSAL_TASK_NAME,
+            true,
+            snapshot,
+        ));
+        assert!(!should_suppress_duplicate_approved_proposal_output(
+            IMPLEMENTATION_STARTED_STAGE_ID,
+            LEGACY_FREEZE_PROPOSAL_TASK_NAME,
+            false,
+            snapshot,
+        ));
+        assert!(!should_suppress_duplicate_approved_proposal_output(
+            "state_10_implementation_refined",
+            LEGACY_FREEZE_PROPOSAL_TASK_NAME,
+            true,
+            snapshot,
+        ));
+        assert!(!should_suppress_duplicate_approved_proposal_output(
+            IMPLEMENTATION_STARTED_STAGE_ID,
+            "unrelated_task",
+            true,
+            snapshot,
+        ));
+        for snapshot in [None, Some(r#"{"workflow":{"id":"custom"}}"#)] {
+            assert!(!should_suppress_duplicate_approved_proposal_output(
+                IMPLEMENTATION_STARTED_STAGE_ID,
+                LEGACY_FREEZE_PROPOSAL_TASK_NAME,
+                true,
+                snapshot,
+            ));
+        }
+    }
+
+    #[test]
     fn retry_state_7_reuses_existing_approved_proposal_instead_of_reemitting_it() {
         let mut declared_outputs = vec![
             DeclaredOutput {
@@ -25790,6 +25844,7 @@ plain progress line without gate evidence";
             IMPLEMENTATION_STARTED_STAGE_ID,
             FREEZE_PROPOSAL_TASK_NAME,
             true,
+            None,
         );
 
         assert!(suppressed);
@@ -25819,6 +25874,7 @@ plain progress line without gate evidence";
             IMPLEMENTATION_STARTED_STAGE_ID,
             FREEZE_PROPOSAL_TASK_NAME,
             true,
+            None,
         );
 
         assert!(suppressed);
@@ -25845,6 +25901,7 @@ plain progress line without gate evidence";
             IMPLEMENTATION_STARTED_STAGE_ID,
             FREEZE_PROPOSAL_TASK_NAME,
             false,
+            None,
         );
 
         assert!(!suppressed);
@@ -25867,8 +25924,11 @@ plain progress line without gate evidence";
             &mut declared_outputs,
             &mut prompt,
             IMPLEMENTATION_STARTED_STAGE_ID,
-            "freeze_approved_proposal_and_prepare_worktree",
+            LEGACY_FREEZE_PROPOSAL_TASK_NAME,
             true,
+            Some(
+                r#"{"workflow":{"id":"proposal_to_release"},"blocked_run_continuation":{"profile":"implementation_restart_v1"}}"#,
+            ),
         ));
         assert_eq!(declared_outputs.len(), 1);
         assert_eq!(prompt, "Ordinary preparation");

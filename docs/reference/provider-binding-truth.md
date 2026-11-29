@@ -58,10 +58,10 @@ Run-centric surfaces must prefer this frozen snapshot over mutable current provi
 ## Codex planned-variant policy
 
 The canonical policy is
-`examples/agents/codex-model-variant-matrix.v1.json`. The 2026-09-27
+`examples/agents/codex-model-variant-matrix.v1.json`. The 2026-09-29
 content revision retains schema/policy V1 and is UTF-8 with one final LF,
-exactly 2,269 bytes, and SHA-256
-`954628a831f307e177be92f21970fc7b42cddded3619a5dc69cd66683a64fa5d`.
+exactly 2,436 bytes, and SHA-256
+`e708303e1acf80e5efced00d4fdae0f07648fe50848c827a807cc8ffc4e10b56`.
 This coordinated catalog, Rust pin, and Swift resource/pin refresh supersedes
 the original append-only-content rule. Content changes require a reviewed
 pin update and matching app/daemon rebuild; schema changes require a new
@@ -72,31 +72,35 @@ is historical release evidence, not the current new-Run admission policy.
 The 2026-09-07 revision (1,994 bytes,
 `e2e78059d4d03936d4c88e0009435b8b9540611cd2fb1c08707004bd154d26b0`)
 is also superseded for new-Run admission.
+The 2026-09-27 revision (2,269 bytes,
+`954628a831f307e177be92f21970fc7b42cddded3619a5dc69cd66683a64fa5d`)
+is likewise historical release evidence, not the current admission policy.
 
 The production matrix is:
 
 | Backend profile | Planned model | Effort |
 |---|---|---|
-| `codex_orchestrator_high` | `gpt-6-sol` | `high` |
-| `codex_architect_high` | `gpt-6-sol` | `high` |
-| `codex_audit_high` | `gpt-6-sol` | `high` |
-| `codex_writer_high` | `gpt-6-sol` | `high` |
-| `codex_builder_high` | `gpt-6-sol` | `high` |
-| `codex_orchestrator_acp` | `gpt-6-sol` | `high` |
+| `codex_orchestrator_high` | `gpt-6.1-sol` | `high` |
+| `codex_architect_high` | `gpt-6.1-sol` | `high` |
+| `codex_audit_high` | `gpt-6.1-sol` | `high` |
+| `codex_writer_high` | `gpt-6.1-sol` | `high` |
+| `codex_builder_high` | `gpt-6.1-sol` | `high` |
+| `codex_orchestrator_acp` | `gpt-6.1-sol` | `high` |
 | `codex_ops_low` | `gpt-6-luna` | `high` |
 | `astra_orchestrator_critical` | `gpt-6-astra` | `high` |
 | `astra_audit_critical` | `gpt-6-astra` | `high` |
 | `astra_builder_critical` | `gpt-6-astra` | `high` |
 
-The historical `codex_ops_low` identifier remains stable. Both Sol generations
+The historical `codex_ops_low` identifier remains stable. All three Sol versions
 and historical Terra allow `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`;
 both Luna generations and the unchanged local Astra policy allow the same set
 except `ultra`. Generic model IDs, unknown variants, and
 Luna/Astra `ultra` are not valid production rows. These are locally admitted
 planned assignments, not evidence of provider acceptance or account access.
-GPT-5.6 Sol/Terra/Luna remain known variants for historical presentation and
-effort dispatch, but no current production profile selects them. GPT-6 Sol
-and Luna display as `Sol 6` and `Luna 6`, preserving the old labels.
+GPT-5.6 Sol/Terra/Luna and GPT-6 Sol remain known variants for historical
+presentation and effort dispatch, but no current production profile selects
+them. GPT-6.1 Sol displays as `Sol 6.1`; GPT-6 Sol and Luna retain the labels
+`Sol 6` and `Luna 6`.
 
 `domain::codex_model_variant_policy` owns the strict Rust parser and pinned
 loader. It distinguishes the authored catalog provider `codex_acp` from the
@@ -109,6 +113,81 @@ The same fixture is an explicit app resource.
 `CodexModelVariantPolicyLoaderV1` is the only Swift policy authority. Missing,
 unreadable, truncated, malformed, digest-mismatched, or undecodable resource
 bytes produce unavailable presentation; Swift contains no fallback matrix.
+
+### 2026-09-29 Sol refresh
+
+Six Sol profiles now select `gpt-6.1-sol`, preserving explicit `high` effort.
+Luna, critical Astra, Claude, Gemini, profile identifiers, agent assignments,
+prompts, permissions, MCP lists, and escalation order are unchanged by this
+refresh. GPT-6 Sol remains available for historical presentation and dispatch;
+verified frozen snapshots replay their original model without re-admission.
+
+The [Codex model guide](https://learn.chatgpt.com/docs/models) recommends
+GPT-6.1 Sol for complex coding and agentic work. The
+[migration guide](https://developers.openai.com/api/docs/guides/latest-model)
+advises preserving effective reasoning effort during migration. Codex and API
+effort vocabularies are not identical: this ACP policy uses the Codex catalog,
+not the Responses API effort table. The local Codex cache fetched at
+2026-09-29T18:56:56Z by client 0.159.0 lists `gpt-6.1-sol` with `low`, `medium`,
+`high`, `xhigh`, `max`, and `ultra`. Its default does not override our explicit
+`high` assignment.
+
+Availability metadata and provider-free admission/serialization tests do not
+prove authenticated provider acceptance. The installed Codex ACP 1.13.1 uses
+Codex 0.156.1, independently of the desktop cache version; it was not upgraded
+or exercised against the provider as part of this refresh. Deploy the catalog,
+matrix, rebuilt daemon, and rebuilt app together because the byte pin changed.
+This source update does not restart services or rewrite existing Run snapshots.
+
+### 2026-10-05 OpenAI revalidation
+
+The [OpenAI changelog](https://developers.openai.com/api/docs/changelog) and
+[Codex model guide](https://learn.chatgpt.com/docs/models) still identify
+`gpt-6.1-sol` as the current balanced coding model, with `gpt-6-luna` for
+focused work and `gpt-6-astra` for the most demanding work. The existing six
+Sol, one Luna, and three critical Astra profiles already use these model IDs;
+no further model replacement is required by the documented releases.
+
+The latest documented coding-model release is GPT-6.1 Sol on September 29;
+the [September 28-October 2 update](https://learn.chatgpt.com/docs/whats-new/september-28-october-2-2026)
+announces that same model, not a newer model ID. The
+[October 1 Codex release](https://learn.chatgpt.com/docs/changelog)
+updates CLI 0.160.0; it does not require another model migration.
+
+The local Codex cache fetched at `2026-10-04T21:14:27.924287Z` by client
+`0.160.0` advertises all ten configured model/`high` pairs. The cache also
+advertises Astra `ultra`, but the local pinned policy remains intentionally
+narrower; this revalidation does not expand effort admission or change
+configured effort, profile IDs, prompts, permissions, or other providers.
+The matrix bytes and Rust/Swift digest pins are unchanged. Catalog metadata
+does not prove authenticated ACP execution or deployed daemon/app bindings;
+no provider request, snapshot rewrite, or service restart is part of this
+revalidation.
+
+### 2026-09-29 Sonnet refresh
+
+The three Sonnet profiles (`claude_builder_high`, `claude_docs_medium`, and
+`claude_retrospective_medium`) now select `claude-sonnet-5-5`, released on
+September 28. Opus 5.5, Codex, Gemini, profile identifiers, agent assignments,
+permissions, prompts, and escalation order are unchanged. This catalog-only
+update does not alter the pinned Codex matrix or existing frozen Run snapshots.
+See the [Sonnet 5.5 release](https://www.anthropic.com/claude-sonnet-5-5) and
+[model ID](https://platform.claude.com/docs/en/models/sonnet-5-5/overview).
+
+The Chainworks Claude adapter forwards the explicit model ID without a local
+model allowlist. It still does not forward effort, thinking, or sampling
+overrides; a profile's `high` suffix is not evidence of the provider's effort.
+Claude Code requires version 2.1.284 or newer for Sonnet 5.5. Verify the runtime
+actually used by ACP, not only a standalone `claude` binary. The September 29
+operator-authorized upgrade installed ACP 0.84.0 with Claude Agent SDK 0.3.284;
+its bundled CLI and standalone Claude Code both report 2.1.284. The previous
+ACP 0.81.2 embedded CLI was only 2.1.280. Both isolated and installed-adapter
+initialize-only probes passed. This satisfies the documented version minimum,
+not authenticated Sonnet 5.5 acceptance or a successful workload.
+See [Claude Code model configuration](https://code.claude.com/docs/en/model-config)
+and the [migration guide](https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide).
+See [upgrade evidence](../evidence/claude-acp-upgrade-2026-09-29.md).
+No authenticated provider request, run retry, or daemon restart was performed.
 
 ### 2026-09-27 catalog refresh
 
@@ -125,7 +204,7 @@ a separate tier. See the [OpenAI changelog](https://developers.openai.com/api/do
 and [Codex models](https://learn.chatgpt.com/docs/models).
 
 Anthropic released Opus 5.5 on September 22, including Claude Code access.
-Sonnet 5 remains current. Fable is a separate higher-cost tier, not a routine
+Sonnet 5 was current at that refresh. Fable is a separate higher-cost tier, not a routine
 replacement for these profiles. See [Claude models](https://platform.claude.com/docs/en/models/overview)
 and the [Opus 5.5 release](https://www.anthropic.com/claude-opus-5-5).
 Opus 5.5 always uses adaptive thinking and defaults to medium effort. The

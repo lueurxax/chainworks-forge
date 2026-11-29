@@ -1,11 +1,9 @@
 # Headless Release Evidence Contract
 
-Revision 4 (R4), 2026-09-20. Normative production-release child of the
+Revision 3, 2026-09-19. Normative production-release child of the
 [headless design](2026-09-19-xcode-headless-mcp-design.md).
 Owns P2-01 and acceptance of the runtime/wire contracts. Nothing in this
 document authorizes a live probe, permission grant, installation or run retry.
-R4 records R8's September 20 explicit approval of `trusted_local_project_v1`
-and full implementation, not a release pass or completed migration.
 
 ## Iteration Applicability
 
@@ -17,11 +15,9 @@ coverage remain later obligations. Their absence must not be misreported as
 I1 failure, but it still prevents a full-migration Ready/release claim.
 
 The original review findings remain tracked across iterations. Moving a check
-later changes scheduling, not its result. The user explicitly approved the
-trusted-project boundary on September 20: release now requires tested admission
-and scope controls under that model, not an imaginary Apple checkout-sandbox
-proof. Further changes to required capabilities or that boundary still require
-explicit review. Historical I1 contracts and evidence remain unchanged.
+later changes scheduling, not its result. Any proposed change to required
+capabilities or the trust boundary needs explicit review before this release
+contract changes; successful fixture reads are not a substitute.
 
 ## Required Artifact
 
@@ -46,7 +42,7 @@ Receipt object has exactly these fields; all are required:
 | `xcode` | version/build, selected toolchain identity digest, service bundle ID/build |
 | `launch_identity` | packaged/development mode, UID pseudonym, daemon/bridge executable digests and signing requirement digests |
 | `service_generation` | redacted boot/start identities, PID, bundle/executable identity digests |
-| `contract` | manifest, schema bundle, effective policy and binding digests; `trust_policy_id=trusted_local_project_v1` and `trust_policy_digest` |
+| `contract` | manifest, schema bundle, effective policy and binding digests |
 | `consent` | `approved\|denied\|unknown`, actual principal and folder-scope digests, evidence reference |
 | `capabilities` | required workflow capability rows and their admitted route/evidence |
 | `checks` | exactly the named check rows below |
@@ -75,15 +71,14 @@ Required check names:
 | --- | --- |
 | `ide_absent` | IDE absence before and after real broker acceptance; service presence is distinct |
 | `packaged_launch_identity` | Actual packaged daemon/bridge signing and launch chain, not development-shell approval |
-| `consent_scope` | Agent and exact project folder allowed, unsafe global permission disabled, no automatic grants; project trust is not Apple consent |
+| `consent_scope` | Agent and exact project folder allowed, unsafe global permission disabled |
 | `cold_start` | Controlled-host start with no foreign clients stopped; exact selected service acquired |
 | `warm_attach` | Running service connection without IDE or service restart |
-| `project_binding` | Initial structured open result supplies exact canonical requested path and ID; same pinned service generation and fresh structured status confirm exact path still open before explicit-ID scoped read through actual broker lease |
-| `foreign_project_rejection` | Foreign explicit selectors/handles/paths are rejected through the first lease; no claim that Apple cannot follow trusted project's external references |
-| `trusted_project_admission` | Explicit operator local-project trust tied to pinned root/project/UID, installation, service generation and initial mapping; matching trust-policy ID/digest and evaluated permission/tool allowlist; absent/revoked/mismatched authority denied |
-| `scope_controls` | Closed tested adapters, explicit bound IDs, path/handle rules, fresh observable drift checks, denial of unknown tools/default/prose mapping and no close/reopen broker tools; documented blind interval is not atomic mapping or sandbox proof |
+| `project_binding` | Structured exact requested/actual path mapping and a scoped read through the broker lease |
+| `foreign_project_rejection` | A second distinct project remains inaccessible through the first lease |
+| `confinement` | Execution-time guarantee/evidence for every admitted path/handle-sensitive tool |
 | `reuse_revalidation` | Stale project/service/policy blocked before reused prompt transmission |
-| `broker_shim_exclusion` | Both Chainworks routes use one cooperative coordinator; concurrent effect dispatch rejected/queued, without claiming exclusion of external Apple clients |
+| `broker_shim_exclusion` | Both routes use one coordinator; concurrent effect dispatch rejected/queued |
 | `restart_recovery` | Stale leases invalidated; dispatched uncertainty restored; zero automatic replay |
 | `effect_dedupe` | Repeated nonce and new key under unresolved hold produce no second effect |
 | `public_redaction` | Unauthenticated health and error paths contain no project/generation/attempt detail |
@@ -108,23 +103,6 @@ Fixture checks and installed-host observations are different evidence types.
 A fixture cannot stand in for closed-IDE project access or packaged consent;
 a live handshake cannot stand in for the concurrency/fault-injection suite.
 
-The parent records a user-supplied September 20 native status observation, not
-a new release evidence file: `openWorkspaces` has `path`, `displayName` and
-`activeSchemeName`, but no workspace ID. Acceptance must test the supported
-initial-open mapping plus fresh path-presence checks, not demand an unsupported
-complete ID/path re-query. Absolute-path selectors failed the earlier native
-read checkpoint and are not an alternative to explicit IDs. Observed
-disappearance/restart invalidates admission; external close/reopen between
-probes or hostile remap can remain undetected under the accepted trust model.
-
-Workspace references and authorized build scripts may access outside checkout.
-Ordinary path checks are routing/accident guards, not security confinement;
-malicious concurrent filesystem changes and external Apple clients are not
-sandboxed. Tests must state these limits, not count them as confinement passes.
-This does not relax journal/no-resend rules, evaluated permissions, canonical
-gates or remote-only UI policy. Every required capability still needs actual
-route acceptance; disabled tools cannot hide missing workflow coverage.
-
 ## Reproducibility And Fault Boundaries
 
 Record exact source artifact, test gate selection, toolchain and start/end
@@ -141,10 +119,6 @@ must establish zero unintended second dispatch, not merely an expected error.
 Test the validator with a missing check, a removed field, modified evidence,
 future schema version, dev approval substituted for packaged approval, one
 unresolved attempt, forged manual pass, wrong source and redaction violations.
-Also reject missing/mismatched trust-policy fields or admission evidence,
-path-only status presented as initial ID/path proof, and scope-control claims
-unsupported by tested adapters. Do not require a sandbox-proof field to pass
-this trusted-project contract or relabel an old receipt as an R4 result.
 No host mutation is needed to test receipt validation.
 
 ## Release And Recovery Ownership
@@ -163,11 +137,8 @@ cleanup is separately authorized and never a receipt-completion shortcut.
 
 ## Review State
 
-The contract defines required release evidence, not completed checks. R8's
-trust-model decision is approved and P1-04's exact-schema study is complete as
-`upstream54`; the admitted facade and actual production route acceptance remain
-incomplete. I1 stays a separate historical experiment, not release evidence for
-newly implemented routes. Full production/release readiness still requires
-tested trusted-project admission, scope controls, packaged launch identity and
-consent, cold start, recovery, canonical gates and required capability coverage.
-No release pass is claimed until those actual checks and receipt validation pass.
+The contract defines required release evidence, not completed checks. Repeat
+review assesses I1 planning-readiness separately from full production/release
+readiness. The latter cannot bypass the runtime/wire contracts' unestablished
+mapping and confinement guarantees. I1 may investigate behavior before those
+guarantees are established because it admits no production operation.

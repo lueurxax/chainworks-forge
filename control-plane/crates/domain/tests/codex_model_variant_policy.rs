@@ -32,23 +32,23 @@ fn valid_fixture() -> Vec<u8> {
 fn pinned_policy_bytes_and_matrix_are_exact() {
     let bytes = valid_fixture();
     assert_eq!(bytes.len(), CODEX_MODEL_VARIANT_POLICY_BYTES_V1);
-    assert_eq!(CODEX_MODEL_VARIANT_POLICY_BYTES_V1, 2_269);
+    assert_eq!(CODEX_MODEL_VARIANT_POLICY_BYTES_V1, 2_436);
     assert_eq!(
         CODEX_MODEL_VARIANT_POLICY_SHA256_V1,
-        "954628a831f307e177be92f21970fc7b42cddded3619a5dc69cd66683a64fa5d"
+        "e708303e1acf80e5efced00d4fdae0f07648fe50848c827a807cc8ffc4e10b56"
     );
 
     let policy = load_pinned_policy_v1(&bytes).expect("fixture must match the pinned contract");
     assert_eq!(policy.provider, AUTHORED_CODEX_PROVIDER);
     assert_eq!(policy.canonical_provider, CANONICAL_CODEX_PROVIDER);
-    assert_eq!(policy.variants.len(), 6);
+    assert_eq!(policy.variants.len(), 7);
     assert_eq!(policy.production_profiles.len(), 10);
     assert_eq!(
         policy
             .production_profile("codex_orchestrator_high")
             .expect("orchestrator profile")
             .model_id,
-        "gpt-6-sol"
+        "gpt-6.1-sol"
     );
     assert_eq!(
         policy
@@ -57,9 +57,12 @@ fn pinned_policy_bytes_and_matrix_are_exact() {
             .effort,
         "high"
     );
-    for model in ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] {
+    for model in ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol"] {
         assert!(policy.variant(model).is_some(), "retain historical {model}");
-        assert!(!policy.production_profiles.iter().any(|row| row.model_id == model));
+        assert!(!policy
+            .production_profiles
+            .iter()
+            .any(|row| row.model_id == model));
     }
     for model in ["gpt-5.6-luna", "gpt-6-luna"] {
         assert!(!policy
@@ -72,17 +75,51 @@ fn pinned_policy_bytes_and_matrix_are_exact() {
 }
 
 #[test]
+fn sol_6_1_refresh_preserves_historical_variants_and_effort_lanes() {
+    let policy = load_pinned_policy_v1(&valid_fixture()).unwrap();
+    let new = policy
+        .variant("gpt-6.1-sol")
+        .expect("Sol 6.1 must be known");
+    let old = policy
+        .variant("gpt-6-sol")
+        .expect("retain historical Sol 6");
+    assert_eq!(new.display_name, "Sol 6.1");
+    assert_eq!(old.display_name, "Sol 6");
+    assert_eq!(new.allowed_efforts, old.allowed_efforts);
+    assert_eq!(
+        policy
+            .production_profiles
+            .iter()
+            .filter(|row| row.model_id == "gpt-6.1-sol")
+            .count(),
+        6
+    );
+    assert!(!policy
+        .production_profiles
+        .iter()
+        .any(|row| row.model_id == "gpt-6-sol"));
+    assert!(policy
+        .production_profiles
+        .iter()
+        .all(|row| row.effort == "high"));
+}
+
+#[test]
 fn parser_rejects_ultra_for_both_luna_generations() {
     for model in ["gpt-5.6-luna", "gpt-6-luna"] {
         let mut policy: serde_json::Value = serde_json::from_slice(&valid_fixture()).unwrap();
-        policy["variants"].as_array_mut().unwrap().retain(|row| {
-            row["model_id"] != "gpt-5.6-luna" && row["model_id"] != "gpt-6-luna"
-        });
-        policy["variants"].as_array_mut().unwrap().push(serde_json::json!({
-            "model_id": model,
-            "display_name": "Luna under test",
-            "allowed_efforts": ["high", "ultra"]
-        }));
+        policy["variants"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["model_id"] != "gpt-5.6-luna" && row["model_id"] != "gpt-6-luna");
+        policy["variants"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "model_id": model,
+                "display_name": "Luna under test",
+                "allowed_efforts": ["high", "ultra"]
+            }));
         for row in policy["production_profiles"].as_array_mut().unwrap() {
             if row["backend_profile_id"] == "codex_ops_low" {
                 row["model_id"] = model.into();
@@ -139,7 +176,7 @@ fn parser_rejects_duplicate_ids_and_invalid_production_rows() {
     );
 
     let generic = text.replacen(
-        "\"model_id\": \"gpt-6-sol\",\n      \"effort\": \"high\"",
+        "\"model_id\": \"gpt-6.1-sol\",\n      \"effort\": \"high\"",
         "\"model_id\": \"gpt-5.6\",\n      \"effort\": \"high\"",
         1,
     );

@@ -98,10 +98,12 @@ FAST_TESTS=(
   "Chainworks ForgeTests/ForgeGlassTests"
   "Chainworks ForgeTests/P089TempArtifactInventoryTests"
   "Chainworks ForgeTests/ProcessSupportTests"
+  "Chainworks ForgeTests/Proposal031ThinGraphQLReadBoundaryTests"
   "Chainworks ForgeTests/Proposal046Tests"
   "Chainworks ForgeTests/Proposal058Tests"
   "Chainworks ForgeTests/Proposal079ContractRepairReadbackTests"
   "Chainworks ForgeTests/Proposal086ContinuationReadbackTests"
+  "Chainworks ForgeTests/Proposal103LiveAgentTimelineTests"
   "Chainworks ForgeTests/RuntimeTimelineSubscriptionRecoveryTests"
   "Chainworks ForgeTests/StewardConfigDefaultsTests"
 )
@@ -264,6 +266,13 @@ PROPOSAL_093_TESTS=(
   "Chainworks ForgeTests/Proposal036UXConsolidationTests/testP093RawDetailHandleIsNotResolvedThroughSwiftFilesystem()"
   "Chainworks ForgeTests/Proposal031ThinGraphQLReadBoundaryTests"
   "Chainworks ForgeUITests/Chainworks_ForgeUITests/testProposal093TimelineCardExpansionRemoteProof"
+)
+
+PROPOSAL_103_TESTS=(
+  "Chainworks ForgeTests/Proposal103LiveAgentTimelineTests"
+  "Chainworks ForgeTests/RuntimeTimelineSubscriptionRecoveryTests"
+  "Chainworks ForgeTests/Proposal031ThinGraphQLReadBoundaryTests"
+  "Chainworks ForgeUITests/Chainworks_ForgeUITests/testProposal103TimelineStageLanesRemoteProof"
 )
 
 PROPOSAL_086_SWIFT_TESTS=(
@@ -1381,7 +1390,7 @@ approved_remote_ui_hosts() {
 
 gate_requires_remote_ui_host() {
   case "${1:-}" in
-    ui-smoke|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|full)
+    ui-smoke|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|proposal-103|p103|full)
       return 0
       ;;
     *)
@@ -2650,6 +2659,7 @@ Available gates:
   proposal-031,p031  Thin GraphQL-only UI inventory/static guard/write-path guide gate
   proposal-036,p036  UX Consolidation and Navigation Simplification gate
   proposal-093,p093  Live Agent Timeline UX and readability gate
+  proposal-103,p103  Proposal 103 Live Agent Timeline UX and readability gate
   proposal-072,p072  UI action boundary gate: approval-only GraphQL UI mutations and MCP-only command routing
   proposal-077,p077  Proposal 077 closeout readiness gates (Rust domain/db/engine plus GraphQL/MCP readback parity; UI remote evidence separate)
   proposal-077-ui,p077-ui  Proposal 077 remote macOS compact/focus/backlink/accessibility runtime proof
@@ -2872,7 +2882,7 @@ case "$GATE" in
     print_usage
     ;;
   guardrails)
-    check_idle_environment
+    check_idle_environment allow_app
     if [[ -n "$BEFORE_CRASH_LOG" ]]; then
       log "Latest crash log before run: $BEFORE_CRASH_LOG"
     else
@@ -3441,6 +3451,66 @@ PY
       log "proposal-093 UI smoke is remote-only; run the same gate on test@SMacBook.local for UI proof"
     fi
     (cd "$ROOT_DIR/control-plane" && cargo test -p graphql-server runtime_timeline_p093 --quiet)
+    ;;
+  proposal-103|p103)
+    check_idle_environment allow_app
+    guard_direct_run_insertion
+    run_build "proposal-103"
+    log "Proposal 103 gate: validating rollout contract and documentary fixtures"
+    "$ROOT_DIR/scripts/lint-rollout-contract" "$ROOT_DIR/docs/evidence/rollout-contract/p103-rollout-contract.json"
+    python3 "$ROOT_DIR/scripts/validate-p103-fixtures.py"
+    log "Proposal 103: documentary and contract validation passed"
+    log "Proposal 103: verifying timeline presentation model and workbench view are strictly read-only"
+    python3 -c '
+import re, sys
+
+model_path = "Chainworks Forge/Models/P103TimelinePresentationModel.swift"
+with open(model_path, "r") as f:
+    model_content = f.read()
+
+mutation_pattern = re.compile(r"mutation\s*(\w+)?\s*[\(\{]|performMutation|executeMutation|mutate\(", re.IGNORECASE)
+model_match = mutation_pattern.search(model_content)
+if model_match:
+    print(f"Forbidden mutation term {model_match.group(0)} found in {model_path}")
+    sys.exit(1)
+
+views_path = "Chainworks Forge/Views/RunsHomeView.swift"
+with open(views_path, "r") as f:
+    views_content = f.read()
+
+required_components = [
+    "P036RuntimeTimelineBuffer",
+    "TimelineEntryRow",
+    "P103TimelineProofSurface",
+    "P036TimelineWorkbenchCard",
+    "P103StageGroupView",
+    "P103AgentLaneView"
+]
+
+for comp in required_components:
+    pos = views_content.find(f"struct {comp}")
+    if pos == -1:
+        print(f"Error: required timeline component struct {comp} not found in {views_path} (failing closed)")
+        sys.exit(1)
+    next_pos = len(views_content)
+    for next_token in ["\nstruct ", "\nprivate struct ", "\nfinal class ", "\nenum "]:
+        found = views_content.find(next_token, pos + len(comp))
+        if found != -1 and found < next_pos:
+            next_pos = found
+    sub = views_content[pos:next_pos]
+    match = mutation_pattern.search(sub)
+    if match:
+        print(f"Forbidden mutation term {match.group(0)} found in {comp}")
+        sys.exit(1)
+'
+    log "Proposal 103: running targeted Swift tests"
+    if is_approved_remote_ui_host; then
+      prepare_codesign_keychain
+      run_targeted_tests "proposal-103" "${PROPOSAL_103_TESTS[@]}"
+    else
+      run_non_ui_targeted_gate "proposal-103" "${PROPOSAL_103_TESTS[@]}"
+      log "proposal-103 UI proof is remote-only; run the same gate on test@SMacBook.local for UI proof"
+    fi
     ;;
   proposal-046|p046)
     log "Proposal 046 control-plane gate: session GraphQL observability (read-only queries, subscription, authorization, redaction)"

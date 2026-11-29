@@ -2458,27 +2458,27 @@ contracts:
 backend_profiles:
   codex_orchestrator_high:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_architect_high:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_audit_high:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_writer_high:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_builder_high:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_orchestrator_acp:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_ops_low:
     provider: codex_acp
@@ -2577,27 +2577,27 @@ contracts:
 backend_profiles:
   codex_orchestrator_high:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_architect_high:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_audit_high:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_writer_high:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_builder_high:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_orchestrator_acp:
     provider: codex_acp
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     effort: high
   codex_ops_low:
     provider: codex_acp
@@ -2747,8 +2747,8 @@ async fn production_start_run_rejects_matrix_drift_before_any_run_stage_or_work_
         "duplicate nested key",
         |catalog| {
             catalog.replacen(
-                "    model: gpt-6-sol\n    effort: high",
-                "    model: gpt-6-sol\n    model: gpt-6-luna\n    effort: high",
+                "    model: gpt-6.1-sol\n    effort: high",
+                "    model: gpt-6.1-sol\n    model: gpt-6-luna\n    effort: high",
                 1,
             )
         },
@@ -3056,13 +3056,13 @@ send({{"jsonrpc":"2.0","id":message["id"],"result":{{"stopReason":"end_turn","se
         ),
         ("astra_audit_critical", "codex", "gpt-6-astra", "high"),
         ("astra_builder_critical", "codex", "gpt-6-astra", "high"),
-        ("codex_architect_high", "codex", "gpt-6-sol", "high"),
-        ("codex_audit_high", "codex", "gpt-6-sol", "high"),
-        ("codex_builder_high", "codex", "gpt-6-sol", "high"),
+        ("codex_architect_high", "codex", "gpt-6.1-sol", "high"),
+        ("codex_audit_high", "codex", "gpt-6.1-sol", "high"),
+        ("codex_builder_high", "codex", "gpt-6.1-sol", "high"),
         ("codex_ops_low", "codex", "gpt-6-luna", "high"),
-        ("codex_orchestrator_acp", "codex", "gpt-6-sol", "high"),
-        ("codex_orchestrator_high", "codex", "gpt-6-sol", "high"),
-        ("codex_writer_high", "codex", "gpt-6-sol", "high"),
+        ("codex_orchestrator_acp", "codex", "gpt-6.1-sol", "high"),
+        ("codex_orchestrator_high", "codex", "gpt-6.1-sol", "high"),
+        ("codex_writer_high", "codex", "gpt-6.1-sol", "high"),
     ]
     .into_iter()
     .map(|(profile, provider, model, effort)| {
@@ -3139,15 +3139,15 @@ send({{"jsonrpc":"2.0","id":message["id"],"result":{{"stopReason":"end_turn","se
         .collect::<Vec<_>>();
     observed.sort();
     let mut expected_observed = vec![
-        ("gpt-6-sol", "high"),
-        ("gpt-6-sol", "high"),
-        ("gpt-6-sol", "high"),
+        ("gpt-6.1-sol", "high"),
+        ("gpt-6.1-sol", "high"),
+        ("gpt-6.1-sol", "high"),
         ("gpt-6-astra", "high"),
         ("gpt-6-astra", "high"),
         ("gpt-6-astra", "high"),
-        ("gpt-6-sol", "high"),
-        ("gpt-6-sol", "high"),
-        ("gpt-6-sol", "high"),
+        ("gpt-6.1-sol", "high"),
+        ("gpt-6.1-sol", "high"),
+        ("gpt-6.1-sol", "high"),
         ("gpt-6-luna", "high"),
     ]
     .into_iter()
@@ -3287,13 +3287,18 @@ fn persisted_snapshot_quartet_replays_historical_generic_and_custom_tuples() {
     let catalog_bytes = std::fs::read_to_string(root.join("examples/agents/agents.yaml"))
         .unwrap()
         .replacen(
-            "  codex_orchestrator_high:\n    provider: codex_acp\n    model: gpt-6-sol\n    effort: high",
+            "  codex_orchestrator_high:\n    provider: codex_acp\n    model: gpt-6.1-sol\n    effort: high",
             "  codex_orchestrator_high:\n    provider: codex_acp\n    model: gpt-5.6\n    effort: custom-effort",
             1,
         )
         .replacen(
-            "  codex_audit_high:\n    provider: codex_acp\n    model: gpt-6-sol\n    effort: high",
+            "  codex_audit_high:\n    provider: codex_acp\n    model: gpt-6.1-sol\n    effort: high",
             "  codex_audit_high:\n    provider: codex_acp\n    model: custom-model\n    effort: ultra",
+            1,
+        )
+        .replacen(
+            "  codex_writer_high:\n    provider: codex_acp\n    model: gpt-6.1-sol\n    effort: high",
+            "  codex_writer_high:\n    provider: codex_acp\n    model: gpt-6-sol\n    effort: high",
             1,
         );
     std::fs::write(&workflow_path, workflow_bytes).unwrap();
@@ -3321,6 +3326,13 @@ fn persisted_snapshot_quartet_replays_historical_generic_and_custom_tuples() {
         catalog_path.to_str().unwrap(),
     )
     .expect("the compatibility compiler must accept historical tuples");
+    assert_eq!(
+        historical.states["state_2_proposal_drafted"]
+            .owner
+            .model
+            .as_deref(),
+        Some("gpt-6-sol")
+    );
     let idea = idea(
         "Historical quartet".into(),
         "Replay authenticated generic and custom tuples".into(),
@@ -3365,6 +3377,10 @@ fn persisted_snapshot_quartet_replays_historical_generic_and_custom_tuples() {
     );
     assert!(
         tuples.contains(&(Some("custom-model"), Some("ultra"))),
+        "{tuples:?}"
+    );
+    assert!(
+        tuples.contains(&(Some("gpt-6-sol"), Some("high"))),
         "{tuples:?}"
     );
 
