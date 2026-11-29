@@ -7586,6 +7586,7 @@ PY
         echo "FAIL: migration must not admit 'agent' in ck_p080_dedup_principal_class"
         exit 1
       fi
+      python3 "$ROOT_DIR/scripts/materialize-p080-negative-fixtures.py"
       python3 - "$ROOT_DIR" <<'PY'
 import json
 import sys
