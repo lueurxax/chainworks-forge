@@ -9171,16 +9171,31 @@ fn stage_is_terminal(status: &StageStatus) -> bool {
     )
 }
 
-/// Build prompt for a specific task. Mirrors Swift `RuntimeSessionBridge.buildTaskDirective`:
-/// - Agent system prompt
-/// - Task name
-/// - Input artifacts with resolved filesystem paths
-/// - Required outputs with resolved target paths (so the agent writes directly to canonical locations)
-/// - Workspace root
-/// - Boundaries (no shell redirection into artifact_root; use explicit absolute paths)
-/// Returns `true` when the task declares `input.idea` (with or without the
-/// `input.` prefix) as one of its inputs. Used to decide whether to inline the
-/// raw idea content into the prompt.
+// boundary-no-op: this only changes how fresh prompts display the already-authorized idea.
+fn append_idea_authority(
+    parts: &mut Vec<String>,
+    plan: &workflow::plan::RunPlan,
+    idea: &domain::idea::Idea,
+    purpose: &str,
+) {
+    let source = if crate::agent_mission_context::uses_v1(plan) {
+        "the operator request title and body in Mission Context"
+    } else {
+        parts.push(format!(
+            "\n### Idea\nTitle: {}\n\nBody:\n{}",
+            idea.title, idea.body
+        ));
+        "this idea (title and body)"
+    };
+    parts.push(format!(
+        "\nUse {source} as the authoritative source{purpose}. \
+         When the body references specific files, paths, proposal names, \
+         or artifacts, those references take precedence over any other \
+         candidates found in the workspace."
+    ));
+}
+
+/// Both idea and file aliases identify the submitted idea in frozen task inputs.
 fn task_uses_idea_input(task: &workflow::plan::CompiledTask) -> bool {
     task.inputs.iter().any(|i| {
         let name = i.as_str();
@@ -9537,22 +9552,8 @@ fn build_task_prompt_with_verified_inputs(
         parts.push(format!("Workspace root: {}", run.workspace_root));
     }
 
-    // When the task consumes `input.idea`, inline the idea title + body so the
-    // agent actually sees what the user asked for. Otherwise the placeholder
-    // line below ("path not defined in catalog") leaves the agent guessing.
-    if let Some(idea) = idea {
-        if task_uses_idea_input(task) {
-            parts.push(String::from("\n### Idea"));
-            parts.push(format!("Title: {}", idea.title));
-            parts.push(String::from("\nBody:"));
-            parts.push(idea.body.clone());
-            parts.push(String::from(
-                "\nUse this idea (title and body) as the authoritative source for \
-                 normalization. When the body references specific files, paths, \
-                 proposal names, or artifacts, those references take precedence \
-                 over any other candidates found in the workspace.",
-            ));
-        }
+    if let Some(idea) = idea.filter(|_| task_uses_idea_input(task)) {
+        append_idea_authority(&mut parts, plan, idea, " for normalization");
     }
 
     // Input artifacts with resolved paths.
@@ -9925,7 +9926,7 @@ fn finalize_task_prompt(
     idea: Option<&domain::idea::Idea>,
     body: &str,
 ) -> Result<String> {
-    if plan.mission_context_version.as_deref() == Some("agent_mission_context_v1") {
+    if crate::agent_mission_context::uses_v1(plan) {
         let idea = idea.ok_or_else(|| anyhow::anyhow!("mission_context_source_missing: Idea"))?;
         let state_id = run
             .current_state
@@ -10011,19 +10012,8 @@ fn build_task_prompt_for_owner(
         parts.push(format!("Workspace root: {}", run.workspace_root));
     }
 
-    // Owner-only states (typically the very first state) still need the idea
-    // context so the agent knows what the user submitted.
     if let Some(idea) = idea {
-        parts.push(String::from("\n### Idea"));
-        parts.push(format!("Title: {}", idea.title));
-        parts.push(String::from("\nBody:"));
-        parts.push(idea.body.clone());
-        parts.push(String::from(
-            "\nUse this idea (title and body) as the authoritative source. \
-             When the body references specific files, paths, proposal names, \
-             or artifacts, those references take precedence over any other \
-             candidates found in the workspace.",
-        ));
+        append_idea_authority(&mut parts, plan, idea, "");
     }
 
     if !plan.artifact_paths.is_empty() {
@@ -10061,7 +10051,7 @@ fn build_task_prompt_for_owner(
     }
 
     let body = parts.join("\n");
-    if plan.mission_context_version.as_deref() == Some("agent_mission_context_v1") {
+    if crate::agent_mission_context::uses_v1(plan) {
         let idea = idea.ok_or_else(|| anyhow::anyhow!("mission_context_source_missing: Idea"))?;
         crate::agent_mission_context::finalize_owner_prompt_v1(plan, run, state, idea, &body)
     } else {
@@ -11067,6 +11057,49 @@ mod tests {
             .await
             .expect("test shared DbWriter registration failed");
         pool
+    }
+
+    #[test]
+    fn idea_is_delivered_once_in_task_and_owner_prompts() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut plan = workflow::compiler::compile(
+            root.join("examples/workflows/full-mvp-live.yaml")
+                .to_str()
+                .unwrap(),
+            root.join("examples/agents/agents.yaml").to_str().unwrap(),
+        )
+        .unwrap();
+        let mut run = test_run(RunId::new());
+        run.current_state = Some(plan.initial_state.clone());
+        let mut idea = test_idea(run.idea_id);
+        idea.title = "Unique regression title".into();
+        idea.body = "Review the specific file unique-regression-input.md".into();
+        assert_eq!(
+            plan.mission_context_version.as_deref(),
+            Some("agent_mission_context_v1")
+        );
+
+        for is_v1 in [true, false] {
+            if !is_v1 {
+                plan.mission_context_version = None;
+            }
+            let state = &plan.states[&plan.initial_state];
+            let task = state
+                .tasks
+                .iter()
+                .find(|task| task_uses_idea_input(task))
+                .unwrap();
+            for prompt in [
+                build_task_prompt(task, &plan, &run, Some(&idea), None, None).unwrap(),
+                build_task_prompt_for_owner(state, &plan, &run, Some(&idea)).unwrap(),
+            ] {
+                assert_eq!(prompt.matches(&idea.title).count(), 1);
+                assert_eq!(prompt.matches(&idea.body).count(), 1);
+                assert_eq!(prompt.contains("## Mission Context"), is_v1);
+                assert_eq!(prompt.contains("\n### Idea\nTitle:"), !is_v1);
+                assert!(prompt.contains("take precedence over any other candidates"));
+            }
+        }
     }
 
     fn test_idea(id: IdeaId) -> Idea {
