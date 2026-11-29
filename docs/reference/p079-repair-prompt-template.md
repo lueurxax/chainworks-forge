@@ -94,7 +94,10 @@ arbitrary file I/O.
 
 `./scripts/test-gate.sh proposal-079` covers the prompt through focused Rust
 tests named for `output_contract_repair_prompt`, repair posture tests, and the
-deterministic fixture same-session repair path. The rollout fixture
-`docs/evidence/rollout-contract/p079/negative/repair-prompt-template-pinned.json`
-is retained as rollout-contract evidence, but the executable Rust tests are the
-normative proof.
+deterministic fixture same-session repair path.
+
+The original generated rollout placeholders remain available in the
+[negative-scenario archive](https://github.com/lueurxax/chainworks-forge/tree/4065ae3128420bb9e1a437423568304bd20f1f78/docs/evidence/rollout-contract/p079/negative)
+and [Swift scenario archive](https://github.com/lueurxax/chainworks-forge/tree/4065ae3128420bb9e1a437423568304bd20f1f78/docs/evidence/rollout-contract/p079/swift).
+The [prompt-template placeholder](https://github.com/lueurxax/chainworks-forge/blob/4065ae3128420bb9e1a437423568304bd20f1f78/docs/evidence/rollout-contract/p079/negative/repair-prompt-template-pinned.json)
+records the planned scenario. The executable Rust tests provide the proof.
