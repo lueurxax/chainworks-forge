@@ -1652,6 +1652,24 @@ async fn test_projection_status_uses_canonical_run_when_summary_lags() {
         .expect("run projection");
     assert_eq!(found.status, "blocked");
     assert!(found.projection_lag);
+
+    runs::update_status(&pool, run.id, RunStatus::Cancelled)
+        .await
+        .unwrap();
+    assert!(projections::list_active_projection(&pool)
+        .await
+        .unwrap()
+        .is_empty());
+    let all = projections::list_all_projection(&pool).await.unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].status, "cancelled");
+    assert!(all[0].projection_lag);
+    assert!(
+        projections::list_by_idea_projection(&pool, &IdeaId::new().to_string())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// Northbound run summaries must expose canonical pending approval counts even

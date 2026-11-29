@@ -226,88 +226,7 @@ pub struct StageSummaryRow {
 /// Status is sourced from canonical `runs`; summary lag is exposed separately.
 /// Used by `runs.list` MCP tool — returns all runs so operators have full history.
 pub async fn list_all_projection(pool: &SqlitePool) -> Result<Vec<RunProjectionRow>> {
-    let rows = sqlx::query(
-        r#"WITH live_approvals AS (
-             SELECT a.run_id, COUNT(*) AS count
-             FROM approvals a
-             JOIN runs ar ON ar.id = a.run_id
-             WHERE a.decision IN ('pending', 'requested')
-               AND ar.status NOT IN ('completed', 'failed', 'cancelled')
-             GROUP BY a.run_id
-           )
-           SELECT r.id, r.idea_id,
-                  COALESCE(rs.workflow_id, r.workflow_id) AS workflow_id,
-                  COALESCE(rs.workflow_title, r.workflow_title) AS workflow_title,
-                  COALESCE(rs.workspace_root, r.workspace_root) AS workspace_root,
-                  COALESCE(rs.artifact_root, r.artifact_root) AS artifact_root,
-                  r.started_at,
-                  COALESCE(rs.completed_at, r.completed_at) AS completed_at,
-                  COALESCE(rs.cancellation_requested_at, r.cancellation_requested_at) AS cancellation_requested_at,
-                  COALESCE(rs.cancellation_settled_at, r.cancellation_settled_at) AS cancellation_settled_at,
-                  rs.cancellation_settlement_summary,
-                  rs.implementation_completion_json,
-                  rs.closeout_readiness_summary_json,
-                  r.status,
-                  COALESCE(rs.total_stages, 0) AS total_stages,
-                  COALESCE(rs.completed_stages, 0) AS completed_stages,
-                  COALESCE(rs.failed_stages, 0) AS failed_stages,
-                  COALESCE(la.count, 0) AS pending_approvals,
-                  COALESCE(rs.chainworks_meta_root, r.chainworks_meta_root) AS chainworks_meta_root,
-                  CASE WHEN rs.run_id IS NULL THEN 0 ELSE 1 END AS projection_present,
-                  rs.updated_at AS projection_updated_at,
-                  CASE WHEN rs.run_id IS NULL
-                            OR rs.status != r.status
-                            OR COALESCE(rs.pending_approvals, 0) != COALESCE(la.count, 0)
-                       THEN 1 ELSE 0 END AS projection_lag
-           FROM runs r
-           LEFT JOIN run_summaries rs ON rs.run_id = r.id
-           LEFT JOIN live_approvals la ON la.run_id = r.id
-           ORDER BY r.started_at DESC"#,
-    )
-    .fetch_all(pool)
-    .await?;
-
-    rows.into_iter()
-        .map(|r| {
-            Ok(RunProjectionRow {
-                id: r.get("id"),
-                idea_id: r.get("idea_id"),
-                workflow_id: r
-                    .get::<Option<String>, _>("workflow_id")
-                    .unwrap_or_default(),
-                workflow_title: r.get("workflow_title"),
-                status: r.get("status"),
-                workspace_root: r
-                    .get::<Option<String>, _>("workspace_root")
-                    .unwrap_or_default(),
-                artifact_root: r
-                    .get::<Option<String>, _>("artifact_root")
-                    .unwrap_or_default(),
-                started_at: r.get("started_at"),
-                completed_at: r.get("completed_at"),
-                cancellation_requested_at: r.get("cancellation_requested_at"),
-                cancellation_settled_at: r.get("cancellation_settled_at"),
-                cancellation_settlement_summary: r.get("cancellation_settlement_summary"),
-                total_stages: r.get("total_stages"),
-                completed_stages: r.get("completed_stages"),
-                failed_stages: r.get("failed_stages"),
-                pending_approvals: r.get("pending_approvals"),
-                chainworks_meta_root: r.get("chainworks_meta_root"),
-                projection_present: r.get::<i64, _>("projection_present") != 0,
-                projection_updated_at: r.get("projection_updated_at"),
-                projection_lag: r.get::<i64, _>("projection_lag") != 0,
-                implementation_completion: parse_projection_json(
-                    r.get("implementation_completion_json"),
-                )?,
-                closeout_readiness_summary: parse_projection_json(
-                    r.get("closeout_readiness_summary_json"),
-                )?,
-                implementation_closeout_readiness_summary: parse_projection_json(
-                    r.get("closeout_readiness_summary_json"),
-                )?,
-            })
-        })
-        .collect()
+    list_run_projections(pool, RunProjectionScope::All).await
 }
 
 /// List active (non-terminal) runs via the projection layer.
@@ -316,89 +235,7 @@ pub async fn list_all_projection(pool: &SqlitePool) -> Result<Vec<RunProjectionR
 /// projection hasn't been rebuilt yet are still returned (with zero counts).
 /// Status is sourced from canonical `runs`; summary lag is exposed separately.
 pub async fn list_active_projection(pool: &SqlitePool) -> Result<Vec<RunProjectionRow>> {
-    let rows = sqlx::query(
-        r#"WITH live_approvals AS (
-             SELECT a.run_id, COUNT(*) AS count
-             FROM approvals a
-             JOIN runs ar ON ar.id = a.run_id
-             WHERE a.decision IN ('pending', 'requested')
-               AND ar.status NOT IN ('completed', 'failed', 'cancelled')
-             GROUP BY a.run_id
-           )
-           SELECT r.id, r.idea_id,
-                  COALESCE(rs.workflow_id, r.workflow_id) AS workflow_id,
-                  COALESCE(rs.workflow_title, r.workflow_title) AS workflow_title,
-                  COALESCE(rs.workspace_root, r.workspace_root) AS workspace_root,
-                  COALESCE(rs.artifact_root, r.artifact_root) AS artifact_root,
-                  r.started_at,
-                  COALESCE(rs.completed_at, r.completed_at) AS completed_at,
-                  COALESCE(rs.cancellation_requested_at, r.cancellation_requested_at) AS cancellation_requested_at,
-                  COALESCE(rs.cancellation_settled_at, r.cancellation_settled_at) AS cancellation_settled_at,
-                  rs.cancellation_settlement_summary,
-                  rs.implementation_completion_json,
-                  rs.closeout_readiness_summary_json,
-                  r.status,
-                  COALESCE(rs.total_stages, 0) AS total_stages,
-                  COALESCE(rs.completed_stages, 0) AS completed_stages,
-                  COALESCE(rs.failed_stages, 0) AS failed_stages,
-                  COALESCE(la.count, 0) AS pending_approvals,
-                  COALESCE(rs.chainworks_meta_root, r.chainworks_meta_root) AS chainworks_meta_root,
-                  CASE WHEN rs.run_id IS NULL THEN 0 ELSE 1 END AS projection_present,
-                  rs.updated_at AS projection_updated_at,
-                  CASE WHEN rs.run_id IS NULL
-                            OR rs.status != r.status
-                            OR COALESCE(rs.pending_approvals, 0) != COALESCE(la.count, 0)
-                       THEN 1 ELSE 0 END AS projection_lag
-           FROM runs r
-           LEFT JOIN run_summaries rs ON rs.run_id = r.id
-           LEFT JOIN live_approvals la ON la.run_id = r.id
-           WHERE r.status NOT IN ('completed', 'failed', 'cancelled')
-           ORDER BY r.started_at DESC"#,
-    )
-    .fetch_all(pool)
-    .await?;
-
-    rows.into_iter()
-        .map(|r| {
-            Ok(RunProjectionRow {
-                id: r.get("id"),
-                idea_id: r.get("idea_id"),
-                workflow_id: r
-                    .get::<Option<String>, _>("workflow_id")
-                    .unwrap_or_default(),
-                workflow_title: r.get("workflow_title"),
-                status: r.get("status"),
-                workspace_root: r
-                    .get::<Option<String>, _>("workspace_root")
-                    .unwrap_or_default(),
-                artifact_root: r
-                    .get::<Option<String>, _>("artifact_root")
-                    .unwrap_or_default(),
-                started_at: r.get("started_at"),
-                completed_at: r.get("completed_at"),
-                cancellation_requested_at: r.get("cancellation_requested_at"),
-                cancellation_settled_at: r.get("cancellation_settled_at"),
-                cancellation_settlement_summary: r.get("cancellation_settlement_summary"),
-                total_stages: r.get("total_stages"),
-                completed_stages: r.get("completed_stages"),
-                failed_stages: r.get("failed_stages"),
-                pending_approvals: r.get("pending_approvals"),
-                chainworks_meta_root: r.get("chainworks_meta_root"),
-                projection_present: r.get::<i64, _>("projection_present") != 0,
-                projection_updated_at: r.get("projection_updated_at"),
-                projection_lag: r.get::<i64, _>("projection_lag") != 0,
-                implementation_completion: parse_projection_json(
-                    r.get("implementation_completion_json"),
-                )?,
-                closeout_readiness_summary: parse_projection_json(
-                    r.get("closeout_readiness_summary_json"),
-                )?,
-                implementation_closeout_readiness_summary: parse_projection_json(
-                    r.get("closeout_readiness_summary_json"),
-                )?,
-            })
-        })
-        .collect()
+    list_run_projections(pool, RunProjectionScope::Active).await
 }
 
 /// List runs for a specific idea via the projection layer.
@@ -406,7 +243,20 @@ pub async fn list_by_idea_projection(
     pool: &SqlitePool,
     idea_id: &str,
 ) -> Result<Vec<RunProjectionRow>> {
-    let rows = sqlx::query(
+    list_run_projections(pool, RunProjectionScope::Idea(idea_id)).await
+}
+
+enum RunProjectionScope<'a> {
+    All,
+    Active,
+    Idea(&'a str),
+}
+
+async fn list_run_projections(
+    pool: &SqlitePool,
+    scope: RunProjectionScope<'_>,
+) -> Result<Vec<RunProjectionRow>> {
+    let mut query = sqlx::QueryBuilder::<Sqlite>::new(
         r#"WITH live_approvals AS (
              SELECT a.run_id, COUNT(*) AS count
              FROM approvals a
@@ -441,13 +291,19 @@ pub async fn list_by_idea_projection(
                        THEN 1 ELSE 0 END AS projection_lag
            FROM runs r
            LEFT JOIN run_summaries rs ON rs.run_id = r.id
-           LEFT JOIN live_approvals la ON la.run_id = r.id
-           WHERE r.idea_id = ?
-           ORDER BY r.started_at DESC"#,
-    )
-    .bind(idea_id)
-    .fetch_all(pool)
-    .await?;
+           LEFT JOIN live_approvals la ON la.run_id = r.id"#,
+    );
+    match scope {
+        RunProjectionScope::All => {}
+        RunProjectionScope::Active => {
+            query.push(" WHERE r.status NOT IN ('completed', 'failed', 'cancelled')");
+        }
+        RunProjectionScope::Idea(idea_id) => {
+            query.push(" WHERE r.idea_id = ").push_bind(idea_id);
+        }
+    }
+    query.push(" ORDER BY r.started_at DESC");
+    let rows = query.build().fetch_all(pool).await?;
 
     rows.into_iter()
         .map(|r| {
