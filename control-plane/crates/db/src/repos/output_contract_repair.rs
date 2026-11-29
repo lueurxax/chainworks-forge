@@ -1259,7 +1259,10 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_079_repair_repo_emits_operational_metrics() {
-        crate::metrics::reset_for_tests();
+        if crate::metrics::run_repair_metrics_in_child(proposal_079_repair_repo_emits_operational_metrics)
+        {
+            return;
+        }
         let pool = make_pool().await;
         let row = sample_event_row("agent-metrics");
         insert_repair_event(&pool, &row).await.unwrap();

@@ -970,15 +970,9 @@ async fn append_half_open_recovery_probes(pool: &SqlitePool, missing: i64) -> Re
 
 #[cfg(test)]
 mod tests {
+    // boundary-no-op: Audit admission and access checks still run through the repository.
     use super::*;
     use crate::pool::create_pool;
-    use std::sync::Mutex;
-
-    static METRICS_TEST_MUTEX: Mutex<()> = Mutex::new(());
-
-    fn metrics_test_lock() -> std::sync::MutexGuard<'static, ()> {
-        METRICS_TEST_MUTEX.lock().unwrap()
-    }
 
     async fn test_pool() -> SqlitePool {
         create_pool("sqlite::memory:").await.unwrap()
@@ -1013,8 +1007,6 @@ mod tests {
 
     #[tokio::test]
     async fn append_and_health_roundtrip() {
-        let _metrics_lock = metrics_test_lock();
-        crate::metrics::reset_for_tests();
         let pool = test_pool().await;
         let entry = make_entry("entry-001", "req-001");
         append(&pool, &entry).await.unwrap();
@@ -1036,8 +1028,8 @@ mod tests {
 
     #[tokio::test]
     async fn p081_audit_budget_warning_and_safe_mode_emit_runtime_readback_and_metrics() {
-        let _metrics_lock = metrics_test_lock();
-        crate::metrics::reset_for_tests();
+        let _guard = crate::metrics::AUDIT_METRICS_TEST_LOCK.lock().unwrap();
+        let limited_before = crate::metrics::get_counter("audit_log_rate_limited_total");
         let pool = test_pool().await;
 
         let warning_payload = "w".repeat(14_000);
@@ -1050,7 +1042,7 @@ mod tests {
         assert!(warning_snap.payload_budget_used_percent >= 80);
         assert_eq!(
             crate::metrics::get_counter("audit_log_rate_limited_total"),
-            0,
+            limited_before,
             "warning at 80 percent must not be reported as rate-limited"
         );
 
@@ -1068,15 +1060,16 @@ mod tests {
             "budget recovery starts with zero half-open writes until cleanup lowers usage"
         );
         assert!(
-            crate::metrics::get_counter("audit_log_rate_limited_total") > 0,
+            crate::metrics::get_counter("audit_log_rate_limited_total") > limited_before,
             "crossing the 95 percent audit budget must emit production rate-limit telemetry"
         );
     }
 
     #[tokio::test]
     async fn p081_audit_budget_recovery_exits_after_cleanup_and_half_open_probes() {
-        let _metrics_lock = metrics_test_lock();
-        crate::metrics::reset_for_tests();
+        let _guard = crate::metrics::AUDIT_METRICS_TEST_LOCK.lock().unwrap();
+        let samples_before =
+            crate::metrics::get_hot_read_sample_count("audit_budget_cleanup_duration_ms");
         let pool = test_pool().await;
 
         let safe_payload = "s".repeat(16_100);
@@ -1109,7 +1102,7 @@ mod tests {
         );
         assert_eq!(
             crate::metrics::get_hot_read_sample_count("audit_budget_cleanup_duration_ms"),
-            1,
+            samples_before + 1,
             "cleanup progress must emit the P081 cleanup duration metric"
         );
     }
