@@ -62,7 +62,7 @@ was added. The report states no files, builds, tests, IDE or services changed.
 
 ## Planning Handoff
 
-The [I1 implementation plan](../superpowers/plans/2026-09-19-xcode-headless-i1.md)
+The [I1 implementation plan](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-09-19-xcode-headless-i1.md)
 is prepared under this limited approval. It still needs the user's review and
 choice of execution method. Live fixture opening additionally needs explicit
 authorization for the actual fixture paths and launch identity; OS consent is

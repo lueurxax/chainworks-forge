@@ -13,7 +13,7 @@ two disposable projects, six explicit reads and one bridge replacement with
 the IDE absent. Its historical source identity is separate from this newer
 code. Earlier uncertain opens remain retained, without replay or cleanup.
 
-The [offline dependency plan](../superpowers/plans/2026-09-19-xcode-headless-offline-foundations.md)
+The [offline dependency plan](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-09-19-xcode-headless-offline-foundations.md)
 does not enable production headless dispatch:
 
 - Shared root selection is wired into engine policy/MCP context, provider

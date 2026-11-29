@@ -7,7 +7,7 @@ It does not replace the installed daemon or certify the full migration.
 
 ## Implemented Dependency
 
-The [journal integration plan](../superpowers/plans/2026-09-20-xcode-headless-journal-integration.md)
+The [journal integration plan](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-09-20-xcode-headless-journal-integration.md)
 connects the existing durable repository to the engine's shared writer:
 
 - ACP owns the IO-neutral `XcodeEffectJournal` boundary; engine supplies a fixed

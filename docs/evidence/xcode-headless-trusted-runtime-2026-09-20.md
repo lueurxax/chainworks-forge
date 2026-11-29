@@ -22,6 +22,8 @@ operator admission record nor an Apple permission grant.
 
 ## Implemented Components
 
+The [historical trusted runtime plan](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-09-20-xcode-headless-trusted-runtime.md) records this checkpoint’s original implementation scope.
+
 - Native headless host inspection identifies the selected installation, UID,
   boot/process-start generation, service executable and tested build. It parses
   bounded structured service status without IDE windows, AppleScript or process

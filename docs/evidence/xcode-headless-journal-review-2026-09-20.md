@@ -2,7 +2,7 @@
 
 2026-09-20. Independent source reviewer
 `01a0bd2a-778a-7993-a149-58db33abac31` reviewed the uncommitted September 20
-[journal integration plan](../superpowers/plans/2026-09-20-xcode-headless-journal-integration.md)
+[journal integration plan](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-09-20-xcode-headless-journal-integration.md)
 at HEAD `a096b8831f0db7f17d1ffe426851c49a65b8b000`.
 
 ## Verdict
