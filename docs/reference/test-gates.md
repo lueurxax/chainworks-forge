@@ -816,6 +816,42 @@ Important:
 - raw-detail handles are opaque daemon tokens and must be resolved only through the control-plane read API
 - the latest retained historical alias live-agent Timeline remote UI proof is recorded at `docs/evidence/macos-operator-navigation/p093-remote-ui-proof-2026-05-22.json`
 
+### `proposal-103|p103` (retained historical alias)
+
+Stage-grouped live-agent Timeline gate. The behavioral owner is
+[macos-operator-navigation.md](macos-operator-navigation.md#timeline); the gate
+names remain stable after proposal retirement.
+
+Scope:
+
+- Build plus `Proposal103LiveAgentTimelineTests`, `RuntimeTimelineSubscriptionRecoveryTests`, and `Proposal031ThinGraphQLReadBoundaryTests`
+- Rollout contract validation via `scripts/lint-rollout-contract`
+- Fixture validation via `scripts/validate-p103-fixtures.py`: four operator-readback lanes (`run_report`, `mcp`, `release_receipt`, `graphql`), 20 canonical wire fields with channel-specific casing/source, structured rollback parity, derived mutation/identity rejection, and the exact five hold conditions
+- Read-only source checks for the presenter and all required Timeline components, failing closed when a component is absent
+- Compound execution identity, reconnect/overflow attribution, per-execution outcomes and escalation, strict artifact provenance, receipt-clock quietness, and inspection/focus-protected auto-scroll
+
+Use when:
+
+- changing stage-grouped Timeline lanes, execution keying, event attribution, or follow policies
+- changing the rollout contract, four-lane fixture, or negative validation fixtures
+
+Host policy:
+
+- Local hosts run the build and focused non-UI suites only.
+- The approved remote UI host additionally runs `testProposal103TimelineStageLanesRemoteProof` for native parallel-lane, keyboard/focus, accessibility-label, and artifact-selection proof.
+- UI tests are remote-only; a local pass does not establish native UI readiness.
+
+Commands:
+
+```bash
+./scripts/test-gate.sh proposal-103 # retained historical alias
+./scripts/test-gate.sh p103 # retained historical alias
+ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-103" # retained historical alias
+```
+
+The accepted source inventory and native proof are retained in
+[Timeline lane closeout evidence](../evidence/macos-operator-navigation/p103-closeout-2026-09-22.md).
+
 ### `proposal-037`
 
 ACP execution supervision and idle-watchdog gate.

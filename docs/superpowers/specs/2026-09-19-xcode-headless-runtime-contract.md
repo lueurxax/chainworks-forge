@@ -1,9 +1,8 @@
 # Headless Runtime And Effect Contract
 
-Revision 4 (R4), 2026-09-20. Normative production-target child of the
+Revision 3, 2026-09-19. Normative production-target child of the
 [headless design](2026-09-19-xcode-headless-mcp-design.md).
-R4 records the parent's R8 approval of `trusted_local_project_v1` in this
-prospective contract, not a claim of completed implementation or live acceptance.
+Intended behavior only; no production implementation or live acceptance.
 Owns review items P1-01, P1-02, P1-03 and the dispatch part of P1-05.
 
 ## Iteration Applicability
@@ -17,11 +16,9 @@ local open-intent/outcome record with no automatic replay or production grants.
 Before any production provider lease or lifecycle open, satisfy the applicable
 rules below, including coordinated durable lifecycle effects even if that work
 must move ahead of the broader I3 capability expansion. The observed I1 results
-inform review of these contracts; they do not turn an experimental observation
-into a verified ticket. The user explicitly approved trusted-project admission
-on September 20 instead of adversarial-checkout confinement. Types and ownership
-below remain design intent until implemented and verified; historical I1
-contracts/evidence are not rewritten. Live host operations are not authorized.
+inform review of these contracts; they do not silently waive confinement or
+turn an experimental observation into a verified ticket. Types and ownership
+below remain design intent until implemented and verified.
 
 ## Types And Authority
 
@@ -33,7 +30,7 @@ credentials, process handles or dependency on ACP. Runtime guards belong to ACP.
 | `ResolvedExecutionRoot` | version=1, original repository canonical path, effective canonical path, root device/inode, frozen strategy, root kind (`repository` or `worktree`); constructed once by engine |
 | `CanonicalProjectKey` | version=1, UID and canonical project path slot, with pinned project device/inode; not run ID, execution root, PID, developer directory or display name |
 | `XcodeServiceGeneration` | version=1, UID, host boot identity, PID, process-start identity, canonical developer directory, executable identity, bundle/build identity; missing facts reject construction |
-| `VerifiedWorkspaceBinding` | version=1, resolved execution root, project key, service generation, upstream opaque workspace ID, initial structured open ID/path evidence, mapping revision, operator project-trust admission reference, policy digest, manifest digest, `trust_policy_id=trusted_local_project_v1`, `trust_policy_digest`, scheme/destination context when applicable |
+| `VerifiedWorkspaceBinding` | version=1, project key, service generation, upstream opaque workspace ID, mapping revision, policy digest, manifest digest, confinement proof ID, scheme/destination context when applicable |
 | `PreparedXcodeExecution` | opaque, non-cloneable ACP guard owning a preparation ID, binding, provisional lease/backend references, coordinator permit and expiry |
 | `CommittedXcodeTicket` | opaque ACP ticket linking preparation, invocation, session generation, binding digest and active prompt ownership |
 
@@ -41,19 +38,12 @@ Constructors validate canonical paths and their filesystem identity. A caller
 cannot manufacture a verified binding from deserialized observations. The engine
 passes the same `ResolvedExecutionRoot` to provider cwd, MCP and shim. Registry
 hints select a project within it; they cannot replace root or permission authority.
-Operator trust must explicitly cover that local root/project and UID. Provider
-assertions, legacy catalog flags and possession of a path do not create trust.
-The wire bundle owns the versioned trust policy and its canonical digest; the
-digest identifies the policy, not an Apple sandbox proof or a permission grant.
 
 The binding digest excludes transient preparation ID, bearer, timestamps, lease
-ID, backend PID and observation counters. It includes the service generation,
-upstream workspace ID, initial mapping and revision, project/root identities,
-operator trust admission
-and actual permission/tool/manifest/trust-policy digests. Stable revalidation can
-therefore reuse a session without ignoring observable meaningful changes.
-Mapping revision changes on observed close, remap or lost continuity evidence;
-it does not claim to count unobserved external workspace changes.
+ID, backend PID and observation counters. It includes the verified service and
+workspace generations, project/root identities and actual policy/manifest
+digests. Stable revalidation can therefore reuse a session without ignoring
+meaningful changes. Mapping revision changes on close, remap or lost evidence.
 
 ## Prepare Before Reuse
 
@@ -62,8 +52,8 @@ prompt, including a reused provider session, follows the same sequence:
 
 | Step | Owner | Result / failure rule |
 | --- | --- | --- |
-| Resolve | Engine | Produce execution root, evaluated permissions/tool allowlist and invocation owner; require explicit matching operator project trust; do not yet choose reusable session |
-| Prepare | ACP runtime controller | Acquire coordinator access, verify pinned host generation, bind exact workspace from structured open ID/path, check fresh exact open-path status and scope, obtain project-ready guard |
+| Resolve | Engine | Produce execution root, evaluated permissions and invocation owner; do not yet choose reusable session |
+| Prepare | ACP runtime controller | Acquire coordinator access, verify host, bind exact workspace, validate scope and obtain project-ready guard |
 | Decide | Engine session policy | Include prepared binding digest in fingerprint, then decide reuse/reset using existing durable generation policy |
 | Commit | ACP manager | Compare current generation/binding with preparation; install or adopt matching HTTP leases and shim grant atomically in live manager state |
 | Admit | ACP manager | Revalidate current authority, then permit `session/new` or `session/prompt`; a reused session has no alternate shortcut |
@@ -119,15 +109,12 @@ admission therefore also requires a per-UID coordinator singleton:
   with fake host/process transports. It cannot enable live Xcode dispatch.
 
 This is cooperation among Chainworks processes, not a lock on third-party
-Apple clients. External clients are not assumed to respect this lock and are
-not sandboxed. Their observable drift invalidates admission; unobserved changes
-between checks remain an explicitly accepted trusted-project risk.
+Apple clients. External clients are addressed by the binding/confinement
+admission requirements below, not assumed to respect this lock.
 
 Permit key is `CanonicalProjectKey`. Lookup also tracks pinned file identity
-across aliases/rename; observed path replacement or a second root must not let
-cooperating clients bypass a held project. This is not protection against
-malicious filesystem races. Root identity belongs to binding validation, not a
-separate lock key.
+across aliases/rename; path replacement or a second root cannot bypass a held
+project. Root identity belongs to binding validation, not a separate lock key.
 Owner is an unforgeable runtime identity
 for the invocation and session lineage. A shim grant is explicitly joined to
 that owner and project at manager commit; a provider-supplied string is not
@@ -181,11 +168,9 @@ only expiring timestamps. Retain dedupe tombstones through run retention; never
 purge an unresolved attempt or hold automatically. Origin is lifecycle, MCP or
 shim. A provider/shim effect requires a verified binding digest. For internal
 workspace open only, that field may be null: its target digest pins the resolved
-root/project, operator trust admission and trust-policy digest, evaluated
-permissions, expected installation/UID and observed service generation when
+root/project, expected installation/UID and observed service generation when
 present. This permits durable startup fencing before a workspace exists without
-pretending startup already has a verified binding. Model approval alone cannot
-authorize that open; actual project trust and Apple consent are still required.
+pretending startup already has a verified binding.
 
 The nonce is the server-issued attempt UUID, not a credential, and is durably
 stored so a retried prepare can return it. Required uniqueness is
@@ -229,11 +214,8 @@ Internal warm workspace open uses a deterministic service-generation/project
 key. Cold startup uses the persisted coordinator startup-attempt ID and exact
 project target; the resulting service generation is recorded as outcome, not
 invented in advance. Retries reuse that attempt until reconciled. After an
-uncertain open, preserve any captured structured open ID/path result and inspect
-service status through authorized reconciliation before any further open.
-Path-only status cannot reconstruct a lost workspace ID or by itself establish
-effect completion. If outcome evidence is insufficient, retain the hold; never
-guess the mapping or close-and-reopen to manufacture certainty.
+uncertain open, reconcile exact structured mapping and service status before
+any further open; never close-and-reopen to manufacture certainty.
 
 Reconciliation is an operator-authorized, revision-checked engine command, not
 a provider tool or a free-text acknowledgement. It records the inspected state,
@@ -242,55 +224,31 @@ evidence cannot distinguish the outcome, the hold remains. A permitted later
 retry is a new linked attempt after reconciliation, not replay of the old one.
 General recovery of arbitrary build scripts remains outside automated scope.
 
-## Trusted-Project Admission And Observable Drift
+## Live Scope And Filesystem Confinement
 
-Admission requires explicit operator trust of the exact local project under
-`trusted_local_project_v1`, pinned canonical execution root/project identities,
-UID/installation/service generation, evaluated permissions and an explicit
-effective tool allowlist. Unknown profiles, absent trust, digest mismatches and
-unclassified tools fail closed. Trust never permits automatic Apple permission
-grants or bypasses the invocation's permission restrictions.
+Immediately before each dispatch, under the project permit, validate the actual
+upstream identifier-to-path mapping, service generation, project/root filesystem
+identity, permissions and schema digest. A TTL cache is not sufficient.
+Missing/changed mapping or close/reopen revokes leases, handles and prepared
+operations. Identifier reuse within one service PID must change mapping revision.
 
-Initial binding requires a structured open result with both the nonempty
-workspace ID and exact canonical requested path. Neither an opaque ID alone,
-an echoed request nor human-readable list prose establishes that association.
-Under the project permit immediately before each scoped dispatch, recheck:
+That precheck alone cannot prevent external remapping between check and use.
+Admission additionally requires a tested upstream non-reassignable identifier
+contract or an atomic expected-binding check. Without either, the affected
+tool is absent from the manifest. Event invalidation alone is not that proof.
 
-- The same pinned service generation and root/project filesystem identities.
-- Fresh structured service status confirming the exact canonical path is still
-  open; missing, unreadable or ambiguous required status fails closed.
-- Current operator trust, evaluated permission/tool policy and manifest digests,
-  including any known mapping-invalidating events and scoped handle provenance.
+Likewise, `realpath`/ancestor checks before sending a string to another process
+do not enforce race-resistant file access. A path-bearing tool is admitted only
+if its actual executor enforces no-follow/descriptor-relative containment, or
+the installed service supplies an execution-time equivalent for the entire
+operation, including source, destination, links and linked project references.
+Broker-local checks supplement, but do not substitute for, that guarantee.
 
-The September 20 user-supplied native status observation, recorded in the parent,
-has `openWorkspaces` entries with `path`, `displayName`, `activeSchemeName` and
-no workspace ID. Path presence plus stable service generation is continuity
-evidence, not a complete current ID-to-path re-query. Retain the initial mapping;
-do not invent an ID-bearing status schema or parse prose as substitute proof.
-Always send the explicit bound ID upstream. Absolute-path selectors failed the
-previous native read checkpoint and are not a fallback for missing ID evidence.
-
-Observed disappearance, restart, close/remap, identity change or trust/policy
-revocation invalidates leases, handles and prepared operations before dispatch.
-A TTL cache is not sufficient. No close/reopen broker tools are exposed, and
-close/reopen is not a validation or recovery shortcut. New lifecycle open remains
-a separately authorized, journalled effect with the no-resend rules above.
-
-External close/reopen between probes, same-generation hostile remap and malicious
-concurrent filesystem changes can escape these checks. The approved model accepts
-that risk; it requires neither non-reassignable IDs nor atomic expected-binding
-validation nor an Apple executor-side checkout sandbox. `realpath`, ancestor,
-symlink and deny-rule checks on explicit arguments are routing/accident guards,
-not race-resistant confinement. Workspace references and authorized build scripts
-may access outside the checkout; existing evaluated policy still governs explicit
-facade arguments and which effect classes are admitted.
-
-There is no new generic file-edit proxy. Every admitted tool still needs a closed,
-tested request/result/error adapter, scope/handle validation and, for mutators,
-completion/reconciliation rules plus the durable journal. Unknown tools remain
-absent from `tools/list` and denied on direct call. Canonical repository gates and
-remote-only UI policy are unchanged. Required workflow capabilities must pass
-their actual route acceptance; hiding them cannot produce a release pass.
+There is no new generic file-edit proxy in this migration. Unproven Apple file
+or execution tools remain unavailable; file work can continue through existing
+authorized provider filesystem tools. Required Xcode workflow capabilities
+must still pass the release capability matrix; hiding them cannot turn an
+incomplete migration into a passing release.
 
 ## Acceptance
 
@@ -303,15 +261,8 @@ their actual route acceptance; hiding them cannot produce a release pass.
 - Fault-inject before/after durable dispatch, host write, terminal response and
   outcome commit; count host effects, not just returned status. Repeated nonce
   and a new nonce while held must produce no second dispatch.
-- Test missing/mismatched operator trust and policy, initial open ID/path errors,
-  explicit ID injection, path-only fresh status, observed disappearance/restart,
-  known remap and observable root/project/symlink drift. Invalid admission sends
-  zero scoped dispatch bytes; no probe/permission path can auto-grant access.
-- Cover foreign/null/default selectors, disallowed paths and unknown tools.
-  Tools without closed tested adapters are absent from `tools/list` and denied
-  on direct call. A path-only status fixture must not be called ID-mapping proof.
-- Record the blind interval: unchanged path status cannot distinguish an external
-  close/reopen or hostile remap between probes. Tests establish the supported
-  observable checks, not adversarial filesystem or external-client isolation.
+- Reopen/remap the same workspace ID in a fake same-generation service and race
+  symlink/ancestor changes in the executor fixture. Any unproven executor tool
+  must be absent from `tools/list` and rejected on direct call.
 - Restart with unresolved effects, a different DB and truncated observation
   history. Admission must use journal/authority truth, not observation presence.

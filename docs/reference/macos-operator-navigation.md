@@ -19,7 +19,7 @@ This reference owns the durable navigation and read-model UX behavior. Adjacent 
 - [query-projections-and-client-consumption-contract.md](query-projections-and-client-consumption-contract.md) for GraphQL projection and subscription shape.
 - [thin-client-read-model-affordance-contract.md](thin-client-read-model-affordance-contract.md) for approval/actionability and payload/freshness affordances.
 - [run-surface-information-architecture-and-artifact-hierarchy.md](run-surface-information-architecture-and-artifact-hierarchy.md) for run detail panes, timeline placement, and artifact hierarchy.
-- [test-gates.md](test-gates.md) for the retained historical alias names `proposal-036` / `p036` and `proposal-093` / `p093`.
+- [test-gates.md](test-gates.md) for the retained historical alias names `proposal-036` / `p036`, `proposal-093` / `p093`, and `proposal-103` / `p103`.
 
 ## Navigation Shell
 
@@ -50,7 +50,7 @@ Runs is the canonical operator workbench for run lifecycle inspection. It owns:
 - inline approval rows with fail-closed P085 actionability;
 - artifacts and reports with authorized payload state;
 - recovery/evidence rows and daemon/system readiness context;
-- active-agent Timeline readback.
+- stage-grouped Timeline readback with parallel agent execution lanes.
 
 `RunsWorkbenchPresentationModel` is the typed presenter boundary between GraphQL/P085 read models and SwiftUI rows. SwiftUI views consume presentation rows rather than interpreting raw GraphQL, P085, filesystem, or local workflow state directly.
 
@@ -82,25 +82,99 @@ Artifact and report rendering follows server payload availability and authorized
 
 ## Timeline
 
-The Runs workbench Timeline is populated from control-plane active-agent readback. It does not synthesize timeline rows from stage transitions, approval rows, artifacts, reports, or completed-agent noise.
+The Runs workbench Timeline combines existing GraphQL execution readback and
+runtime subscriptions. `P103TimelinePresentationModel` groups entries into
+`TimelineStageLaneGroup` and `TimelineAgentLane` values. Parallel executions are
+visible together within their stage; an agent selector is not required to see
+concurrent progress. Active stages expand, settled and non-current stages
+default to collapsed summaries, and older entries inside an active lane are
+available through an accordion.
 
-Timeline is scoped to the selected active agent. When one active agent is
-running, the app selects it automatically. When multiple active agents are
-running, the selector uses control-plane ordering and keeps the event stream
-focused on one agent instead of interleaving every active execution.
+This is a read-only presentation surface. Stage, execution, and terminal outcome
+truth remains control-plane-owned. Timeline adds no GraphQL mutations, MCP
+commands, orchestration authority, database migration, or persisted event log.
+Approval actions remain the separate approved UI write path.
 
-Runtime events pass through `P036RuntimeTimelineBuffer`:
+### Execution Identity and Subscription Recovery
 
-- response text chunks append into one live response row;
-- terminal response/session events collapse accumulated chunks into a summary;
+Each lane has the compound identity `stageExecutionID + agentExecutionID +
+attemptIndex + optional sessionGenerationID`. Session generation alone is not
+an attempt identity because a retry can reuse a provider session.
+
+`TimelineAttemptCorrelator` attributes incoming events before they reach
+`P036RuntimeTimelineBuffer` or response-chunk merging:
+
+- durable stage topology and execution lineage seed attribution;
+- cold open, incomplete history, and reconnect invalidate unproven attribution;
+- ambiguous events remain standalone unattached entries, never merged into an
+  active response;
+- attributed entries retain their execution identity across later refetches;
+- a delayed terminal event settles only its own attributed attempt, not a newer
+  attempt that shares the session generation;
+- stream or buffer loss is surfaced as an observation gap and triggers
+  readback recovery, not silent history continuity.
+
+Refreshing the same Run preserves its subscription selection epoch. Selected
+detail writes use a monotonic request fence so stale responses cannot replace
+newer detail. Switching Runs changes the selection identity and replaces the
+subscriptions.
+
+### Turns, Status, and Artifacts
+
+The presenter distinguishes live work turns, settled outputs, and superseded
+attempts. Live turns have an accent and streaming indication. Settled outputs
+show a compact summary, terminal outcome, and matching artifact links.
+Superseded attempts remain inspectable with muted styling, reduced opacity
+(`0.65`), and an explicit attempt badge. An execution's status is not borrowed
+from a parallel peer or a later retry.
+
+Inline escalation uses the lane's exact `agentExecutionID` and matching
+execution metadata. Chain-level context does not assign current escalation or
+pause status to a predecessor. Missing metadata leaves attribution
+indeterminate; the presenter never selects an unrelated first active chain.
+
+Artifact links require matching Run, stage, stage attempt, stage execution,
+and agent execution provenance. They select the existing artifact inspector;
+stage-only matches and unattributed-event fallbacks do not attach an artifact
+to a lane.
+
+### Observation and Reading Protection
+
+Quietness uses the client receipt clock (`lastObservedReceiptAt`), not server
+timestamps. A connected stream with at least 30 seconds without a new observed
+event can show a neutral `No new observed events` age. Disconnection or
+reconnection instead shows `Observation interrupted` and an accessibility
+announcement that live updates are paused. Silence, a failed execution, and
+stream loss never synthesize `Stalled` or watchdog-expiry status.
+
+Expanding an entry or placing keyboard/VoiceOver focus on it establishes an
+inspection hold, even when the focused entry is collapsed. While held:
+
+- incoming events on any lane cannot auto-scroll the viewport;
+- FIFO trimming preserves the held entries;
+- a stage containing a held entry does not auto-collapse on settlement;
+- response-to-terminal-summary replacement transfers the inspection and focus
+  identity to the replacement row.
+
+A floating `Follow live` control on the viewport explicitly resumes the single
+follow anchor. Keyboard activation and VoiceOver labels expose stage, agent,
+attempt, outcome, and observation state. Styling uses `ForgeColor` and
+`ForgeSpacing`; Reduce Motion disables pulsing and spatial transitions.
+
+### Buffering and Detail
+
+After attribution, runtime events pass through the bounded main-actor buffer:
+
+- response chunks append into one live row for the same attributed attempt;
+- terminal response/session events collapse only that attempt's chunks into a summary;
 - provider/tool action starts collapse with matching completion events into one
   terminal action card instead of leaving adjacent `in_progress` and
   `completed` rows;
-- events are applied on the main actor through a bounded publish path, at most once every two seconds unless a terminal event forces publication;
-- the visible cap is 40 rows after preserving response/session attention;
+- publication occurs at most once every two seconds unless a terminal event forces it;
+- the 40-row visible limit preserves held entries and response/session attention;
 - out-of-order tool finishes reconcile with matching starts when possible and otherwise render as diagnostic session events.
 
-Timeline cards are newest-first. Each card is collapsed by default and expands
+Entries within a lane are newest-first. Each card is collapsed by default and expands
 on click, keyboard action, or accessibility action. Only one card is expanded at
 a time; expanding another card collapses the previous one. Expanded cards render
 a bounded formatted preview for readable markdown/code/JSON-like content and
@@ -113,8 +187,6 @@ Raw detail retention is byte-budgeted. Inline retained raw detail is capped at
 the full raw content is available through the daemon-owned raw-detail resolver.
 Swift treats raw-detail handles as opaque control-plane tokens and does not
 probe local filesystem paths or artifact directories to recover raw content.
-
-When macOS Reduce Motion is enabled, timeline transitions use opacity or no animation rather than spatial movement.
 
 ## Metrics and Readiness Signals
 
@@ -131,14 +203,37 @@ The retained metric names use the historical `p036` prefix:
 
 UI counters mirror to `UserDefaults` so `MetricsCollector` can read UI event totals and operator task-attempt label buckets even when the thin GraphQL UI cannot mutate a SwiftData `Run`.
 
+Timeline lane counters also persist through `UserDefaults` and increment on
+actual lane rendering, prevented identity scrambling, and suppressed
+auto-scroll during inspection:
+
+- `macos_runs_home_timeline_lanes_rendered_total`
+- `timeline_lane_identity_scramble_prevented_total`
+- `timeline_autoscroll_inspection_protection_total`
+
 Release and focused Timeline evidence for this shell is retained under:
 
 - `docs/evidence/macos-operator-navigation/dogfood-validation-2026-05-21.json`
 - `docs/evidence/macos-operator-navigation/remote-ui-accessibility-proof-2026-05-21.json`
 - `docs/evidence/macos-operator-navigation/rollout-readback-live-2026-05-21.json`
 - `docs/evidence/macos-operator-navigation/p093-remote-ui-proof-2026-05-22.json` for retained historical alias evidence
+- [Timeline lane closeout evidence](../evidence/macos-operator-navigation/p103-closeout-2026-09-22.md), including the matched source inventory and approved-host native UI proof
 
 The rollout operator-readback fixture remains at `docs/evidence/rollout-contract/operator-readback/p036-full-surface.fixture.json` because rollout fixtures and gate aliases retain historical proof names.
+
+### Timeline Rollout and Rollback
+
+The retained [timeline rollout contract](../evidence/rollout-contract/p103-rollout-contract.json)
+owns the command allowlist, three metrics, and five hold conditions: a Timeline
+mutation path, execution identity scrambling, inspection focus theft,
+synthetic watchdog status, or conflation of stream loss with agent silence.
+The four-lane operator-readback fixture covers `run_report`, `mcp`,
+`release_receipt`, and `graphql`; these are rollout evidence lanes, not four UI
+columns or extra UI transports. Swift remains GraphQL-only.
+
+Rollback is a code revert to the prior flat Timeline rendering
+(`revert_to_p036_flat_timeline_rendering`), not a new runtime switch. It changes
+presentation only, with no server-state migration or data-loss risk.
 
 ## Verification
 
@@ -149,8 +244,16 @@ The canonical proof aliases remain:
 ./scripts/test-gate.sh p036
 ./scripts/test-gate.sh proposal-093 # retained historical alias
 ./scripts/test-gate.sh p093 # retained historical alias
+./scripts/test-gate.sh proposal-103 # retained historical alias
+./scripts/test-gate.sh p103 # retained historical alias
 ```
 
 On local hosts, the retained gates run the build plus focused non-UI P036/P031/timeline slices. On the approved remote UI host, the same proof lanes also run the UI smoke/accessibility flow for navigation, Runs inspection, approval context, Ideas-to-Runs handoff, Definitions segments, Settings readiness, and heavy Timeline behavior.
 
-Retained historical alias names such as `proposal-036`, `p036`, `proposal-093`, `p093`, `P036DeferredState`, and `P036RuntimeTimelineBuffer` are implementation and proof identifiers. The stable behavioral source of truth is this reference document, not retired proposal files.
+For stage-grouped lanes, the retained historical alias `proposal-103` / `p103`
+runs rollout/fixture and read-only-boundary checks plus the Timeline,
+subscription-recovery, and GraphQL read-boundary suites. Its approved-host UI
+case exercises parallel lanes, keyboard/focus protection, accessibility labels,
+and artifact selection. A local non-UI pass does not replace that native proof.
+
+Retained historical alias names such as `proposal-036`, `p036`, `proposal-093`, `p093`, `proposal-103`, `p103`, `P036DeferredState`, `P036RuntimeTimelineBuffer`, and `P103TimelinePresentationModel` are implementation and proof identifiers. The stable behavioral source of truth is this reference document, not retired proposal files.

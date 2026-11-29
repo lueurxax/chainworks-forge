@@ -430,7 +430,10 @@ struct StartRunScreen {
 
     /// Dismisses the sheet via Cancel or Escape.
     func dismiss() {
-        if cancelButton.exists { cancelButton.click() }
-        else { app.typeKey(.escape, modifierFlags: []) }
+        if cancelButton.exists && cancelButton.isHittable {
+            cancelButton.click()
+        } else {
+            app.typeKey(.escape, modifierFlags: [])
+        }
     }
 }

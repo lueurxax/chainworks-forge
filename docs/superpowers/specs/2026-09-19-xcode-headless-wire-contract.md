@@ -1,11 +1,9 @@
 # Headless Wire And Readback Contract
 
-Revision 4 (R4), 2026-09-20. Normative production-target child of the
+Revision 3, 2026-09-19. Normative production-target child of the
 [headless design](2026-09-19-xcode-headless-mcp-design.md).
-Owns P1-04, P1-06 and output-handle scope controls in P1-05.
+Owns P1-04, P1-06 and output-handle confinement in P1-05.
 This specifies new wire behavior; it is not a claim about current Apple schemas.
-R4 records the parent's R8 explicit trusted-local-project approval, not completed
-facade implementation or production acceptance. Historical I1 evidence is unchanged.
 
 ## Iteration Applicability
 
@@ -19,9 +17,8 @@ Do not build a 54-tool facade before testing those two operations.
 The manifest, effect API and projection definitions below are the production
 target, not a claim that a checked-in schema bundle already exists. Each later
 slice must close the exact schemas/errors it exposes before admission. I1's
-experimental mapping status cannot populate a current production `Binding` DTO.
-R4 replaces the prospective confinement prerequisite with tested admission under
-`trusted_local_project_v1`; it does not turn historical observations into grants.
+experimental mapping status cannot populate a production `Binding` DTO or
+authorize an exception to the confinement requirements.
 
 ## Sole Manifest Owner
 
@@ -35,18 +32,9 @@ the accepted tools. Generate consumer fixtures from this bundle.
 Each manifest entry contains exactly: `name`, `version`, `effect`,
 `request_schema`, `result_schema`, `error_schema`, `upstream_contract_id`,
 `workspace_arguments`, `path_arguments`, `handle_inputs`, `handle_outputs`,
-`completion_rule`, `trust_policy_id`, `trust_policy_digest`,
-`required_permissions` and `repository_gate_policy`. Effect is `read`, `mutate`, `execute` or
+`completion_rule`, `confinement_proof_id`, `required_permissions` and
+`repository_gate_policy`. Effect is `read`, `mutate`, `execute` or
 `broker_control`. All schema references are local, immutable and digest-bound.
-
-`trust_policy_id` is exactly `trusted_local_project_v1` in this revision.
-`trust_policy_digest` identifies the immutable versioned policy definition in
-the bundle, using the canonical trust-policy digest domain below. The same
-ID/digest is bound into runtime bindings and release receipts. It declares the
-trusted local project model and its limits, not an Apple sandbox proof. A policy
-digest is not an operator trust decision: admission separately requires explicit
-operator trust of the pinned project/root and UID plus evaluated permissions and
-the effective tool allowlist. Unknown policy versions/digests fail closed.
 
 An admitted tool has complete request/result/error JSON Schemas with closed
 objects, explicit required/nullable fields, numeric/string/array bounds and
@@ -57,19 +45,13 @@ a tested adapter; version-number matching alone does not establish support.
 The [installed-contract follow-up](../../evidence/xcode-headless-contract-2026-09-19/README.md)
 now captures all 54 advertised input schemas and 54 output schemas for server
 25317, including negotiation of MCP 2025-06-18 and the legacy protocol.
-P1-04's exact-schema study is complete as `upstream54`; schema discovery is no
-longer an external planning blocker. The admitted facade is incomplete. Raw
-schemas are not the admitted manifest: their objects are not closed, one output shape
+Schema absence is no longer an external planning blocker. These raw schemas
+are not the admitted manifest: their objects are not closed, one output shape
 is effectively unspecified, and there is no uniform advertised Apple error
 schema. The bundle must define explicit normalization, effect classification
 and scoped response fixtures before admitting a tool. Missing/incompatible
 entries remain denied and missing required capabilities keep release on hold.
-The parent records the September 20 native status observation: structured
-`openWorkspaces` entries carry `path`, `displayName`, `activeSchemeName`, but no
-`workspaceIdentifier`. Adapters must not claim status revalidates an ID/path
-association. R4 requires initial structured open ID/path evidence, pinned service
-generation and fresh exact open-path status, not atomic workspace lifetime or
-execution-time confinement guarantees.
+Workspace-lifetime and execution-time confinement guarantees remain unproven.
 
 ## Canonical Digests
 
@@ -88,11 +70,7 @@ happen before encoding. A serialization order from a hash map is not a contract.
 
 Digest is lowercase hex SHA-256 over `domain + NUL + canonical_json_utf8`.
 Domains are `cw.xcode.manifest.v1`, `cw.xcode.binding.v1`,
-`cw.xcode.operation.v1`, `cw.xcode.receipt.v1`, `cw.xcode.trust-policy.v1`;
-do not reuse digests across domains. The trust-policy digest covers the immutable
-policy definition, while the binding digest also covers the operator admission
-reference and pinned execution identities. Changing policy requires re-admission,
-not in-place relabeling of a lease or historical observation.
+`cw.xcode.operation.v1`, `cw.xcode.receipt.v1`; do not reuse digests across domains.
 
 Canonical test vectors for domain `cw.xcode.canonical.v1`:
 
@@ -181,38 +159,22 @@ canonical headless gate route passes its required acceptance checks.
 `workspaceIdentifier` exposed to providers is a broker alias, not a global
 Apple identifier. Missing scope is filled from the current lease. A supplied
 alias must match that lease. Foreign, null/default, stale or IDE tab selectors
-are rejected. Internal adapters always send the explicit upstream ID from the
-initial exact structured open ID/path result; they never omit it for Apple's
-default or substitute a path selector. Absolute-path selectors failed native
-read in the previous checkpoint. Neither workspace-list prose nor path-only
-status establishes an initial mapping or supplies a replacement ID.
+are rejected. Internal adapters translate to the verified upstream identifier.
 
 Each output handle is registered before response delivery with type, opaque
 upstream value, binding digest/revision, owning lineage, producing attempt or
 read request and expiry. Provider aliases are scoped to that record. Input
 handles must match all fields and current authority, not merely have a valid
-format. Observed service restart, workspace remap or binding invalidation revokes
-them. Mapping revision describes observed continuity, not proof that external
-clients cannot reassign an ID between probes.
+format. Service restart, workspace remap or binding invalidation revokes them.
 
 Do not infer a handle from free text, a caller-provided path or an unrelated
 client's session. Unknown provenance means the tool is unavailable. Completed
 attempt results containing expired handles remain historical results and do
 not reactivate handles when served from dedupe storage.
 
-The runtime child's trusted-project admission and observable pre-dispatch checks
-apply to both reads and effects: pinned generation/root/project, current policy,
-fresh structured exact open-path status and scoped arguments/handles. Do not
-require an unsupported complete ID/path re-query or expose close/reopen broker
-tools as a substitute. Unknown tools need closed tested adapters before admission;
-mutators additionally need journalled completion/reconciliation and no resend.
-
-Explicit path checks remain routing/accident guards under evaluated permissions,
-not an Apple sandbox. Workspace references and authorized build scripts may go
-outside the checkout. Malicious concurrent filesystem changes, external Apple
-clients and unobserved close/reopen or remap remain accepted trust-model risks;
-the cooperative lock cannot exclude them. Post-response filtering cannot undo
-such access. No trust decision or facade response auto-grants Apple permissions.
+The runtime child's pre-dispatch and executor-confinement checks apply to both
+read and effectful tools. Post-response filtering cannot undo an outside-root
+effect or retroactively authorize an outside-root read.
 
 ## HTTP, JSON-RPC And MCP Errors
 
@@ -232,7 +194,7 @@ fall through to the backend.
 | Unknown method | 200 | `-32601`, caller ID |
 | Invalid arguments, nonce digest conflict | 200 | `-32602`, caller ID; no dispatch |
 | Denied tool/path/handle or foreign workspace | 403 | `-32004`, caller ID; sanitized reason data |
-| Stale binding, missing/incompatible trust, project hold, capacity, permission or backend failure | 200 | `-32003`, caller ID; typed reason, retry directive and scoped attempt reference |
+| Stale binding, project hold, capacity, permission or backend failure | 200 | `-32003`, caller ID; typed reason, retry directive and scoped attempt reference |
 | Valid tool call with known content-level failure | 200 | ToolError MCP result with `isError: true` |
 | Accepted known notification | 202 | Empty body; never a tool-effect dispatch |
 
@@ -245,12 +207,10 @@ Stable reasons: `unauthorized`, `broker_disabled`, `authority_mismatch`,
 `service_unavailable`, `service_generation_changed`, `permission_required`,
 `permission_denied`, `project_not_found`, `project_ambiguous`, `workspace_busy`,
 `workspace_stale`, `workspace_identity_unverifiable`, `scope_denied`,
-`trust_required`, `trust_policy_incompatible`, `contract_incompatible`,
-`operation_conflict`, `operation_in_progress`, `outcome_unknown`, `journal_unavailable`,
+`confinement_unproven`, `contract_incompatible`, `operation_conflict`,
+`operation_in_progress`, `outcome_unknown`, `journal_unavailable`,
 `capacity_exhausted`, `request_invalid`, `tool_failed`, `unknown`.
 New reasons require bundle revision; consumers decode unknown strings safely.
-These are prospective R4 reasons; no stored I1 result or historical reason is
-rewritten to fit the new trust contract.
 
 ## Versioned Readback
 
@@ -283,10 +243,8 @@ new causes to existing broad categories, while detail uses the new object.
 `process_start_id`, `executable_identity`, `developer_directory`, `build_identity`
 (bounded strings). `Binding` fields: `project_path`, `effective_root` (absolute
 strings), `workspace_identifier` (broker alias), `mapping_revision` (positive
-integer), `trust_policy_id` (exactly `trusted_local_project_v1`),
-`trust_policy_digest` (digest). These objects are null outside the operator
-projection; run-scoped tools use their separately authorized context. These
-policy fields do not claim atomic mapping or executor-side confinement.
+integer), `confinement_proof_id` (digest). These objects are null outside the
+operator projection; run-scoped tools use their separately authorized context.
 
 `AttemptSummary` fields: `attempt_id`, `state`, `effect`, `recorded_at`,
 `reason_code` (nullable), `reconciliation` (nullable

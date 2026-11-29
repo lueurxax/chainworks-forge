@@ -1,89 +1,12 @@
 # Managed Headless Xcode MCP
 
 Date: 2026-09-19. Source baseline: `a096b883`.
-Status: revision 8 (R8), 2026-09-20, approved trusted-local-project migration.
-H1 is Supported for the tested ordinary-routing scenario only.
-Revision 3 was accepted for I1 planning; R3/R4 hashes remain historical.
-This is not production admission or a full-migration/release Ready verdict.
+Status: revision 3, prepared for repeat proposal review after the schema study
+and the user's decision to proceed through hypothesis-driven iterations.
+The managed direction and iterative approach are agreed; this written revision
+awaits review and approval, not an implementation or release Ready verdict.
 Reviewed revision 1 MD5: `de96080e5c2400f1eb23fa10811917d3`.
-The isolated I1 harness is implemented and tested. The production design below
-remains normative; the later implementation is documented in the
-[headless runtime reference](../../reference/xcode-headless-runtime.md).
-The dated component checkpoints below describe their own source state, not the
-final integration. This spec does not enable production admission or change the
-installed daemon. Earlier offline dependency work follows a
-[separate foundations plan](../plans/2026-09-19-xcode-headless-offline-foundations.md):
-at that checkpoint, production source had shared root-selection changes and a
-standalone durable effect journal; headless dispatch was not enabled. The
-[offline checkpoint](../../evidence/xcode-headless-offline-2026-09-19.md)
-distinguishes wired consumers from standalone components and records verification.
-This is not full I2; its source identity and verification are separate from the
-final I1 run. R8 explicitly revises prospective admission requirements together
-with runtime/wire/release R4; historical I1 contracts and evidence stay unchanged.
-
-The [September 20 continuation](../../evidence/xcode-headless-journal-integration-2026-09-20.md)
-adds the fixed-scope engine journal adapter and pre-admission startup recovery.
-Native Codex reads returned the correct A/B sentinels with explicit IDs after
-operator consent, but rejected absolute-path selectors. This is a bounded
-compatibility observation, not a production binding or isolation guarantee.
-The new integration passed its focused tests and independent source review;
-broader baseline failures are retained in the checkpoint rather than hidden.
-R7 left the trust model pending. On 2026-09-20 the user explicitly approved the
-trusted-local-project model and full migration implementation. R8 records that
-decision, not an implementation-complete, live-acceptance or release verdict.
-
-The [trusted-runtime checkpoint](../../evidence/xcode-headless-trusted-runtime-2026-09-20.md)
-adds native host/project inspection, the closed open/read contract and immutable
-trust-policy bundle, journal-driven workspace preparation, and a dedicated
-deadline-bound stdio transport. At that checkpoint these components were not the
-production broker/session/coordinator path. Its evidence is retained separately
-from both the earlier journal checkpoint and the later integrated implementation.
-
-The [completion plan](../plans/2026-09-20-xcode-headless-completion.md) joins the
-headless controller, common coordinator, durable effects, preparation before
-session policy, invocation-bound broker/shim routes, explicit operator controls
-and one-shot cold startup. Offline proof and actual packaged-host acceptance
-remain distinct. The old IDE-dependent backend is not a production fallback.
-Trust mutation is project-global and therefore requires global administration;
-diagnostics and reconciliation retain their explicit run scopes. Reads and
-binding revalidation have a 60-second operation limit, preparation a 720-second
-limit, and an invocation a fixed maximum lifetime of 24 hours without renewal.
-Release validation is implemented separately from collecting real host evidence;
-it cannot turn missing packaged consent or production cutover into a pass.
-The [final implementation record](../../evidence/xcode-headless-completion-2026-09-20.md)
-pins this integrated source and its verification, including baseline failures and
-the separate installed-host acceptance boundary.
-
-## Approved Trust Decision
-
-The production target is `trusted_local_project_v1`, not an Apple-enforced
-adversarial-checkout sandbox. Admission requires an explicit operator decision
-to trust the selected local project, pinned canonical root/project identities,
-UID, selected installation, service generation and initial structured workspace
-ID/path mapping. Model approval alone is neither per-project trust admission
-nor an Apple permission grant. Record `trust_policy_id` and its immutable
-`trust_policy_digest` alongside evaluated permissions and the tool allowlist.
-
-Before scoped dispatch, check observable drift: the pinned service generation,
-root/project identities, fresh structured status showing the exact project path
-still open, and current trust/permission/tool policy. Status need not supply an
-ID-to-path re-query that Apple does not expose. Always send the explicit bound
-workspace ID upstream; neither a server default nor workspace-list prose is
-mapping authority. Unknown tools stay denied until a closed, tested adapter
-exists. There are no automatic permission grants.
-
-Apple workspace references and build scripts may access outside the checkout.
-Ordinary path checks guard routing and accidental scope mistakes; they are not
-security confinement. Malicious concurrent filesystem changes, external Apple
-clients and close/reopen or hostile remap between observations are not sandboxed.
-The coordinator lock is cooperative among Chainworks clients, not an external
-Apple lock. The user accepted these limits; R8 does not claim atomic mapping,
-non-reassignable IDs or race-resistant checkout confinement.
-
-Mutators still require durable journaling, no automatic resend and uncertainty
-holds. Evaluated permission restrictions, canonical gates and remote-only UI
-policy are unchanged. Implementation is authorized; this documentation task
-does not authorize commits, deployment or live host operations.
+This document describes intended behavior, not implemented behavior.
 
 ## Intent And Boundaries
 
@@ -118,34 +41,18 @@ authorize a production lease or weaken a later admission requirement.
 
 | Contract | Scope / review items |
 | --- | --- |
-| [First iteration](2026-09-19-xcode-headless-iteration-1.md) | Closed I1 experiment, scenario-limited H1 support, retained deviations and evidence composition |
-| [Runtime and effects](2026-09-19-xcode-headless-runtime-contract.md) | Preparation before reuse, common coordinator, durable dispatch/outcomes, trusted-project admission and observable drift; P1-01/02/03/05 |
+| [First iteration](2026-09-19-xcode-headless-iteration-1.md) | H1, minimal implementation, two disposable fixtures, evidence and adaptation; current review decision |
+| [Runtime and effects](2026-09-19-xcode-headless-runtime-contract.md) | Preparation before reuse, common coordinator, durable dispatch/outcomes, live confinement; P1-01/02/03/05 |
 | [Wire and readback](2026-09-19-xcode-headless-wire-contract.md) | Sole manifest, digests, error matrix, effect API, handles, privilege and mixed versions; P1-04/06 |
 | [Release evidence](2026-09-19-xcode-headless-release-contract.md) | Reproducible receipt, required capabilities and fail-closed hold; P2-01 |
 
 [Review disposition](../../evidence/xcode-headless-review-response-2026-09-19.md)
 separates addressed design gaps from unresolved installed-contract facts.
 These children are one migration contract set, not permission to add unrelated
-features. The advertised Apple schemas are captured. Missing required admission
-or route evidence cannot be filled by prose or by declaring affected capabilities
-optional.
+features. The advertised Apple schemas are captured. Missing runtime guarantees
+cannot be filled by prose or by declaring every affected capability optional.
 
 ## Evidence And Current Gaps
-
-The [I1 closeout](../../evidence/xcode-headless-i1-live-2026-09-19.md) composes
-37 passing harness tests (351 total selected ACP/example tests, one existing
-ignored) with attempt `f39670ec-af8f-4032-bda7-73f04d419f54`: two opens,
-structured A/B mappings and explicit A/B/A reads on each of two connections,
-without reopening after reconnect. IDE absence and stable service generation
-were observed at every prescribed check. The runtime report remains `Partial`
-because its two offline cases are composed only at closeout; all live cases pass.
-
-Earlier blocked opens and the historical `fea2590b` read-oracle rejection remain
-unchanged. Apple's two-line representation refuted the one-line expectation,
-not cross-project routing. Adaptations cover nested permission fields, complete
-private transport logging, native-target fixtures and an exact two-line oracle.
-Unknown effects from the earlier attempts are retained, never automatically
-replayed or cleaned up. This is experimental routing evidence, not confinement.
 
 [Contract research](../../evidence/xcode-headless-mcp-research-2026-09-19.md)
 records the installed Xcode 27.0 build `27A266a`, selected developer directory,
@@ -154,14 +61,13 @@ official release history, discarded IDE prototype, and read-only probes.
 With the IDE closed, the independently running `com.apple.dt.mcp-server` host
 completed MCP initialization and exposed 54 tools. Its `XcodeListWorkspaces`
 call returned `isError: true` because the diagnostic agent was not approved.
-Those earlier research probes opened no project and granted no permission.
+No project was opened, permission granted, or build/test performed.
 
 The later [metadata-only contract study](../../evidence/xcode-headless-contract-2026-09-19/README.md)
 captured all 54 input/output schemas and negotiated MCP 2025-06-18 when offered
 a newer protocol. The earlier 2024-11-05 result was negotiation with that older
-offer. P1-04 exact upstream schema study is complete as `upstream54`. The closed
-facade is now implemented; live trusted-project route acceptance remains separate
-and unverified by the offline completion pass.
+offer. Exact upstream schema discovery is now complete; admitted facade and
+workspace/confinement acceptance are separate, still-unfinished obligations.
 
 Observed headless contracts:
 
@@ -174,22 +80,10 @@ Observed headless contracts:
 | `XcodeCloseWorkspace` | Workspace identifier argument |
 | `XcodeRead`, `BuildProject` | Optional workspace identifier; server defaults must not reach provider calls |
 
-Warm fixture opening, structured returned ID/path mapping, two-project routing
-and reconnect reads were observed in I1. Cold start, packaged-daemon permission
-identity and actual broker-route acceptance remain unverified. Atomic mapping,
-non-reusable IDs and execution-time confinement are not established and are not
-prerequisites under the approved trusted-project model.
-
-The user supplied a fresh read-only native `mcp-server status` observation on
-2026-09-20: `openWorkspaces` contains `{path, displayName, activeSchemeName}`,
-with no `workspaceIdentifier`. This is design rationale from that observation,
-not a new evidence file or a probe performed by this documentation revision.
-Initial structured open must provide the exact canonical path and ID; fresh
-status can subsequently confirm only that the exact path remains open under the
-same pinned service generation. It cannot prove the ID still denotes that path
-after an unobserved external close/reopen. Absolute-path selectors failed the
-native read at the previous checkpoint; use the explicit returned ID, not a
-path-selector fallback or prose-derived mapping.
+Cold start, successful project opening, authoritative identifier-to-path
+readback, two-project routing, and packaged-daemon permission identity remain
+unverified. Each belongs to an explicit iteration or release gate below, not
+an assumed Apple guarantee or a blanket prohibition on experimental work.
 Apple's [Xcode 27 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes)
 describe the headless preview and signed-agent/directory permissions; runtime
 behavior must still be checked against the selected installed toolchain.
@@ -213,8 +107,7 @@ Current code gaps at the source baseline:
 
 The available primary documentation, installed help and schema captures have
 answered the discovery questions; repeating that search is not a prerequisite
-for I1. The minimal implementation has now supplied the bounded observations
-above; R8 approves continuation under the explicit trusted-project contract.
+for I1. The next useful evidence is observed behavior of a minimal implementation.
 This is not a claim that no other information exists: incorporate later Apple
 documentation, new versions and experiment results when they change a decision.
 
@@ -222,12 +115,10 @@ documentation, new versions and experiment results when they change a decision.
 | --- | --- |
 | Observed | The installed headless service initialized and advertised 54 complete input/output schemas with the IDE absent; metadata availability is not project access |
 | Observed | A newer protocol offer negotiated 2025-06-18; 2024-11-05 was also negotiated, with the same tool definitions |
-| Observed in I1 | Open returned distinct IDs and matching structured paths; explicit A/B/A reads returned correct sentinels before and after bridge reconnect, with the same IDs and no reopen |
-| Advertised beyond the exercised subset | Workspace listing returns prose; many tools default an omitted workspace identifier; I1 did not test that default or expose it to providers |
+| Advertised, not exercised successfully | Open returns a required identifier and optional path; workspace listing returns prose; many tools default an omitted workspace identifier |
 | Documented | Apple describes signed-agent/folder permissions and workspace-reference access; this does not establish Chainworks checkout-only confinement |
-| Unverified live | Production broker/provider integration, cold start and packaged consent |
-| Observed on 2026-09-20, user-supplied | Native structured status confirms open paths but supplies no workspace IDs; it cannot refresh an ID/path association |
-| Accepted limitation in R8 | Workspace-ID non-reuse, atomic mapping validation, execution-time containment and isolation from external Apple clients are not guaranteed |
+| Unverified | Real open/read results, populated structured mapping, reconnect behavior, cold start and packaged consent |
+| Unestablished guarantee | Workspace-ID non-reuse, atomic mapping validation, execution-time containment and isolation of shared workspace state |
 
 **H1:** with Xcode IDE closed, a minimal Chainworks headless controller can open
 the exact project selected from an execution root, obtain an identifier and read
@@ -242,16 +133,14 @@ minimal slice. Do not require the answer before implementing the experiment.
 
 The first iteration exposes no provider tools and uses only disposable,
 known-content projects. It tests routing, not a security sandbox. A successful
-read cannot close P1-05 or establish universal isolation. R8 makes the explicit
-scope/trust decision: production must prove the trusted-project admission and
-scope controls below, not claim the stronger guarantees that I1 never tested.
+read cannot close P1-05 or establish universal isolation. If stronger production
+guarantees remain unavailable, propose an explicit reviewed scope/trust decision
+or a different enforcement route; do not silently lower the contract.
 
 Low change cost applies to this isolated development slice, not automatically
 to source writes, database migration, permissions, deployment or existing runs.
-The evidence register originally recorded H1 `not_run`; that historical baseline
-is retained. R5 composes offline root/fault checks with the latest live evidence
-as H1 Supported for this ordinary-routing scenario. Metadata alone did not
-establish H1, and this experiment does not implement the production migration.
+The evidence register starts with H1 `not_run`; metadata captures are not H1
+success. No first-iteration implementation or live open/read has occurred.
 
 ## Selected Approach
 
@@ -300,12 +189,9 @@ and containment checks at the destination. Record both paths. Other outside-root
 hints are rejected. A registry hint is never authority to change the execution
 root or permission profile.
 
-Explicit tool path arguments must satisfy the execution's evaluated filesystem
-rules; unsupported external arguments are denied. This is a routing/accident
-guard, not confinement of Apple's resolver. Linked workspace references,
-dependencies and authorized build scripts may reach outside the checkout.
-Operator project trust accepts that behavior without granting new tool or
-filesystem permissions or admitting otherwise forbidden build/test tools.
+Linked files and dependencies outside the checkout do not become writable
+merely because Xcode can see them. Tool-specific path checks intersect the
+execution's evaluated filesystem rules; unsupported external paths are denied.
 
 ## Host Lifecycle And Permissions
 
@@ -354,30 +240,26 @@ The immutable lease binding contains:
 
 - effective root and canonical project/workspace path;
 - service identity and generation, selected developer directory;
-- returned workspace identifier and initial structured open ID/path mapping;
-- run/execution provenance, operator project-trust admission, permission and
-  tool-policy digests, `trust_policy_id=trusted_local_project_v1` and
-  `trust_policy_digest`;
+- returned workspace identifier and independently verified path mapping;
+- run/execution provenance, permission and tool-policy digests;
 - headless contract epoch and validated capability/schema digest.
 
 Check both JSON-RPC errors and MCP `isError`. A successful outer response is not
 evidence of a successful open/read operation.
 
-Require the initial structured open result to contain a nonempty workspace ID
-and a `workspacePath` canonically equal to the requested path. A missing or
-mismatched value returns `workspace_identity_unverifiable`. Human-readable list
-prose, an opaque ID alone, an echoed request or path-only status cannot establish
-that initial association. I1 observations remain experimental, not live tickets.
+Require canonical equality of a returned `workspacePath` to the requested path.
+If the path is absent, use a supported structured readback that proves the same
+identifier-to-path mapping. Human-readable workspace-list prose, an opaque ID
+alone, or an echoed local request is not sufficient. If the installed contract
+cannot supply authoritative mapping, return `workspace_identity_unverifiable`
+and stop the migration's live-acceptance lane; do not weaken the invariant.
 
-Retain that initial association while pinning the service generation. Before
-each scoped dispatch, fresh structured status must confirm the exact canonical
-path is still open, and root/project identity and policy checks must still pass.
-Missing/unreadable status, observed disappearance, restart or other observable
-drift invalidates the binding. Do not demand a complete current ID/path re-query:
-the observed status has no ID. This checks continuity only to the extent
-observable; external close/reopen between probes or hostile remap can escape
-detection and is an accepted trust-model risk, not an atomic mapping proof.
-Do not expose close/reopen broker tools or use close/reopen to validate mapping.
+I1 records whether this mapping is available and performs controlled fixture
+reads through an experimental observation, not a production binding. Successful
+fixture routing with missing structured mapping is partial evidence; it cannot
+admit a provider. Before production broker integration, the mapping requirement
+must be met or explicitly revised through review. Missing required evidence
+never makes a lease project-ready.
 
 Preparation precedes engine session policy and fingerprint decisions on every
 invocation, including reuse. The manager requires a committed, revalidated
@@ -417,9 +299,8 @@ service/project pair. Coordinate operations across all broker backends:
 
 Validate scheme/destination/test-plan context for tools that depend on it.
 Do not infer per-run isolation of Apple's global workspace state from separate
-bridge PIDs. This lock coordinates Chainworks clients only; it neither locks out
-external Apple clients nor prevents their unobserved workspace changes. Tools
-without a closed, tested scoped adapter remain unavailable.
+bridge PIDs. This lock coordinates Chainworks clients only; unsupported tools
+whose scope depends on unverifiable external state remain unavailable.
 Cancellation or disconnect does not release a project into reuse until an
 in-flight effect is finished or protected by a durable uncertainty hold.
 
@@ -452,17 +333,15 @@ because a tool can be addressed to their workspace.
 
 For every workspace-scoped call, inject the bound workspace alias if omitted.
 Accept a supplied alias only if it denotes the exact binding, then translate
-internally to an explicit upstream identifier on every call. Reject another
-project, obsolete identifier, IDE-only tab argument, null/default selection,
-and unsupported argument forms.
+internally to the upstream identifier. Reject another project, obsolete identifier,
+IDE-only tab argument, null/default selection, and unsupported argument forms.
 Never strip an invalid selector and fall through to Apple's global default.
 
-Check path traversal, containment and deny rules for every path argument, plus
-the trusted-project admission and observable continuity checks before dispatch.
-These checks cannot close a race with another process. R8 does not require
-executor-side checkout confinement, non-reassignable IDs or atomic binding
-validation; it requires tested adapters, explicit scope, evaluated authorization
-and honest recording of the trusted-project limits defined by the runtime child.
+Check path traversal, containment and deny rules for every path argument, and
+live workspace mapping before every dispatch. Prechecks alone cannot close a
+race with another process. Require executor-side race-resistant containment and
+non-reassignable workspace identity or atomic binding validation; otherwise
+omit the tool. The runtime child defines this explicit admission boundary.
 
 Enforce authorization and normalization in the common forwarding boundary;
 HTTP routing, cached tool lists and warmup helpers cannot bypass it. Broker
@@ -486,12 +365,10 @@ transparently forwarded. The wire child fixes the exact scope and error rules.
 
 ## Failure, Restart And Cleanup
 
-Validate live service generation, exact open-path status and pinned root/project
-identity before every scoped dispatch; cached discovery is not sufficient. PID
-reuse, observed same-generation remapping/close, toolchain drift, workspace
-disappearance, trust/permission revocation or incompatible schema revokes
-affected bindings and leases. Path-only status cannot detect every same-generation
-remap or external close/reopen between observations.
+Validate live service generation and identifier-to-path authority before every
+dispatch; cached discovery is not proof. PID reuse, same-generation remapping,
+toolchain drift, workspace disappearance, permission
+revocation or incompatible schema revokes affected bindings and leases.
 Reacquisition must repeat readiness and binding checks before provider reuse.
 
 Every effect requires a durable prepared attempt and dispatch fence shared by
@@ -567,12 +444,11 @@ rewrite the complete broker or unrelated executor paths.
 
 ### I1: Implement, Test And Adapt The First Hypothesis
 
-The [first-iteration contract](2026-09-19-xcode-headless-iteration-1.md) and plan
-were approved and the bounded harness implemented. R5 closes that experiment
-with the per-case offline/live composition and retained deviations in the
-linked evidence. No daemon deployment or provider run was needed or performed.
-That I1 learning step did not itself approve the next slice; the September 20
-approval recorded in R8 now authorizes full implementation under this contract.
+Review the [first-iteration contract](2026-09-19-xcode-headless-iteration-1.md),
+then prepare its implementation plan for approval. Implement only the minimal
+controller/fixture path, verify offline, and run the separately authorized warm
+service experiment. Record per-case evidence, including partial/blocked results,
+before choosing the next slice. No daemon deployment or provider run is needed.
 
 Full mutation journaling, broker/shim coordination, public readback migration,
 cold service startup, packaged consent and release receipts are not I1 entry
@@ -580,20 +456,19 @@ requirements. Lifecycle open is still an effect: the experiment records dispatch
 intent, stops on uncertainty and never automatically reopens or resumes it.
 The child defines the bounded recovery rule, not production-grade dedupe.
 
-### I2-I4: Approved Implementation, Evidence-Gated Admission
+### I2-I4: Expand Only After Evidence Review
 
 | Iteration | Scope | Entry / exit decision |
 | --- | --- | --- |
-| I2 | Production root authority, prepare-before-reuse, closed read facade, binding and scoped readback | Implement approved trusted-project admission and observable continuity checks; then verify the actual broker lease with IDE absent under separate live authorization |
-| I3 | Additional capabilities, coordinated lifecycle/shim effects, durable outcomes and recovery | Admit each capability only after its closed request/result/error adapter, trusted-project scope controls and effect tests; complete coordinator/journal before production lifecycle open, including if I2 needs it |
+| I2 | Production root authority, prepare-before-reuse, closed read facade, binding and scoped readback | Review I1 evidence and resolve production mapping/confinement admission first; then verify the actual broker lease with IDE absent |
+| I3 | Additional capabilities, coordinated lifecycle/shim effects, durable outcomes and recovery | Admit each capability only after its own request/result/effect and confinement proof; complete coordinator/journal before production lifecycle open, including if I2 needs it |
 | I4 | Packaged identity, controlled cold start, complete workflow coverage and release | Validate runtime/wire contracts, canonical gates and the release receipt before Ops rollout/retry |
 
 These are dependency boundaries, not an instruction to finish all I3 code before
 learning from I1. I2 cannot silently enable production workspace open while its
 effect prerequisites are deferred to I3. Later child contracts and plans are
-revised from recorded evidence and reviewed before expanding authority. R8
-authorizes implementation, not automatic capability admission, live operations
-or release. Neither that approval nor an I1 pass restores IDE fallback.
+revised from recorded evidence and reviewed before expanding authority. An I1
+pass does not itself approve I2-I4 or restore any IDE fallback.
 
 For the production slices, use injected process/CLI/MCP fixtures and RED/GREEN
 tests for each invariant:
@@ -601,18 +476,17 @@ tests for each invariant:
 | Area | Required cases |
 | --- | --- |
 | Host | Absent IDE, cold/warm service, wrong UID/install, ambiguous hosts, PID reuse |
-| Permission/trust | Missing or revoked operator project trust, mismatched policy digest, enabled but unapproved, pending, denied, revoked, unsafe global grants; zero auto-grants |
+| Permission | Enabled but unapproved, pending, denied, revoked, unsafe global grants |
 | Project | Repo versus implementation worktree, missing root, multiple candidates, symlink escape, exact legacy remap |
-| Binding | Missing/mismatched initial open ID/path, MCP `isError`, path-only fresh status, missing status, observed disappearance/restart; no prose or default mapping |
+| Binding | Optional/mismatched path, MCP `isError`, unverifiable mapping, workspace disappearance |
 | Facade | Missing/foreign/null/IDE selectors, disallowed paths, read-only effects, lifecycle and unknown-method denial |
 | Protocol | ID isolation, notifications, list changes, schema incompatibility, bounded errors/output |
 | Concurrency | Single-flight open, read sharing, exclusive mutation, queue timeout, cancellation, no cross-run backend reuse |
 | Recovery | Service/daemon restart, stale tokens, unknown mutation outcome, no replay or foreign workspace cleanup |
 | Integration | Provider HTTP payload, same cwd/shim/MCP root, repair restrictions, fingerprint reset, old observation decoding |
 
-The child contracts add required fault injection, observed same-generation drift,
-honest limits for undetectable external changes, two-daemon/different-DB
-exclusion, public redaction and mixed-version fixtures.
+The child contracts add required fault injection, same-generation remap races,
+two-daemon/different-DB exclusion, public redaction and mixed-version fixtures.
 
 Exercise the complete ACP suite and focused engine/domain/DB/GraphQL/MCP tests
 through managed Cargo. Update the existing P051 gate family without renaming its
@@ -638,35 +512,20 @@ Update `docs/reference/xcode-mcp-bridge-pool.md`, related gate/runtime reference
 and obsolete IDE-launch guidance only when they describe implemented behavior.
 Keep the research record's discarded prototype evidence clearly historical.
 
-## Implementation Handoff
+## Review Handoff
 
-R8 records the user's explicit September 20 trusted-local-project and full
-implementation approval; runtime/wire/release children are R4. The trust-model
-decision is no longer pending. Continue implementation and verify the actual
-admitted routes against these contracts; do not repeat upstream schema discovery
-as a prerequisite. P1-04's `upstream54` study is complete, but its closed facade
-and production acceptance are incomplete. No implementation-complete or release
-verdict follows from this spec edit.
+Review revision 3 and all linked children together. The immediate question is
+whether I1 is sufficiently bounded to plan and implement, with its explicit
+uncertainties and no production exposure. Separately assess whether later
+admission/release conditions preserve the original review's safeguards.
 
-R3 planning acceptance, R4's blocked attempts, R5's composed I1 closeout and R7's
-then-pending trust decision remain historical. Preserve the I1 spec, plans and
-all evidence files/identities; R8 does not retroactively revise their contracts
-or results. Lifecycle-effect prerequisites remain required for production open.
-
-Keep the I1 experimental verdict separate from full-migration/release
+Report an I1 planning-readiness verdict separately from full-migration/release
 readiness. Do not call P1-01 through P2-01 implemented or P1-05 resolved because
 they have been specified or assigned to a later iteration. The
 [review disposition](../../evidence/xcode-headless-review-response-2026-09-19.md)
-tracks that distinction, historical identities and the R5 identity.
+tracks that distinction and the re-review questions.
 
-Historical I1 authorization covered inspected fresh pairs with per-attempt
-identity checks and no replay; the then-current pause was until September 20.
-It is not today's next-decision gate or authorization for new live work. The
-R8 documentation-only revision edited only these four specs: no probes,
-permission actions, service/IDE/run operations, plans, evidence, source edits,
-commits or pushes in that revision. Later implementation has its own record above.
-At the final I1 run, I1 had changed no production code or frozen inputs.
-Later offline dependency work has a separate source identity and is outside
-this experimental verdict; no current-tree 575-input match is claimed.
-Development consent does not establish packaged consent; no release or
-independent production Ready verdict is claimed.
+After written-spec approval, write the I1 implementation plan; its execution
+method is selected after plan review. This revision is documentation only.
+No production code, permission, running service, deployment or frozen input
+changed while preparing it. No independent Ready verdict is claimed.

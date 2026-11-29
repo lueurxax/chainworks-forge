@@ -33,37 +33,42 @@
       "model_id": "gpt-6-luna",
       "display_name": "Luna 6",
       "allowed_efforts": ["low", "medium", "high", "xhigh", "max"]
+    },
+    {
+      "model_id": "gpt-6.1-sol",
+      "display_name": "Sol 6.1",
+      "allowed_efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]
     }
   ],
   "production_profiles": [
     {
       "backend_profile_id": "codex_orchestrator_high",
-      "model_id": "gpt-6-sol",
+      "model_id": "gpt-6.1-sol",
       "effort": "high"
     },
     {
       "backend_profile_id": "codex_architect_high",
-      "model_id": "gpt-6-sol",
+      "model_id": "gpt-6.1-sol",
       "effort": "high"
     },
     {
       "backend_profile_id": "codex_audit_high",
-      "model_id": "gpt-6-sol",
+      "model_id": "gpt-6.1-sol",
       "effort": "high"
     },
     {
       "backend_profile_id": "codex_writer_high",
-      "model_id": "gpt-6-sol",
+      "model_id": "gpt-6.1-sol",
       "effort": "high"
     },
     {
       "backend_profile_id": "codex_builder_high",
-      "model_id": "gpt-6-sol",
+      "model_id": "gpt-6.1-sol",
       "effort": "high"
     },
     {
       "backend_profile_id": "codex_orchestrator_acp",
-      "model_id": "gpt-6-sol",
+      "model_id": "gpt-6.1-sol",
       "effort": "high"
     },
     {

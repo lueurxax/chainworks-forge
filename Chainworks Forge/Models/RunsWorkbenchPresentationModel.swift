@@ -16,6 +16,7 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
     @Published private(set) var freshnessAndHealth: FreshnessHealth?
     @Published private(set) var timelineEntries: [TimelineEntry] = []
     @Published private(set) var activeTimelineAgents: [ActiveTimelineAgent] = []
+    @Published private(set) var stageExecutions: [P031StageAgentExecutionReadModel] = []
     @Published private(set) var selectedActiveTimelineAgentID: String?
     @Published private(set) var approvalInbox: P031ApprovalInboxPresentation?
     @Published private(set) var deferredStates: [DeferredStateRow] = []
@@ -113,6 +114,7 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
                     isCurrent: stage.isCurrent,
                     iterationText: stage.iterationText,
                     attemptText: stage.attemptText,
+                    attemptNumber: stage.attemptNumber,
                     startedLabel: stage.startedLabel,
                     completedLabel: stage.completedLabel,
                     durationLabel: stage.durationLabel,
@@ -300,8 +302,24 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         implementationCompletion = detail.implementationCompletion
         sideEffectReadback = detail.sideEffectReadback
         outputContractRepair = detail.outputContractRepair
+        let existingAgents = self.activeTimelineAgents
         activeTimelineAgents = detail.activeAgentTimelineEntries.map { entry in
-            ActiveTimelineAgent(
+            let clientObservedAt: Date
+            if let existing = existingAgents.first(where: {
+                $0.id == entry.agentID &&
+                $0.agentExecutionID == entry.agentExecutionID &&
+                $0.stageExecutionID == entry.stageExecutionID &&
+                $0.attemptIndex == entry.attemptIndex
+            }) {
+                let hasActivityChanged = (existing.status != entry.status)
+                    || (existing.eventCount != (entry.eventCount ?? 0))
+                    || (existing.latestAt != entry.timestamp)
+                clientObservedAt = hasActivityChanged ? entry.clientObservedAt : existing.clientObservedAt
+            } else {
+                clientObservedAt = entry.clientObservedAt
+            }
+
+            return ActiveTimelineAgent(
                 id: entry.agentID,
                 title: entry.title,
                 providerID: entry.providerID,
@@ -315,9 +333,14 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
                 latestAt: entry.timestamp,
                 eventCount: entry.eventCount ?? 0,
                 selectionOrder: entry.selectionOrder,
-                selectionUnavailableReason: entry.selectionUnavailableReason
+                selectionUnavailableReason: entry.selectionUnavailableReason,
+                agentExecutionID: entry.agentExecutionID,
+                stageExecutionID: entry.stageExecutionID,
+                attemptIndex: entry.attemptIndex,
+                clientObservedAt: clientObservedAt
             )
         }
+        stageExecutions = detail.stageExecutions
         timelineEntries = []
 
         if let error = detail.errorDescription {
@@ -443,6 +466,7 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         let isCurrent: Bool
         let iterationText: String?
         let attemptText: String?
+        let attemptNumber: Int?
         let startedLabel: String?
         let completedLabel: String?
         let durationLabel: String?
@@ -453,6 +477,50 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         let occurrences: [StageOccurrence]
         let hiddenOccurrenceCount: Int
         let transitions: [StageTransition]
+
+        init(
+            id: String,
+            ordinal: Int,
+            title: String,
+            ownerAgentTitle: String,
+            status: String,
+            statusText: String,
+            isCurrent: Bool,
+            iterationText: String? = nil,
+            attemptText: String? = nil,
+            attemptNumber: Int? = nil,
+            startedLabel: String? = nil,
+            completedLabel: String? = nil,
+            durationLabel: String? = nil,
+            evidenceLabels: [String] = [],
+            artifactCount: Int = 0,
+            communicationCount: Int = 0,
+            approvalRequired: Bool = false,
+            occurrences: [StageOccurrence] = [],
+            hiddenOccurrenceCount: Int = 0,
+            transitions: [StageTransition] = []
+        ) {
+            self.id = id
+            self.ordinal = ordinal
+            self.title = title
+            self.ownerAgentTitle = ownerAgentTitle
+            self.status = status
+            self.statusText = statusText
+            self.isCurrent = isCurrent
+            self.iterationText = iterationText
+            self.attemptText = attemptText
+            self.attemptNumber = attemptNumber
+            self.startedLabel = startedLabel
+            self.completedLabel = completedLabel
+            self.durationLabel = durationLabel
+            self.evidenceLabels = evidenceLabels
+            self.artifactCount = artifactCount
+            self.communicationCount = communicationCount
+            self.approvalRequired = approvalRequired
+            self.occurrences = occurrences
+            self.hiddenOccurrenceCount = hiddenOccurrenceCount
+            self.transitions = transitions
+        }
     }
 
     struct StageTopologyColumn: Identifiable, Equatable {
@@ -733,6 +801,10 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         let eventCount: Int
         let selectionOrder: Int?
         let selectionUnavailableReason: String?
+        let agentExecutionID: String?
+        let stageExecutionID: String?
+        let attemptIndex: Int?
+        let clientObservedAt: Date
 
         init(
             id: String,
@@ -748,7 +820,11 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
             latestAt: Date,
             eventCount: Int,
             selectionOrder: Int?,
-            selectionUnavailableReason: String?
+            selectionUnavailableReason: String?,
+            agentExecutionID: String? = nil,
+            stageExecutionID: String? = nil,
+            attemptIndex: Int? = nil,
+            clientObservedAt: Date = Date()
         ) {
             self.id = id
             self.title = title
@@ -764,6 +840,10 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
             self.eventCount = eventCount
             self.selectionOrder = selectionOrder
             self.selectionUnavailableReason = selectionUnavailableReason
+            self.agentExecutionID = agentExecutionID
+            self.stageExecutionID = stageExecutionID
+            self.attemptIndex = attemptIndex
+            self.clientObservedAt = clientObservedAt
         }
     }
 
@@ -814,6 +894,12 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         let isTerminal: Bool
         let stateLabel: String?
         let providerID: String?
+        let attemptIndex: Int?
+        let agentExecutionID: String?
+        let stageExecutionID: String?
+        let receivedAt: Date
+        let terminalOutcome: String?
+        let eventKind: String?
 
         init(
             id: String,
@@ -839,7 +925,13 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
             isStreaming: Bool = false,
             isTerminal: Bool = false,
             stateLabel: String? = nil,
-            providerID: String? = nil
+            providerID: String? = nil,
+            attemptIndex: Int? = nil,
+            agentExecutionID: String? = nil,
+            stageExecutionID: String? = nil,
+            receivedAt: Date = Date(),
+            terminalOutcome: String? = nil,
+            eventKind: String? = nil
         ) {
             self.id = id
             self.kind = kind
@@ -865,6 +957,12 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
             self.isTerminal = isTerminal
             self.stateLabel = stateLabel
             self.providerID = providerID
+            self.attemptIndex = attemptIndex
+            self.agentExecutionID = agentExecutionID
+            self.stageExecutionID = stageExecutionID
+            self.receivedAt = receivedAt
+            self.terminalOutcome = terminalOutcome
+            self.eventKind = eventKind
         }
     }
 

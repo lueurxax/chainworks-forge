@@ -25,11 +25,8 @@ struct P031AccessibilityMarker: View {
     let identifier: String
 
     var body: some View {
-        Text(" ")
-            .font(.system(size: 1))
+        Color.clear
             .frame(width: 1, height: 1)
-            .foregroundStyle(.clear)
-            .accessibilityLabel(identifier)
             .accessibilityIdentifier(identifier)
     }
 }

@@ -27,8 +27,8 @@ nonisolated enum CodexModelVariantPolicyUnavailableReason: String, Equatable, Se
 nonisolated enum CodexModelVariantPolicyLoader {
     static let resourceName = "codex-model-variant-matrix.v1"
     static let resourceExtension = "json"
-    static let expectedByteCount = 2_269
-    static let expectedSHA256 = "954628a831f307e177be92f21970fc7b42cddded3619a5dc69cd66683a64fa5d"
+    static let expectedByteCount = 2_436
+    static let expectedSHA256 = "e708303e1acf80e5efced00d4fdae0f07648fe50848c827a807cc8ffc4e10b56"
 
     nonisolated static func loadBundled(
         bundle: Bundle = .main

@@ -174,7 +174,7 @@ The repository is no longer a scaffold. It already contains the core control-pla
   - replayable `GO/HOLD` decision snapshots
   - approved-host current-head proof gates
 - layered test gates for fast runtime validation, remote UI smoke, and full sign-off
-- consolidated macOS operator shell: four-surface navigation, old-route compatibility, `RunsWorkbenchPresentationModel` and shared deferred-state types, Definitions segmented surface over Agent Catalog and Workflow Inspector, System Readiness/provider diagnostics inside Settings, active-agent Timeline projection in Runs, dogfood evidence, remote UI/accessibility proof, and rollout readback
+- consolidated macOS operator shell: four-surface navigation, old-route compatibility, `RunsWorkbenchPresentationModel` and shared deferred-state types, Definitions segmented surface over Agent Catalog and Workflow Inspector, System Readiness/provider diagnostics inside Settings, [stage-grouped parallel agent Timeline lanes](docs/reference/macos-operator-navigation.md#timeline) with attempt identity and reading protection, dogfood evidence, remote UI/accessibility proof, and rollout readback
 
 ## Repository Layout
 

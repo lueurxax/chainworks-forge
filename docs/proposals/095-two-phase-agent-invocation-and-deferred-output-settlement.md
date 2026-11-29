@@ -3,8 +3,9 @@
 | Field | Value |
 |---|---|
 | Date | 2026-05-28 |
-| Status | Draft |
+| Status | Implementation-Ready (2026-09-20) |
 | Author | Codex |
+| Implementation Audit | Self-authored from P095 design; see section 14 |
 | Depends on | implemented [P079 output repair/fallback contract](../reference/output-contracts-failure-evidence-and-recovery.md#p079-output-contract-repair-and-fallback-details), implemented P086 agent work continuation and provider-session resumption baseline, implemented [code-writer completion freshness and repair contract](../reference/output-contracts-failure-evidence-and-recovery.md#code-writer-completion-freshness-and-repair-p088-retained-alias) (retained P088 alias), implemented workflow-owned quality-gate boundary contract in [`workflow-execution-engine.md`](../reference/workflow-execution-engine.md#quality-gate-blocker-boundary-transitions) and [`output-contracts-failure-evidence-and-recovery.md`](../reference/output-contracts-failure-evidence-and-recovery.md#workflow-owned-quality-gate-boundary-contracts), implemented storage/evidence-spooling baseline |
 | Related | `docs/reference/acp-runtime-transport.md`, `docs/reference/rust-control-plane.md`, `docs/reference/workflow-execution-engine.md`, `docs/reference/output-contracts-failure-evidence-and-recovery.md`, `docs/reference/agent-work-continuation.md` |
 | Scope | Define the normal `code_writer` invocation lifecycle as a short work turn, server-owned deterministic readback, separate output collection turn, and strict settlement. |

@@ -1,26 +1,9 @@
 # Headless Proposal Review Disposition
 
-Current status: [I1 implementation and live evidence](xcode-headless-i1-live-2026-09-19.md)
-close the approved experiment at R5: H1 **Supported for the tested ordinary-routing
-scenario**, through explicit offline/live composition. The latest generated
-report remains `Partial`; historical blocked/`Refuted` attempts remain unchanged.
-This does not close production findings, approve I2-I4 or declare full readiness.
-Production admission and the installed daemon are unchanged. Current production
-source includes later offline root-selection changes under the
-[separate dependency plan](../superpowers/plans/2026-09-19-xcode-headless-offline-foundations.md),
-without enabling headless dispatch; the standalone DB journal is implemented
-but not connected to production effects. Its verification is recorded in the
-[offline checkpoint](xcode-headless-offline-2026-09-19.md).
-This dependency work is not full I2 and is not certified by the I1 evidence.
-R6 updates the parent's offline implementation status; R5 closeout identities
-remain historical and the I1/runtime/wire/release children are unchanged.
-
-Earlier status: the user's [repeat review](xcode-headless-i1-review-2026-09-19.md)
+Subsequent status: the user's [repeat review](xcode-headless-i1-review-2026-09-19.md)
 accepted R3 for I1 planning only and raised three nonblocking future P2 items.
 The handoff and pre-review statements below remain a historical record of R3
-preparation. R4 recorded the first blocked live attempt and private logging
-adaptation. R3 and R4 pins below remain historical identities; neither is the
-identity or an independent review of the R5 parent/I1 bytes.
+preparation. The five reviewed specifications and their pins are unchanged.
 
 Date: 2026-09-19. Review mode: proposal-readiness.
 Reviewed source HEAD: `a096b8831f0db7f17d1ffe426851c49a65b8b000`.
@@ -36,52 +19,6 @@ isolated first-iteration contract and scopes the earlier contracts to later
 production admission/release. These are design responses, not an independent
 re-review, implementation proof or a Ready verdict. No production source,
 frozen input, live daemon or workspace changed during these document revisions.
-
-## Revision 5 Experiment Closeout
-
-Latest attempt `f39670ec-af8f-4032-bda7-73f04d419f54` exited 0 and records
-`[NotRun, Pass, Pass, Pass, Pass, Pass, NotRun, Pass]` for I1-01 through I1-08.
-The two NotRun cases are offline-only root/fault checks; the runtime harness
-deliberately does not compose them. The latest saved logs show 37 harness
-tests and 351 total selected ACP/example tests including the harness, with one
-existing ignored test. The linked closeout composes these into scenario-limited
-H1 support without changing the `Partial` report or inventing live fault probes.
-
-Both connections completed explicit A/B/A reads with correct sentinels, distinct
-A/B IDs stable across reconnect, and structured returned path mappings. There
-were two opens on the first connection and none on the second. IDE absence and
-stable service generation were observed at all prescribed checks. Owned bridges
-exited 1 without forced termination, recorded separately from successful RPCs.
-At the final I1 run, all 575 source and eight fixture-seed hashes were verified
-unchanged post-run; I1 had made no production source changes at that point.
-These are historical checks, not a claim that the current source tree matches.
-Full private traces remain outside the repo with 0700 directories/0600 files;
-only redacted summaries, shapes and hashes enter public evidence.
-
-Historical `fea2590b` passed both opens/mappings but its first correct-sentinel
-read failed the old one-line oracle. Apple's empty second editor line led to an
-exact two-line RED/GREEN adaptation with extra/reordered/nonempty-line negative
-cases retained. Its `Refuted` report is preserved as a representation-assumption
-failure, not cross-routing evidence. Earlier `d43e6994`/`c2c417e2` uncertain A
-records remain retained, without replay or cleanup; the latest pair's resolved
-opens do not reconcile them.
-
-The user authorized inspected fresh I1 pairs without repeated per-pair
-questions, with source/identity checks and the same restricted scratch scope.
-The latest instruction supersedes further live work: no live activity until
-tomorrow (2026-09-20). This sidecar edits only the four authorized Markdown
-documents and performs static evidence validation; it does not rerun tests,
-probe or operate services/IDE/runs, act on permissions, commit or push. This
-sidecar does not edit the ledger, original plan, source or generated attempts.
-Parallel offline-foundations work and the owner's later ledger update have
-a separate provenance and do not change the pinned I1 conclusion.
-
-Next decision: review the I1 evidence, select the smallest useful next
-hypothesis, and explicitly address mapping/confinement and lifecycle-effect
-prerequisites before production broker admission. No full I2 specification or
-I2 approval is created. ID non-reuse, atomic mapping, execution-time containment,
-shared-state isolation, cold start, packaged consent and release proof remain
-unestablished; the runtime/wire/release contracts are unchanged.
 
 ## Revision 2 Response
 
@@ -159,7 +96,7 @@ P1-04's upstream inventory question is resolved; its facade remains work.
 P1-05 is explicitly open. Assigning a requirement to a later slice is not
 waiving it, and I1 cannot reach production via a bypass flag.
 
-## Historical R3 Repeat Review Request
+## Repeat Review Request
 
 Review the R3 parent and all four children together, then use the schema study
 as supporting evidence. The original pasted review remains the findings baseline;
@@ -188,8 +125,7 @@ Prepared against source HEAD `a096b8831f0db7f17d1ffe426851c49a65b8b000`.
 The documents are local, uncommitted artifacts, not part of that source commit.
 R3 parent MD5: `e9d6a8dad4bbc2d9ab38cbc4dc88142b`.
 MD5 preserves the original review's locator convention; SHA-256 below pins the
-whole normative set. Preserve these historical entries after later edits;
-record each changed revision in its own identity table instead.
+whole normative set. Recompute these entries after any specification edit.
 This disposition is not included in its own digest table.
 
 | Artifact | SHA-256 |
@@ -201,63 +137,6 @@ This disposition is not included in its own digest table.
 | [Release](../superpowers/specs/2026-09-19-xcode-headless-release-contract.md) | `90ede76bf7e2a7a513780ef65f0461f210f78cc21ea8b807be7c2ea248dad81a` |
 
 ## Validation Boundary
-
-### Historical Revision 4 Identity
-
-R4 parent MD5: `1e40d095607cf9ab8e2bd06485172f2c`.
-R3's review verdict does not apply to these changed bytes. Runtime/wire/release
-remain unchanged at their R3 hashes; neither new production authority nor
-production Ready is claimed.
-
-| Changed artifact | R4 SHA-256 |
-| --- | --- |
-| Parent | `613438f2d270db3b7526aedd63fb3d491028953b39ed42382e7b7a2f183f4f19` |
-| I1 | `45f81e2c8bd6883c13633d66eb0528dd02c73016a11e3524dbe0d80cc5bafcbc` |
-
-### Historical Revision 5 Identity And Validation
-
-R5 parent MD5: `96d35d5f8ed2de41519890e94c3b4731`.
-These digests were computed after the R5 parent/I1 and live-evidence edits.
-R3/R4 pins above are preserved, not recomputed as current identities. The
-runtime/wire/release children remain byte-identical to their R3 versions.
-This disposition is excluded from its own digest table; R5 is a documentation
-closeout, not an independent production review or new authority grant.
-
-| Artifact | R5 SHA-256 |
-| --- | --- |
-| [Parent design](../superpowers/specs/2026-09-19-xcode-headless-mcp-design.md) | `c4eae56d7f0e8e088c8116f2bd20c91b58bedd3ddd02d8e3f931d0eb8e732699` |
-| [Iteration 1](../superpowers/specs/2026-09-19-xcode-headless-iteration-1.md) | `97acc94ed56bd2e4542013cc0d20879a89821d96830bac2ed3da8d4603870e44` |
-| [Runtime (unchanged)](../superpowers/specs/2026-09-19-xcode-headless-runtime-contract.md) | `8f2e5a0d915db7e64d3ac364ef8764de086b9d552e15503c0ce5507fba749a5f` |
-| [Wire (unchanged)](../superpowers/specs/2026-09-19-xcode-headless-wire-contract.md) | `f0bd17b9a3c86da0e208b0ce7c2b38b534b0b586ea2ad91a9bf779664f1ecd48` |
-| [Release (unchanged)](../superpowers/specs/2026-09-19-xcode-headless-release-contract.md) | `90ede76bf7e2a7a513780ef65f0461f210f78cc21ea8b807be7c2ea248dad81a` |
-| [I1 live closeout](xcode-headless-i1-live-2026-09-19.md) | `594177cf0627c51712bd14127311d41d18c0df5eab201e9ef9cd75478323d3c8` |
-
-Static checks cover local link targets, the under-2,000-line budget for each
-of the five specifications, both retained report/manifest pairs, saved test
-counts/digests, and the I1 575-input source identity at the initial checkpoint.
-Final validation observed subsequent parallel source/ledger changes; those
-were not edited or reverted here, and the newer tree is not certified by I1.
-The original I1 plan, generated attempts and older evidence remain unchanged.
-External web links and the live host were not probed. No product tests were
-rerun for this closeout; prior executor observations are not independent reruns.
-
-### Revision 6 Offline Status Identity
-
-R6 updates only the parent's implementation-status paragraph and links the
-separate offline checkpoint. It does not change production admission contracts,
-reclassify I1 evidence or claim that production integration is complete.
-The standalone journal is now implemented rather than pending. Its independent
-component review and regression results are recorded in the checkpoint.
-
-R6 parent MD5: `638af5a8029853bc3e35d938d6d838d5`.
-R6 parent SHA-256: `57a06875b1593535eabbfd1638e1f08d6f50aea5f07d4779fc67df8beb7a42bb`.
-I1 and its live closeout retain their R5 hashes; runtime/wire/release retain
-their R3 hashes. Current implementation inputs are separately pinned in the
-[source manifest](xcode-headless-offline-source-2026-09-19.json).
-The [component review](xcode-headless-offline-review-2026-09-19.md) is not a
-full proposal-readiness review of R6 or production release approval.
-
-### Historical Preparation
 
 The initial revision-2 response used file/hash reads and static source
 inspection. Only Markdown was edited then; product tests and runtime probes

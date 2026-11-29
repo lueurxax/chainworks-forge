@@ -18,10 +18,10 @@ struct CodexModelVariantTruthTests {
         )
         let data = try Data(contentsOf: url)
 
-        #expect(data.count == 2_269)
+        #expect(data.count == 2_436)
         #expect(
             SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-                == "954628a831f307e177be92f21970fc7b42cddded3619a5dc69cd66683a64fa5d"
+                == "e708303e1acf80e5efced00d4fdae0f07648fe50848c827a807cc8ffc4e10b56"
         )
         guard case .available = CodexModelVariantPolicyLoader.load(data: data) else {
             Issue.record("pinned bundled policy must load")
@@ -70,7 +70,7 @@ struct CodexModelVariantTruthTests {
     func formatterCoversKnownLegacyMissingAndUnavailableStates() throws {
         let policy = try pinnedPolicy()
 
-        for (model, token) in [("gpt-6-sol", "Sol 6"), ("gpt-6-luna", "Luna 6")] {
+        for (model, token) in [("gpt-6.1-sol", "Sol 6.1"), ("gpt-6-sol", "Sol 6"), ("gpt-6-luna", "Luna 6")] {
             #expect(
                 CodexPlannedAssignmentFormatter.presentation(
                     provider: "codex",
@@ -166,6 +166,7 @@ struct CodexModelVariantTruthTests {
     func formatterSurfaceTableUsesOneAccessibilityTruth() throws {
         let policy = try pinnedPolicy()
         let inputs: [(String, String?, String?)] = [
+            ("codex", "gpt-6.1-sol", "high"),
             ("codex", "gpt-6-sol", "high"),
             ("codex", "gpt-6-luna", "high"),
             ("codex", "gpt-5.6-sol", "max"),

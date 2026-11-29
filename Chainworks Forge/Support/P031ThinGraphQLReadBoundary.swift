@@ -703,6 +703,7 @@ struct P031GraphQLSubscriptionClient<Transport: P031GraphQLSubscriptionTransport
       let task = Task {
         do {
           for try await data in stream {
+            guard !data.isEmpty else { continue }
             let payload = try P031GraphQLResponseDecoder.decode(
               payloadType,
               from: data,
@@ -779,7 +780,7 @@ struct P031URLSessionGraphQLSubscriptionTransport: P031GraphQLSubscriptionTransp
 
   nonisolated func subscribe(_ request: P031GraphQLReadRequest) -> AsyncThrowingStream<Data, Error> {
     let socket = urlSession.webSocketTask(with: Self.subscribeRequest(for: endpoint))
-    return AsyncThrowingStream { continuation in
+    return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(256)) { continuation in
       let task = Task {
         await Self.drive(
           socket: socket,
@@ -889,6 +890,7 @@ struct P031URLSessionGraphQLSubscriptionTransport: P031GraphQLSubscriptionTransp
       case .acknowledge:
         do {
           try await socket.send(.string(try subscribeFrame(for: request)))
+          continuation.yield(Data())
         } catch {
           continuation.finish(
             throwing: P031GraphQLReadBoundaryError.transportFailed(error.localizedDescription)
@@ -896,7 +898,13 @@ struct P031URLSessionGraphQLSubscriptionTransport: P031GraphQLSubscriptionTransp
           return
         }
       case .next(let payload):
-        continuation.yield(payload)
+        let yieldResult = continuation.yield(payload)
+        if case .dropped = yieldResult {
+          continuation.finish(
+            throwing: P031GraphQLReadBoundaryError.transportFailed("buffer_overflow")
+          )
+          return
+        }
       case .complete:
         continuation.finish()
         return
@@ -2127,6 +2135,9 @@ struct P031RuntimeTimelineEventReadModel: Decodable, Equatable, Sendable {
   let isStreaming: Bool?
   let isTerminal: Bool?
   let stateLabel: String?
+  let terminalOutcome: String?
+  let gapDetected: Bool?
+  let requiresFullRefetch: Bool?
 
   enum CodingKeys: String, CodingKey {
     case id
@@ -2152,6 +2163,9 @@ struct P031RuntimeTimelineEventReadModel: Decodable, Equatable, Sendable {
     case isStreaming
     case isTerminal
     case stateLabel
+    case terminalOutcome
+    case gapDetected
+    case requiresFullRefetch
   }
 
   nonisolated init(
@@ -2177,7 +2191,10 @@ struct P031RuntimeTimelineEventReadModel: Decodable, Equatable, Sendable {
     chunkCount: Int? = nil,
     isStreaming: Bool? = nil,
     isTerminal: Bool? = nil,
-    stateLabel: String? = nil
+    stateLabel: String? = nil,
+    terminalOutcome: String? = nil,
+    gapDetected: Bool? = nil,
+    requiresFullRefetch: Bool? = nil
   ) {
     self.id = id
     self.runID = runID
@@ -2202,6 +2219,9 @@ struct P031RuntimeTimelineEventReadModel: Decodable, Equatable, Sendable {
     self.isStreaming = isStreaming
     self.isTerminal = isTerminal
     self.stateLabel = stateLabel
+    self.terminalOutcome = terminalOutcome
+    self.gapDetected = gapDetected
+    self.requiresFullRefetch = requiresFullRefetch
   }
 
   nonisolated init(from decoder: Decoder) throws {
@@ -2229,6 +2249,39 @@ struct P031RuntimeTimelineEventReadModel: Decodable, Equatable, Sendable {
     self.isStreaming = try container.decodeIfPresent(Bool.self, forKey: .isStreaming)
     self.isTerminal = try container.decodeIfPresent(Bool.self, forKey: .isTerminal)
     self.stateLabel = try container.decodeIfPresent(String.self, forKey: .stateLabel)
+    self.terminalOutcome = try container.decodeIfPresent(String.self, forKey: .terminalOutcome)
+    self.gapDetected = try container.decodeIfPresent(Bool.self, forKey: .gapDetected)
+    self.requiresFullRefetch = try container.decodeIfPresent(Bool.self, forKey: .requiresFullRefetch)
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encodeIfPresent(id, forKey: .id)
+    try container.encode(runID, forKey: .runID)
+    try container.encode(stageID, forKey: .stageID)
+    try container.encode(agentID, forKey: .agentID)
+    try container.encode(provider, forKey: .provider)
+    try container.encode(eventKind, forKey: .eventKind)
+    try container.encodeIfPresent(title, forKey: .title)
+    try container.encodeIfPresent(detail, forKey: .detail)
+    try container.encodeIfPresent(surfaceLabel, forKey: .surfaceLabel)
+    try container.encodeIfPresent(sessionGenerationID, forKey: .sessionGenerationID)
+    try container.encode(timestamp, forKey: .timestamp)
+    try container.encodeIfPresent(rawDetail, forKey: .rawDetail)
+    try container.encodeIfPresent(rawDetailBytes, forKey: .rawDetailBytes)
+    try container.encodeIfPresent(rawDetailTruncated, forKey: .rawDetailTruncated)
+    try container.encodeIfPresent(rawDetailHandle, forKey: .rawDetailHandle)
+    try container.encodeIfPresent(rawDetailDigest, forKey: .rawDetailDigest)
+    try container.encodeIfPresent(fullRawAvailable, forKey: .fullRawAvailable)
+    try container.encodeIfPresent(detailDigest, forKey: .detailDigest)
+    try container.encodeIfPresent(detailCharCount, forKey: .detailCharCount)
+    try container.encodeIfPresent(chunkCount, forKey: .chunkCount)
+    try container.encodeIfPresent(isStreaming, forKey: .isStreaming)
+    try container.encodeIfPresent(isTerminal, forKey: .isTerminal)
+    try container.encodeIfPresent(stateLabel, forKey: .stateLabel)
+    try container.encodeIfPresent(terminalOutcome, forKey: .terminalOutcome)
+    try container.encodeIfPresent(gapDetected, forKey: .gapDetected)
+    try container.encodeIfPresent(requiresFullRefetch, forKey: .requiresFullRefetch)
   }
 }
 
@@ -2551,11 +2604,27 @@ struct P031StageReadModel: Decodable, Equatable, Sendable {
 
 struct P031StageAgentExecutionReadModel: Decodable, Equatable, Sendable {
   let id: String
+  let agentID: String?
+  let status: String?
   let outputContractRepair: OutputContractRepairEvidence?
 
   enum CodingKeys: String, CodingKey {
     case id
+    case agentID = "agentId"
+    case status
     case outputContractRepair = "output_contract_repair"
+  }
+
+  nonisolated init(
+    id: String,
+    agentID: String? = nil,
+    status: String? = nil,
+    outputContractRepair: OutputContractRepairEvidence? = nil
+  ) {
+    self.id = id
+    self.agentID = agentID
+    self.status = status
+    self.outputContractRepair = outputContractRepair
   }
 }
 
@@ -2564,6 +2633,7 @@ struct P031ArtifactReadModel: Decodable, Equatable, Sendable {
   let runID: String
   let stageID: String
   let sourceStageExecutionID: String?
+  let sourceAgentExecutionID: String?
   let createdAt: String?
   let agentID: String?
   let name: String
@@ -2586,6 +2656,7 @@ struct P031ArtifactReadModel: Decodable, Equatable, Sendable {
     runID: String,
     stageID: String,
     sourceStageExecutionID: String? = nil,
+    sourceAgentExecutionID: String? = nil,
     createdAt: String? = nil,
     agentID: String? = nil,
     name: String,
@@ -2607,6 +2678,7 @@ struct P031ArtifactReadModel: Decodable, Equatable, Sendable {
     self.runID = runID
     self.stageID = stageID
     self.sourceStageExecutionID = sourceStageExecutionID
+    self.sourceAgentExecutionID = sourceAgentExecutionID
     self.createdAt = createdAt
     self.agentID = agentID
     self.name = name
@@ -2651,6 +2723,7 @@ struct P031ArtifactReadModel: Decodable, Equatable, Sendable {
     case runID = "runId"
     case stageID = "stageId"
     case sourceStageExecutionID = "sourceStageExecutionId"
+    case sourceAgentExecutionID = "sourceAgentExecutionId"
     case createdAt
     case agentID = "agentId"
     case name
@@ -3121,7 +3194,15 @@ protocol P031WorkflowReadStore: Sendable {
   nonisolated func subscribeToRuntimeTimeline(runID: String) throws -> AsyncThrowingStream<
     P031RuntimeTimelineEventReadModel, Error
   >
+  nonisolated func subscribeToRuntimeTimelineStream(runID: String) throws -> AsyncThrowingStream<
+    P031RuntimeTimelineStreamItem, Error
+  >
   nonisolated func subscribeToDaemonStatus() throws -> AsyncThrowingStream<P031DaemonStatusReadModel, Error>
+}
+
+enum P031RuntimeTimelineStreamItem: Sendable {
+  case ready
+  case event(P031RuntimeTimelineEventPresentation)
 }
 
 struct P031GraphQLDocumentSet: Equatable, Sendable {
@@ -3285,6 +3366,8 @@ enum P031GraphQLDocuments {
         freshnessState
         executions {
           id
+          agentId
+          status
           output_contract_repair: outputContractRepair {
             schema_version: schemaVersion
             repair_attempt_id: repairAttemptId
@@ -3526,6 +3609,19 @@ enum P031GraphQLDocuments {
           runbookAnchor
           createdAt
           updatedAt
+          executionMetasTruncated
+          executionMetas {
+            agentExecutionId
+            escalationLedgerId
+            tierId
+            tierKindRaw
+            tierAttemptIndex
+            triggerRaw
+            digestVersion
+            capacityProbeCounter
+            createdAt
+            updatedAt
+          }
         }
       }
       artifacts(runId: $runId) {
@@ -3533,6 +3629,7 @@ enum P031GraphQLDocuments {
         runId
         stageId
         sourceStageExecutionId
+        sourceAgentExecutionId
         createdAt
         agentId
         name
@@ -3795,6 +3892,8 @@ enum P031GraphQLDocuments {
         isStreaming
         isTerminal
         stateLabel
+        gapDetected
+        requiresFullRefetch
       }
     }
     """
@@ -4046,6 +4145,46 @@ struct P031GraphQLWorkflowReadStore<
       variables: ["runId": .string(runID)]
     )
     .map { payload in payload.runtimeStatusChanged }
+  }
+
+  nonisolated func subscribeToRuntimeTimelineStream(runID: String) throws -> AsyncThrowingStream<
+    P031RuntimeTimelineStreamItem, Error
+  > {
+    let rawStream = try subscriptionClient.subscribe(
+      operationName: "P031RuntimeStatusChanged",
+      document: documents.runtimeStatusChanged,
+      variables: ["runId": .string(runID)]
+    )
+    return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(256)) { continuation in
+      let task = Task {
+        do {
+          for try await data in rawStream {
+            if data.isEmpty {
+              continuation.yield(.ready)
+              continue
+            }
+            let payload = try P031GraphQLResponseDecoder.decode(
+              RuntimeStatusChangedPayload.self,
+              from: data,
+              operationName: "P031RuntimeStatusChanged"
+            )
+            if let presentation = P031RuntimeTimelineEventPresenter.presentation(for: payload.runtimeStatusChanged) {
+              let yieldResult = continuation.yield(.event(presentation))
+              if case .dropped = yieldResult {
+                continuation.finish(
+                  throwing: P031GraphQLReadBoundaryError.transportFailed("timeline_buffer_overflow")
+                )
+                return
+              }
+            }
+          }
+          continuation.finish()
+        } catch {
+          continuation.finish(throwing: error)
+        }
+      }
+      continuation.onTermination = { _ in task.cancel() }
+    }
   }
 
   nonisolated func subscribeToDaemonStatus() throws -> AsyncThrowingStream<P031DaemonStatusReadModel, Error> {
@@ -4319,6 +4458,21 @@ struct P031InMemoryWorkflowReadStore: P031WorkflowReadStore {
     return AsyncThrowingStream { continuation in
       for event in events {
         continuation.yield(event)
+      }
+      continuation.finish()
+    }
+  }
+
+  nonisolated func subscribeToRuntimeTimelineStream(runID: String) throws -> AsyncThrowingStream<
+    P031RuntimeTimelineStreamItem, Error
+  > {
+    let events = runtimeTimelineEvents[runID, default: []]
+    return AsyncThrowingStream { continuation in
+      continuation.yield(.ready)
+      for event in events {
+        if let presentation = P031RuntimeTimelineEventPresenter.presentation(for: event) {
+          continuation.yield(.event(presentation))
+        }
       }
       continuation.finish()
     }
@@ -5437,6 +5591,13 @@ struct P031RuntimeTimelineEventPresentation: Identifiable, Equatable, Sendable {
   let isStreaming: Bool
   let isTerminal: Bool
   let stateLabel: String?
+  let terminalOutcome: String?
+  let attemptIndex: Int?
+  let agentExecutionID: String?
+  let stageExecutionID: String?
+  let receivedAt: Date
+  let gapDetected: Bool
+  let requiresFullRefetch: Bool
 
   nonisolated init(
     id: String,
@@ -5461,7 +5622,14 @@ struct P031RuntimeTimelineEventPresentation: Identifiable, Equatable, Sendable {
     chunkCount: Int? = nil,
     isStreaming: Bool = false,
     isTerminal: Bool = false,
-    stateLabel: String? = nil
+    stateLabel: String? = nil,
+    terminalOutcome: String? = nil,
+    attemptIndex: Int? = nil,
+    agentExecutionID: String? = nil,
+    stageExecutionID: String? = nil,
+    receivedAt: Date = Date(),
+    gapDetected: Bool = false,
+    requiresFullRefetch: Bool = false
   ) {
     self.id = id
     self.runID = runID
@@ -5486,6 +5654,86 @@ struct P031RuntimeTimelineEventPresentation: Identifiable, Equatable, Sendable {
     self.isStreaming = isStreaming
     self.isTerminal = isTerminal
     self.stateLabel = stateLabel
+    self.terminalOutcome = terminalOutcome
+    self.attemptIndex = attemptIndex
+    self.agentExecutionID = agentExecutionID
+    self.stageExecutionID = stageExecutionID
+    self.receivedAt = receivedAt
+    self.gapDetected = gapDetected
+    self.requiresFullRefetch = requiresFullRefetch
+  }
+
+  func withAttemptIndex(_ attempt: Int?) -> P031RuntimeTimelineEventPresentation {
+    P031RuntimeTimelineEventPresentation(
+      id: id,
+      runID: runID,
+      stageID: stageID,
+      agentID: agentID,
+      provider: provider,
+      eventKind: eventKind,
+      title: title,
+      detail: detail,
+      surfaceLabel: surfaceLabel,
+      sessionGenerationID: sessionGenerationID,
+      timestamp: timestamp,
+      rawDetail: rawDetail,
+      rawDetailBytes: rawDetailBytes,
+      rawDetailTruncated: rawDetailTruncated,
+      rawDetailHandle: rawDetailHandle,
+      rawDetailDigest: rawDetailDigest,
+      fullRawAvailable: fullRawAvailable,
+      detailDigest: detailDigest,
+      detailCharCount: detailCharCount,
+      chunkCount: chunkCount,
+      isStreaming: isStreaming,
+      isTerminal: isTerminal,
+      stateLabel: stateLabel,
+      terminalOutcome: terminalOutcome,
+      attemptIndex: attempt,
+      agentExecutionID: agentExecutionID,
+      stageExecutionID: stageExecutionID,
+      receivedAt: receivedAt,
+      gapDetected: gapDetected,
+      requiresFullRefetch: requiresFullRefetch
+    )
+  }
+
+  func withExecutionLineage(
+    stageExecutionID: String?,
+    agentExecutionID: String?
+  ) -> P031RuntimeTimelineEventPresentation {
+    P031RuntimeTimelineEventPresentation(
+      id: id,
+      runID: runID,
+      stageID: stageID,
+      agentID: agentID,
+      provider: provider,
+      eventKind: eventKind,
+      title: title,
+      detail: detail,
+      surfaceLabel: surfaceLabel,
+      sessionGenerationID: sessionGenerationID,
+      timestamp: timestamp,
+      rawDetail: rawDetail,
+      rawDetailBytes: rawDetailBytes,
+      rawDetailTruncated: rawDetailTruncated,
+      rawDetailHandle: rawDetailHandle,
+      rawDetailDigest: rawDetailDigest,
+      fullRawAvailable: fullRawAvailable,
+      detailDigest: detailDigest,
+      detailCharCount: detailCharCount,
+      chunkCount: chunkCount,
+      isStreaming: isStreaming,
+      isTerminal: isTerminal,
+      stateLabel: stateLabel,
+      terminalOutcome: terminalOutcome,
+      attemptIndex: attemptIndex,
+      agentExecutionID: agentExecutionID ?? self.agentExecutionID,
+      stageExecutionID: stageExecutionID ?? self.stageExecutionID,
+      receivedAt: receivedAt,
+      gapDetected: gapDetected,
+      requiresFullRefetch: requiresFullRefetch
+    )
   }
 }
 
@@ -5591,6 +5839,7 @@ struct P031ArtifactViewerPresentation: Equatable, Sendable {
   let iteration: Int?
   let attemptNumber: Int?
   let agentID: String?
+  let sourceAgentExecutionID: String?
   let contractID: String
   let format: String
   let title: String
@@ -5601,6 +5850,46 @@ struct P031ArtifactViewerPresentation: Equatable, Sendable {
   let unavailableReason: String?
   let freshnessState: P031FreshnessState
   let accessibilityLabel: String
+
+  nonisolated init(
+    artifactID: String,
+    stageID: String,
+    stageExecutionID: String?,
+    stageLabel: String?,
+    iteration: Int?,
+    attemptNumber: Int?,
+    agentID: String?,
+    sourceAgentExecutionID: String? = nil,
+    contractID: String,
+    format: String,
+    title: String,
+    subtitle: String,
+    renderMode: P031ArtifactRenderMode,
+    payloadState: P031PayloadAvailabilityState,
+    preparedPreview: ArtifactPreparedPreview?,
+    unavailableReason: String?,
+    freshnessState: P031FreshnessState,
+    accessibilityLabel: String
+  ) {
+    self.artifactID = artifactID
+    self.stageID = stageID
+    self.stageExecutionID = stageExecutionID
+    self.stageLabel = stageLabel
+    self.iteration = iteration
+    self.attemptNumber = attemptNumber
+    self.agentID = agentID
+    self.sourceAgentExecutionID = sourceAgentExecutionID
+    self.contractID = contractID
+    self.format = format
+    self.title = title
+    self.subtitle = subtitle
+    self.renderMode = renderMode
+    self.payloadState = payloadState
+    self.preparedPreview = preparedPreview
+    self.unavailableReason = unavailableReason
+    self.freshnessState = freshnessState
+    self.accessibilityLabel = accessibilityLabel
+  }
 }
 
 struct P031CatalogContextPresentation: Equatable, Sendable {
@@ -5757,6 +6046,10 @@ struct P031ActiveAgentTimelinePresentation: Equatable, Sendable {
   let selectionUnavailableReason: String?
   let agentID: String
   let sessionID: String?
+  let agentExecutionID: String?
+  let stageExecutionID: String?
+  let attemptIndex: Int?
+  var clientObservedAt: Date
 
   nonisolated init(
     id: String,
@@ -5774,7 +6067,11 @@ struct P031ActiveAgentTimelinePresentation: Equatable, Sendable {
     selectionOrder: Int? = nil,
     selectionUnavailableReason: String? = nil,
     agentID: String,
-    sessionID: String?
+    sessionID: String?,
+    agentExecutionID: String? = nil,
+    stageExecutionID: String? = nil,
+    attemptIndex: Int? = nil,
+    clientObservedAt: Date = Date()
   ) {
     self.id = id
     self.title = title
@@ -5792,6 +6089,16 @@ struct P031ActiveAgentTimelinePresentation: Equatable, Sendable {
     self.selectionUnavailableReason = selectionUnavailableReason
     self.agentID = agentID
     self.sessionID = sessionID
+    self.agentExecutionID = agentExecutionID
+    self.stageExecutionID = stageExecutionID
+    self.attemptIndex = attemptIndex
+    self.clientObservedAt = clientObservedAt
+  }
+
+  func withClientObservedAt(_ date: Date) -> P031ActiveAgentTimelinePresentation {
+    var copy = self
+    copy.clientObservedAt = date
+    return copy
   }
 }
 
@@ -5822,6 +6129,7 @@ struct P031StageTopologyPresentation: Equatable, Sendable {
   let isCurrent: Bool
   let iterationText: String?
   let attemptText: String?
+  let attemptNumber: Int?
   let startedLabel: String?
   let completedLabel: String?
   let durationLabel: String?
@@ -5830,6 +6138,48 @@ struct P031StageTopologyPresentation: Equatable, Sendable {
   let communicationCount: Int
   let occurrences: [P031StageTopologyOccurrencePresentation]
   let transitions: [P031StageTopologyTransitionPresentation]
+
+  nonisolated init(
+    stageID: String,
+    ordinal: Int,
+    title: String,
+    ownerAgentID: String,
+    ownerAgentTitle: String,
+    status: String,
+    statusText: String,
+    isCurrent: Bool,
+    iterationText: String? = nil,
+    attemptText: String? = nil,
+    attemptNumber: Int? = nil,
+    startedLabel: String? = nil,
+    completedLabel: String? = nil,
+    durationLabel: String? = nil,
+    approvalRequired: Bool = false,
+    artifactCount: Int = 0,
+    communicationCount: Int = 0,
+    occurrences: [P031StageTopologyOccurrencePresentation] = [],
+    transitions: [P031StageTopologyTransitionPresentation] = []
+  ) {
+    self.stageID = stageID
+    self.ordinal = ordinal
+    self.title = title
+    self.ownerAgentID = ownerAgentID
+    self.ownerAgentTitle = ownerAgentTitle
+    self.status = status
+    self.statusText = statusText
+    self.isCurrent = isCurrent
+    self.iterationText = iterationText
+    self.attemptText = attemptText
+    self.attemptNumber = attemptNumber
+    self.startedLabel = startedLabel
+    self.completedLabel = completedLabel
+    self.durationLabel = durationLabel
+    self.approvalRequired = approvalRequired
+    self.artifactCount = artifactCount
+    self.communicationCount = communicationCount
+    self.occurrences = occurrences
+    self.transitions = transitions
+  }
 }
 
 struct P031RunDetailPresentation: Equatable, Sendable {
@@ -5856,6 +6206,7 @@ struct P031RunDetailPresentation: Equatable, Sendable {
   let outputContractRepair: OutputContractRepairPresentation?
   let escalationChains: [EscalationChainStateDTO]
   let escalationTraceJSONRedacted: String?
+  let stageExecutions: [P031StageAgentExecutionReadModel]
   let freshness: P031FreshnessSnapshot
   let refreshFeedbackText: String
   let emptyStateTitle: String?
@@ -5888,6 +6239,7 @@ struct P031RunDetailPresentation: Equatable, Sendable {
     outputContractRepair: OutputContractRepairPresentation? = nil,
     escalationChains: [EscalationChainStateDTO] = [],
     escalationTraceJSONRedacted: String? = nil,
+    stageExecutions: [P031StageAgentExecutionReadModel] = [],
     freshness: P031FreshnessSnapshot,
     refreshFeedbackText: String,
     emptyStateTitle: String?,
@@ -5918,12 +6270,48 @@ struct P031RunDetailPresentation: Equatable, Sendable {
     self.outputContractRepair = outputContractRepair
     self.escalationChains = escalationChains
     self.escalationTraceJSONRedacted = escalationTraceJSONRedacted
+    self.stageExecutions = stageExecutions
     self.freshness = freshness
     self.refreshFeedbackText = refreshFeedbackText
     self.emptyStateTitle = emptyStateTitle
     self.errorDescription = errorDescription
     self.rawStatus = rawStatus
     self.failedStages = failedStages
+  }
+
+  func withActiveAgentTimelineEntries(_ entries: [P031ActiveAgentTimelinePresentation]) -> P031RunDetailPresentation {
+    P031RunDetailPresentation(
+      title: title,
+      runID: runID,
+      workflowLabel: workflowLabel,
+      statusLabel: statusLabel,
+      progressLabel: progressLabel,
+      pendingApprovalsLabel: pendingApprovalsLabel,
+      rolloutDecisionSummary: rolloutDecisionSummary,
+      ideaContext: ideaContext,
+      stageTransitions: stageTransitions,
+      stageTopology: stageTopology,
+      approvalRows: approvalRows,
+      artifactRows: artifactRows,
+      artifactViewerRows: artifactViewerRows,
+      reportRows: reportRows,
+      activeAgentTimelineEntries: entries,
+      catalogContext: catalogContext,
+      closeoutReadiness: closeoutReadiness,
+      implementationCompletion: implementationCompletion,
+      sideEffectReadback: sideEffectReadback,
+      continuationReadback: continuationReadback,
+      outputContractRepair: outputContractRepair,
+      escalationChains: escalationChains,
+      escalationTraceJSONRedacted: escalationTraceJSONRedacted,
+      stageExecutions: stageExecutions,
+      freshness: freshness,
+      refreshFeedbackText: refreshFeedbackText,
+      emptyStateTitle: emptyStateTitle,
+      errorDescription: errorDescription,
+      rawStatus: rawStatus,
+      failedStages: failedStages
+    )
   }
 }
 
@@ -6655,7 +7043,11 @@ enum P031RuntimeTimelineEventPresenter {
       chunkCount: event.chunkCount,
       isStreaming: event.isStreaming ?? Self.isStreaming(eventKind: event.eventKind, surfaceLabel: surfaceLabel),
       isTerminal: event.isTerminal ?? Self.isTerminal(eventKind: event.eventKind, surfaceLabel: surfaceLabel),
-      stateLabel: normalized(event.stateLabel)
+      stateLabel: normalized(event.stateLabel),
+      terminalOutcome: event.terminalOutcome ?? (event.eventKind == "session_failed" ? "failed" : (event.eventKind == "session_cancelled" ? "cancelled" : (event.eventKind == "session_completed" ? "completed" : nil))),
+      receivedAt: Date(),
+      gapDetected: event.gapDetected ?? false,
+      requiresFullRefetch: event.requiresFullRefetch ?? false
     )
   }
 
@@ -6866,6 +7258,7 @@ enum P031RunDetailPresenter {
       outputContractRepair: outputContractRepair,
       escalationChains: escalationChains,
       escalationTraceJSONRedacted: escalationTraceJSONRedacted,
+      stageExecutions: detail.stages.flatMap(\.executions),
       freshness: P031ThinPresentationFormatting.freshnessSnapshot(
         currentFreshness: currentFreshness,
         checkedAt: checkedAt,
@@ -6983,7 +7376,10 @@ enum P031RunDetailPresenter {
         selectionOrder: execution.selectionOrder,
         selectionUnavailableReason: execution.selectionUnavailableReason,
         agentID: execution.agentID,
-        sessionID: execution.sessionGenerationID ?? execution.sessionLineageID
+        sessionID: execution.sessionGenerationID ?? execution.sessionLineageID,
+        agentExecutionID: execution.id,
+        stageExecutionID: execution.stageExecutionID,
+        attemptIndex: stage?.attemptNumber ?? 1
       )
     }
   }
@@ -7367,6 +7763,7 @@ enum P031StageTopologyPresenter {
       isCurrent: node.isCurrent,
       iterationText: iterationText,
       attemptText: attemptText,
+      attemptNumber: node.attemptNumber,
       startedLabel: startedLabel,
       completedLabel: completedLabel,
       durationLabel: durationLabel,
@@ -7494,6 +7891,7 @@ enum P031ArtifactViewerPresenter {
       iteration: stage?.iteration,
       attemptNumber: stage?.attemptNumber,
       agentID: artifact.agentID,
+      sourceAgentExecutionID: artifact.sourceAgentExecutionID,
       contractID: artifact.contractID,
       format: artifact.format,
       title: artifact.name,
@@ -8076,6 +8474,12 @@ struct P031ThinWorkflowSubscriptionCoordinator<Store: P031WorkflowReadStore>: Se
     return stream.compactMap { event in
       P031RuntimeTimelineEventPresenter.presentation(for: event)
     }
+  }
+
+  nonisolated func runtimeTimelineStream(
+    runID: String
+  ) throws -> AsyncThrowingStream<P031RuntimeTimelineStreamItem, Error> {
+    try store.subscribeToRuntimeTimelineStream(runID: runID)
   }
 
   nonisolated func daemonLifecyclePresentations(

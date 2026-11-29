@@ -80,7 +80,7 @@ The implemented `Runs` pane contract is:
 
 `Artifacts` owns the canonical hierarchy browser plus promoted artifacts and authorized preview state.
 
-`Approvals` owns inline approval rows and fail-closed P085 actionability. `Timeline` owns active-agent readback and summary behavior. `Reports` owns report metadata and payload availability, plus the read-only temporary artifact inventory diagnostics panel, which is visible only when the `TempArtifactDiagnosticsVisible` preference is true and the backend reports `mode = operator_visible` — see [managed-temporary-artifact-inventory.md](managed-temporary-artifact-inventory.md#12-packaged-app-surface-contract). `System` owns daemon, scheduler, readiness, and recovery evidence.
+`Approvals` owns inline approval rows and fail-closed P085 actionability. `Timeline` owns stage-grouped parallel agent readback and settled summaries under the [Timeline presentation contract](macos-operator-navigation.md#timeline). `Reports` owns report metadata and payload availability, plus the read-only temporary artifact inventory diagnostics panel, which is visible only when the `TempArtifactDiagnosticsVisible` preference is true and the backend reports `mode = operator_visible` — see [managed-temporary-artifact-inventory.md](managed-temporary-artifact-inventory.md#12-packaged-app-surface-contract). `System` owns daemon, scheduler, readiness, and recovery evidence.
 
 ### Ideas owns compact projected status
 
@@ -196,7 +196,7 @@ These components implement the stable contract above; proposal-era wording shoul
 The split of authority is:
 
 - [operator-experience.md](operator-experience.md) owns the broader operator shell baseline and truthful action semantics,
-- [macos-operator-navigation.md](macos-operator-navigation.md) owns consolidated top-level navigation, route compatibility, Ideas read-first behavior, Definitions, Settings System Readiness, Timeline batching, metrics, and proof aliases,
+- [macos-operator-navigation.md](macos-operator-navigation.md) owns consolidated top-level navigation, route compatibility, Ideas read-first behavior, Definitions, Settings System Readiness, Timeline execution lanes, batching and reading protection, metrics, and proof aliases,
 - this document owns the detailed segmented run-shell IA, focused timeline placement, hierarchy browsing rules, and metadata-demotion continuity,
 - [live-workflow-map.md](live-workflow-map.md) owns workflow-map state vocabulary and topology expectations,
 - [execution-truth-and-recovery.md](execution-truth-and-recovery.md) owns run truth, reports, and recovery precedence,

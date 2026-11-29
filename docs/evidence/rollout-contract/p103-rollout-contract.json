@@ -1,0 +1,101 @@
+{
+  "schema_version": "rollout_contract_v1",
+  "applicability": "required",
+  "gate_aliases": [
+    "proposal-103",
+    "p103"
+  ],
+  "commands": {
+    "allowlist": [
+      "./scripts/lint-rollout-contract docs/evidence/rollout-contract/p103-rollout-contract.json",
+      "./scripts/validate-p103-fixtures.py",
+      "./scripts/test-gate.sh proposal-103",
+      "./scripts/test-gate.sh p103"
+    ],
+    "commentary": "Declarative expected commands; pure validator does not execute them."
+  },
+  "migrations": {
+    "not_applicable": true,
+    "justification": "UI-only presentation model and SwiftUI component changes over existing GraphQL session observability schema; no database migration required."
+  },
+  "metrics": {
+    "adoption_metric": "macos_runs_home_timeline_lanes_rendered_total",
+    "operational_metrics": [
+      "timeline_lane_identity_scramble_prevented_total",
+      "timeline_autoscroll_inspection_protection_total"
+    ]
+  },
+  "readback_lanes": [
+    "run_report",
+    "mcp",
+    "release_receipt",
+    "graphql"
+  ],
+  "readback_fields": [
+    "rollout_contract_status",
+    "rollout_contract_decision",
+    "rollout_contract_failure_reasons",
+    "rollout_contract_waiver_state",
+    "rollout_contract_waiver_expires_at",
+    "rollout_contract_enforcement_mode",
+    "rollout_contract_enforcement_mode_reason",
+    "rollout_contract_hold_conditions",
+    "rollout_contract_rollback_disposition",
+    "rollout_contract_source_lane",
+    "rollout_contract_enabled_state",
+    "rollout_contract_disabled_reason_code",
+    "rollout_contract_action_id",
+    "rollout_contract_operator_message",
+    "rollout_contract_projection_integrity",
+    "rollout_contract_cutover_policy_revision",
+    "rollout_contract_diagnostic_redaction",
+    "rollout_contract_next_steps"
+  ],
+  "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p103-full-surface.fixture.json",
+  "operator_report_fields": [
+    "rollout_contract_status",
+    "rollout_contract_decision",
+    "rollout_contract_failure_reasons",
+    "rollout_contract_waiver_state",
+    "rollout_contract_waiver_expires_at",
+    "rollout_contract_enforcement_mode",
+    "rollout_contract_enforcement_mode_reason",
+    "rollout_contract_hold_conditions",
+    "rollout_contract_rollback_disposition",
+    "rollout_contract_source_lane",
+    "rollout_contract_enabled_state",
+    "rollout_contract_disabled_reason_code",
+    "rollout_contract_action_id",
+    "rollout_contract_operator_message",
+    "rollout_contract_projection_integrity",
+    "rollout_contract_cutover_policy_revision",
+    "rollout_contract_diagnostic_redaction",
+    "rollout_contract_next_steps"
+  ],
+  "hold_conditions": [
+    "Any GraphQL mutation added to timeline code paths.",
+    "Execution identity scramble upon refetch.",
+    "Auto-scroll event stealing focus during user inspection.",
+    "Synthetic watchdog status rendered without server authority.",
+    "Conflation of observation stream loss with agent silence."
+  ],
+  "rollback_disposition": {
+    "mode": "revert_to_p036_flat_timeline_rendering",
+    "data_loss_risk": "none",
+    "steps": [
+      "Revert SwiftUI timeline changes to restore flat P036 selector.",
+      "No data migration or server state change needed."
+    ]
+  },
+  "decision_vocabulary": [
+    "pass",
+    "fail",
+    "waived",
+    "not_applicable",
+    "timeout"
+  ],
+  "negative_fixtures": {
+    "mutation_boundary_violation": "docs/evidence/rollout-contract/negative/p103-mutation-boundary-violation.json",
+    "missing_execution_identity": "docs/evidence/rollout-contract/negative/p103-missing-execution-identity.json"
+  }
+}

@@ -88,7 +88,7 @@ The canonical source of truth for implemented behavior is [`reference/`](referen
 - [reference/p031-operator-write-path-guide.md](reference/p031-operator-write-path-guide.md) — External workflow mapping for removed governed thin UI write controls; the `p031` filename is a retained gate alias
 - [reference/query-projections-and-client-consumption-contract.md](reference/query-projections-and-client-consumption-contract.md) — Canonical GraphQL projection read contract for the thin macOS client
 - [reference/thin-client-read-model-affordance-contract.md](reference/thin-client-read-model-affordance-contract.md) — Thin-client affordance contract: GraphQL-driven UI state, actionability, and fallback copy
-- [reference/macos-operator-navigation.md](reference/macos-operator-navigation.md) — Consolidated macOS operator navigation, Runs workbench, Ideas read-first surface, Definitions, Settings System Readiness, Timeline, metrics, and proof aliases
+- [reference/macos-operator-navigation.md](reference/macos-operator-navigation.md) — Consolidated macOS operator navigation, Runs workbench, Ideas read-first surface, Definitions, Settings System Readiness, stage-grouped parallel agent Timeline lanes, metrics, and retained proof aliases
 - [reference/run-surface-information-architecture-and-artifact-hierarchy.md](reference/run-surface-information-architecture-and-artifact-hierarchy.md) — Segmented run shells, focused timeline, artifact hierarchy
 - [reference/live-workflow-map.md](reference/live-workflow-map.md) — Workflow topology and agent-activity surface
 - [reference/artifact-content-rendering.md](reference/artifact-content-rendering.md) — Unified read-only markdown/JSON rendering
@@ -117,6 +117,12 @@ The canonical source of truth for implemented behavior is [`reference/`](referen
 ## Active Proposals
 
 Design intent and work-in-progress lives under [`proposals/`](proposals). When a proposal reaches implemented/ready status, its content is folded into `reference/` and the proposal file is retired.
+
+- Jev imported drafts: [P107 review-finding triage](proposals/107-jev-review-finding-triage-and-shadow-evaluation.md), [P108 supplementary context reranking](proposals/108-jev-supplementary-context-reranking.md), [P109 advisory semantic lint](proposals/109-jev-advisory-proposal-semantic-lint.md). Shared [overview and research](proposals/jev/README.md); sequencing is in [Roadmap](ROADMAP.md#parked--conditional).
+
+- [Proposal 106: Local Model Execution via OpenCode ACP and Ollama](proposals/106-local-model-execution-via-opencode-acp-and-ollama.md) - Draft / deferred; opt-in local execution design only, implementation not authorized.
+
+- [Proposal 110: Agent Evidence Automation](proposals/110-agent-evidence-automation/README.md) - Draft design only; implementation, owner decisions, and acceptance cases remain open.
 
 The durable thin UI boundary lives in [`reference/query-projections-and-client-consumption-contract.md`](reference/query-projections-and-client-consumption-contract.md). New macOS UI proposals should depend on that reference contract and the UI action boundary, not on retired proposal text.
 

@@ -249,3 +249,66 @@ final class P036UICounters {
         operatorTaskAttemptTotal = 0
     }
 }
+
+// MARK: - P103 UI-side metric event counters (OPS-001)
+
+enum P103UICounterStore {
+    nonisolated static let lanesRenderedTotal = "macos_runs_home_timeline_lanes_rendered_total"
+    nonisolated static let identityScramblePreventedTotal = "timeline_lane_identity_scramble_prevented_total"
+    nonisolated static let autoscrollInspectionProtectedTotal = "timeline_autoscroll_inspection_protection_total"
+
+    nonisolated private static let prefix = "chainworks.uiCounter."
+
+    nonisolated static func value(for metric: String) -> Int {
+        UserDefaults.standard.integer(forKey: prefix + metric)
+    }
+
+    nonisolated static func increment(_ metric: String, by count: Int = 1) {
+        let key = prefix + metric
+        UserDefaults.standard.set(UserDefaults.standard.integer(forKey: key) + count, forKey: key)
+    }
+
+    nonisolated static func resetAll() {
+        for key in [lanesRenderedTotal, identityScramblePreventedTotal, autoscrollInspectionProtectedTotal] {
+            UserDefaults.standard.removeObject(forKey: prefix + key)
+        }
+    }
+}
+
+@MainActor
+final class P103UICounters {
+    static let shared = P103UICounters()
+
+    private(set) var lanesRenderedTotal: Int = P103UICounterStore.value(for: P103UICounterStore.lanesRenderedTotal)
+    private(set) var identityScramblePreventedTotal: Int = P103UICounterStore.value(for: P103UICounterStore.identityScramblePreventedTotal)
+    private(set) var autoscrollInspectionProtectedTotal: Int = P103UICounterStore.value(for: P103UICounterStore.autoscrollInspectionProtectedTotal)
+
+    func recordLanesRendered(count: Int) {
+        guard count > 0 else { return }
+        lanesRenderedTotal += count
+        P103UICounterStore.increment(P103UICounterStore.lanesRenderedTotal, by: count)
+    }
+
+    func recordIdentityScramblePrevented() {
+        identityScramblePreventedTotal += 1
+        P103UICounterStore.increment(P103UICounterStore.identityScramblePreventedTotal)
+    }
+
+    func recordAutoscrollInspectionProtected() {
+        autoscrollInspectionProtectedTotal += 1
+        P103UICounterStore.increment(P103UICounterStore.autoscrollInspectionProtectedTotal)
+    }
+
+    func recordAutoscrollInspectionProtection(held: Bool = true) {
+        if held {
+            recordAutoscrollInspectionProtected()
+        }
+    }
+
+    func reset() {
+        P103UICounterStore.resetAll()
+        lanesRenderedTotal = 0
+        identityScramblePreventedTotal = 0
+        autoscrollInspectionProtectedTotal = 0
+    }
+}

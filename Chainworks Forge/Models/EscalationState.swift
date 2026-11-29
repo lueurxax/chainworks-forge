@@ -2,6 +2,44 @@ import Foundation
 
 // MARK: - Forward-compatible DTOs
 
+/// Per-execution escalation attribution matching GqlEscalationExecutionMeta from GraphQL readback.
+struct EscalationExecutionMetaDTO: Codable, Sendable, Equatable {
+    let agentExecutionId: String
+    let escalationLedgerId: String?
+    let tierId: String
+    let tierKindRaw: String
+    let tierAttemptIndex: Int
+    let triggerRaw: String?
+    let digestVersion: String?
+    let capacityProbeCounter: Int?
+    let createdAt: String?
+    let updatedAt: String?
+
+    nonisolated init(
+        agentExecutionId: String,
+        escalationLedgerId: String? = nil,
+        tierId: String,
+        tierKindRaw: String,
+        tierAttemptIndex: Int,
+        triggerRaw: String? = nil,
+        digestVersion: String? = nil,
+        capacityProbeCounter: Int? = nil,
+        createdAt: String? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.agentExecutionId = agentExecutionId
+        self.escalationLedgerId = escalationLedgerId
+        self.tierId = tierId
+        self.tierKindRaw = tierKindRaw
+        self.tierAttemptIndex = tierAttemptIndex
+        self.triggerRaw = triggerRaw
+        self.digestVersion = digestVersion
+        self.capacityProbeCounter = capacityProbeCounter
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
 /// Forward-compatible DTO for one escalation chain decoded from GraphQL.
 /// All enum-like fields use raw String for forward compatibility per proposal wire contract.
 struct EscalationChainStateDTO: Codable, Sendable, Equatable {
@@ -31,6 +69,8 @@ struct EscalationChainStateDTO: Codable, Sendable, Equatable {
     let featureFlagState: String?
     let createdAt: String
     let updatedAt: String
+    let executionMetas: [EscalationExecutionMetaDTO]?
+    let executionMetasTruncated: Bool?
 
     nonisolated init(
         id: String,
@@ -54,7 +94,9 @@ struct EscalationChainStateDTO: Codable, Sendable, Equatable {
         externalAcknowledgementRef: String? = nil,
         featureFlagState: String? = nil,
         createdAt: String,
-        updatedAt: String
+        updatedAt: String,
+        executionMetas: [EscalationExecutionMetaDTO]? = nil,
+        executionMetasTruncated: Bool? = nil
     ) {
         self.id = id
         self.runId = runId
@@ -78,6 +120,8 @@ struct EscalationChainStateDTO: Codable, Sendable, Equatable {
         self.featureFlagState = featureFlagState
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.executionMetas = executionMetas
+        self.executionMetasTruncated = executionMetasTruncated
     }
 
     enum CodingKeys: String, CodingKey {
@@ -103,6 +147,8 @@ struct EscalationChainStateDTO: Codable, Sendable, Equatable {
         case featureFlagState
         case createdAt
         case updatedAt
+        case executionMetas
+        case executionMetasTruncated
     }
 }
 

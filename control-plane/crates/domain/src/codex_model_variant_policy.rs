@@ -7,9 +7,9 @@ use thiserror::Error;
 pub const AUTHORED_CODEX_PROVIDER: &str = "codex_acp";
 pub const CANONICAL_CODEX_PROVIDER: &str = "codex";
 pub const CODEX_MODEL_VARIANT_POLICY_FILE_V1: &str = "codex-model-variant-matrix.v1.json";
-pub const CODEX_MODEL_VARIANT_POLICY_BYTES_V1: usize = 2_269;
+pub const CODEX_MODEL_VARIANT_POLICY_BYTES_V1: usize = 2_436;
 pub const CODEX_MODEL_VARIANT_POLICY_SHA256_V1: &str =
-    "954628a831f307e177be92f21970fc7b42cddded3619a5dc69cd66683a64fa5d";
+    "e708303e1acf80e5efced00d4fdae0f07648fe50848c827a807cc8ffc4e10b56";
 
 const POLICY_ID_V1: &str = "codex_model_variant_matrix_v1";
 const EFFORT_VOCABULARY: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];

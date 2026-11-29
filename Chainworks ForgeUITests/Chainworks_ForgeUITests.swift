@@ -3305,4 +3305,157 @@ final class Chainworks_ForgeUITests: XCTestCase {
 
         screenshot(app, name: "P036_IdeasDeepLinkToRuns")
     }
+
+    func testProposal103TimelineStageLanesRemoteProof() throws {
+        let app = makeApp(
+            directSurface: "p103_timeline_proof",
+            uiTestWindowSize: "wide"
+        )
+        defer { terminateIfRunning(app) }
+        launchClean(app)
+
+        XCTAssertTrue(
+            anyElement(app, identifier: "ui-test-direct-surface-ready-p103_timeline_proof").waitForExistence(timeout: 20),
+            "P103: direct timeline proof surface must finish bootstrap"
+        )
+        XCTAssertTrue(
+            anyElement(app, identifier: "p036-timeline-workbench-card").waitForExistence(timeout: 10),
+            "P103: timeline workbench card must render"
+        )
+        XCTAssertTrue(
+            anyElement(app, identifier: "p093-timeline-entry").waitForExistence(timeout: 10),
+            "P103: timeline entries must render in execution lanes"
+        )
+        XCTAssertTrue(
+            anyElement(app, identifier: "p093-timeline-entry-id-rte_p103_coder_chunk").waitForExistence(timeout: 5),
+            "P103: parallel coder execution lane event must render"
+        )
+        XCTAssertTrue(
+            anyElement(app, identifier: "p093-timeline-entry-id-rte_p103_reviewer_event").waitForExistence(timeout: 5),
+            "P103: parallel reviewer execution lane event must render concurrently"
+        )
+
+        // UI-003 & REQ-024: Compound VoiceOver accessibility labels on lanes
+        let coderLane = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", "Agent Coder, Stage Implementation")).firstMatch
+        XCTAssertTrue(
+            coderLane.waitForExistence(timeout: 5),
+            "P103: compound VoiceOver accessibility label for Coder lane must be present"
+        )
+        let reviewerLane = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", "Agent Reviewer, Stage Implementation")).firstMatch
+        XCTAssertTrue(
+            reviewerLane.waitForExistence(timeout: 5),
+            "P103: compound VoiceOver accessibility label for Reviewer lane must be present"
+        )
+
+        // REQ-002: Stage header toggle
+        let stageToggle = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Stage Implementation")).firstMatch
+        XCTAssertTrue(
+            stageToggle.waitForExistence(timeout: 5),
+            "P103: stage header toggle button must exist"
+        )
+        XCTAssertTrue(stageToggle.label.contains("expanded"), "P103: stage should initially be expanded")
+        stageToggle.click()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertTrue(stageToggle.label.contains("collapsed"), "P103: stage should be collapsed after click")
+
+        // Re-expand stage
+        stageToggle.click()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertTrue(stageToggle.label.contains("expanded"), "P103: stage should be expanded again after second click")
+
+        // REQ-019, REQ-020, UI-001, UI-005: Mandatory inspection, artifact chip, and hold
+        let toggleButton = anyElement(app, identifier: "p093-timeline-toggle")
+        XCTAssertTrue(
+            toggleButton.waitForExistence(timeout: 5),
+            "P103: timeline toggle button must exist"
+        )
+        toggleButton.click()
+
+        let expandedControls = anyElement(app, identifier: "p093-timeline-expanded-controls")
+        XCTAssertTrue(
+            expandedControls.waitForExistence(timeout: 5),
+            "P103: expanded controls must appear when inspecting entry"
+        )
+
+        let artifactChip = anyElement(app, identifier: "p103-artifact-chip-art-p103-1")
+        XCTAssertTrue(
+            artifactChip.waitForExistence(timeout: 5),
+            "P103: settled output artifact chip action must appear in expanded controls"
+        )
+
+        let followLiveButton = anyElement(app, identifier: "timeline-follow-live-button")
+        XCTAssertTrue(
+            followLiveButton.waitForExistence(timeout: 5),
+            "P103: inspecting an entry must pause auto-follow and show Follow live button"
+        )
+
+        // UI-001: Collapse entry and verify hold / Follow live button remains reachable if focused
+        toggleButton.click()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+
+        // Keyboard traversal & interaction (REQ-025, REQ-027, READY-001): Tab traversal and re-expand via Space
+        toggleButton.typeKey(.tab, modifierFlags: [])
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        toggleButton.typeKey(.space, modifierFlags: [])
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(
+            expandedControls.waitForExistence(timeout: 5),
+            "P103: keyboard activation via Space must expand the entry controls"
+        )
+
+        // READY-001: Verify artifact viewer does NOT exist prior to clicking an artifact chip
+        let artifactViewer = anyElement(app, identifier: "p031-artifact-viewer-card")
+        XCTAssertFalse(
+            artifactViewer.exists,
+            "P103: artifact viewer should not be rendered initially when selectedArtifactID is nil"
+        )
+
+        // READY-001: Unconditional artifact chip navigation from choice 1 (Coder / Implementation Patch)
+        XCTAssertTrue(
+            artifactChip.waitForExistence(timeout: 5),
+            "P103: artifact chip 1 must exist before navigation"
+        )
+        artifactChip.click()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertTrue(
+            artifactViewer.waitForExistence(timeout: 5),
+            "P103: clicking artifact chip 1 must navigate to artifact viewer"
+        )
+        XCTAssertTrue(
+            app.staticTexts["Implementation Patch"].waitForExistence(timeout: 5),
+            "P103: artifact viewer must show Implementation Patch title"
+        )
+
+        // READY-001: Exact selection transition from choice 2 (Reviewer / Review Notes)
+        let reviewerEntry = anyElement(app, identifier: "p093-timeline-entry-id-rte_p103_reviewer_event")
+        XCTAssertTrue(reviewerEntry.waitForExistence(timeout: 5), "P103: reviewer entry must exist")
+        let reviewerToggle = reviewerEntry.descendants(matching: .button).matching(identifier: "p093-timeline-toggle").firstMatch
+        XCTAssertTrue(reviewerToggle.waitForExistence(timeout: 5), "P103: reviewer entry toggle button must exist")
+        reviewerToggle.click()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+
+        let artifactChip2 = anyElement(app, identifier: "p103-artifact-chip-art-p103-2")
+        XCTAssertTrue(
+            artifactChip2.waitForExistence(timeout: 5),
+            "P103: second artifact chip for Review Notes must exist"
+        )
+        artifactChip2.click()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertTrue(
+            app.staticTexts["Review Notes"].waitForExistence(timeout: 5),
+            "P103: clicking artifact chip 2 must update viewer to show Review Notes"
+        )
+
+        XCTAssertTrue(
+            followLiveButton.waitForExistence(timeout: 5),
+            "P103: follow live button must exist before resume"
+        )
+        followLiveButton.click()
+        XCTAssertFalse(
+            followLiveButton.waitForExistence(timeout: 2),
+            "P103: clicking Follow live must resume live follow and dismiss the button"
+        )
+
+        screenshot(app, name: "P103_TimelineStageLanesRemoteProof")
+    }
 }
