@@ -6595,6 +6595,20 @@ db_repo_direct_write_re = re.compile(
     r'(?:\bpool\.begin\(\)\.await\b|pool\.begin_with\(\s*"BEGIN IMMEDIATE"\s*\)|begin_immediate_with_retry\(|\.execute\((?:pool|&pool|&self\.pool)\))'
 )
 runtime_direct_write_sites = []
+executor_dir = root / "control-plane/crates/engine/src"
+executor_source = (executor_dir / "executor.rs").read_text()
+executor_test_modules = {
+    executor_dir / "executor/tests/mod.rs": "#[cfg(test)]\nmod tests;",
+}
+for module, filename in [
+    ("p039_readback_tests", "p039_readback.rs"),
+    ("direct_file_ref_tests", "direct_file_ref.rs"),
+    ("run_state_output_tests", "run_state.rs"),
+]:
+    relative_path = f"executor/tests/{filename}"
+    executor_test_modules[executor_dir / relative_path] = (
+        f'#[cfg(test)]\n#[path = "{relative_path}"]\nmod {module};'
+    )
 for rel_root in [
     "control-plane/crates/db/src/repos",
     "control-plane/crates/engine/src",
@@ -6603,6 +6617,8 @@ for rel_root in [
     "control-plane/crates/mcp-server/src",
 ]:
     for path in (root / rel_root).rglob("*.rs"):
+        if (declaration := executor_test_modules.get(path)) and declaration in executor_source:
+            continue
         text = path.read_text().split("\n#[cfg(test)]", 1)[0]
         direct_write_re = db_repo_direct_write_re if rel_root == "control-plane/crates/db/src/repos" else runtime_direct_write_re
         for match in direct_write_re.finditer(text):
@@ -10050,6 +10066,7 @@ PY
     log "Proposal 086 Phase 0 preflight: migration shape, MCP/artifact schemas, and Rust unit tests"
     python3 - "$ROOT_DIR" <<'PY'
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -10204,10 +10221,18 @@ for needle in [
 # must retain the canonical P086 mode-reset prompt contract.
 executor_rs = root / "control-plane/crates/engine/src/executor.rs"
 executor_text = executor_rs.read_text()
-if ".start_session(acp::ExecutionRequest" in executor_text:
+worker_text = executor_text.partition("async fn run_continuation_worker(")[2].partition(
+    "async fn run_generated_state_housekeeping_loop("
+)[0]
+if not worker_text:
+    fail("P086 continuation worker source missing")
+if ".start_session(" in worker_text:
     fail("P086 worker must not call ACP start_session for live-handle continuation")
-if ".execute(acp::ExecutionRequest" not in executor_text:
-    fail("P086 worker must call ACP execute with reuse_existing_session=true")
+for mode, keep_session_alive in [("LivePrompt", "true"), ("ResurrectedPrompt", "false")]:
+    if f'RequestMode::{mode} => ("continuation", {keep_session_alive}, true)' not in worker_text:
+        fail(f"P086 {mode} must configure reuse_existing_session=true")
+    if not re.search(rf"\.execute\(build_request\(\s*RequestMode::{mode},", worker_text):
+        fail(f"P086 {mode} must use ACP execute with the continuation request")
 for needle in [
     "# P086 Continuation Mode Reset",
     "This is not a retry",

@@ -1,3 +1,7 @@
+use crate::provider_health_fallback::{
+    is_health_fallback_source_provider, provider_health_fallback_failure, HealthFallbackRoute,
+    HealthFallbackTask,
+};
 use acp::AcpRuntimeManager;
 use anyhow::{anyhow, Context, Result};
 use auth;
@@ -28,7 +32,7 @@ use db::repos::{
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use db::write_class::WriteLane;
 use db::writer::{class_a_operation, DbWriter};
-use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
+use domain::agent::AgentExecutionRuntimeFacts;
 use domain::approval::ApprovalDecision;
 use domain::closeout_readiness_mode::resolve_closeout_readiness_mode;
 use domain::commands::{
@@ -2020,91 +2024,23 @@ fn targeted_retry_provider_fallback(
     runtime_facts: Option<&AgentExecutionRuntimeFacts>,
 ) -> Option<TargetedRetryProviderFallback> {
     let from_provider = retry_payload.get("provider")?.as_str()?.to_string();
-    if !matches!(
-        from_provider.as_str(),
-        "gemini"
-            | "gemini_acp"
-            | "claude"
-            | "claude_acp"
-            | "codex"
-            | "codex_acp"
-            | "junie"
-            | "junie_acp"
-    ) {
+    if !is_health_fallback_source_provider(&from_provider) {
         return None;
     }
     let output_contract = retry_payload
         .get("output_contract")
         .and_then(serde_json::Value::as_str);
-    let task_outputs: Vec<&str> = retry_payload
+    let task_outputs = retry_payload
         .get("task_outputs")
         .and_then(serde_json::Value::as_array)
-        .map(|outputs| {
-            outputs
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .collect()
-        })
-        .unwrap_or_default();
-    let is_proposal_review = output_contract == Some("proposal_review_v1");
-    let is_proposal_review_aggregation =
-        agent_id == "lead_orchestrator" && task_outputs.contains(&"proposal_review_summary");
-    let is_proposal_authoring =
-        agent_id == "proposal_writer" && task_outputs.contains(&"proposal_current");
-    let is_docs_guardian = agent_id == "docs_guardian" && output_contract == Some("docs_report_v1");
-    let is_security_checker =
-        agent_id == "security_checker" && output_contract == Some("security_report_v1");
-    let is_prepush_reviewer =
-        agent_id == "prepush_code_reviewer" && output_contract == Some("prepush_review_v1");
-    let is_code_writer_implementation = agent_id == "code_writer"
-        && (output_contract == Some("implementation_self_assessment_v2")
-            || task_outputs.iter().any(|output| {
-                matches!(
-                    *output,
-                    "implementation_progress"
-                        | "implementation_self_assessment"
-                        | "implementation_self_assessment_v2"
-                        | "changed_files_manifest"
-                        | "tests_result"
-                )
-            }));
-    if !is_proposal_review
-        && !is_proposal_review_aggregation
-        && !is_proposal_authoring
-        && !is_docs_guardian
-        && !is_security_checker
-        && !is_prepush_reviewer
-        && !is_code_writer_implementation
-    {
-        return None;
-    }
-    let source_failed_without_required_outputs = runtime_facts
-        .map(|facts| {
-            matches!(
-                facts.failure_kind,
-                Some(AgentFailureKind::ProviderQuota)
-                    | Some(AgentFailureKind::MissingRequiredOutputs)
-            ) || facts.output_settlement == AgentOutputSettlement::MissingRequiredOutputs
-        })
-        .unwrap_or(true);
-    let source_had_transient_runtime_failure = runtime_facts
-        .map(|facts| {
-            matches!(
-                facts.failure_kind,
-                Some(
-                    AgentFailureKind::ProviderTimeout
-                        | AgentFailureKind::TransportClosed
-                        | AgentFailureKind::TransportEpipe
-                        | AgentFailureKind::TransportProtocolError
-                )
-            )
-        })
-        .unwrap_or(false);
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str);
+    let task = HealthFallbackTask::classify(agent_id, task_outputs, output_contract)?;
     if matches!(
         from_provider.as_str(),
         "claude" | "claude_acp" | "codex" | "codex_acp"
-    ) && !source_failed_without_required_outputs
-        && !source_had_transient_runtime_failure
+    ) && runtime_facts.is_some_and(|facts| !provider_health_fallback_failure(facts))
     {
         return None;
     }
@@ -2112,17 +2048,11 @@ fn targeted_retry_provider_fallback(
     let catalog: serde_json::Value =
         serde_json::from_str(run.catalog_snapshot_json.as_deref()?).ok()?;
     let profiles = catalog.get("backend_profiles")?.as_object()?;
-    let fallback_id = targeted_retry_fallback_profile_id(
-        agent_id,
-        &from_provider,
-        is_proposal_review_aggregation,
-        is_proposal_authoring,
-        is_docs_guardian,
-        is_security_checker,
-        is_prepush_reviewer,
-        is_code_writer_implementation,
-        profiles,
-    )?;
+    let fallback_id = task
+        .candidates(&from_provider, HealthFallbackRoute::TargetedRetry)
+        .iter()
+        .copied()
+        .find(|candidate| profiles.contains_key(*candidate))?;
     let profile = profiles.get(fallback_id)?.as_object()?;
     let provider = profile.get("provider")?.as_str()?.to_string();
     if provider == from_provider {
@@ -2232,114 +2162,6 @@ fn rebase_safe_legacy_artifact_path_for_targeted_retry(path: &str, run: &Run) ->
         Path::new(&run.workspace_root).join(meta_root)
     };
     meta_root.join(relative).to_string_lossy().into_owned()
-}
-
-fn targeted_retry_fallback_profile_id<'a>(
-    agent_id: &str,
-    from_provider: &str,
-    is_proposal_review_aggregation: bool,
-    is_proposal_authoring: bool,
-    is_docs_guardian: bool,
-    is_security_checker: bool,
-    is_prepush_reviewer: bool,
-    is_code_writer_implementation: bool,
-    profiles: &'a serde_json::Map<String, serde_json::Value>,
-) -> Option<&'a str> {
-    if is_code_writer_implementation && matches!(from_provider, "junie" | "junie_acp") {
-        return ["claude_builder_high"]
-            .iter()
-            .copied()
-            .find(|candidate| profiles.contains_key(*candidate));
-    }
-    if is_proposal_review_aggregation {
-        return ["codex_writer_high", "codex_architect_high"]
-            .iter()
-            .copied()
-            .find(|candidate| profiles.contains_key(*candidate));
-    }
-    if is_proposal_authoring {
-        let candidates: &[&str] = if matches!(from_provider, "codex" | "codex_acp") {
-            &["claude_writer_high", "claude_product_high"]
-        } else {
-            &["codex_writer_high", "codex_architect_high"]
-        };
-        return candidates
-            .iter()
-            .copied()
-            .find(|candidate| profiles.contains_key(*candidate));
-    }
-    if is_docs_guardian {
-        let candidates: &[&str] = if matches!(from_provider, "gemini" | "gemini_acp") {
-            &[
-                "claude_docs_medium",
-                "claude_design_medium",
-                "codex_architect_high",
-            ]
-        } else {
-            &[
-                "gemini_docs_flash",
-                "claude_docs_medium",
-                "codex_architect_high",
-            ]
-        };
-        return candidates
-            .iter()
-            .copied()
-            .find(|candidate| profiles.contains_key(*candidate));
-    }
-    if is_security_checker {
-        let candidates: &[&str] = if matches!(from_provider, "claude" | "claude_acp") {
-            &[
-                "codex_architect_high",
-                "codex_audit_high",
-                "codex_writer_high",
-            ]
-        } else {
-            &["claude_security_high", "claude_product_high"]
-        };
-        return candidates
-            .iter()
-            .copied()
-            .find(|candidate| profiles.contains_key(*candidate));
-    }
-    if is_prepush_reviewer {
-        let candidates: &[&str] = if matches!(from_provider, "claude" | "claude_acp") {
-            &["codex_architect_high", "codex_writer_high"]
-        } else {
-            &["claude_prepush_medium", "claude_product_high"]
-        };
-        return candidates
-            .iter()
-            .copied()
-            .find(|candidate| profiles.contains_key(*candidate));
-    }
-    if matches!(from_provider, "claude" | "claude_acp") {
-        return ["codex_architect_high", "codex_writer_high"]
-            .iter()
-            .copied()
-            .find(|candidate| profiles.contains_key(*candidate));
-    }
-    if matches!(from_provider, "codex" | "codex_acp") {
-        return ["claude_product_high", "claude_design_medium"]
-            .iter()
-            .copied()
-            .find(|candidate| profiles.contains_key(*candidate));
-    }
-    let design_reviewer =
-        agent_id.contains("ux") || agent_id.contains("ui") || agent_id.contains("macos");
-    let candidates: &[&str] = if design_reviewer {
-        &[
-            "claude_design_medium",
-            "claude_product_high",
-            "codex_architect_high",
-        ]
-    } else {
-        &["claude_product_high", "codex_architect_high"]
-    };
-    candidates
-        .iter()
-        .copied()
-        .find(|candidate| profiles.contains_key(*candidate))
 }
 
 /// OPS-002 (P017 R4): classify the workflow-compile error so the

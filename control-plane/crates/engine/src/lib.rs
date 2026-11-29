@@ -23,6 +23,7 @@ pub mod p058_deadline_resume;
 pub mod parity_control;
 pub mod preflight;
 pub mod proposal_review_router;
+mod provider_health_fallback;
 pub mod quality_gate_boundary;
 pub mod recovery;
 pub mod release;
