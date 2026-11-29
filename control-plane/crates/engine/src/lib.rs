@@ -39,3 +39,8 @@ pub mod worktree;
 pub mod worktree_fingerprint;
 pub mod xcode_effect_admin;
 pub mod xcode_effect_journal;
+
+// boundary-no-op: shared record defaults are compiled only for tests.
+#[cfg(test)]
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

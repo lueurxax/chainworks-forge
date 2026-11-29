@@ -42,11 +42,9 @@ fn make_idea(id: IdeaId) -> Idea {
         id,
         title: "Release idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..crate::test_records::idea()
     }
 }
 
@@ -60,16 +58,8 @@ fn make_run(id: RunId, idea_id: IdeaId, workspace_root: &str, artifact_root: &st
         workspace_root: workspace_root.into(),
         artifact_root: artifact_root.into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
         worktree_root: Some(workspace_root.into()),
         base_branch: Some("main".into()),
-        base_revision: None,
         target_branch: Some("release/test".into()),
         delivery_configuration_json: Some(
             serde_json::to_string(&DeliveryConfiguration {
@@ -83,20 +73,7 @@ fn make_run(id: RunId, idea_id: IdeaId, workspace_root: &str, artifact_root: &st
             })
             .expect("delivery config json"),
         ),
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..crate::test_records::run()
     }
 }
 
@@ -109,17 +86,12 @@ fn make_stage(id: StageExecutionId, run_id: RunId, stage_id: &str) -> StageExecu
         status: StageStatus::Running,
         iteration: 1,
         attempt_number: 1,
-        settlement_kind: None,
         started_at: Utc::now(),
-        completed_at: None,
         owner_agent: Some(stage_id.into()),
         provider: Some("claude".into()),
         model: Some("test".into()),
         stage_type: Some("release".into()),
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..crate::test_records::stage_execution()
     }
 }
 
@@ -351,13 +323,6 @@ async fn delivery_receipt_builder_rejects_metadata_only_backfill_without_release
         workspace_root: workspace_root.to_string_lossy().into_owned(),
         artifact_root: workspace_root.to_string_lossy().into_owned(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
         worktree_root: Some(workspace_root.to_string_lossy().into_owned()),
         base_branch: Some("main".into()),
         base_revision: Some("base-rev".into()),
@@ -374,20 +339,7 @@ async fn delivery_receipt_builder_rejects_metadata_only_backfill_without_release
             })
             .unwrap(),
         ),
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..crate::test_records::run()
     };
     let delivery_config = DeliveryConfiguration {
         repo_identifier: "repo/test".into(),
@@ -1376,3 +1328,6 @@ async fn background_executor_preserves_existing_delivery_receipt_without_overwri
     let stored = std::fs::read_to_string(&preexisting_receipt_path).unwrap();
     assert_eq!(stored, sentinel_json);
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

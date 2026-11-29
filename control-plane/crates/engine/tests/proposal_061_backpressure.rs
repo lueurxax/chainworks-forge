@@ -59,32 +59,8 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
         workspace_root: "/tmp/workspace".into(),
         artifact_root: "/tmp/artifacts".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("implementation".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..crate::test_records::run()
     }
 }
 
@@ -101,17 +77,8 @@ fn make_stage(
         status: StageStatus::Running,
         iteration: 1,
         attempt_number: 1,
-        settlement_kind: None,
         started_at: Utc::now(),
-        completed_at: None,
-        owner_agent: None,
-        provider: None,
-        model: None,
-        stage_type: None,
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..crate::test_records::stage_execution()
     }
 }
 
@@ -124,44 +91,8 @@ fn make_running_execution(stage_execution_id: StageExecutionId, provider: &str) 
         model: Some("default".into()),
         status: AgentStatus::Running,
         started_at: Utc::now(),
-        completed_at: None,
         owner_execution_lineage_id: Some(stage_execution_id.to_string()),
-        session_lineage_id: None,
-        session_generation_id: None,
-        rehydrated_from_checkpoint_artifact_id: None,
-        invocation_owner_key: None,
-        session_reuse_scope: None,
-        session_family_id: None,
-        session_reuse_disposition: None,
-        session_reset_reason: None,
-        backend_profile_id: None,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
-        owner_kind: None,
-        owner_id: None,
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..crate::test_records::agent_execution()
     }
 }
 
@@ -279,11 +210,9 @@ async fn seed_active_fake_agents(pool: &sqlx::SqlitePool, count: usize) -> IdeaI
             id: idea_id,
             title: "P061 active fake agents".into(),
             body: "latency pressure fixture".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -576,11 +505,9 @@ async fn cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_re
             id: idea_id,
             title: "P061 cancel".into(),
             body: "write coordination".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -691,11 +618,9 @@ async fn reset_session_closes_journal_with_repair_wake_and_scheduler_refresh() {
             id: idea_id,
             title: "P061 reset".into(),
             body: "write coordination".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -775,11 +700,9 @@ async fn startup_repair_blocks_stale_running_stage_enqueues_wake_and_scheduler_r
             id: idea_id,
             title: "P061 startup repair".into(),
             body: "write coordination".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -882,11 +805,9 @@ async fn startup_repair_readback_counts_requeued_invoke_backpressure() {
             id: idea_id,
             title: "P061 startup recovery readback".into(),
             body: "readback".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -972,11 +893,9 @@ async fn startup_repair_requeues_abandoned_running_invoke_agent() {
             id: idea_id,
             title: "P061 abandoned invoke".into(),
             body: "restart recovery".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1050,11 +969,9 @@ async fn startup_repair_requeues_stale_acp_startup_without_provider_session() {
             id: idea_id,
             title: "P061 stale ACP startup".into(),
             body: "restart recovery".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1213,11 +1130,9 @@ async fn startup_repair_preserves_xcode_acp_startup_until_modal_grace_expires() 
             id: idea_id,
             title: "P061 xcode ACP startup grace".into(),
             body: "restart recovery".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1356,11 +1271,9 @@ async fn startup_repair_preserves_xcode_pre_session_startup_until_modal_grace_ex
             id: idea_id,
             title: "P061 xcode pre-session grace".into(),
             body: "restart recovery".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1445,11 +1358,9 @@ async fn startup_repair_requeues_non_xcode_pre_session_startup_after_short_grace
             id: idea_id,
             title: "P061 non-xcode pre-session".into(),
             body: "restart recovery".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1526,11 +1437,9 @@ async fn retry_stage_capacity_refresh_clears_superseded_invoke_backpressure() {
             id: idea_id,
             title: "P061 retry".into(),
             body: "write coordination".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1676,11 +1585,9 @@ async fn retry_stage_injected_crashes_roll_back_and_startup_repair_clears_stale_
                 id: idea_id,
                 title: format!("P061 retry failpoint {failpoint}"),
                 body: "write coordination failure injection".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: IdeaStatus::Active,
                 created_at: Utc::now(),
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await
@@ -1816,11 +1723,9 @@ async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_schedule
             id: idea_id,
             title: "P061 approvals".into(),
             body: "write coordination".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1965,11 +1870,10 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
             id: idea_id,
             title: "P061 start".into(),
             body: "write coordination".into(),
-            workspace_root_path: None,
             project_key: Some("p061".into()),
             status: IdeaStatus::Draft,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2097,11 +2001,9 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
             id: idea_id,
             title: "P061".into(),
             body: "backpressure".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2209,11 +2111,9 @@ async fn xcode_mcp_capacity_backpressure_is_reported_as_its_own_reason() {
             id: idea_id,
             title: "P061".into(),
             body: "xcode capacity reason".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2295,11 +2195,9 @@ async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked
             id: idea_id,
             title: "P061".into(),
             body: "capacity precheck".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2389,11 +2287,9 @@ async fn invoke_agent_claim_prefers_least_recently_served_run_within_candidate_w
             id: idea_id,
             title: "P061 fairness".into(),
             body: "least recently served run wins".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2563,11 +2459,9 @@ async fn host_interruption_records_epoch_cancels_execution_and_requeues_invoke_w
             id: idea_id,
             title: "P061 host interruption".into(),
             body: "host interruption retry".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2714,11 +2608,9 @@ async fn network_migration_records_epoch_without_cancelling_active_prompt() {
             id: idea_id,
             title: "P061 network migration".into(),
             body: "network migration should be non-disruptive".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2838,11 +2730,9 @@ async fn assert_host_interruption_fanout(fail_second_cleanup: bool) {
             id: idea_id,
             title: "same-stage host recovery".into(),
             body: "independent active prompts".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -3062,11 +2952,9 @@ async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_ov
             id: idea_id,
             title: "P061 host late output".into(),
             body: "host retry late output settlement".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -3284,11 +3172,9 @@ async fn host_interruption_requires_runtime_cleanup_before_retry_enqueue() {
             id: idea_id,
             title: "P061 host cleanup".into(),
             body: "cleanup before retry".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -3406,11 +3292,9 @@ async fn host_interruption_retry_does_not_consume_provider_quota_budget() {
             id: idea_id,
             title: "P061 host quota exemption".into(),
             body: "host retry should not spend provider quota budget".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -3491,11 +3375,9 @@ async fn transient_persistence_contention_requeues_running_work_without_failure_
             id: idea_id,
             title: "P061 transient DB contention".into(),
             body: "SQLITE_BUSY should reschedule work, not fail the run".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -3565,3 +3447,6 @@ async fn transient_persistence_contention_requeues_running_work_without_failure_
         "transient SQLite contention must not create failed work truth"
     );
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

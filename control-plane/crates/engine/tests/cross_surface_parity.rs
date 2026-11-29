@@ -48,11 +48,9 @@ fn make_idea(id: IdeaId) -> Idea {
         id,
         title: "Parity test idea".into(),
         body: "body".into(),
-        workspace_root_path: None,
-        project_key: None,
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..crate::test_records::idea()
     }
 }
 
@@ -222,3 +220,6 @@ async fn test_graphql_and_mcp_produce_identical_run_for_start_run() {
     .unwrap();
     assert_eq!(surfaces, vec!["mcp".to_string(), "graphql".to_string()]);
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

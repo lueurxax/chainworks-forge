@@ -106,10 +106,9 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
             title: "P039 disposable source".into(),
             body: "Fixture".into(),
             workspace_root_path: Some(source.display().to_string()),
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -188,3 +187,6 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
     );
     pool.close().await;
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

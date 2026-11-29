@@ -340,7 +340,6 @@ mod tests {
             id: "ledger-p058-pause".into(),
             run_id,
             stage_id: "proposal".into(),
-            stage_execution_id: None,
             agent_id: "proposal_writer".into(),
             policy_id: "policy".into(),
             policy_hash: "sha256:test".into(),
@@ -350,10 +349,9 @@ mod tests {
             chain_attempt_index: 2,
             trigger_raw: Some("transport_closed".into()),
             pause_reason_raw: Some("escalation_chain_exhausted".into()),
-            operator_action_hint: None,
-            runbook_anchor: None,
             created_at: now,
             updated_at: now,
+            ..crate::test_records::escalation_ledger()
         };
 
         assert!(is_terminal_human_pause_ledger(&ledger));

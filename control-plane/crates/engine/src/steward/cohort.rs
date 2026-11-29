@@ -118,18 +118,6 @@ mod tests {
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
             workflow_family: Some("mvp".into()),
             project_key: Some(project_key.into()),
             risk_class: Some("standard".into()),
@@ -138,11 +126,7 @@ mod tests {
             catalog_snapshot_hash: Some("b".repeat(64)),
             workflow_snapshot_json: Some("{}".into()),
             catalog_snapshot_json: Some("{}".into()),
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 

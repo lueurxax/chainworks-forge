@@ -82,10 +82,9 @@ fn idea(title: String, body: String) -> Idea {
         title,
         body,
         workspace_root_path: Some("/workspace".into()),
-        project_key: None,
         status: IdeaStatus::Draft,
         created_at: Utc::now(),
-        archived_at: None,
+        ..crate::test_records::idea()
     }
 }
 
@@ -99,32 +98,17 @@ fn run(plan: &RunPlan, idea: &Idea, state_id: &str) -> Run {
         workspace_root: "/workspace".into(),
         artifact_root: "/workspace/.chainworks".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some(state_id.into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
         worktree_root: Some("/workspace/.chainworks/worktrees/implementation".into()),
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
         workflow_family: plan.workflow_family.clone(),
-        project_key: None,
         risk_class: plan.risk_class.clone(),
         stack: plan.stack.clone(),
         workflow_snapshot_hash: Some(plan.workflow_snapshot_hash.clone()),
         catalog_snapshot_hash: Some(plan.catalog_snapshot_hash.clone()),
         workflow_snapshot_json: Some(plan.workflow_snapshot_json.clone()),
         catalog_snapshot_json: Some(plan.catalog_snapshot_json.clone()),
-        drift_detected_at: None,
-        drift_details_json: None,
         chainworks_meta_root: Some("/workspace/.chainworks/runs/test".into()),
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..crate::test_records::run()
     }
 }
 
@@ -2148,7 +2132,6 @@ fn persisted_mediation_copy_validation_rejects_coordinated_frozen_authority_subs
         id: "ledger-canonical".into(),
         run_id: run.id,
         stage_id: lead_state.id.clone(),
-        stage_execution_id: None,
         agent_id: "code_writer".into(),
         policy_id: policy.policy_id.clone(),
         policy_hash: policy.policy_hash.clone(),
@@ -2157,11 +2140,9 @@ fn persisted_mediation_copy_validation_rejects_coordinated_frozen_authority_subs
         current_tier_kind_raw: Some(lead_tier.kind.clone()),
         chain_attempt_index: 1,
         trigger_raw: Some("contract_output_failure".into()),
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
         created_at: now,
         updated_at: now,
+        ..crate::test_records::escalation_ledger()
     };
     let p058_truth = p058_mediation_copy_truth(&plan, &run, &ledger).unwrap();
 
@@ -3425,3 +3406,6 @@ fn legacy_flat_producer_rejects_workflow_or_snapshot_backed_runs() {
     legacy.catalog_snapshot_json = Some("{}".into());
     assert!(validate_legacy_flat_invoke_agent(&legacy).is_err());
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
