@@ -346,7 +346,8 @@ async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
     let workspace_root = tmp.path().to_string_lossy().into_owned();
-    let target_path = tmp.path().join("review/prepush.json");
+    let meta_root = tmp.path().join(".chainworks");
+    let target_path = meta_root.join("review/prepush.json");
     std::fs::create_dir_all(target_path.parent().unwrap()).unwrap();
 
     let fixture_adapter = Arc::new(P057FixtureAdapter) as Arc<dyn acp::adapters::AcpAdapter>;
@@ -368,12 +369,7 @@ async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_
             artifact_root: workspace_root.clone(),
             started_at: chrono::Utc::now(),
             current_state: Some("state_review".into()),
-            chainworks_meta_root: Some(
-                tmp.path()
-                    .join(".chainworks")
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
+            chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
             ..crate::test_records::run()
         },
     )
@@ -529,7 +525,8 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
     let workspace_root = tmp.path().to_string_lossy().into_owned();
-    let target_path = tmp.path().join("review/prepush.json");
+    let meta_root = tmp.path().join(".chainworks");
+    let target_path = meta_root.join("review/prepush.json");
     std::fs::create_dir_all(target_path.parent().unwrap()).unwrap();
 
     let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![
@@ -552,12 +549,7 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
             artifact_root: workspace_root.clone(),
             started_at: chrono::Utc::now(),
             current_state: Some("state_review".into()),
-            chainworks_meta_root: Some(
-                tmp.path()
-                    .join(".chainworks")
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
+            chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
             ..crate::test_records::run()
         },
     )
