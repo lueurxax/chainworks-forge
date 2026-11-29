@@ -1,3 +1,4 @@
+// boundary-no-op: These fixtures exercise the original lease, ownership and escalation paths.
 use chrono::{Duration, Utc};
 use db::pool::create_pool;
 use db::repos::{
@@ -27,15 +28,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 async fn setup_memory_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .unwrap();
-    pool
+    setup_pool("sqlite::memory:").await
 }
 
-async fn setup_file_backed_pool(path: &str) -> sqlx::SqlitePool {
+async fn setup_pool(path: &str) -> sqlx::SqlitePool {
     let pool = create_pool(path).await.unwrap();
     let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
     db::writer::register_shared_writer(&pool, writer)
@@ -121,6 +117,135 @@ async fn insert_first_running_stage(
     .unwrap();
 }
 
+async fn seed_claim_stage(
+    pool: &sqlx::SqlitePool,
+    title: &str,
+    body: &str,
+    stage_id: &str,
+    label: &str,
+) -> (RunId, StageExecutionId) {
+    let idea_id = IdeaId::new();
+    let run_id = RunId::new();
+    let stage_execution_id = StageExecutionId::new();
+    insert_active_idea(pool, idea_id, title, body).await;
+    runs::insert(pool, &make_run(run_id, idea_id))
+        .await
+        .unwrap();
+    insert_first_running_stage(pool, run_id, stage_execution_id, stage_id, label).await;
+    (run_id, stage_execution_id)
+}
+
+fn failed_stage(
+    run_id: RunId,
+    id: StageExecutionId,
+    stage_id: &str,
+    label: &str,
+) -> StageExecution {
+    StageExecution {
+        id,
+        run_id,
+        stage_id: stage_id.into(),
+        label: label.into(),
+        status: StageStatus::Failed,
+        iteration: 1,
+        attempt_number: 1,
+        started_at: Utc::now(),
+        completed_at: Some(Utc::now()),
+        ..crate::test_records::stage_execution()
+    }
+}
+
+struct ClaimSession {
+    agent: &'static str,
+    lineage: &'static str,
+    generation: &'static str,
+    owner: &'static str,
+}
+
+const WRITER_SESSION: ClaimSession = ClaimSession {
+    agent: "code_writer",
+    lineage: "lineage-1",
+    generation: "generation-1",
+    owner: "owner-key",
+};
+
+const RELEASE_SESSION: ClaimSession = ClaimSession {
+    agent: "commit_and_push_to_github",
+    lineage: "release-lineage-1",
+    generation: "release-generation-1",
+    owner: "release-owner-key",
+};
+
+impl ClaimSession {
+    async fn insert_failed_execution(
+        &self,
+        pool: &sqlx::SqlitePool,
+        stage: StageExecutionId,
+        id: AgentExecutionId,
+    ) {
+        agent_executions::insert(
+            pool,
+            &AgentExecution {
+                id,
+                stage_execution_id: Some(stage),
+                agent_id: self.agent.into(),
+                provider: "claude".into(),
+                model: Some("sonnet".into()),
+                status: AgentStatus::Failed,
+                started_at: Utc::now(),
+                completed_at: Some(Utc::now()),
+                owner_execution_lineage_id: Some(stage.to_string()),
+                session_lineage_id: Some(self.lineage.into()),
+                session_generation_id: Some(self.generation.into()),
+                invocation_owner_key: Some(self.owner.into()),
+                session_reuse_scope: Some("same_agent_family_within_run".into()),
+                session_family_id: Some(self.agent.into()),
+                session_reuse_disposition: Some("fresh".into()),
+                ..crate::test_records::agent_execution()
+            },
+        )
+        .await
+        .unwrap();
+    }
+}
+
+const IMPL_RETRY_CATALOG: &str = r#"{
+        "backend_profiles": {
+            "impl_profile": {"provider": "claude"},
+            "lead_profile":  {"provider": "claude"}
+        },
+        "permission_profiles": {
+            "lead_perm": {}
+        },
+        "contracts": {
+            "lead_contract": {"format": "json"}
+        },
+        "agents": [
+            {"id": "impl_agent", "backend_profile": "impl_profile"},
+            {
+                "id": "lead_agent",
+                "system_role": "lead",
+                "backend_profile": "lead_profile",
+                "permission_profile": "lead_perm",
+                "lead_resolution_contract": "lead_contract"
+            }
+        ],
+        "escalation_policies": [
+            {
+                "policy_id": "impl_escalation",
+                "schema_version": "escalation_policy_v1",
+                "enabled_default": true,
+                "applies_to": {"agent_id": "impl_agent"},
+                "max_chain_attempts": 3,
+                "max_chain_wall_clock_seconds": 1800,
+                "triggers": ["contract_output_failure"],
+                "tiers": [
+                    {"tier_id": "retry_tier", "kind": "same_backend_retry", "max_attempts": 2}
+                ]
+            }
+        ]
+    }"#;
+
 async fn enqueue_pending_invoke(
     pool: &sqlx::SqlitePool,
     id: &str,
@@ -151,18 +276,10 @@ async fn enqueue_pending_invoke(
 #[tokio::test]
 async fn proposal_058_claim_start_precreates_execution_and_active_artifact_claim() {
     let pool = setup_memory_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    insert_active_idea(&pool, idea_id, "P058", "claim/start").await;
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    insert_first_running_stage(
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
-        run_id,
-        stage_execution_id,
+        "P058",
+        "claim/start",
         "implementation",
         "Implementation",
     )
@@ -318,21 +435,14 @@ async fn proposal_058_claim_start_precreates_execution_and_active_artifact_claim
 #[tokio::test]
 async fn proposal_058_claim_start_without_session_scope_does_not_fabricate_generation() {
     let pool = setup_memory_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    insert_active_idea(
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
-        idea_id,
         "P058 no session scope",
         "claim/start without reuse",
+        "docs",
+        "Docs",
     )
     .await;
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    insert_first_running_stage(&pool, run_id, stage_execution_id, "docs", "Docs").await;
 
     let now = Utc::now();
     enqueue_pending_invoke(
@@ -413,22 +523,15 @@ async fn proposal_058_claim_start_without_session_scope_does_not_fabricate_gener
 #[tokio::test]
 async fn proposal_058_reclaimed_null_scope_payload_clears_legacy_fake_generation() {
     let pool = setup_memory_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-    let agent_execution_id = AgentExecutionId::new();
-
-    insert_active_idea(
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
-        idea_id,
         "P058 legacy no session scope",
         "claim/start legacy fake generation",
+        "docs",
+        "Docs",
     )
     .await;
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    insert_first_running_stage(&pool, run_id, stage_execution_id, "docs", "Docs").await;
+    let agent_execution_id = AgentExecutionId::new();
 
     let claim_key = ArtifactSourceGenerationClaimKey {
         run_id,
@@ -547,18 +650,10 @@ async fn proposal_058_reclaimed_null_scope_payload_clears_legacy_fake_generation
 #[tokio::test]
 async fn proposal_058_startup_recovery_requeues_preclaimed_invoke_with_fresh_execution() {
     let pool = setup_memory_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    insert_active_idea(&pool, idea_id, "P058 recovery", "claim/start crash").await;
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    insert_first_running_stage(
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
-        run_id,
-        stage_execution_id,
+        "P058 recovery",
+        "claim/start crash",
         "implementation",
         "Implementation",
     )
@@ -673,24 +768,10 @@ async fn proposal_058_startup_recovery_requeues_preclaimed_invoke_with_fresh_exe
 #[tokio::test]
 async fn proposal_058_xcode_mcp_invoke_claim_respects_configured_xcode_capacity() {
     let pool = setup_memory_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    insert_active_idea(
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
-        idea_id,
         "P058 Xcode single flight",
         "startup retry modal guard",
-    )
-    .await;
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    insert_first_running_stage(
-        &pool,
-        run_id,
-        stage_execution_id,
         "implementation",
         "Implementation",
     )
@@ -768,24 +849,10 @@ async fn proposal_058_xcode_mcp_invoke_claim_respects_configured_xcode_capacity(
 #[tokio::test]
 async fn proposal_058_startup_repair_settles_terminal_preclaimed_invoke_execution() {
     let pool = setup_memory_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    insert_active_idea(
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
-        idea_id,
         "P058 terminal settlement",
         "terminal InvokeAgent work item settles its preclaimed execution",
-    )
-    .await;
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    insert_first_running_stage(
-        &pool,
-        run_id,
-        stage_execution_id,
         "implementation",
         "Implementation",
     )
@@ -846,19 +913,11 @@ async fn proposal_058_startup_repair_settles_terminal_preclaimed_invoke_executio
 async fn proposal_058_sessionless_invoke_agent_fails_closed_before_execution_creation() {
     let tempdir = tempfile::tempdir().unwrap();
     let db_path = tempdir.path().join("sessionless-invoke.sqlite");
-    let pool = setup_file_backed_pool(&format!("sqlite://{}", db_path.to_string_lossy())).await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    insert_active_idea(&pool, idea_id, "P058 sessionless", "fallback removal").await;
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    insert_first_running_stage(
+    let pool = setup_pool(&format!("sqlite://{}", db_path.to_string_lossy())).await;
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
-        run_id,
-        stage_execution_id,
+        "P058 sessionless",
+        "fallback removal",
         "implementation",
         "Implementation",
     )
@@ -914,24 +973,10 @@ async fn proposal_058_sessionless_invoke_agent_fails_closed_before_execution_cre
 #[tokio::test]
 async fn proposal_058_explicit_null_session_reuse_scope_claims_as_no_reuse() {
     let pool = setup_memory_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    insert_active_idea(
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
-        idea_id,
         "P058 null reuse",
         "explicit null session reuse scope",
-    )
-    .await;
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    insert_first_running_stage(
-        &pool,
-        run_id,
-        stage_execution_id,
         "implementation",
         "Implementation",
     )
@@ -980,24 +1025,10 @@ async fn proposal_058_explicit_null_session_reuse_scope_claims_as_no_reuse() {
 #[tokio::test]
 async fn proposal_058_declared_output_claim_gets_durable_generation_without_reuse_scope() {
     let pool = setup_memory_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    insert_active_idea(
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
-        idea_id,
         "P058 declared output lineage",
         "declared outputs need repair-capable session identity",
-    )
-    .await;
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    insert_first_running_stage(
-        &pool,
-        run_id,
-        stage_execution_id,
         "state_9_implementation_reviewed",
         "Implementation reviewed",
     )
@@ -1081,25 +1112,11 @@ async fn proposal_058_declared_output_claim_gets_durable_generation_without_reus
 async fn proposal_058_production_executor_fails_sessionless_invoke_before_processing() {
     let tempdir = tempfile::tempdir().unwrap();
     let db_path = tempdir.path().join("sessionless-production-invoke.sqlite");
-    let pool = setup_file_backed_pool(&format!("sqlite://{}", db_path.to_string_lossy())).await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    insert_active_idea(
+    let pool = setup_pool(&format!("sqlite://{}", db_path.to_string_lossy())).await;
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
-        idea_id,
         "P058 production sessionless",
         "production fallback removal",
-    )
-    .await;
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    insert_first_running_stage(
-        &pool,
-        run_id,
-        stage_execution_id,
         "implementation",
         "Implementation",
     )
@@ -1161,25 +1178,11 @@ async fn proposal_058_production_executor_fails_sessionless_invoke_before_proces
 async fn proposal_058_production_loop_claims_pending_invoke_agent_items() {
     let tempdir = tempfile::tempdir().unwrap();
     let db_path = tempdir.path().join("production-loop-invoke.sqlite");
-    let pool = setup_file_backed_pool(&format!("sqlite://{}", db_path.to_string_lossy())).await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    insert_active_idea(
+    let pool = setup_pool(&format!("sqlite://{}", db_path.to_string_lossy())).await;
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
-        idea_id,
         "P058 production loop",
         "production loop claims invoke_agent",
-    )
-    .await;
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    insert_first_running_stage(
-        &pool,
-        run_id,
-        stage_execution_id,
         "implementation",
         "Implementation",
     )
@@ -1304,44 +1307,18 @@ async fn proposal_058_retry_stage_supersedes_old_claim_before_retry_work_is_clai
         .unwrap();
     stages::insert(
         &pool,
-        &StageExecution {
-            id: old_stage_execution_id,
+        &failed_stage(
             run_id,
-            stage_id: "implementation".into(),
-            label: "Implementation".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            ..crate::test_records::stage_execution()
-        },
+            old_stage_execution_id,
+            "implementation",
+            "Implementation",
+        ),
     )
     .await
     .unwrap();
-    agent_executions::insert(
-        &pool,
-        &AgentExecution {
-            id: old_agent_execution_id,
-            stage_execution_id: Some(old_stage_execution_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            status: AgentStatus::Failed,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            owner_execution_lineage_id: Some(old_stage_execution_id.to_string()),
-            session_lineage_id: Some("lineage-1".into()),
-            session_generation_id: Some("generation-1".into()),
-            invocation_owner_key: Some("owner-key".into()),
-            session_reuse_scope: Some("same_agent_family_within_run".into()),
-            session_family_id: Some("code_writer".into()),
-            session_reuse_disposition: Some("fresh".into()),
-            ..crate::test_records::agent_execution()
-        },
-    )
-    .await
-    .unwrap();
+    WRITER_SESSION
+        .insert_failed_execution(&pool, old_stage_execution_id, old_agent_execution_id)
+        .await;
 
     let old_claim_key = ArtifactSourceGenerationClaimKey {
         run_id,
@@ -1463,47 +1440,23 @@ async fn proposal_078_retry_release_stage_requires_effect_reconciliation_before_
     stages::insert(
         &pool,
         &StageExecution {
-            id: old_stage_execution_id,
-            run_id,
-            stage_id: "commit_and_push_to_github".into(),
-            label: "Commit and push".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
             owner_agent: Some("commit_and_push_to_github".into()),
             provider: Some("claude".into()),
             model: Some("sonnet".into()),
             stage_type: Some("release".into()),
-            ..crate::test_records::stage_execution()
+            ..failed_stage(
+                run_id,
+                old_stage_execution_id,
+                "commit_and_push_to_github",
+                "Commit and push",
+            )
         },
     )
     .await
     .unwrap();
-    agent_executions::insert(
-        &pool,
-        &AgentExecution {
-            id: old_agent_execution_id,
-            stage_execution_id: Some(old_stage_execution_id),
-            agent_id: "commit_and_push_to_github".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            status: AgentStatus::Failed,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            owner_execution_lineage_id: Some(old_stage_execution_id.to_string()),
-            session_lineage_id: Some("release-lineage-1".into()),
-            session_generation_id: Some("release-generation-1".into()),
-            invocation_owner_key: Some("release-owner-key".into()),
-            session_reuse_scope: Some("same_agent_family_within_run".into()),
-            session_family_id: Some("commit_and_push_to_github".into()),
-            session_reuse_disposition: Some("fresh".into()),
-            ..crate::test_records::agent_execution()
-        },
-    )
-    .await
-    .unwrap();
+    RELEASE_SESSION
+        .insert_failed_execution(&pool, old_stage_execution_id, old_agent_execution_id)
+        .await;
 
     let old_claim_key = ArtifactSourceGenerationClaimKey {
         run_id,
@@ -1613,20 +1566,16 @@ async fn proposal_078_retry_manual_release_gate_checks_post_approval_release_tas
     stages::insert(
         &pool,
         &StageExecution {
-            id: old_stage_execution_id,
-            run_id,
-            stage_id: "state_11_manual_release".into(),
-            label: "Manual release".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
             owner_agent: Some("lead_orchestrator".into()),
             provider: Some("claude".into()),
             model: Some("sonnet".into()),
             stage_type: Some("manual_gate".into()),
-            ..crate::test_records::stage_execution()
+            ..failed_stage(
+                run_id,
+                old_stage_execution_id,
+                "state_11_manual_release",
+                "Manual release",
+            )
         },
     )
     .await
@@ -1693,47 +1642,23 @@ async fn proposal_078_targeted_release_retry_records_failed_journal_entry() {
     stages::insert(
         &pool,
         &StageExecution {
-            id: old_stage_execution_id,
-            run_id,
-            stage_id: "state_11_manual_release".into(),
-            label: "Manual release".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
             owner_agent: Some("lead_orchestrator".into()),
             provider: Some("claude".into()),
             model: Some("sonnet".into()),
             stage_type: Some("manual_gate".into()),
-            ..crate::test_records::stage_execution()
+            ..failed_stage(
+                run_id,
+                old_stage_execution_id,
+                "state_11_manual_release",
+                "Manual release",
+            )
         },
     )
     .await
     .unwrap();
-    agent_executions::insert(
-        &pool,
-        &AgentExecution {
-            id: old_agent_execution_id,
-            stage_execution_id: Some(old_stage_execution_id),
-            agent_id: "commit_and_push_to_github".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            status: AgentStatus::Failed,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            owner_execution_lineage_id: Some(old_stage_execution_id.to_string()),
-            session_lineage_id: Some("release-lineage-1".into()),
-            session_generation_id: Some("release-generation-1".into()),
-            invocation_owner_key: Some("release-owner-key".into()),
-            session_reuse_scope: Some("same_agent_family_within_run".into()),
-            session_family_id: Some("commit_and_push_to_github".into()),
-            session_reuse_disposition: Some("fresh".into()),
-            ..crate::test_records::agent_execution()
-        },
-    )
-    .await
-    .unwrap();
+    RELEASE_SESSION
+        .insert_failed_execution(&pool, old_stage_execution_id, old_agent_execution_id)
+        .await;
 
     let handler = CommandHandler::new(
         pool.clone(),
@@ -1790,44 +1715,18 @@ async fn proposal_058_retry_stage_requires_explicit_quota_budget_before_reset() 
         .unwrap();
     stages::insert(
         &pool,
-        &StageExecution {
-            id: old_stage_execution_id,
+        &failed_stage(
             run_id,
-            stage_id: "implementation".into(),
-            label: "Implementation".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            ..crate::test_records::stage_execution()
-        },
+            old_stage_execution_id,
+            "implementation",
+            "Implementation",
+        ),
     )
     .await
     .unwrap();
-    agent_executions::insert(
-        &pool,
-        &AgentExecution {
-            id: old_agent_execution_id,
-            stage_execution_id: Some(old_stage_execution_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            status: AgentStatus::Failed,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            owner_execution_lineage_id: Some(old_stage_execution_id.to_string()),
-            session_lineage_id: Some("lineage-1".into()),
-            session_generation_id: Some("generation-1".into()),
-            invocation_owner_key: Some("owner-key".into()),
-            session_reuse_scope: Some("same_agent_family_within_run".into()),
-            session_family_id: Some("code_writer".into()),
-            session_reuse_disposition: Some("fresh".into()),
-            ..crate::test_records::agent_execution()
-        },
-    )
-    .await
-    .unwrap();
+    WRITER_SESSION
+        .insert_failed_execution(&pool, old_stage_execution_id, old_agent_execution_id)
+        .await;
     let retry_after = Utc::now() + Duration::hours(1);
     let ledger = agent_retry_budget_ledger::upsert_quota_failure(
         &pool,
@@ -2002,22 +1901,14 @@ async fn p058_high_001_claim_uses_payload_backend_profile_for_escalation() {
     attach_frozen_snapshots(&mut run, workflow_json, catalog_json);
     runs::insert(&pool, &run).await.unwrap();
 
-    stages::insert(
+    insert_first_running_stage(
         &pool,
-        &domain::stage::StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "task_state".into(),
-            label: "Task State".into(),
-            status: domain::stage::StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
-        },
+        run_id,
+        stage_execution_id,
+        "task_state",
+        "Task State",
     )
-    .await
-    .unwrap();
+    .await;
 
     let now = Utc::now();
     // InvokeAgent payload carries backend_profile_id = "task_profile" — different from
@@ -2183,18 +2074,12 @@ async fn p058_claim_uses_quota_free_escalation_backend_before_provider_quota_wai
 
     stages::insert(
         &pool,
-        &StageExecution {
-            id: quota_stage_execution_id,
+        &failed_stage(
             run_id,
-            stage_id: "impl_state".into(),
-            label: "Impl quota source".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            ..crate::test_records::stage_execution()
-        },
+            quota_stage_execution_id,
+            "impl_state",
+            "Impl quota source",
+        ),
     )
     .await
     .unwrap();
@@ -2322,42 +2207,7 @@ async fn p058_claim_writes_execution_metadata_row() {
         }
     }"#;
 
-    let catalog_json = r#"{
-        "backend_profiles": {
-            "impl_profile": {"provider": "claude"},
-            "lead_profile":  {"provider": "claude"}
-        },
-        "permission_profiles": {
-            "lead_perm": {}
-        },
-        "contracts": {
-            "lead_contract": {"format": "json"}
-        },
-        "agents": [
-            {"id": "impl_agent", "backend_profile": "impl_profile"},
-            {
-                "id": "lead_agent",
-                "system_role": "lead",
-                "backend_profile": "lead_profile",
-                "permission_profile": "lead_perm",
-                "lead_resolution_contract": "lead_contract"
-            }
-        ],
-        "escalation_policies": [
-            {
-                "policy_id": "impl_escalation",
-                "schema_version": "escalation_policy_v1",
-                "enabled_default": true,
-                "applies_to": {"agent_id": "impl_agent"},
-                "max_chain_attempts": 3,
-                "max_chain_wall_clock_seconds": 1800,
-                "triggers": ["contract_output_failure"],
-                "tiers": [
-                    {"tier_id": "retry_tier", "kind": "same_backend_retry", "max_attempts": 2}
-                ]
-            }
-        ]
-    }"#;
+    let catalog_json = IMPL_RETRY_CATALOG;
 
     insert_active_idea(
         &pool,
@@ -2371,22 +2221,7 @@ async fn p058_claim_writes_execution_metadata_row() {
     attach_frozen_snapshots(&mut run, workflow_json, catalog_json);
     runs::insert(&pool, &run).await.unwrap();
 
-    stages::insert(
-        &pool,
-        &domain::stage::StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "impl_state".into(),
-            label: "Impl".into(),
-            status: domain::stage::StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
-        },
-    )
-    .await
-    .unwrap();
+    insert_first_running_stage(&pool, run_id, stage_execution_id, "impl_state", "Impl").await;
 
     let now = Utc::now();
     work_items::enqueue(
@@ -2478,42 +2313,7 @@ async fn p058_startup_recovery_force_detaches_running_escalation_execution() {
         }
     }"#;
 
-    let catalog_json = r#"{
-        "backend_profiles": {
-            "impl_profile": {"provider": "claude"},
-            "lead_profile":  {"provider": "claude"}
-        },
-        "permission_profiles": {
-            "lead_perm": {}
-        },
-        "contracts": {
-            "lead_contract": {"format": "json"}
-        },
-        "agents": [
-            {"id": "impl_agent", "backend_profile": "impl_profile"},
-            {
-                "id": "lead_agent",
-                "system_role": "lead",
-                "backend_profile": "lead_profile",
-                "permission_profile": "lead_perm",
-                "lead_resolution_contract": "lead_contract"
-            }
-        ],
-        "escalation_policies": [
-            {
-                "policy_id": "impl_escalation",
-                "schema_version": "escalation_policy_v1",
-                "enabled_default": true,
-                "applies_to": {"agent_id": "impl_agent"},
-                "max_chain_attempts": 3,
-                "max_chain_wall_clock_seconds": 1800,
-                "triggers": ["contract_output_failure"],
-                "tiers": [
-                    {"tier_id": "retry_tier", "kind": "same_backend_retry", "max_attempts": 2}
-                ]
-            }
-        ]
-    }"#;
+    let catalog_json = IMPL_RETRY_CATALOG;
 
     insert_active_idea(
         &pool,
@@ -2527,22 +2327,7 @@ async fn p058_startup_recovery_force_detaches_running_escalation_execution() {
     attach_frozen_snapshots(&mut run, workflow_json, catalog_json);
     runs::insert(&pool, &run).await.unwrap();
 
-    stages::insert(
-        &pool,
-        &domain::stage::StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "impl_state".into(),
-            label: "Impl".into(),
-            status: domain::stage::StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
-        },
-    )
-    .await
-    .unwrap();
+    insert_first_running_stage(&pool, run_id, stage_execution_id, "impl_state", "Impl").await;
 
     let now = Utc::now();
     work_items::enqueue(
@@ -2712,22 +2497,14 @@ async fn proposal_058_claim_start_concurrent_claimers_leave_exactly_one_agent_ex
     )
     .await
     .unwrap();
-    stages::insert(
+    insert_first_running_stage(
         &pool,
-        &domain::stage::StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "implementation".into(),
-            label: "Implementation".into(),
-            status: domain::stage::StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
-        },
+        run_id,
+        stage_execution_id,
+        "implementation",
+        "Implementation",
     )
-    .await
-    .unwrap();
+    .await;
 
     let now = Utc::now();
     work_items::enqueue(
