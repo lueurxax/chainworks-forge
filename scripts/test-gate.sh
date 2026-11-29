@@ -98,6 +98,7 @@ FAST_TESTS=(
   "Chainworks ForgeTests/ForgeGlassTests"
   "Chainworks ForgeTests/P089TempArtifactInventoryTests"
   "Chainworks ForgeTests/ProcessSupportTests"
+  "Chainworks ForgeTests/ProjectRootPolicyTests"
   "Chainworks ForgeTests/Proposal031ThinGraphQLReadBoundaryTests"
   "Chainworks ForgeTests/Proposal046Tests"
   "Chainworks ForgeTests/Proposal058Tests"

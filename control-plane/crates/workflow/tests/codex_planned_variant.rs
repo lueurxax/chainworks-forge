@@ -519,3 +519,179 @@ fn verified_generic_and_custom_historical_replay_is_byte_identical() {
         .any(|task| task.agent.model.as_deref() == Some("custom-model")
             && task.agent.effort.as_deref() == Some("custom-effort")));
 }
+
+fn with_additional_backend(catalog: &str, provider: &str) -> String {
+    catalog.replacen(
+        "backend_profiles:\n",
+        &format!("backend_profiles:\n  extra_backend:\n    provider: {provider}\n    model: extra-model\n"),
+        1,
+    )
+}
+
+#[test]
+fn new_run_admission_rejects_retired_owner_and_task_providers() {
+    for (profile, provider, agent) in [
+        ("codex_orchestrator_high", "junie_acp", "orchestrator"),
+        ("codex_writer_high", "auggie_acp", "writer"),
+    ] {
+        let catalog = with_additional_backend(CATALOG, provider).replace(
+            &format!("backend_profile: {profile}\n"),
+            "backend_profile: extra_backend\n",
+        );
+        let error = compile(&catalog)
+            .err()
+            .expect("retired workflow binding must fail admission");
+        let message = error.to_string();
+        assert!(
+            message.contains("new_run_provider_unavailable"),
+            "{error:#}"
+        );
+        assert!(message.contains(agent), "{error:#}");
+        assert!(
+            message.contains(provider.trim_end_matches("_acp")),
+            "{error:#}"
+        );
+    }
+}
+
+#[test]
+fn new_run_admission_rejects_retired_post_approval_task_provider() {
+    let catalog = with_additional_backend(CATALOG, "auggie_acp").replace(
+        "backend_profile: codex_writer_high\n",
+        "backend_profile: extra_backend\n",
+    );
+    let (_root, workflow, catalog_path) = write_sources(&catalog);
+    let workflow_text = WORKFLOW.replace(
+        "    run:\n",
+        "    type: manual_gate\n    approval: required\n    approval_policy: manual_release\n    run_after_approval:\n",
+    );
+    fs::write(&workflow, workflow_text).unwrap();
+
+    let error = compile_for_new_run_v1(path(&workflow), path(&catalog_path))
+        .err()
+        .expect("retired post-approval binding must fail admission");
+    assert!(
+        error.to_string().contains("new_run_provider_unavailable"),
+        "{error:#}"
+    );
+    assert!(error.to_string().contains("writer"), "{error:#}");
+}
+
+#[test]
+fn new_run_admission_rejects_retired_enabled_escalation_tier() {
+    let catalog = with_additional_backend(CATALOG, "junie_acp");
+    let catalog = catalog
+        + r#"escalation_policies:
+  - policy_id: writer_failure
+    schema_version: escalation_policy_v1
+    enabled_default: true
+    applies_to:
+      stage_id: work
+      agent_id: writer
+    max_chain_attempts: 1
+    max_chain_wall_clock_seconds: 600
+    triggers: [transport_failure]
+    tiers:
+      - tier_id: alternate
+        kind: backend_profile
+        backend_profile_id: extra_backend
+        max_attempts: 1
+      - tier_id: human_pause
+        kind: pause
+"#;
+    let error = compile(&catalog)
+        .err()
+        .expect("retired escalation binding must fail admission");
+    let message = error.to_string();
+    assert!(
+        message.contains("new_run_provider_unavailable"),
+        "{error:#}"
+    );
+    assert!(message.contains("writer_failure"), "{error:#}");
+
+    let disabled = catalog.replace("enabled_default: true", "enabled_default: false");
+    assert!(compile(&disabled).is_ok());
+}
+
+#[test]
+fn new_run_admission_rejects_retired_dynamic_reviewer() {
+    let catalog = with_additional_backend(CATALOG, "junie_acp")
+        + r#"  - id: old_reviewer
+    backend_profile: extra_backend
+    permission_profile: TEST
+    routing:
+      routing_id: old_reviewer
+      family: proposal_reviewer
+      capabilities: [review]
+      stacks: [rust]
+      surfaces: []
+      risks: []
+      enabled_for_proposal_review: true
+      rollout_wave: phase_3_core
+"#;
+    assert!(compile(&catalog).is_ok(), "unused dynamic declaration");
+    let (_root, workflow, catalog_path) = write_sources(&catalog);
+    let workflow_text = WORKFLOW.replace(
+        "    run:\n",
+        "    run:\n      dynamic_parallel:\n        selector_artifact: agent_selection_plan_v1\n        output_contract: proposal_review_v1\n",
+    );
+    fs::write(&workflow, workflow_text).unwrap();
+
+    for enabled in [true, false] {
+        let catalog = catalog.replace(
+            "enabled_for_proposal_review: true",
+            &format!("enabled_for_proposal_review: {enabled}"),
+        );
+        fs::write(&catalog_path, catalog).unwrap();
+        let error = compile_for_new_run_v1(path(&workflow), path(&catalog_path))
+            .err()
+            .expect("retired dynamic reviewer must fail admission");
+        assert!(
+            error.to_string().contains("new_run_provider_unavailable"),
+            "{error:#}"
+        );
+        assert!(error.to_string().contains("old_reviewer"), "{error:#}");
+    }
+}
+
+#[test]
+fn new_run_admission_allows_unused_retired_profile_and_supported_aliases() {
+    let catalog = with_additional_backend(CATALOG, "auggie_acp").replace(
+        "backend_profiles:\n",
+        "backend_profiles:\n  active_backend:\n    provider: claude_agent_acp\n    model: active-model\n",
+    );
+    let catalog = catalog.replace(
+        "backend_profile: codex_orchestrator_high\n",
+        "backend_profile: active_backend\n",
+    );
+    let admission = compile(&catalog).expect("unused retired profile and Claude alias are valid");
+    assert_eq!(admission.plan().states["work"].owner.provider, "claude");
+}
+
+#[test]
+fn frozen_replay_preserves_retired_provider_bindings_and_snapshot_hashes() {
+    let catalog = with_additional_backend(CATALOG, "junie_acp").replace(
+        "backend_profile: codex_writer_high\n",
+        "backend_profile: extra_backend\n",
+    );
+    let (_root, workflow, catalog_path) = write_sources(&catalog);
+    let original = workflow::compiler::compile(path(&workflow), path(&catalog_path))
+        .expect("legacy workflow and catalog still compile");
+    fs::write(&catalog_path, "no: current catalog").unwrap();
+
+    let replayed = workflow::compiler::compile_from_snapshot_json(
+        &original.workflow_snapshot_json,
+        &original.catalog_snapshot_json,
+        path(&catalog_path),
+    )
+    .expect("frozen run keeps the historical binding");
+    assert_eq!(replayed.states["work"].tasks[2].agent.provider, "junie");
+    assert_eq!(
+        replayed.workflow_snapshot_hash,
+        original.workflow_snapshot_hash
+    );
+    assert_eq!(
+        replayed.catalog_snapshot_hash,
+        original.catalog_snapshot_hash
+    );
+}
