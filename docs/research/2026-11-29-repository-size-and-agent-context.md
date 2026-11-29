@@ -89,3 +89,27 @@ cloc --quiet --timeout=0 --skip-uniqueness --list-file=/tmp/chainworks-cloc-path
 ```
 
 Sum `SUM.blank`, `SUM.comment` and `SUM.code`. Moving source to a different directory keeps it in the count. Use this same file universe for subsequent measurements.
+
+## Engine and test architecture follow-up
+
+At `7d2fd38a6` the repository contained 674,477 physical lines. The engine accounted for 174,463, DB 104,002, docs 102,305, ACP 48,708, MCP 45,167 and GraphQL 38,471. Approximately 89,177 engine lines were in integration targets or inline test regions. The gap to the original target at this point was 180,982 lines, larger than the entire engine.
+
+| Change | Revision | Physical lines | Delta |
+| --- | --- | ---: | ---: |
+| Preflight terminal persistence and isolated tests | `706cc6f45` | 674,121 | −356 |
+| Engine scenario fixtures and durable retry tests | `3c0123cc9` | 672,344 | −1,777 |
+| Executor output discovery, settlement and frozen fallback routing | `87d45bb84` | 671,990 | −354 |
+| Recovery readback redaction | `68122b3d9` | 671,663 | −327 |
+| Derived Xcode inventory | `f6b5cb458` | 670,048 | −1,615 |
+| Historical rollout evidence placeholders | `17fa68433` | 668,218 | −1,830 |
+| Superseded audit revisions and Goose prototype notes | `a1e4249c7` | 665,230 | −2,988 |
+| Split the engine integration test target by capability | `2d42322bf` | 665,252 | +22 |
+| Work queue row decoding and transactional recovery | `1513ae05e` | 664,918 | −334 |
+| Shared ACP subprocess fixture handshake | `dcfc0bcfc` | 664,279 | −639 |
+| Shorter agent instructions and this audit update | this revision | 664,024 | −255 |
+
+The executor entry fell from 32,774 to 21,913 lines. Its output-discovery module owns its own tests. Frozen fallback routing was compared across 6,930 input combinations. The engine integration entry fell from 21,667 to 308 lines across the round. Each of its 15 scenario files is at most 2,176 lines. All 216 test names still run through the original exact-name selectors. The split adds 22 lines across the repository.
+
+An exact clone scan of Rust at the start of the round found 20,995 repeated engine lines in runs of at least eight trimmed, nonblank lines and 8,044 at sixteen. The same scan after the engine pilots found 18,558 and 6,344. These gross counts include intentionally separate assertions. A migration-fixture pilot saved 150 of 6,651 lines across 87 tests. A DB SQL census found 617 gross duplicate lines. These measurements do not support extrapolating large savings from either approach.
+
+Codex's root instructions fell from 13,386 to 5,302 UTF-8 bytes. Claude's root instructions now import the same source, with 5,732 bytes across both files versus its previous 12,631-byte entry. These values describe the instruction files. Provider input tokens, latency, cost and answer quality were not measured in this round.
