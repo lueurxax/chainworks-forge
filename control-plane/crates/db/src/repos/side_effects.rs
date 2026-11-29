@@ -178,64 +178,14 @@ pub async fn find_by_idempotency_key(pool: &SqlitePool, key: &str) -> Result<Opt
 // ── List unresolved ───────────────────────────────────────────────────────────
 
 pub async fn list_unresolved_for_run(pool: &SqlitePool, run_id: &str) -> Result<Vec<SideEffect>> {
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects
-           WHERE run_id = ?1
-             AND status IN (
-               'prepared','executing','externally_observed',
-               'needs_reconciliation','conflict','unrecoverable'
-             )
-           ORDER BY created_at ASC"#,
-    )
-    .bind(run_id)
-    .fetch_all(pool)
-    .await
-    .context("list unresolved side_effects for run")?;
-
-    rows.into_iter().map(parse_side_effect).collect()
+    query_unresolved_for_run(pool, run_id, "list unresolved side_effects for run").await
 }
 
 pub async fn list_unresolved_for_stage(
     pool: &SqlitePool,
     stage_execution_id: &str,
 ) -> Result<Vec<SideEffect>> {
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects
-           WHERE stage_execution_id = ?1
-             AND status IN (
-               'prepared','executing','externally_observed',
-               'needs_reconciliation','conflict','unrecoverable'
-             )
-           ORDER BY created_at ASC"#,
-    )
-    .bind(stage_execution_id)
-    .fetch_all(pool)
-    .await
-    .context("list unresolved side_effects for stage")?;
-
-    rows.into_iter().map(parse_side_effect).collect()
+    query_unresolved_for_stage(pool, stage_execution_id).await
 }
 
 /// Transaction-scoped variant of `list_unresolved_for_run`. Callers that already
@@ -245,6 +195,19 @@ pub async fn list_unresolved_for_run_tx(
     tx: &mut Transaction<'_, Sqlite>,
     run_id: &str,
 ) -> Result<Vec<SideEffect>> {
+    query_unresolved_for_run(
+        &mut **tx,
+        run_id,
+        "list unresolved side_effects for run (tx)",
+    )
+    .await
+}
+
+async fn query_unresolved_for_run<'e>(
+    reader: impl sqlx::Executor<'e, Database = Sqlite>,
+    run_id: &str,
+    context: &'static str,
+) -> Result<Vec<SideEffect>> {
     let rows = sqlx::query(
         r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
                   effect_kind, target_key,
@@ -266,9 +229,9 @@ pub async fn list_unresolved_for_run_tx(
            ORDER BY created_at ASC"#,
     )
     .bind(run_id)
-    .fetch_all(&mut **tx)
+    .fetch_all(reader)
     .await
-    .context("list unresolved side_effects for run (tx)")?;
+    .context(context)?;
 
     rows.into_iter().map(parse_side_effect).collect()
 }
@@ -280,6 +243,13 @@ pub async fn list_unresolved_for_stage_tx(
     tx: &mut Transaction<'_, Sqlite>,
     stage_execution_id: &str,
 ) -> Result<Vec<SideEffect>> {
+    query_unresolved_for_stage(&mut **tx, stage_execution_id).await
+}
+
+async fn query_unresolved_for_stage<'e>(
+    reader: impl sqlx::Executor<'e, Database = Sqlite>,
+    stage_execution_id: &str,
+) -> Result<Vec<SideEffect>> {
     let rows = sqlx::query(
         r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
                   effect_kind, target_key,
@@ -301,7 +271,7 @@ pub async fn list_unresolved_for_stage_tx(
            ORDER BY created_at ASC"#,
     )
     .bind(stage_execution_id)
-    .fetch_all(&mut **tx)
+    .fetch_all(reader)
     .await
     .context("list unresolved side_effects for stage")?;
 

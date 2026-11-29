@@ -902,27 +902,18 @@ pub async fn find_latest_deadline_window_by_ledger(
     pool: &SqlitePool,
     escalation_ledger_id: &str,
 ) -> Result<Option<EscalationDeadlineWindow>> {
-    let row = sqlx::query(
-        r#"SELECT id, escalation_ledger_id, previous_window_id, tier_id, tier_kind_raw,
-                  policy_hash, source_pause_reason_raw, source_deadline_at,
-                  opened_by_principal_id, command_journal_id, resume_idempotency_key,
-                  resume_request_hash,
-                  source_stage_execution_id, source_agent_execution_id,
-                  retry_stage_execution_id, work_item_id, target_backend_profile_id,
-                  target_provider, starts_at, expires_at, created_at
-           FROM escalation_deadline_windows
-           WHERE escalation_ledger_id = ?1
-           ORDER BY created_at DESC, id DESC
-           LIMIT 1"#,
-    )
-    .bind(escalation_ledger_id)
-    .fetch_optional(pool)
-    .await?;
-    row.map(parse_deadline_window_row).transpose()
+    query_latest_deadline_window_by_ledger(pool, escalation_ledger_id).await
 }
 
 pub async fn find_latest_deadline_window_by_ledger_tx(
     tx: &mut Transaction<'_, Sqlite>,
+    escalation_ledger_id: &str,
+) -> Result<Option<EscalationDeadlineWindow>> {
+    query_latest_deadline_window_by_ledger(&mut **tx, escalation_ledger_id).await
+}
+
+async fn query_latest_deadline_window_by_ledger<'e>(
+    reader: impl sqlx::Executor<'e, Database = Sqlite>,
     escalation_ledger_id: &str,
 ) -> Result<Option<EscalationDeadlineWindow>> {
     let row = sqlx::query(
@@ -939,7 +930,7 @@ pub async fn find_latest_deadline_window_by_ledger_tx(
            LIMIT 1"#,
     )
     .bind(escalation_ledger_id)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(reader)
     .await?;
     row.map(parse_deadline_window_row).transpose()
 }
@@ -1005,6 +996,35 @@ fn parse_deadline_window_row(row: sqlx::sqlite::SqliteRow) -> Result<EscalationD
     })
 }
 
+fn read_ledger_row(row: sqlx::sqlite::SqliteRow) -> Result<EscalationLedger> {
+    let run_id_str: String = row.try_get("run_id")?;
+    let created_at_str: String = row.try_get("created_at")?;
+    let updated_at_str: String = row.try_get("updated_at")?;
+    Ok(EscalationLedger {
+        id: row.try_get("id")?,
+        run_id: run_id_str.parse().map_err(|e| anyhow!("bad run_id: {e}"))?,
+        stage_id: row.try_get("stage_id")?,
+        stage_execution_id: row.try_get("stage_execution_id")?,
+        agent_id: row.try_get("agent_id")?,
+        policy_id: row.try_get("policy_id")?,
+        policy_hash: row.try_get("policy_hash")?,
+        status_raw: row.try_get("status_raw")?,
+        current_tier_id: row.try_get("current_tier_id")?,
+        current_tier_kind_raw: row.try_get("current_tier_kind_raw")?,
+        chain_attempt_index: row.try_get("chain_attempt_index")?,
+        trigger_raw: row.try_get("trigger_raw")?,
+        pause_reason_raw: row.try_get("pause_reason_raw")?,
+        operator_action_hint: row.try_get("operator_action_hint")?,
+        runbook_anchor: row.try_get("runbook_anchor")?,
+        created_at: created_at_str
+            .parse()
+            .map_err(|e| anyhow!("bad created_at: {e}"))?,
+        updated_at: updated_at_str
+            .parse()
+            .map_err(|e| anyhow!("bad updated_at: {e}"))?,
+    })
+}
+
 pub async fn find_ledgers_by_run(
     pool: &SqlitePool,
     run_id: RunId,
@@ -1025,36 +1045,7 @@ pub async fn find_ledgers_by_run(
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter()
-        .map(|row| {
-            let run_id_str: String = row.try_get("run_id")?;
-            let created_at_str: String = row.try_get("created_at")?;
-            let updated_at_str: String = row.try_get("updated_at")?;
-            Ok(EscalationLedger {
-                id: row.try_get("id")?,
-                run_id: run_id_str.parse().map_err(|e| anyhow!("bad run_id: {e}"))?,
-                stage_id: row.try_get("stage_id")?,
-                stage_execution_id: row.try_get("stage_execution_id")?,
-                agent_id: row.try_get("agent_id")?,
-                policy_id: row.try_get("policy_id")?,
-                policy_hash: row.try_get("policy_hash")?,
-                status_raw: row.try_get("status_raw")?,
-                current_tier_id: row.try_get("current_tier_id")?,
-                current_tier_kind_raw: row.try_get("current_tier_kind_raw")?,
-                chain_attempt_index: row.try_get("chain_attempt_index")?,
-                trigger_raw: row.try_get("trigger_raw")?,
-                pause_reason_raw: row.try_get("pause_reason_raw")?,
-                operator_action_hint: row.try_get("operator_action_hint")?,
-                runbook_anchor: row.try_get("runbook_anchor")?,
-                created_at: created_at_str
-                    .parse()
-                    .map_err(|e| anyhow!("bad created_at: {e}"))?,
-                updated_at: updated_at_str
-                    .parse()
-                    .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-            })
-        })
-        .collect()
+    rows.into_iter().map(read_ledger_row).collect()
 }
 
 /// Return the exact count of escalation_ledger rows for a run.
@@ -1214,35 +1205,7 @@ pub async fn find_ledger_by_id(
     .fetch_optional(pool)
     .await?;
 
-    row.map(|row| {
-        let run_id_str: String = row.try_get("run_id")?;
-        let created_at_str: String = row.try_get("created_at")?;
-        let updated_at_str: String = row.try_get("updated_at")?;
-        Ok(EscalationLedger {
-            id: row.try_get("id")?,
-            run_id: run_id_str.parse().map_err(|e| anyhow!("bad run_id: {e}"))?,
-            stage_id: row.try_get("stage_id")?,
-            stage_execution_id: row.try_get("stage_execution_id")?,
-            agent_id: row.try_get("agent_id")?,
-            policy_id: row.try_get("policy_id")?,
-            policy_hash: row.try_get("policy_hash")?,
-            status_raw: row.try_get("status_raw")?,
-            current_tier_id: row.try_get("current_tier_id")?,
-            current_tier_kind_raw: row.try_get("current_tier_kind_raw")?,
-            chain_attempt_index: row.try_get("chain_attempt_index")?,
-            trigger_raw: row.try_get("trigger_raw")?,
-            pause_reason_raw: row.try_get("pause_reason_raw")?,
-            operator_action_hint: row.try_get("operator_action_hint")?,
-            runbook_anchor: row.try_get("runbook_anchor")?,
-            created_at: created_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad created_at: {e}"))?,
-            updated_at: updated_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-        })
-    })
-    .transpose()
+    row.map(read_ledger_row).transpose()
 }
 
 pub async fn find_ledger_by_id_tx(
@@ -1261,35 +1224,7 @@ pub async fn find_ledger_by_id_tx(
     .fetch_optional(&mut **tx)
     .await?;
 
-    row.map(|row| {
-        let run_id: String = row.try_get("run_id")?;
-        let created_at: String = row.try_get("created_at")?;
-        let updated_at: String = row.try_get("updated_at")?;
-        Ok(EscalationLedger {
-            id: row.try_get("id")?,
-            run_id: run_id.parse().map_err(|e| anyhow!("bad run_id: {e}"))?,
-            stage_id: row.try_get("stage_id")?,
-            stage_execution_id: row.try_get("stage_execution_id")?,
-            agent_id: row.try_get("agent_id")?,
-            policy_id: row.try_get("policy_id")?,
-            policy_hash: row.try_get("policy_hash")?,
-            status_raw: row.try_get("status_raw")?,
-            current_tier_id: row.try_get("current_tier_id")?,
-            current_tier_kind_raw: row.try_get("current_tier_kind_raw")?,
-            chain_attempt_index: row.try_get("chain_attempt_index")?,
-            trigger_raw: row.try_get("trigger_raw")?,
-            pause_reason_raw: row.try_get("pause_reason_raw")?,
-            operator_action_hint: row.try_get("operator_action_hint")?,
-            runbook_anchor: row.try_get("runbook_anchor")?,
-            created_at: created_at
-                .parse()
-                .map_err(|e| anyhow!("bad created_at: {e}"))?,
-            updated_at: updated_at
-                .parse()
-                .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-        })
-    })
-    .transpose()
+    row.map(read_ledger_row).transpose()
 }
 
 /// Look up an escalation ledger by its chain key:
@@ -1321,35 +1256,7 @@ pub async fn find_ledger_by_chain_key(
     .fetch_optional(pool)
     .await?;
 
-    row.map(|row| {
-        let run_id_str: String = row.try_get("run_id")?;
-        let created_at_str: String = row.try_get("created_at")?;
-        let updated_at_str: String = row.try_get("updated_at")?;
-        Ok(EscalationLedger {
-            id: row.try_get("id")?,
-            run_id: run_id_str.parse().map_err(|e| anyhow!("bad run_id: {e}"))?,
-            stage_id: row.try_get("stage_id")?,
-            stage_execution_id: row.try_get("stage_execution_id")?,
-            agent_id: row.try_get("agent_id")?,
-            policy_id: row.try_get("policy_id")?,
-            policy_hash: row.try_get("policy_hash")?,
-            status_raw: row.try_get("status_raw")?,
-            current_tier_id: row.try_get("current_tier_id")?,
-            current_tier_kind_raw: row.try_get("current_tier_kind_raw")?,
-            chain_attempt_index: row.try_get("chain_attempt_index")?,
-            trigger_raw: row.try_get("trigger_raw")?,
-            pause_reason_raw: row.try_get("pause_reason_raw")?,
-            operator_action_hint: row.try_get("operator_action_hint")?,
-            runbook_anchor: row.try_get("runbook_anchor")?,
-            created_at: created_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad created_at: {e}"))?,
-            updated_at: updated_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-        })
-    })
-    .transpose()
+    row.map(read_ledger_row).transpose()
 }
 
 /// Insert a new escalation ledger row if none exists for this chain key, or return the existing
@@ -1612,57 +1519,50 @@ pub async fn find_execution_metadata_for_agent(
     pool: &SqlitePool,
     agent_execution_id_str: &str,
 ) -> Result<Option<EscalationExecutionMetadata>> {
-    use domain::ids::AgentExecutionId;
-    let row = sqlx::query(
-        r#"SELECT em.agent_execution_id, em.escalation_ledger_id, em.tier_id, em.tier_kind_raw,
-                  em.tier_attempt_index, em.trigger_raw, em.digest_version,
-                  em.capacity_probe_counter, em.created_at, em.updated_at,
-                  rf.would_select_tier_id, rf.would_select_trigger_raw,
-                  rf.would_select_decision_json
-           FROM escalation_execution_metadata em
-           LEFT JOIN agent_execution_runtime_facts rf
-                  ON rf.agent_execution_id = em.agent_execution_id
-           WHERE em.agent_execution_id = ?
-           LIMIT 1"#,
-    )
-    .bind(agent_execution_id_str)
-    .fetch_optional(pool)
-    .await?;
-
-    row.map(|row| {
-        let exec_id_str: String = row.try_get("agent_execution_id")?;
-        let created_at_str: String = row.try_get("created_at")?;
-        let updated_at_str: String = row.try_get("updated_at")?;
-        Ok(EscalationExecutionMetadata {
-            agent_execution_id: exec_id_str
-                .parse::<AgentExecutionId>()
-                .map_err(|e| anyhow!("bad agent_execution_id: {e}"))?,
-            escalation_ledger_id: row.try_get("escalation_ledger_id")?,
-            tier_id: row.try_get("tier_id")?,
-            tier_kind_raw: row.try_get("tier_kind_raw")?,
-            tier_attempt_index: row.try_get("tier_attempt_index")?,
-            trigger_raw: row.try_get("trigger_raw")?,
-            digest_version: row.try_get("digest_version")?,
-            capacity_probe_counter: row.try_get("capacity_probe_counter")?,
-            created_at: created_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad created_at: {e}"))?,
-            updated_at: updated_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-            would_select_tier_id: row.try_get("would_select_tier_id")?,
-            would_select_trigger_raw: row.try_get("would_select_trigger_raw")?,
-            would_select_decision_json: row.try_get("would_select_decision_json")?,
-        })
-    })
-    .transpose()
+    query_execution_metadata_for_agent(pool, agent_execution_id_str).await
 }
 
 pub async fn find_execution_metadata_for_agent_tx(
     tx: &mut Transaction<'_, Sqlite>,
     agent_execution_id_str: &str,
 ) -> Result<Option<EscalationExecutionMetadata>> {
+    query_execution_metadata_for_agent(&mut **tx, agent_execution_id_str).await
+}
+
+fn read_execution_metadata_row(
+    row: sqlx::sqlite::SqliteRow,
+) -> Result<EscalationExecutionMetadata> {
     use domain::ids::AgentExecutionId;
+    let exec_id_str: String = row.try_get("agent_execution_id")?;
+    let created_at_str: String = row.try_get("created_at")?;
+    let updated_at_str: String = row.try_get("updated_at")?;
+    Ok(EscalationExecutionMetadata {
+        agent_execution_id: exec_id_str
+            .parse::<AgentExecutionId>()
+            .map_err(|e| anyhow!("bad agent_execution_id: {e}"))?,
+        escalation_ledger_id: row.try_get("escalation_ledger_id")?,
+        tier_id: row.try_get("tier_id")?,
+        tier_kind_raw: row.try_get("tier_kind_raw")?,
+        tier_attempt_index: row.try_get("tier_attempt_index")?,
+        trigger_raw: row.try_get("trigger_raw")?,
+        digest_version: row.try_get("digest_version")?,
+        capacity_probe_counter: row.try_get("capacity_probe_counter")?,
+        created_at: created_at_str
+            .parse()
+            .map_err(|e| anyhow!("bad created_at: {e}"))?,
+        updated_at: updated_at_str
+            .parse()
+            .map_err(|e| anyhow!("bad updated_at: {e}"))?,
+        would_select_tier_id: row.try_get("would_select_tier_id")?,
+        would_select_trigger_raw: row.try_get("would_select_trigger_raw")?,
+        would_select_decision_json: row.try_get("would_select_decision_json")?,
+    })
+}
+
+async fn query_execution_metadata_for_agent<'e>(
+    reader: impl sqlx::Executor<'e, Database = Sqlite>,
+    agent_execution_id_str: &str,
+) -> Result<Option<EscalationExecutionMetadata>> {
     let row = sqlx::query(
         r#"SELECT em.agent_execution_id, em.escalation_ledger_id, em.tier_id, em.tier_kind_raw,
                   em.tier_attempt_index, em.trigger_raw, em.digest_version,
@@ -1676,43 +1576,16 @@ pub async fn find_execution_metadata_for_agent_tx(
            LIMIT 1"#,
     )
     .bind(agent_execution_id_str)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(reader)
     .await?;
 
-    row.map(|row| {
-        let exec_id_str: String = row.try_get("agent_execution_id")?;
-        let created_at_str: String = row.try_get("created_at")?;
-        let updated_at_str: String = row.try_get("updated_at")?;
-        Ok(EscalationExecutionMetadata {
-            agent_execution_id: exec_id_str
-                .parse::<AgentExecutionId>()
-                .map_err(|e| anyhow!("bad agent_execution_id: {e}"))?,
-            escalation_ledger_id: row.try_get("escalation_ledger_id")?,
-            tier_id: row.try_get("tier_id")?,
-            tier_kind_raw: row.try_get("tier_kind_raw")?,
-            tier_attempt_index: row.try_get("tier_attempt_index")?,
-            trigger_raw: row.try_get("trigger_raw")?,
-            digest_version: row.try_get("digest_version")?,
-            capacity_probe_counter: row.try_get("capacity_probe_counter")?,
-            created_at: created_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad created_at: {e}"))?,
-            updated_at: updated_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-            would_select_tier_id: row.try_get("would_select_tier_id")?,
-            would_select_trigger_raw: row.try_get("would_select_trigger_raw")?,
-            would_select_decision_json: row.try_get("would_select_decision_json")?,
-        })
-    })
-    .transpose()
+    row.map(read_execution_metadata_row).transpose()
 }
 
 pub async fn find_execution_metadata_by_ledger(
     pool: &SqlitePool,
     escalation_ledger_id: &str,
 ) -> Result<Vec<EscalationExecutionMetadata>> {
-    use domain::ids::AgentExecutionId;
     // P058-SEC-02: SQL-level row cap (cap+1) prevents unbounded fetch_all.
     // Application-layer cap is 100; fetching 101 lets callers detect truncation (len > 100).
     // Phase 1b: LEFT JOIN agent_execution_runtime_facts to include shadow selection columns.
@@ -1733,34 +1606,7 @@ pub async fn find_execution_metadata_by_ledger(
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter()
-        .map(|row| {
-            let exec_id_str: String = row.try_get("agent_execution_id")?;
-            let created_at_str: String = row.try_get("created_at")?;
-            let updated_at_str: String = row.try_get("updated_at")?;
-            Ok(EscalationExecutionMetadata {
-                agent_execution_id: exec_id_str
-                    .parse::<AgentExecutionId>()
-                    .map_err(|e| anyhow!("bad agent_execution_id: {e}"))?,
-                escalation_ledger_id: row.try_get("escalation_ledger_id")?,
-                tier_id: row.try_get("tier_id")?,
-                tier_kind_raw: row.try_get("tier_kind_raw")?,
-                tier_attempt_index: row.try_get("tier_attempt_index")?,
-                trigger_raw: row.try_get("trigger_raw")?,
-                digest_version: row.try_get("digest_version")?,
-                capacity_probe_counter: row.try_get("capacity_probe_counter")?,
-                created_at: created_at_str
-                    .parse()
-                    .map_err(|e| anyhow!("bad created_at: {e}"))?,
-                updated_at: updated_at_str
-                    .parse()
-                    .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-                would_select_tier_id: row.try_get("would_select_tier_id")?,
-                would_select_trigger_raw: row.try_get("would_select_trigger_raw")?,
-                would_select_decision_json: row.try_get("would_select_decision_json")?,
-            })
-        })
-        .collect()
+    rows.into_iter().map(read_execution_metadata_row).collect()
 }
 
 /// Maximum size for payload_json in escalation_events (P058-SEC-L2).

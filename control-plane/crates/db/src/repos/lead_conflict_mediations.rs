@@ -96,6 +96,21 @@ pub async fn find_active_for_conflict_tx(
     run_id: &str,
     conflict_fingerprint: &str,
 ) -> Result<Option<LeadConflictMediationRecord>> {
+    query_active_for_conflict(
+        &mut **tx,
+        run_id,
+        conflict_fingerprint,
+        "find active mediation for conflict (tx)",
+    )
+    .await
+}
+
+async fn query_active_for_conflict<'e>(
+    reader: impl sqlx::Executor<'e, Database = Sqlite>,
+    run_id: &str,
+    conflict_fingerprint: &str,
+    context: &'static str,
+) -> Result<Option<LeadConflictMediationRecord>> {
     let row = sqlx::query(
         r#"SELECT id, run_id, conflict_id, conflict_fingerprint, lead_agent_id, status,
                   settlement_result, recovery_action, chosen_action, chosen_next_state_id,
@@ -110,9 +125,9 @@ pub async fn find_active_for_conflict_tx(
     )
     .bind(run_id)
     .bind(conflict_fingerprint)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(reader)
     .await
-    .context("find active mediation for conflict (tx)")?;
+    .context(context)?;
 
     row.map(|r| parse_row(&r)).transpose()
 }
@@ -164,25 +179,13 @@ pub async fn find_active_for_conflict(
     run_id: &str,
     conflict_fingerprint: &str,
 ) -> Result<Option<LeadConflictMediationRecord>> {
-    let row = sqlx::query(
-        r#"SELECT id, run_id, conflict_id, conflict_fingerprint, lead_agent_id, status,
-                  settlement_result, recovery_action, chosen_action, chosen_next_state_id,
-                  chosen_next_state_label, operator_rationale, sanitized_progress,
-                  validation_errors_json, cost_summary_json, metric_event_id,
-                  superseded_by_event_ref, agent_execution_id, confirmation_subject_id,
-                  created_at, updated_at, settled_at
-           FROM lead_conflict_mediations
-           WHERE run_id = ?1 AND conflict_fingerprint = ?2
-             AND status NOT IN ('settled', 'terminal_unverifiable', 'canceled', 'superseded')
-           LIMIT 1"#,
+    query_active_for_conflict(
+        pool,
+        run_id,
+        conflict_fingerprint,
+        "find active mediation for conflict",
     )
-    .bind(run_id)
-    .bind(conflict_fingerprint)
-    .fetch_optional(pool)
     .await
-    .context("find active mediation for conflict")?;
-
-    row.map(|r| parse_row(&r)).transpose()
 }
 
 pub async fn list_by_run(

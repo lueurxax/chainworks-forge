@@ -1228,34 +1228,18 @@ async fn load_provider_quota_wait_scopes(
     pool: &SqlitePool,
     now: DateTime<Utc>,
 ) -> Result<BTreeSet<String>> {
-    let rows = sqlx::query(
-        r#"SELECT DISTINCT COALESCE(ae.provider_family, ae.provider) AS provider_family,
-                  lower(nullif(trim(ae.model), '')) AS model
-           FROM agent_retry_budget_ledger ledger
-           INNER JOIN agent_executions ae ON ae.id = ledger.agent_execution_id
-           WHERE ledger.failure_kind = 'provider_quota'
-             AND ledger.normal_budget_consumed = 0
-             AND ledger.state = 'waiting_for_reset'
-             AND ledger.retry_after IS NOT NULL
-             AND ledger.retry_after > ?1"#,
-    )
-    .bind(now.to_rfc3339())
-    .fetch_all(pool)
-    .await
-    .context("load provider quota wait families")?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            let provider_family: String = row.get("provider_family");
-            let model: Option<String> = row.get("model");
-            (!provider_family.is_empty())
-                .then(|| provider_quota_wait_scope_key(&provider_family, model.as_deref()))
-        })
-        .collect())
+    query_provider_quota_wait_scopes(pool, now).await
 }
 
 async fn load_provider_quota_wait_scopes_tx(
     tx: &mut Transaction<'_, Sqlite>,
+    now: DateTime<Utc>,
+) -> Result<BTreeSet<String>> {
+    query_provider_quota_wait_scopes(&mut **tx, now).await
+}
+
+async fn query_provider_quota_wait_scopes<'e>(
+    reader: impl sqlx::Executor<'e, Database = Sqlite>,
     now: DateTime<Utc>,
 ) -> Result<BTreeSet<String>> {
     let rows = sqlx::query(
@@ -1270,7 +1254,7 @@ async fn load_provider_quota_wait_scopes_tx(
              AND ledger.retry_after > ?1"#,
     )
     .bind(now.to_rfc3339())
-    .fetch_all(&mut **tx)
+    .fetch_all(reader)
     .await
     .context("load provider quota wait families")?;
     Ok(rows
