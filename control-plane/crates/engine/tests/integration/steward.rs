@@ -544,7 +544,7 @@ agents:
         .await
         .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
     let analyses = db::repos::steward::list_analyses(&pool, 10, None)
         .await
         .unwrap();
@@ -754,17 +754,37 @@ agents:
         runs::insert(&pool, &run).await.unwrap();
         orchestrator.advance_run(run_id).await.unwrap();
 
-        let item = work_items::claim_next(&pool).await.unwrap();
         if idx == 0 {
-            assert!(
-                item.is_none(),
-                "first completed run must only increment post-run counter"
-            );
+            for item in work_items::list_by_status(&pool, WorkItemStatus::Pending)
+                .await
+                .unwrap()
+            {
+                if item.kind == WorkItemKind::StewardAnalysis {
+                    let payload: serde_json::Value =
+                        serde_json::from_str(&item.payload_json).unwrap();
+                    assert_ne!(
+                        payload["completed_run_id"],
+                        run_id.to_string(),
+                        "first completed run must only increment post-run counter"
+                    );
+                }
+            }
         } else {
-            let item = item.expect("second completed run should enqueue steward analysis");
+            // The scheduler's indexed cutoff delays claims of freshly queued work.
+            let item = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if let Some(item) = work_items::claim_next(&pool).await.unwrap() {
+                        break item;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("second completed run should enqueue steward analysis");
             assert_eq!(item.kind, db::work_item::WorkItemKind::StewardAnalysis);
             let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
             assert_eq!(payload["reason"], "post_run_hook");
+            assert_eq!(payload["completed_run_id"], run_id.to_string());
         }
     }
 }

@@ -1948,7 +1948,7 @@ async fn test_advance_run_rebuilds_projection_after_blocking_run() {
         .await
         .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let blocked_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(blocked_run.status, RunStatus::Blocked);
