@@ -5746,6 +5746,7 @@ private nonisolated func makeCallerRequestID() -> String {
     UUID().uuidString.lowercased()
 }
 
+#if DEBUG
 #Preview("Stages") {
     P036RunsHomePreviewHost(initialTab: .stages)
         .frame(width: 1200, height: 780)
@@ -5785,6 +5786,8 @@ private struct P036RunsHomePreviewHost: View {
             }
     }
 }
+
+#endif
 
 #Preview("Timeline Card") {
     P036TimelineWorkbenchCard(entries: [
