@@ -1644,41 +1644,19 @@ pub async fn insert_reconciliation_event(
 pub fn is_valid_p080_repair_idempotency_key(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null => true,
-        serde_json::Value::String(s) => {
-            const PREFIX: &str = "p080-rik-";
-            s.len() == PREFIX.len() + 24
-                && s.starts_with(PREFIX)
-                && s[PREFIX.len()..]
-                    .chars()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        }
+        serde_json::Value::String(s) => is_valid_p080_repair_idempotency_key_str(s),
         _ => false,
     }
 }
 
-/// Closed allow-list of top-level keys permitted in a p080_readback_v1 JSON object.
-/// Matches the egress allow-list in mcp-server/src/tools/p080.rs. Enforced at the
-/// durable write boundary (SEC-MED-002) so forbidden keys never reach storage.
-const READBACK_WRITE_ALLOWED_KEYS: &[&str] = &[
-    "schema_version",
-    "run_id",
-    "stage_id",
-    "work_item_id",
-    "stale_class",
-    "running_truth",
-    "repair_action",
-    "hold_reason",
-    "hold_age_seconds",
-    "next_retry_or_backoff_time",
-    "projection_updated_at",
-    "projection_integrity",
-    "executor_reregistration_state",
-    "rollout_disablement",
-    "side_effect_status",
-    "operator_message",
-    "evidence_marker_hash",
-    "repair_idempotency_key",
-];
+fn is_valid_p080_repair_idempotency_key_str(s: &str) -> bool {
+    const PREFIX: &str = "p080-rik-";
+    s.len() == PREFIX.len() + 24
+        && s.starts_with(PREFIX)
+        && s[PREFIX.len()..]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
 
 /// Validate a p080_readback_v1 JSON string before persisting.
 ///
@@ -1702,7 +1680,7 @@ fn validate_readback_json_for_write(readback_json: &str) -> Result<()> {
         }
     };
     for key in obj.keys() {
-        if !READBACK_WRITE_ALLOWED_KEYS.contains(&key.as_str()) {
+        if !READBACK_EGRESS_ALLOWED_KEYS.contains(&key.as_str()) {
             return Err(anyhow::anyhow!(
                 "p080 readback_json contains forbidden key: {key:?}"
             ));
@@ -2892,9 +2870,8 @@ fn lower_hex_sha256(input: &str) -> String {
 
 // ── Egress sanitization (HIGH-003): shared across all read lanes ─────────────
 
-/// Closed allow-list of keys emitted from `p080_readback_v1` objects on any
-/// output lane (MCP, GraphQL, run-report).  Keys not in this list are stripped
-/// before returning data to callers.
+/// Closed allow-list for durable and public `p080_readback_v1` fields.
+/// Output lanes strip keys outside this list before returning data.
 pub const READBACK_EGRESS_ALLOWED_KEYS: &[&str] = &[
     "schema_version",
     "run_id",
@@ -2927,8 +2904,18 @@ pub const READBACK_EGRESS_ALLOWED_KEYS: &[&str] = &[
 /// SEC-P080-HIGH-001: uses embedded (`contains`) matching so diagnostic
 /// operator_message values like "error: Authorization: Bearer sk-..." or
 /// "provider stderr: sk-..." are caught, not just strings that start with
-/// the secret prefix.  Aligned with the MCP `looks_like_secret` implementation.
+/// the secret prefix.
 pub fn looks_like_secret(s: &str) -> bool {
+    looks_like_readback_secret(s, ReadbackEgress::Shared)
+}
+
+#[derive(Clone, Copy)]
+enum ReadbackEgress {
+    Shared,
+    Mcp,
+}
+
+fn looks_like_readback_secret(s: &str, egress: ReadbackEgress) -> bool {
     let lower = s.to_ascii_lowercase();
 
     // HTTP authorization header patterns — match anywhere in the string.
@@ -2992,7 +2979,10 @@ pub fn looks_like_secret(s: &str) -> bool {
     }
 
     // GitHub and Slack token prefixes — embedded anywhere.
-    if lower.contains("ghp_") || lower.contains("ghs_") || lower.contains("github_pat_") {
+    if lower.contains("ghp_")
+        || lower.contains("github_pat_")
+        || (matches!(egress, ReadbackEgress::Shared) && lower.contains("ghs_"))
+    {
         return true;
     }
     if lower.contains("xoxb-")
@@ -3046,6 +3036,10 @@ pub fn looks_like_secret(s: &str) -> bool {
         }
     }
 
+    if matches!(egress, ReadbackEgress::Mcp) {
+        return mcp_message_has_high_token_density(s);
+    }
+
     // High-entropy base64/hex token (non-UUID, >=32 chars). Evaluate contiguous
     // token-like fragments only; whole prose strings contain many alphabetic
     // characters and would otherwise false-positive as base64-ish.
@@ -3079,8 +3073,27 @@ pub fn looks_like_secret(s: &str) -> bool {
     false
 }
 
+// The MCP compatibility contract evaluates density across the entire message.
+fn mcp_message_has_high_token_density(s: &str) -> bool {
+    if s.len() < 32 {
+        return false;
+    }
+    let base64_count = s
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '+' | '/' | '=' | '_' | '-'))
+        .count();
+    let is_uuid_like = s.len() == 36
+        && s.chars().enumerate().all(|(i, c)| {
+            if i == 8 || i == 13 || i == 18 || i == 23 {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+    !is_uuid_like && base64_count >= 32 && base64_count * 100 / s.len() > 80
+}
+
 /// Maximum byte length for P080 identifier fields supplied by callers.
-/// Mirrors `MAX_IDENTIFIER_BYTES` in `mcp-server::tools::p080`.
 pub const MAX_P080_IDENTIFIER_BYTES: usize = 256;
 
 /// Validate and sanitize a caller-supplied identifier (run_id, stage_id,
@@ -3180,6 +3193,10 @@ pub fn strip_control_and_truncate(s: &str, max_bytes: usize) -> String {
 /// or bidi chars inserted in front of secret prefixes) from escaping redaction
 /// after normalization.  `operator_message` is truncated to 240 bytes.
 pub fn sanitize_readback_string(key: &str, s: &str) -> String {
+    sanitize_readback_string_for_egress(key, s, ReadbackEgress::Shared)
+}
+
+fn sanitize_readback_string_for_egress(key: &str, s: &str, egress: ReadbackEgress) -> String {
     let max_bytes = if key == "operator_message" { 240 } else { 4096 };
     let stripped = strip_control_and_truncate(s, max_bytes);
     // SEC-MED-002: field-aware exemption so public-safe hash fields are not redacted.
@@ -3187,12 +3204,10 @@ pub fn sanitize_readback_string(key: &str, s: &str) -> String {
     // format-validated before reaching this path (tamper-sentinel returned if invalid).
     let is_public_safe = match key {
         "evidence_marker_hash" => is_valid_sha256_hex_hash(&stripped),
-        "repair_idempotency_key" => {
-            is_valid_p080_repair_idempotency_key(&serde_json::Value::String(stripped.clone()))
-        }
+        "repair_idempotency_key" => is_valid_p080_repair_idempotency_key_str(&stripped),
         _ => false,
     };
-    if !is_public_safe && looks_like_secret(&stripped) {
+    if !is_public_safe && looks_like_readback_secret(&stripped, egress) {
         return "[redacted]".to_string();
     }
     stripped
@@ -3205,6 +3220,25 @@ pub fn sanitize_readback_string(key: &str, s: &str) -> String {
 /// row is replaced with a tamper-detected sentinel rather than exposing nested
 /// structure.  Non-object input returns an empty object.
 pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
+    redact_readback_for_egress(v, ReadbackEgress::Shared)
+}
+
+// boundary-no-op: DB and MCP retain their existing redactions, denial messages and caller checks.
+/// Apply the shared readback contract with MCP's established diagnostics and
+/// message-level token-density heuristic.
+pub fn redact_mcp_readback_json(v: serde_json::Value) -> serde_json::Value {
+    redact_readback_for_egress(v, ReadbackEgress::Mcp)
+}
+
+fn tamper_detected_readback(message: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": "p080_readback_v1",
+        "projection_integrity": "tamper_detected",
+        "operator_message": message
+    })
+}
+
+fn redact_readback_for_egress(v: serde_json::Value, egress: ReadbackEgress) -> serde_json::Value {
     let obj = match v {
         serde_json::Value::Object(m) => m,
         _ => return serde_json::json!({}),
@@ -3216,10 +3250,11 @@ pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
     match obj.get("schema_version") {
         Some(sv) if sv.as_str() == Some("p080_readback_v1") => {}
         _ => {
-            return serde_json::json!({
-                "schema_version": "p080_readback_v1",
-                "projection_integrity": "tamper_detected",
-                "operator_message": "[tamper_detected: unsupported or absent schema_version in readback payload]"
+            return tamper_detected_readback(match egress {
+                ReadbackEgress::Shared => {
+                    "[tamper_detected: unsupported or absent schema_version in readback payload]"
+                }
+                ReadbackEgress::Mcp => "[tamper_detected: unrecognised or absent schema_version]",
             });
         }
     }
@@ -3230,11 +3265,9 @@ pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
                 val,
                 serde_json::Value::Object(_) | serde_json::Value::Array(_)
             ) {
-                return serde_json::json!({
-                    "schema_version": "p080_readback_v1",
-                    "projection_integrity": "tamper_detected",
-                    "operator_message": "[tamper_detected: non-scalar value in allowed readback field]"
-                });
+                return tamper_detected_readback(
+                    "[tamper_detected: non-scalar value in allowed readback field]",
+                );
             }
         }
     }
@@ -3244,11 +3277,12 @@ pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
     // so a future/corrupted writer cannot leak operator dedup material on shared lanes.
     if let Some(val) = obj.get("repair_idempotency_key") {
         if !is_valid_p080_repair_idempotency_key(val) {
-            return serde_json::json!({
-                "schema_version": "p080_readback_v1",
-                "projection_integrity": "tamper_detected",
-                "operator_message": "[tamper_detected: invalid repair_idempotency_key format]"
-            });
+            let message = if matches!(egress, ReadbackEgress::Mcp) && !val.is_string() {
+                "[tamper_detected: repair_idempotency_key must be a string or null]"
+            } else {
+                "[tamper_detected: invalid repair_idempotency_key format]"
+            };
+            return tamper_detected_readback(message);
         }
     }
     // SEC-HIGH-001: fail closed on invalid enum vocabularies at every egress lane.
@@ -3320,11 +3354,9 @@ pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
         for (field, allowed) in enum_checks {
             if let Some(serde_json::Value::String(s)) = obj.get(*field) {
                 if !allowed.contains(&s.as_str()) {
-                    return serde_json::json!({
-                        "schema_version": "p080_readback_v1",
-                        "projection_integrity": "tamper_detected",
-                        "operator_message": "[tamper_detected: enum field outside closed vocabulary in readback payload]"
-                    });
+                    return tamper_detected_readback(
+                        "[tamper_detected: enum field outside closed vocabulary in readback payload]",
+                    );
                 }
             }
         }
@@ -3334,7 +3366,7 @@ pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
         if let Some(val) = obj.get(*key) {
             let sanitized = match val {
                 serde_json::Value::String(s) => {
-                    serde_json::Value::String(sanitize_readback_string(key, s))
+                    serde_json::Value::String(sanitize_readback_string_for_egress(key, s, egress))
                 }
                 other => other.clone(), // number, bool, null — pass through as-is
             };
@@ -3347,6 +3379,64 @@ pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p080_mcp_readback_preserves_egress_diagnostics() {
+        let missing_schema = serde_json::json!({});
+        let bad_key = serde_json::json!({
+            "schema_version": "p080_readback_v1",
+            "repair_idempotency_key": false
+        });
+        for (payload, shared_message, mcp_message) in [
+            (
+                missing_schema,
+                "[tamper_detected: unsupported or absent schema_version in readback payload]",
+                "[tamper_detected: unrecognised or absent schema_version]",
+            ),
+            (
+                bad_key,
+                "[tamper_detected: invalid repair_idempotency_key format]",
+                "[tamper_detected: repair_idempotency_key must be a string or null]",
+            ),
+        ] {
+            assert_eq!(
+                redact_readback_json(payload.clone())["operator_message"],
+                shared_message
+            );
+            assert_eq!(
+                redact_mcp_readback_json(payload)["operator_message"],
+                mcp_message
+            );
+        }
+    }
+
+    #[test]
+    fn p080_readback_preserves_egress_token_heuristics() {
+        let token_in_prose = format!("Agent output: {} ... ... ... ... ... ...", "A".repeat(32));
+        let dense_message = format!("{} {} {}", "X".repeat(16), "Y".repeat(16), "Z".repeat(16));
+        let payload = |message: &str| {
+            serde_json::json!({
+                "schema_version": "p080_readback_v1",
+                "operator_message": message
+            })
+        };
+        assert_eq!(
+            redact_readback_json(payload(&token_in_prose))["operator_message"],
+            "[redacted]"
+        );
+        assert_eq!(
+            redact_mcp_readback_json(payload(&token_in_prose))["operator_message"],
+            token_in_prose
+        );
+        assert_eq!(
+            redact_readback_json(payload(&dense_message))["operator_message"],
+            dense_message
+        );
+        assert_eq!(
+            redact_mcp_readback_json(payload(&dense_message))["operator_message"],
+            "[redacted]"
+        );
+    }
 
     async fn setup_db() -> SqlitePool {
         let pool = crate::pool::create_pool("sqlite::memory:")
