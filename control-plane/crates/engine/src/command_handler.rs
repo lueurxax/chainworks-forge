@@ -1538,6 +1538,289 @@ async fn record_command_journal_tx(
     .map_err(|e| anyhow::anyhow!("command journal insert failed: {e}"))
 }
 
+/// The identity and write policy shared by lifecycle commands with a P083 lease.
+struct LifecycleCommand<'a> {
+    name: &'static str,
+    write_context: &'static str,
+    in_flight_label: &'static str,
+    principal_id: &'a str,
+    request_id: &'a str,
+    intent_hash: &'a str,
+}
+
+struct EnforcementReplay {
+    mode: String,
+    journal_id: String,
+    request_id: String,
+}
+
+impl LifecycleCommand<'_> {
+    async fn begin(
+        &self,
+        handler: &CommandHandler,
+        journal: &CommandJournalEntry,
+        now: DateTime<Utc>,
+    ) -> Result<(db::writer::QueuedTransaction, i64)> {
+        let ttl = domain::commands::p083_ttl_policy_for(self.name)
+            .with_context(|| format!("missing lifecycle command TTL policy for {}", self.name))?;
+        let expires_at = (now + chrono::Duration::seconds(ttl.ttl_seconds as i64)).to_rfc3339();
+        let mut tx = handler
+            .begin_command_transaction(self.write_context, journal.id.clone())
+            .await?;
+        record_command_journal_tx(&mut tx, journal).await?;
+
+        let generation = match command_idempotency::reacquire_expired_tx(
+            &mut tx,
+            self.principal_id,
+            self.request_id,
+            self.name,
+            self.intent_hash,
+            &expires_at,
+        )
+        .await?
+        {
+            Some(generation) => generation,
+            None => {
+                let acquired = command_idempotency::acquire_tx(
+                    &mut tx,
+                    self.principal_id,
+                    self.request_id,
+                    self.name,
+                    self.intent_hash,
+                    1,
+                    &expires_at,
+                )
+                .await?;
+                if !acquired {
+                    tx.rollback().await.ok();
+                    anyhow::bail!(
+                        "IDEMPOTENCY_IN_FLIGHT: concurrent {} for request_id {}",
+                        self.in_flight_label,
+                        self.request_id
+                    );
+                }
+                1
+            }
+        };
+        Ok((tx, generation))
+    }
+
+    async fn commit(
+        &self,
+        mut tx: db::writer::QueuedTransaction,
+        journal: &CommandJournalEntry,
+        generation: i64,
+        outcome: &serde_json::Value,
+        tx_started: Instant,
+    ) -> Result<()> {
+        let result = match command_idempotency::commit_tx(
+            &mut tx,
+            self.principal_id,
+            self.request_id,
+            generation,
+            &outcome.to_string(),
+        )
+        .await
+        {
+            Err(error) => {
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    self.principal_id,
+                    self.request_id,
+                    generation,
+                    "commit_tx_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    &error.to_string(),
+                )
+                .await?;
+                Err(error)
+            }
+            Ok(false) => {
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                )
+                .await?;
+                Err(anyhow!(
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
+                    self.request_id
+                ))
+            }
+            Ok(true) => {
+                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
+                Ok(())
+            }
+        };
+        tx.commit().await?;
+        db::pool::log_write_transaction(self.write_context, tx_started);
+        result
+    }
+
+    async fn replay_enforcement(
+        &self,
+        pool: &SqlitePool,
+        log_name: &str,
+        mode_key: &str,
+        legacy_mode_key: &str,
+    ) -> Result<Option<EnforcementReplay>> {
+        if let Some(existing) =
+            command_idempotency::find_active_by_request(pool, self.principal_id, self.request_id)
+                .await?
+        {
+            if existing.command != self.name || existing.intent_hash != self.intent_hash {
+                anyhow::bail!(
+                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
+                    self.request_id,
+                    existing.command
+                );
+            }
+            if existing.lease_state == "committed" {
+                tracing::info!(request_id = %self.request_id, "{log_name}: replaying committed lease");
+                return self
+                    .decode_enforcement_replay(
+                        existing.outcome_json.as_deref(),
+                        None,
+                        mode_key,
+                        legacy_mode_key,
+                    )
+                    .map(Some);
+            }
+            if existing.lease_state == "pending" {
+                let expires_at = DateTime::parse_from_rfc3339(&existing.expires_at)
+                    .map(|expires_at| expires_at.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                if expires_at > Utc::now() {
+                    let retry_after = (expires_at - Utc::now()).num_seconds().max(1);
+                    anyhow::bail!(
+                        "IDEMPOTENCY_IN_FLIGHT: {} already in progress for request_id {}, retry_after_seconds={}",
+                        self.in_flight_label,
+                        self.request_id,
+                        retry_after
+                    );
+                }
+            }
+        }
+
+        if let Some(canonical) = command_idempotency::find_committed_by_intent(
+            pool,
+            self.principal_id,
+            self.name,
+            self.intent_hash,
+        )
+        .await?
+        {
+            if canonical.request_id != self.request_id {
+                command_idempotency::insert_alias(
+                    pool,
+                    self.principal_id,
+                    self.name,
+                    self.intent_hash,
+                    self.request_id,
+                    &canonical.request_id,
+                )
+                .await?;
+                let replay = self.decode_enforcement_replay(
+                    canonical.outcome_json.as_deref(),
+                    Some(&canonical.request_id),
+                    mode_key,
+                    legacy_mode_key,
+                )?;
+                tracing::info!(
+                    request_id = %self.request_id,
+                    canonical_request_id = %canonical.request_id,
+                    "{log_name}: alias replay for same-intent committed lease"
+                );
+                return Ok(Some(replay));
+            }
+        }
+        Ok(None)
+    }
+
+    fn decode_enforcement_replay(
+        &self,
+        outcome_json: Option<&str>,
+        canonical_request_id: Option<&str>,
+        mode_key: &str,
+        legacy_mode_key: &str,
+    ) -> Result<EnforcementReplay> {
+        let (lease_kind, source_field, source_value) = match canonical_request_id {
+            Some(_) => ("canonical", "intent_hash", self.intent_hash),
+            None => ("committed", "request_id", self.request_id),
+        };
+        let outcome_json = outcome_json.ok_or_else(|| {
+            if let Some(canonical_request_id) = canonical_request_id {
+                tracing::error!(
+                    request_id = %self.request_id,
+                    canonical_request_id = %canonical_request_id,
+                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {} lease missing outcome_json",
+                    self.name
+                );
+            } else {
+                tracing::error!(
+                    request_id = %self.request_id,
+                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {} lease missing outcome_json",
+                    self.name
+                );
+            }
+            anyhow!(
+                "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} lease for {source_field} {source_value} missing outcome_json"
+            )
+        })?;
+        let outcome_prefix = canonical_request_id.map_or("", |_| "canonical ");
+        let outcome: serde_json::Value = serde_json::from_str(outcome_json).map_err(|error| {
+            if let Some(canonical_request_id) = canonical_request_id {
+                tracing::error!(
+                    request_id = %self.request_id,
+                    canonical_request_id = %canonical_request_id,
+                    error = %error,
+                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {} outcome_json unparsable",
+                    self.name
+                );
+            } else {
+                tracing::error!(
+                    request_id = %self.request_id,
+                    error = %error,
+                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {} outcome_json unparsable",
+                    self.name
+                );
+            }
+            anyhow!(
+                "IDEMPOTENCY_REPLAY_CORRUPT: {outcome_prefix}outcome_json for {source_field} {source_value} is not valid JSON"
+            )
+        })?;
+        let missing_field = |field| {
+            anyhow!(
+                "IDEMPOTENCY_REPLAY_CORRUPT: {outcome_prefix}outcome_json for {source_field} {source_value} missing {field}"
+            )
+        };
+        // Older outcomes used a different key. If the current key exists, validate it as-is.
+        let mode = outcome
+            .get(mode_key)
+            .or_else(|| outcome.get(legacy_mode_key))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| missing_field(mode_key))?
+            .to_string();
+        let journal_id = outcome
+            .get("journal_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| missing_field("journal_id"))?
+            .to_string();
+        Ok(EnforcementReplay {
+            mode,
+            journal_id,
+            request_id: canonical_request_id.unwrap_or(self.request_id).to_string(),
+        })
+    }
+}
+
 const MAX_ROLLOUT_CONTRACT_PREFLIGHT_POLICY_JSON_BYTES: usize = 64 * 1024;
 
 fn merge_rollout_contract_preflight_policy(
@@ -8113,47 +8396,15 @@ impl CommandHandler {
         // CLOCK_MONOTONIC per provider_cancellation_intent_contract_v1.
         let cancellation_epoch = now.timestamp_millis();
         let monotonic_ms = monotonic_clock_ms();
-        // TTL: 120s per command_idempotency_contract_v1.ttl_seconds for provider_session.shutdown.
-        let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
-
-        let mut tx = self
-            .begin_command_transaction("command.ShutdownProviderSession", journal.id.clone())
-            .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
-
-        // Acquire idempotency lease inside the transaction (atomic with side effects).
-        let mut p083_active_gen: i64 = 1;
-        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
-            &mut tx,
+        let lifecycle = LifecycleCommand {
+            name: "provider_session.shutdown",
+            write_context: "command.ShutdownProviderSession",
+            in_flight_label: "shutdown request",
             principal_id,
-            &c.request_id,
-            "provider_session.shutdown",
-            &intent_hash,
-            &lease_expires_at,
-        )
-        .await?
-        {
-            p083_active_gen = new_gen;
-        } else {
-            let acquired = command_idempotency::acquire_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                "provider_session.shutdown",
-                &intent_hash,
-                1,
-                &lease_expires_at,
-            )
-            .await?;
-            if !acquired {
-                // Unique constraint violation: concurrent request. Rollback and report.
-                tx.rollback().await.ok();
-                anyhow::bail!(
-                    "IDEMPOTENCY_IN_FLIGHT: concurrent shutdown request for request_id {}",
-                    c.request_id
-                );
-            }
-        }
+            request_id: &c.request_id,
+            intent_hash: &intent_hash,
+        };
+        let (mut tx, p083_active_gen) = lifecycle.begin(self, journal, now).await?;
 
         let baseline_sample_id: Option<String> = sqlx::query_scalar(
             "SELECT sample_id FROM durable_monotonic_clock_samples \
@@ -8400,56 +8651,9 @@ impl CommandHandler {
                 "held": true,
                 "operator_next_step_code": "manual_process_identity_check"
             });
-            match command_idempotency::commit_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                p083_active_gen,
-                &held_outcome.to_string(),
-            )
-            .await
-            {
-                Err(e) => {
-                    command_idempotency::fail_lease_tx(
-                        &mut tx,
-                        principal_id,
-                        &c.request_id,
-                        p083_active_gen,
-                        "commit_tx_failed",
-                    )
-                    .await
-                    .ok();
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &e.to_string(),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
-                    return Err(e);
-                }
-                Ok(false) => {
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        "IDEMPOTENCY_COMMIT_CAS_FAILED",
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                        c.request_id
-                    );
-                }
-                Ok(true) => {}
-            }
-            command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+            lifecycle
+                .commit(tx, journal, p083_active_gen, &held_outcome, tx_started)
+                .await?;
             db::metrics::record_p083_provider_cancellation_intent(
                 &provider_label,
                 "held",
@@ -8472,52 +8676,9 @@ impl CommandHandler {
             "request_id": c.request_id,
             "journal_id": journal.id
         });
-        let commit_result = command_idempotency::commit_tx(
-            &mut tx,
-            principal_id,
-            &c.request_id,
-            p083_active_gen,
-            &outcome.to_string(),
-        )
-        .await;
-        match commit_result {
-            Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
-                return Err(e);
-            }
-            Ok(false) => {
-                // CAS update matched 0 rows: lease was abandoned or changed state concurrently.
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
-            }
-            Ok(true) => {}
-        }
-        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-        tx.commit().await?;
-        db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+        lifecycle
+            .commit(tx, journal, p083_active_gen, &outcome, tx_started)
+            .await?;
 
         db::metrics::record_p083_provider_cancellation_intent(
             &provider_label,
@@ -8597,151 +8758,28 @@ impl CommandHandler {
             ),
         ]);
 
-        if let Some(existing) =
-            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
-                .await?
-        {
-            // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
-            if existing.command != "p083.rollback_execution" || existing.intent_hash != intent_hash
-            {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
-            if existing.lease_state == "committed" {
-                tracing::info!(request_id = %c.request_id, "P083 RollbackExecution: replaying committed lease");
-                // Replay from stored outcome_json — both mode and journal_id must be byte-for-byte
-                // identical to the original committed response per command_idempotency_contract_v1.
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.rollback_execution lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        error = %e,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.rollback_execution outcome_json unparsable"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
-                        c.request_id
-                    )
-                })?;
-                let rollback_mode = outcome_v
-                    .get("target_enforcement_mode")
-                    .or_else(|| outcome_v.get("rollback_mode"))
-                    .and_then(|m| m.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing target_enforcement_mode",
-                        c.request_id
-                    ))?
-                    .to_string();
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
-                return Ok(CommandResult::P083RollbackExecutionScheduled {
-                    rollback_mode,
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: c.request_id.clone(),
-                });
-            } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: rollback already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
-                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
-            }
-        }
-
-        // Same-intent alias replay: check if a different request_id already committed this intent.
-        if let Some(canonical) = command_idempotency::find_committed_by_intent(
-            &self.pool,
+        let lifecycle = LifecycleCommand {
+            name: "p083.rollback_execution",
+            write_context: "command.P083RollbackExecution",
+            in_flight_label: "rollback",
             principal_id,
-            "p083.rollback_execution",
-            &intent_hash,
-        )
-        .await?
+            request_id: &c.request_id,
+            intent_hash: &intent_hash,
+        };
+        if let Some(replayed) = lifecycle
+            .replay_enforcement(
+                &self.pool,
+                "P083 RollbackExecution",
+                "target_enforcement_mode",
+                "rollback_mode",
+            )
+            .await?
         {
-            if canonical.request_id != c.request_id {
-                command_idempotency::insert_alias(
-                    &self.pool,
-                    principal_id,
-                    "p083.rollback_execution",
-                    &intent_hash,
-                    &c.request_id,
-                    &canonical.request_id,
-                )
-                .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        canonical_request_id = %canonical.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.rollback_execution lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value =
-                    serde_json::from_str(outcome).map_err(|e| {
-                        tracing::error!(
-                            request_id = %c.request_id,
-                            canonical_request_id = %canonical.request_id,
-                            error = %e,
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.rollback_execution outcome_json unparsable"
-                        );
-                        anyhow::anyhow!(
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
-                            intent_hash
-                        )
-                    })?;
-                let rollback_mode = outcome_v
-                    .get("target_enforcement_mode")
-                    .or_else(|| outcome_v.get("rollback_mode"))
-                    .and_then(|m| m.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing target_enforcement_mode",
-                        intent_hash
-                    ))?
-                    .to_string();
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
-                tracing::info!(
-                    request_id = %c.request_id,
-                    canonical_request_id = %canonical.request_id,
-                    "P083 RollbackExecution: alias replay for same-intent committed lease"
-                );
-                return Ok(CommandResult::P083RollbackExecutionScheduled {
-                    rollback_mode,
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: canonical.request_id,
-                });
-            }
+            return Ok(CommandResult::P083RollbackExecutionScheduled {
+                rollback_mode: replayed.mode,
+                journal_id: replayed.journal_id,
+                idempotency_request_id: replayed.request_id,
+            });
         }
 
         // Per command_idempotency_contract_v1 transaction_rule: acquisition, side-effect writes,
@@ -8754,45 +8792,7 @@ impl CommandHandler {
             "disabled" => "rollback_disable",
             _ => "enforce_to_permissive",
         };
-        let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
-
-        let mut tx = self
-            .begin_command_transaction("command.P083RollbackExecution", journal.id.clone())
-            .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
-
-        // Acquire idempotency lease inside the transaction (atomic with side effects).
-        let mut p083_active_gen: i64 = 1;
-        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
-            &mut tx,
-            principal_id,
-            &c.request_id,
-            "p083.rollback_execution",
-            &intent_hash,
-            &lease_expires_at,
-        )
-        .await?
-        {
-            p083_active_gen = new_gen;
-        } else {
-            let acquired = command_idempotency::acquire_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                "p083.rollback_execution",
-                &intent_hash,
-                1,
-                &lease_expires_at,
-            )
-            .await?;
-            if !acquired {
-                tx.rollback().await.ok();
-                anyhow::bail!(
-                    "IDEMPOTENCY_IN_FLIGHT: concurrent rollback for request_id {}",
-                    c.request_id
-                );
-            }
-        }
+        let (mut tx, p083_active_gen) = lifecycle.begin(self, journal, now).await?;
 
         // Update enforcement mode state to the rollback target.
         let upsert_result = sqlx::query(
@@ -8869,51 +8869,9 @@ impl CommandHandler {
             "audit_id": audit_id,
             "journal_id": journal.id
         });
-        let commit_result = command_idempotency::commit_tx(
-            &mut tx,
-            principal_id,
-            &c.request_id,
-            p083_active_gen,
-            &outcome.to_string(),
-        )
-        .await;
-        match commit_result {
-            Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
-                return Err(e);
-            }
-            Ok(false) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
-            }
-            Ok(true) => {}
-        }
-        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-        tx.commit().await?;
-        db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
+        lifecycle
+            .commit(tx, journal, p083_active_gen, &outcome, tx_started)
+            .await?;
 
         // status=pass: rollback committed successfully; reason=gate_failed: operator-initiated rollback.
         db::metrics::record_p083_rollback_execution(action, "pass", "gate_failed");
@@ -8955,152 +8913,28 @@ impl CommandHandler {
             ),
         ]);
 
-        if let Some(existing) =
-            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
-                .await?
-        {
-            // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
-            if existing.command != "p083.set_enforcement_mode"
-                || existing.intent_hash != intent_hash
-            {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
-            if existing.lease_state == "committed" {
-                tracing::info!(request_id = %c.request_id, "P083 SetEnforcementMode: replaying committed lease");
-                // Replay from stored outcome_json — enforcement_mode and journal_id must be
-                // byte-for-byte identical per command_idempotency_contract_v1.
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.set_enforcement_mode lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        error = %e,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.set_enforcement_mode outcome_json unparsable"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
-                        c.request_id
-                    )
-                })?;
-                let enforcement_mode = outcome_v
-                    .get("target_mode")
-                    .or_else(|| outcome_v.get("enforcement_mode"))
-                    .and_then(|m| m.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing target_mode",
-                        c.request_id
-                    ))?
-                    .to_string();
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
-                return Ok(CommandResult::P083EnforcementModeSet {
-                    enforcement_mode,
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: c.request_id.clone(),
-                });
-            } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: mode change already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
-                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
-            }
-        }
-
-        // Same-intent alias replay: check if a different request_id already committed this intent.
-        if let Some(canonical) = command_idempotency::find_committed_by_intent(
-            &self.pool,
+        let lifecycle = LifecycleCommand {
+            name: "p083.set_enforcement_mode",
+            write_context: "command.P083SetEnforcementMode",
+            in_flight_label: "mode change",
             principal_id,
-            "p083.set_enforcement_mode",
-            &intent_hash,
-        )
-        .await?
+            request_id: &c.request_id,
+            intent_hash: &intent_hash,
+        };
+        if let Some(replayed) = lifecycle
+            .replay_enforcement(
+                &self.pool,
+                "P083 SetEnforcementMode",
+                "target_mode",
+                "enforcement_mode",
+            )
+            .await?
         {
-            if canonical.request_id != c.request_id {
-                command_idempotency::insert_alias(
-                    &self.pool,
-                    principal_id,
-                    "p083.set_enforcement_mode",
-                    &intent_hash,
-                    &c.request_id,
-                    &canonical.request_id,
-                )
-                .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        canonical_request_id = %canonical.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.set_enforcement_mode lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value =
-                    serde_json::from_str(outcome).map_err(|e| {
-                        tracing::error!(
-                            request_id = %c.request_id,
-                            canonical_request_id = %canonical.request_id,
-                            error = %e,
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.set_enforcement_mode outcome_json unparsable"
-                        );
-                        anyhow::anyhow!(
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
-                            intent_hash
-                        )
-                    })?;
-                let enforcement_mode = outcome_v
-                    .get("target_mode")
-                    .or_else(|| outcome_v.get("enforcement_mode"))
-                    .and_then(|m| m.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing target_mode",
-                        intent_hash
-                    ))?
-                    .to_string();
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
-                tracing::info!(
-                    request_id = %c.request_id,
-                    canonical_request_id = %canonical.request_id,
-                    "P083 SetEnforcementMode: alias replay for same-intent committed lease"
-                );
-                return Ok(CommandResult::P083EnforcementModeSet {
-                    enforcement_mode,
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: canonical.request_id,
-                });
-            }
+            return Ok(CommandResult::P083EnforcementModeSet {
+                enforcement_mode: replayed.mode,
+                journal_id: replayed.journal_id,
+                idempotency_request_id: replayed.request_id,
+            });
         }
 
         // Per command_idempotency_contract_v1 transaction_rule: acquisition, side-effect writes,
@@ -9109,45 +8943,7 @@ impl CommandHandler {
         let now = Utc::now();
         let tx_started = Instant::now();
         let journal_id_inner = uuid::Uuid::new_v4().to_string();
-        let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
-
-        let mut tx = self
-            .begin_command_transaction("command.P083SetEnforcementMode", journal.id.clone())
-            .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
-
-        // Acquire idempotency lease inside the transaction (atomic with side effects).
-        let mut p083_active_gen: i64 = 1;
-        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
-            &mut tx,
-            principal_id,
-            &c.request_id,
-            "p083.set_enforcement_mode",
-            &intent_hash,
-            &lease_expires_at,
-        )
-        .await?
-        {
-            p083_active_gen = new_gen;
-        } else {
-            let acquired = command_idempotency::acquire_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                "p083.set_enforcement_mode",
-                &intent_hash,
-                1,
-                &lease_expires_at,
-            )
-            .await?;
-            if !acquired {
-                tx.rollback().await.ok();
-                anyhow::bail!(
-                    "IDEMPOTENCY_IN_FLIGHT: concurrent mode change for request_id {}",
-                    c.request_id
-                );
-            }
-        }
+        let (mut tx, p083_active_gen) = lifecycle.begin(self, journal, now).await?;
 
         // Read current mode (default to "disabled" if no row exists yet).
         let current_mode: String = sqlx::query_scalar(
@@ -9255,51 +9051,9 @@ impl CommandHandler {
             "transition_journal_id": journal_id_inner,
             "journal_id": journal.id
         });
-        let commit_result = command_idempotency::commit_tx(
-            &mut tx,
-            principal_id,
-            &c.request_id,
-            p083_active_gen,
-            &outcome.to_string(),
-        )
-        .await;
-        match commit_result {
-            Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
-                return Err(e);
-            }
-            Ok(false) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
-            }
-            Ok(true) => {}
-        }
-        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-        tx.commit().await?;
-        db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
+        lifecycle
+            .commit(tx, journal, p083_active_gen, &outcome, tx_started)
+            .await?;
 
         let transition_label = format!("{current_mode}_to_{}", c.target_mode);
         db::metrics::record_p083_enforcement_mode_transition(&transition_label, &c.target_mode);
@@ -9432,44 +9186,15 @@ impl CommandHandler {
 
         let now = Utc::now();
         let tx_started = Instant::now();
-        let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
-
-        let mut tx = self
-            .begin_command_transaction("command.RetryRun", journal.id.clone())
-            .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
-
-        let mut active_gen: i64 = 1;
-        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
-            &mut tx,
+        let lifecycle = LifecycleCommand {
+            name: "runs.retry",
+            write_context: "command.RetryRun",
+            in_flight_label: "retry",
             principal_id,
-            &c.request_id,
-            "runs.retry",
-            &intent_hash,
-            &lease_expires_at,
-        )
-        .await?
-        {
-            active_gen = new_gen;
-        } else {
-            let acquired = command_idempotency::acquire_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                "runs.retry",
-                &intent_hash,
-                1,
-                &lease_expires_at,
-            )
-            .await?;
-            if !acquired {
-                tx.rollback().await.ok();
-                anyhow::bail!(
-                    "IDEMPOTENCY_IN_FLIGHT: concurrent retry for request_id {}",
-                    c.request_id
-                );
-            }
-        }
+            request_id: &c.request_id,
+            intent_hash: &intent_hash,
+        };
+        let (mut tx, active_gen) = lifecycle.begin(self, journal, now).await?;
 
         let run = match runs::find_by_id_tx(&mut tx, c.run_id).await? {
             Some(r) => r,
@@ -9559,51 +9284,9 @@ impl CommandHandler {
             "work_item_id": work_item_id,
             "journal_id": journal.id
         });
-        let commit_result = command_idempotency::commit_tx(
-            &mut tx,
-            principal_id,
-            &c.request_id,
-            active_gen,
-            &outcome.to_string(),
-        )
-        .await;
-        match commit_result {
-            Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    active_gen,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.RetryRun", tx_started);
-                return Err(e);
-            }
-            Ok(false) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.RetryRun", tx_started);
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
-            }
-            Ok(true) => {}
-        }
-        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-        tx.commit().await?;
-        db::pool::log_write_transaction("command.RetryRun", tx_started);
+        lifecycle
+            .commit(tx, journal, active_gen, &outcome, tx_started)
+            .await?;
 
         self.work_queue
             .publish_scheduler_notification(scheduler_refresh);
@@ -9766,45 +9449,15 @@ impl CommandHandler {
 
         let now = Utc::now();
         let tx_started = Instant::now();
-        // TTL=300s per command_idempotency_contract_v1.ttl_seconds for side_effects.force_reconcile.
-        let lease_expires_at = (now + chrono::Duration::seconds(300)).to_rfc3339();
-
-        let mut tx = self
-            .begin_command_transaction("command.ForceReconcileSideEffect", journal.id.clone())
-            .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
-
-        let mut active_gen: i64 = 1;
-        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
-            &mut tx,
+        let lifecycle = LifecycleCommand {
+            name: "side_effects.force_reconcile",
+            write_context: "command.ForceReconcileSideEffect",
+            in_flight_label: "force_reconcile",
             principal_id,
-            &c.request_id,
-            "side_effects.force_reconcile",
-            &intent_hash,
-            &lease_expires_at,
-        )
-        .await?
-        {
-            active_gen = new_gen;
-        } else {
-            let acquired = command_idempotency::acquire_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                "side_effects.force_reconcile",
-                &intent_hash,
-                1,
-                &lease_expires_at,
-            )
-            .await?;
-            if !acquired {
-                tx.rollback().await.ok();
-                anyhow::bail!(
-                    "IDEMPOTENCY_IN_FLIGHT: concurrent force_reconcile for request_id {}",
-                    c.request_id
-                );
-            }
-        }
+            request_id: &c.request_id,
+            intent_hash: &intent_hash,
+        };
+        let (mut tx, active_gen) = lifecycle.begin(self, journal, now).await?;
 
         let effect_id = domain::side_effect::SideEffectId::from_str(&c.effect_id);
         let effect = match side_effects_repo::find_by_id(&self.pool, &effect_id).await? {
@@ -9937,51 +9590,9 @@ impl CommandHandler {
             "request_id": c.request_id,
             "journal_id": journal.id
         });
-        let commit_result = command_idempotency::commit_tx(
-            &mut tx,
-            principal_id,
-            &c.request_id,
-            active_gen,
-            &outcome.to_string(),
-        )
-        .await;
-        match commit_result {
-            Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    active_gen,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
-                return Err(e);
-            }
-            Ok(false) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
-            }
-            Ok(true) => {}
-        }
-        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-        tx.commit().await?;
-        db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
+        lifecycle
+            .commit(tx, journal, active_gen, &outcome, tx_started)
+            .await?;
 
         Ok(CommandResult::SideEffectForceReconciled {
             effect_id: c.effect_id,
@@ -10030,7 +9641,6 @@ impl CommandHandler {
 
         let now = Utc::now();
         let tx_started = Instant::now();
-        let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
 
         // Fast-path replay check (read-only, before opening transaction).
         // Per command_idempotency_contract_v1: active-by-request check first to
@@ -10178,45 +9788,15 @@ impl CommandHandler {
             }
         }
 
-        let mut tx = self
-            .begin_command_transaction(
-                "command.MarkProviderSessionProcessAbsent",
-                journal.id.clone(),
-            )
-            .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
-
-        let mut active_gen: i64 = 1;
-        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
-            &mut tx,
+        let lifecycle = LifecycleCommand {
+            name: "provider_session.mark_process_absent",
+            write_context: "command.MarkProviderSessionProcessAbsent",
+            in_flight_label: "mark_process_absent",
             principal_id,
-            &c.request_id,
-            "provider_session.mark_process_absent",
-            &intent_hash,
-            &lease_expires_at,
-        )
-        .await?
-        {
-            active_gen = new_gen;
-        } else {
-            let acquired = command_idempotency::acquire_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                "provider_session.mark_process_absent",
-                &intent_hash,
-                1,
-                &lease_expires_at,
-            )
-            .await?;
-            if !acquired {
-                tx.rollback().await.ok();
-                anyhow::bail!(
-                    "IDEMPOTENCY_IN_FLIGHT: concurrent mark_process_absent for request_id {}",
-                    c.request_id
-                );
-            }
-        }
+            request_id: &c.request_id,
+            intent_hash: &intent_hash,
+        };
+        let (mut tx, active_gen) = lifecycle.begin(self, journal, now).await?;
 
         // Atomically: set process_fate=absent_verified and re-open the held intent.
         let updated = provider_sessions::mark_process_absent_verified_tx(
@@ -10255,57 +9835,9 @@ impl CommandHandler {
             "request_id": c.request_id,
             "journal_id": journal.id,
         });
-        let commit_result = command_idempotency::commit_tx(
-            &mut tx,
-            principal_id,
-            &c.request_id,
-            active_gen,
-            &outcome.to_string(),
-        )
-        .await;
-        match commit_result {
-            Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    active_gen,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction(
-                    "command.MarkProviderSessionProcessAbsent",
-                    tx_started,
-                );
-                return Err(e);
-            }
-            Ok(false) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction(
-                    "command.MarkProviderSessionProcessAbsent",
-                    tx_started,
-                );
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
-            }
-            Ok(true) => {}
-        }
-        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-        tx.commit().await?;
-        db::pool::log_write_transaction("command.MarkProviderSessionProcessAbsent", tx_started);
+        lifecycle
+            .commit(tx, journal, active_gen, &outcome, tx_started)
+            .await?;
 
         let provider_label = session.provider.clone();
         db::metrics::record_p083_provider_cancellation_intent(

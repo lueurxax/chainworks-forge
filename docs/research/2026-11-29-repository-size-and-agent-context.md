@@ -109,7 +109,8 @@ At `7d2fd38a6` the repository contained 674,477 physical lines. The engine accou
 | Shorter agent instructions and audit | `18e8fed4a` | 664,024 | −255 |
 | Archive two historical gate transcripts | `1e12b09fc` | 664,030 | +6 |
 | Deterministic queue fixtures and audit | `4beacb396` | 664,060 | +30 |
-| Align two P057 fixtures with their trusted artifact root | this revision | 664,053 | -7 |
+| Align two P057 fixtures with their trusted artifact root | `01d555d70` | 664,053 | −7 |
+| Share lifecycle command transactions and test replay effects | this revision | 663,697 | −356 |
 
 The executor entry fell from 32,774 to 21,913 lines. Its output-discovery module owns its own tests. Frozen fallback routing was compared across 6,930 input combinations. The engine integration entry fell from 21,667 to 308 lines across the round. Each of its 15 scenario files is at most 2,176 lines. All 216 test names still run through the original exact-name selectors. The split adds 22 lines across the repository.
 
@@ -124,4 +125,8 @@ The full 216-case engine integration target was executed in separate baseline an
 
 The 4,226-line P082 readback fixture contains 144 occurrences of a matrix with 18 distinct rows. A prototype data representation recovers all 215,618 original bytes using 887 input lines before charging for the materializer. Both the gate and direct Cargo tests open the existing JSON path. The published fixture retains its original path, format and contents.
 
-Against the original 704,994-line baseline, the measured total reduction is 40,941 (5.81%). Reaching 493,495 lines would require another 170,558. The original code and test semantics limit extrapolation from the completed pilots.
+Against the original 704,994-line baseline, the measured total reduction is 41,297 (5.86%). Reaching 493,495 lines would require another 170,202. The original code and test semantics limit extrapolation from the completed pilots.
+
+Six engine lifecycle handlers now share the journal transaction, lease acquisition and final compare-and-set. Rollback and enforcement mode also share the replay path for both current and legacy outcomes. Each command owns its admission, business writes, result and post-commit actions. A journal regression test exercises both commands through the public handler and checks that replay preserves the original journal and avoids duplicate writes. Paired public-handler runs also reproduced an existing ForceReconcile failure on the stock schema because migration 052 rejects the handler’s settlement source. Both versions roll back that transaction.
+
+The final integrated run passed 641 engine unit tests, 8 command-journal tests and 186 of 216 integration cases. The original baseline passed 638 of 641 unit tests and 172 of 216 integration cases. All 30 remaining integration failures occurred on the baseline. The retained P083 gate passed, including migrations, engine, GraphQL, MCP and static contracts. The macOS fast gate passed 170 tests on the queue-fixture revision.
