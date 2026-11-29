@@ -388,7 +388,7 @@ Legacy recursive broad discovery is post-prompt only, disabled by default, and r
 
 Each provider adapter specifies an `AcpSessionConfig` with:
 
-| Field | Claude | Codex | Gemini / Auggie / Junie |
+| Field | Claude | Codex | Gemini |
 |---|---|---|---|
 | `model` | `"default"` | `"o4-mini"` | varies |
 | `mode` | `"bypassPermissions"` | `"full-access"` | `"bypassPermissions"` |
@@ -396,32 +396,20 @@ Each provider adapter specifies an `AcpSessionConfig` with:
 
 ### Registered adapters
 
-The `AcpRuntimeManager` (`crates/acp/src/manager.rs`) pre-registers five adapters:
+The `AcpRuntimeManager` (`crates/acp/src/manager.rs`) pre-registers three adapters:
 
 | Adapter | Provider name | Binary env var |
 |---|---|---|
 | `ClaudeAgentAdapter` | `claude` | `CHAINWORKS_CLAUDE_ACP_BINARY` |
 | `CodexAdapter` | `codex` | `CHAINWORKS_CODEX_ACP_BINARY` |
 | `GeminiCliAdapter` | `gemini` | `CHAINWORKS_GEMINI_ACP_BINARY` |
-| `AuggieAdapter` | `auggie` | `CHAINWORKS_AUGGIE_ACP_BINARY` |
-| `JunieAdapter` | `junie` | `CHAINWORKS_JUNIE_ACP_BINARY` |
 
 Each adapter reads its binary path from the environment at construction and spawns the subprocess with piped stdio in its own process group when `execute()` is called. Runtime provider subprocesses are launched with cwd set to the run worktree when write-enabled, otherwise to `workspace_root`; capability probes remain cwd-neutral preflight checks.
-`JunieAdapter` passes `--acp true` at launch so the local Junie CLI enters ACP JSON-RPC mode.
-The retained `proposal-089|p089` gate exercises Junie through this adapter with
-the production `code_writer` binding, full declared output set, and engine
-settlement/materialization path.
 
-Junie `code_writer` launch is guarded by adapter preflight over the execution
-root, project readability, required output parent writeability, runtime cache,
-and temporary directory. Enforced preflight fails closed with
-`runtime_preflight_phase = failed_no_launch` before provider spawn; diagnostic
-mode records the same lifecycle facts while allowing launch. Runtime-cache and
-wrong-cwd failures get one remediation attempt and preserve
-`preflight_remediating` as a durable receipt fact. After preflight passes, the
-engine persists the provider launch lease before spawning Junie, so
-preflight-only rows are excluded from capacity and launched rows count against
-the canonical `junie` provider cap.
+The [Junie canary archive](../evidence/junie-canary-archive.md) preserves the
+former ACP launch configuration and preflight receipts. The
+[P090 fixture gate](test-gates.md#proposal-090p090) checks historical subtype
+readback and the shared completion and per-output settlement contracts.
 
 ### Timeouts
 
@@ -473,8 +461,8 @@ work rather than by adding external infrastructure:
 - 10 active runs are allowed only when executor backpressure keeps active agent executions bounded.
 - Active run count is not active agent execution count; surplus agent work remains queued.
 - Active execution target: 20 total.
-- Default provider caps: Gemini 4, Codex 10, Claude 8, Auggie 1, Junie 1.
-- Provider aliases are normalized to canonical families: `claude`, `gemini`, `codex`, `auggie`, `junie`.
+- Default live provider caps: Claude 8, Gemini 4, and Codex 10.
+- Live admission normalizes provider aliases to `claude`, `gemini`, or `codex`. Historical Auggie and Junie identities remain readable.
 - Capacity pressure leaves work pending/backpressured; capacity alone must not mark work failed.
 - Capacity state is durable, visible to operators, and supports backpressure alerts via GraphQL subscriptions and MCP notifications.
 
@@ -792,11 +780,7 @@ The executor uses a capacity-aware claim/start gate for `InvokeAgent`: it checks
 provider, and per-run active execution caps before mutating ownership, and leaves
 capacity-blocked work pending.
 
-- **Default Caps**: Global 20, per-run 4, Claude 8, Gemini 4, Codex 10, Auggie 1, Junie 1.
-- **Junie Preflight Boundary**: Junie `code_writer` rows with
-  `runtime_preflight_provider_launched=false` do not consume provider capacity;
-  the ACP provider launch gate persists launch state after preflight and before
-  subprocess spawn.
+- **Default Caps**: Global 20, per-run 4, Claude 8, Gemini 4, and Codex 10.
 - **Backpressure Visibility**: Blocked work remains `pending` and is exposed via
   `scheduler_queue_summaries` and `scheduler_health_snapshots` projections.
 - **Wake-up**: `InvokeAgent` completion inserts an idempotent post-completion
@@ -878,8 +862,6 @@ Provider binary paths (required when executing agents):
 - `CHAINWORKS_CLAUDE_ACP_BINARY` -- path to Claude Agent ACP binary
 - `CHAINWORKS_CODEX_ACP_BINARY` -- path to Codex ACP binary
 - `CHAINWORKS_GEMINI_ACP_BINARY` -- path to Gemini CLI ACP binary
-- `CHAINWORKS_AUGGIE_ACP_BINARY` -- path to Auggie ACP binary
-- `CHAINWORKS_JUNIE_ACP_BINARY` -- path to Junie ACP binary
 
 ### Startup sequence
 

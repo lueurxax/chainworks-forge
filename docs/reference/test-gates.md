@@ -1614,7 +1614,7 @@ Scope:
 - `exists()` and `artifact.field` transition checks resolve against per-run meta root; post-P050 runs do NOT fall back to shared `artifact_root`
 - `normalize_path_for_worktree` exempts meta-root paths from worktree rewrite
 - `normalize_artifacts` source-side isolation: post-P050 runs search only `artifact_root/{run_id}`
-- ACP adapter env handoff: all five adapters inject `CHAINWORKS_META_ROOT`
+- ACP adapter env handoff: all live adapters inject `CHAINWORKS_META_ROOT`
 - GraphQL and MCP read-only meta-root readback
 - legacy NULL-meta-root backward compatibility
 
@@ -2361,62 +2361,16 @@ Important:
 
 ### `proposal-089|p089`
 
-Retained historical alias for the Junie structured-output capability and ACP
-`code_writer` canary evidence gate. Operational truth lives in
-[acp-runtime-transport.md](acp-runtime-transport.md) and
-[structured-output-envelope-and-contract-validation.md](structured-output-envelope-and-contract-validation.md).
-
-Scope:
-
-- native Junie standard CLI evidence under `docs/evidence/089/junie-structured-output-canary/native/` for strict JSON, strict `CHAINWORKS_OUTPUT`, and repair-style minimal synthesis
-- ACP canary evidence under `docs/evidence/089/junie-structured-output-canary/acp-canary/`
-- production `code_writer` catalog binding readback: `agent_id=code_writer`, `backend_profile=junie_code_editor_acp`, `provider=junie`, `runtime_profile=junie_cli_acp`, `model=junie-default`, and `effort=high`
-- full production output set: `implementation_progress`, `implementation_self_assessment`, `changed_files_manifest`, and `tests_result`
-- ACP completion capture, extraction, no-truncation, and no-repair metadata
-- engine-owned settlement/materialization through `generate_changed_files_manifest_if_declared` and `settle_agent_outputs_from_discovery_decisions`
-- `changed_files_manifest` classification as control-plane-generated evidence that does not contribute to Junie capability
-- `worktree_fingerprint_v1` mutation guard readback, clean-worktree signoff semantics, and diagnostic dirty-work mode
-- one-way hash linkage between `evidence-index.json` and `live-gate-run.json`
-- proof-critical file hash validation for the gate, refresh script, Junie adapter, ACP transport, canary harness, executor, fingerprint classifier, and production agent catalog
-- negative fixtures for broad allowed roots, proof-critical drift, invalid `changed_files_manifest` source attribution, and dirty diagnostic mode
-
-Host policy:
-
-- default mode is local evidence validation; no live provider invocation is required
-- live mode requires the configured Junie toolchain and writes refreshed evidence
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-089
-./scripts/test-gate.sh p089
-```
-
-Live evidence refresh:
-
-```bash
-CHAINWORKS_PROPOSAL_089_LIVE=1 ./scripts/test-gate.sh proposal-089
-```
-
-Diagnostic dirty-work mode:
-
-```bash
-CHAINWORKS_PROPOSAL_089_ALLOW_DIRTY=1 ./scripts/test-gate.sh proposal-089
-```
-
-Important:
-
-- the live canary uses a disposable worktree rooted under `.chainworks/tmp/p089-*`
-- diagnostic dirty-work mode writes non-signoff mutation readback and must exit non-zero
-- a default-mode pass requires checked-in evidence from a prior successful live-mode gate
-- the proof is intentionally narrow: it proves Junie structured-output capability plus the small ACP `code_writer` handoff boundary, not full scheduler/projection behavior and not a blanket fix for long-running P036-family failures
+The Junie structured-output canary is retired. Both aliases exit with status 2
+and point to the [Junie canary archive](../evidence/junie-canary-archive.md),
+which preserves the original native CLI and ACP `code_writer` observations.
 
 ### `proposal-089-temp-inventory|p089-temp-inventory`
 
 Focused gate for the read-only, dry-run-only managed temporary artifact inventory smoke and contract validation.
 
 Scope:
-- Verifies that the `proposal-089-temp-inventory` and `p089-temp-inventory` gate aliases are registered and remain distinct from the `proposal-089|p089` Junie canary gate.
+- Verifies that the `proposal-089-temp-inventory` and `p089-temp-inventory` gate aliases are registered and remain distinct from the retired `proposal-089|p089` canary aliases.
 - Runs Rust unit tests for `domain` (`p089_temp_inventory_*`), `mcp-server` (`tools::scanner`, `tools::temp_artifacts`, `tools::reports::tests::p089`), `graphql-server` (`p089_*`), and `db` (`metrics::tests::proposal_089`) — scanner containment and traversal bounds, HMAC path hashing, deadlines, permit constraints, mutation guard, DTO serialization, and metric families. These same invocations also include the daemon-startup redaction-key initialization proof (`p089_temp_inventory_redaction_key_initialized_eagerly_and_stable` in `domain`; `init_p089_redaction_key_at_startup_materializes_key` in `daemon`, run separately since the daemon crate isn't part of this gate's own cargo invocations — see [managed-temporary-artifact-inventory.md §6.1](managed-temporary-artifact-inventory.md#61-redaction-key)) and fixture-vs-shipped-schema conformance tests (`p089_graphql_sdl_fixture_matches_shipped_schema`, `p089_enum_value_projection_matrix_fixture_matches_shipped_projection`, `p089_datetime_nullability_parity_fixture_matches_shipped_graphql_schema`, `p089_mcp_result_schema_fixture_validates_real_*`, `p089_status_by_field_matrix_fixture_*`) that diff the checked-in fixtures against a live introspected GraphQL schema, real emitted MCP payloads, and the shipped domain enums/classifier.
 - Runs the Swift targeted test class `Chainworks ForgeTests/P089TempArtifactInventoryTests` through the unsigned hosted-test path.
 - Verifies every required negative fixture exists with `expected_status: fail` (alias collision, dry-run mutation, readback-parity missing, unknown-enum decoding, unsafe path redaction, invalid/symlink-escaping test-root override, traversal cycle or escape, shutdown persistence, incomplete MCP result schema) and requires nine contract fixture paths under `docs/evidence/089/temp-inventory/contracts/`. All nine are checked in, including `status-by-field-matrix.fixture.json`. This loop itself is still a presence check only; payload conformance for five of the nine fixtures is proven by the Rust tests above, while `run-report-inventory-schema.fixture.json` and `release-receipt-inventory-schema.fixture.json` remain presence-only (see [managed-temporary-artifact-inventory.md §4.4](managed-temporary-artifact-inventory.md#44-graphql-projection-specifics-implemented)).
@@ -2433,35 +2387,28 @@ Promotion evidence is mandatory, not opt-in: every lane in `docs/evidence/rollou
 
 ### `proposal-090|p090`
 
-Retained historical alias gate for Junie `code_writer` runtime-hardening evidence inventory.
-Short label: Junie runtime-hardening evidence inventory.
+Completion-contract fixture and Rust regression gate for historical receipt
+readback and provider-neutral output settlement. It runs offline without a
+live provider.
 
-Scope:
-
-- validates `docs/evidence/090/junie-runtime-hardening/evidence-index.json`
-- verifies every P090 completion-boundary subtype has one historical or synthetic evidence row
-- verifies every fixture path exists, has schema `p090_subtype_fixture_v1`, and matches its SHA-256 in the evidence index
-- verifies the public subtype contract is a provider-neutral wrapper with unknown/raw round-trip behavior
-- verifies required negative fixture classes have concrete files and SHA-256 entries for provider-authored failure spoofing, identity mismatch, unknown envelope schema, malformed repair sibling overwrite, and permission-denied preflight no-launch behavior
-- verifies checked-in long-running Junie refine-like canary evidence produced through `BackgroundExecutor.process_next_item`, with strict final payload, enforced preflight, fresh settled outputs, and Junie ACP receipt readback
-- verifies stable reference docs name the engine-owned failure authority, durable per-output settlement rows, preflight lifecycle, post-preflight provider capacity boundary, rollout flags, and retained gate alias
-- runs focused Rust proof tests for receipt/readback subtype persistence, settlement-row idempotency, provider-authored failure-envelope spoof rejection, Junie no-launch preflight classification, staged repair materialization, and GraphQL/MCP readback parity
-
-Command:
+- Validates the [P090 fixture index](../evidence/090/junie-runtime-hardening/evidence-index.json)
+  and the schema and SHA-256 of every retained fixture. The fixtures cover
+  historical Junie subtypes, unknown/raw subtype readback, both engine-owned
+  failure envelope schemas, spoofing, identity mismatch, unknown schema,
+  malformed repair siblings and historical permission-denied receipts.
+- Runs focused Rust checks for assistant-text completion extraction, failure
+  envelope spoof rejection, receipt persistence, staged per-output repair
+  settlement, idempotency, and GraphQL/MCP readback.
+- The [Junie canary archive](../evidence/junie-canary-archive.md) preserves the
+  original live capture. Requests to refresh it exit with status 2.
 
 ```bash
-CHAINWORKS_JUNIE_ACP_BINARY=/Users/user/.local/bin/junie CHAINWORKS_PROPOSAL_090_LIVE=1 ./scripts/test-gate.sh proposal-090
 ./scripts/test-gate.sh proposal-090
 ./scripts/test-gate.sh p090
 ```
 
-Important:
-
-- this gate now combines evidence inventory validation with focused implementation checks; it is not a substitute for full workspace `cargo test` or the broader app gates
-- `proposal-090|p090` is retained as a historical gate alias; operational truth lives in [output-contracts-failure-evidence-and-recovery.md](output-contracts-failure-evidence-and-recovery.md#junie-code-writer-completion-boundary), [acp-runtime-transport.md](acp-runtime-transport.md), and [rust-control-plane.md](rust-control-plane.md)
-- live mode refreshes `docs/evidence/090/junie-runtime-hardening/refine-like-canary/`; default mode requires that checked-in evidence and fails closed if it is missing or stale
-- the Rust checks are intentionally scoped to P090 contract behavior and the P088 readback surfaces that expose it
-- P090 keeps `completion_boundary_subtype` as a provider-neutral public wrapper; the initial known values are Junie-prefixed because the first covered failure family is Junie ACP
+See the [code-writer completion boundary](output-contracts-failure-evidence-and-recovery.md#code-writer-completion-boundary)
+for the receipt and settlement contract.
 
 ### `proposal-091|p091`
 
@@ -2499,7 +2446,7 @@ Short label: retry payload target invariants runtime proof.
 Scope:
 
 - verifies the stable Rust control-plane reference owns the current-target/provenance split, targeted retry sanitizer, post-invoke fail-closed behavior, startup/live recovery, and retained gate naming
-- verifies the retained alias does not reuse the Junie runtime-hardening `proposal-090|p090` identity
+- verifies the retained alias does not reuse the completion-contract `proposal-090|p090` identity
 - verifies the implementation covers all targeted retry producers, including auto-contract retry and `CommandHandler::RetryAgentExecution`
 - verifies bounded startup and live recovery entry points are owned directly by the recovery service and daemon watchdog
 - verifies durable `retry_payload_recovery_events` storage is the backing source for GraphQL, MCP, and report readback
@@ -2519,7 +2466,7 @@ Important:
 
 - this gate proves the retry payload recovery runtime contract with focused Rust tests; it is not a full workspace regression substitute
 - `proposal-092|p092` is a retained historical alias; the retired proposal document is not the source of operational truth
-- the alias does not replace P091 targeted retry authority or the retained Junie runtime-hardening `proposal-090|p090` gate
+- the alias does not replace P091 targeted retry authority or the retained completion-contract `proposal-090|p090` gate
 - live recovery is intentionally bounded to active runs with running `invoke_agent` work items and active retry authority, and defaults to diagnostic mode
 
 ### `proposal-075|p075`

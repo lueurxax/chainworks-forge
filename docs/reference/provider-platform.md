@@ -17,14 +17,14 @@ Related stable docs:
 
 ## Supported MVP provider families
 
-The current MVP provider set is normalized into five canonical families for 
-consistent capacity management and scheduling:
+Live admission and capacity management use three canonical provider families:
 
 1. `claude` (aliases: `claude_acp`, `claude_agent`, `claude_agent_acp`)
 2. `gemini` (aliases: `gemini_acp`, `gemini_cli`, `gemini_cli_acp`)
 3. `codex` (aliases: `codex_acp`, `codex_cli`, `codex_cli_acp`, `openai_codex`)
-4. `auggie` (aliases: `auggie_acp`)
-5. `junie` (aliases: `junie_acp`)
+
+Existing Auggie and Junie runs and receipts retain their recorded provider
+identities for readback. Live execution for those providers is retired.
 
 ### Capacity Caps
 
@@ -36,8 +36,6 @@ prevent saturation and ensure scheduling fairness:
 | `claude` | 8 |
 | `gemini` | 4 |
 | `codex` | 10 |
-| `auggie` | 1 |
-| `junie` | 1 |
 
 System-wide, the daemon enforces a global cap of **20 active agent executions** and 
 a per-run cap of **4 active agent executions**. Surplus work remains queued 

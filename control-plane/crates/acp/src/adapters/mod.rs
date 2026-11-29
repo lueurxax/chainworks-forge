@@ -1,8 +1,6 @@
-pub mod auggie;
 pub mod claude;
 pub mod codex;
 pub mod gemini;
-pub mod junie;
 
 #[cfg(all(test, unix))]
 mod p039_metadata_tests;
@@ -889,13 +887,6 @@ pub trait AcpAdapter: Send + Sync {
         )
     }
 
-    /// Whether this adapter is in the P051 supported set for live HTTP MCP
-    /// capability probing. Unsupported adapters fail before subprocess launch
-    /// when brokered Xcode MCP is requested.
-    fn supports_http_mcp_capability_probe(&self) -> bool {
-        true
-    }
-
     /// Whether this adapter can start a fresh ACP subprocess attached to a
     /// recorded provider-native session id and prove the requested session
     /// before a prompt is sent. Default is fail-closed.
@@ -953,13 +944,6 @@ pub trait AcpAdapter: Send + Sync {
         let intents = brokered_xcode_intents(req);
         if intents.is_empty() {
             return Ok(());
-        }
-
-        if !self.supports_http_mcp_capability_probe() {
-            bail!(
-                "provider_http_mcp_unsupported: provider '{}' does not advertise HTTP MCP support for brokered Xcode MCP",
-                self.provider_name()
-            );
         }
 
         let runtime_profile_id = intents

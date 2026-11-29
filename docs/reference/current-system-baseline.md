@@ -36,7 +36,7 @@ At the current baseline, the product includes:
 - live ACP-backed execution for real provider sessions,
 - ACP-only runtime transport with adapter-specific subprocess execution,
 - runtime-owned bounded tool output and safe-search enforcement with shared policy versions, generated/build-root denylist, typed `tool_output_budget_preflight_denied` errors before provider context damage, wrapper-enforced line/byte caps, budget/unbounded-output classification before generic provider fallback, quarantine for poisoned sessions, and `runtime.health.toolOutputGuard` policy/enforcement readback,
-- Junie `code_writer` runtime hardening with strict completion-boundary subtypes, engine-synthesized failure envelopes, staged per-output repair settlement, runtime preflight/remediation, and post-preflight provider launch capacity leasing,
+- engine-synthesized failure envelopes, staged per-output repair settlement, and historical `code_writer` completion subtype readback,
 - provider-neutral `code_writer` completion freshness and handoff recovery: pre/post prompt worktree fingerprints, current-attempt eligibility, one bounded same-session completion turn, canonical completion receipts and prompt/runtime evidence, bounded default-on partial-write startup recovery, targeted historical recovery with preserved evidence, and GraphQL/MCP/report/Swift readback with forward-compatible public enum handling,
 - targeted retry authority with exact stage-execution retry settlement, authority-history readback, startup orphan retry repair, and retry payload recovery diagnostics,
 - P082 recovery/retry state-machine matrix readbacks for operator MCP/report/run-report/release diagnostic lanes, covering startup repair, retry rejection, stale ownership, side-effect holds, cancellation interleavings, late-output quarantine, and crash/replay proof gates,
@@ -173,15 +173,10 @@ operator control off MCP.
 
 ### Provider boundary
 
-The current MVP provider families are:
-
-1. `claude`
-2. `gemini`
-3. `codex`
-4. `auggie`
-5. `junie`
-
-That provider set is baseline truth across settings, run start, binding freeze, diagnostics, and sign-off.
+Claude, Gemini, and Codex are the live providers for run start, binding
+freeze, settings, diagnostics, and sign-off. Auggie and Junie identities remain
+available in historical run and receipt readback. See the
+[provider platform](provider-platform.md) for live admission and capacity.
 
 ### Workspace boundary
 
