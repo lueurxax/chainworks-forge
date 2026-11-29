@@ -571,6 +571,19 @@ private actor DebugPackagedDaemonProcess {
     }
 }
 
+private enum DebugPackagedDaemonError: LocalizedError {
+    case missingExecutable(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingExecutable(let path):
+            return "Debug packaged daemon executable is missing or not executable at \(path)"
+        }
+    }
+}
+#endif
+
+#if os(macOS)
 struct P083RunCommandState: Equatable {
     let hasSelectedRun: Bool
     let hasPendingApproval: Bool
@@ -661,14 +674,4 @@ struct P083RunCommands: Commands {
     }
 }
 
-private enum DebugPackagedDaemonError: LocalizedError {
-    case missingExecutable(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .missingExecutable(let path):
-            return "Debug packaged daemon executable is missing or not executable at \(path)"
-        }
-    }
-}
 #endif
