@@ -12,3 +12,7 @@ pub mod write_class;
 pub mod writer;
 
 pub use repos::artifact_contracts;
+
+#[cfg(test)]
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
