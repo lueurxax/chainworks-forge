@@ -1805,20 +1805,19 @@ fn python3_fixture_command() -> String {
 }
 
 #[cfg(unix)]
-fn brokered_xcode_request(tmp: &tempfile::TempDir, provider: &str) -> acp::ExecutionRequest {
-    let workspace_root = canonical_tempdir_path(tmp);
+fn adapter_test_request(tmp: &tempfile::TempDir, provider: &str) -> acp::ExecutionRequest {
     acp::ExecutionRequest {
         run_id: domain::ids::RunId::new(),
         stage_execution_id: None,
-        stage_id: "stage_xcode".into(),
+        stage_id: "stage_test".into(),
         attempt_number: 1,
         agent_execution_id: None,
-        agent_id: "xcode-agent".into(),
+        agent_id: "test-agent".into(),
         provider: provider.into(),
         model: None,
         effort: None,
-        workspace_root,
-        prompt: "use xcode".into(),
+        workspace_root: tmp.path().to_string_lossy().into_owned(),
+        prompt: "test prompt".into(),
         worktree_root: None,
         worktree_write_enabled: false,
         worktree_strategy: None,
@@ -1832,6 +1831,29 @@ fn brokered_xcode_request(tmp: &tempfile::TempDir, provider: &str) -> acp::Execu
         approved_metadata_root: None,
         p079_repair_canonical_paths: None,
         input_manifest: None,
+        mcp_servers: Vec::new(),
+        chainworks_meta_root: None,
+        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
+        xcode_shim_injection_signal: false,
+        requires_xcode_host_execution: false,
+        owner_kind: "stage_execution".to_string(),
+        owner_id: None,
+        origin_stage_id: None,
+        origin_stage_execution_id: None,
+        mediation_record_id: None,
+        toolchain_home: None,
+        toolchain_go_scope_enabled: false,
+    }
+}
+
+#[cfg(unix)]
+fn brokered_xcode_request(tmp: &tempfile::TempDir, provider: &str) -> acp::ExecutionRequest {
+    let workspace_root = canonical_tempdir_path(tmp);
+    acp::ExecutionRequest {
+        stage_id: "stage_xcode".into(),
+        agent_id: "xcode-agent".into(),
+        workspace_root,
+        prompt: "use xcode".into(),
         mcp_servers: vec![acp::AcpMcpServerPayload {
             id: "xcode-broker".into(),
             extension_id: "xcode".into(),
@@ -1849,17 +1871,7 @@ fn brokered_xcode_request(tmp: &tempfile::TempDir, provider: &str) -> acp::Execu
                 },
             },
         }],
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(tmp, provider)
     }
 }
 
@@ -1884,55 +1896,16 @@ async fn test_claude_adapter_executes_subprocess_and_returns_artifacts() {
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_success_script(tmp.path());
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
 
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
-        stage_id: "stage_test".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
         // workspace_root == cwd the fixture receives; it creates result.json there
-        workspace_root: tmp
-            .path()
-            .canonicalize()
-            .unwrap_or_else(|_| tmp.path().to_path_buf())
-            .to_string_lossy()
-            .into_owned(),
-        prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
+        workspace_root: canonical_tempdir_path(&tmp),
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -1965,7 +1938,6 @@ async fn test_claude_adapter_legacy_broad_discovery_ignores_preexisting_files_on
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let stale = tmp.path().join("stale.json");
@@ -1976,47 +1948,10 @@ async fn test_claude_adapter_legacy_broad_discovery_ignores_preexisting_files_on
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
 
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_legacy_post_prompt_only".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp
-            .path()
-            .canonicalize()
-            .unwrap_or_else(|_| tmp.path().to_path_buf())
-            .to_string_lossy()
-            .into_owned(),
-        prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
+        workspace_root: canonical_tempdir_path(&tmp),
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -2038,54 +1973,15 @@ async fn test_claude_adapter_keeps_legacy_broad_discovery_disabled_by_default() 
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_success_script(tmp.path());
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
 
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_default_no_broad".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp
-            .path()
-            .canonicalize()
-            .unwrap_or_else(|_| tmp.path().to_path_buf())
-            .to_string_lossy()
-            .into_owned(),
-        prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        workspace_root: canonical_tempdir_path(&tmp),
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -2105,7 +2001,6 @@ async fn p053_manual_reference_workspace_pre_initialize_latency() {
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let workspace_root = std::env::var("CHAINWORKS_P053_REFERENCE_WORKSPACE_ROOT")
         .expect("set CHAINWORKS_P053_REFERENCE_WORKSPACE_ROOT to the reference workspace root");
@@ -2119,42 +2014,10 @@ async fn p053_manual_reference_workspace_pre_initialize_latency() {
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
 
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "p053_manual_reference_workspace".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
         workspace_root: workspace_root.clone(),
         prompt: "P053 manual reference workspace latency spot-check".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -2181,34 +2044,9 @@ async fn p053_manual_reference_workspace_pre_initialize_latency() {
 async fn mcp_servers_session_new_serialization_tests() {
     use acp::transport::{build_session_new_params, AcpSessionConfig};
     use acp::{AcpMcpServerPayload, ExecutionRequest, ResolvedMcpServerTransport};
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
-        stage_id: "stage_test".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
-        prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
         mcp_servers: vec![AcpMcpServerPayload {
             id: "fs-runtime".into(),
             extension_id: "filesystem".into(),
@@ -2220,17 +2058,8 @@ async fn mcp_servers_session_new_serialization_tests() {
                     .collect(),
             },
         }],
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let captured = build_session_new_params(&req, &AcpSessionConfig::default()).unwrap();
@@ -2251,34 +2080,9 @@ async fn mcp_servers_session_new_serialization_tests() {
 async fn http_mcp_servers_session_new_serialization_tests() {
     use acp::transport::{build_session_new_params, AcpSessionConfig};
     use acp::{AcpMcpServerPayload, ExecutionRequest, ResolvedMcpServerTransport};
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
-        stage_id: "stage_test".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "codex".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
-        prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
         mcp_servers: vec![AcpMcpServerPayload {
             id: "xcode-broker".into(),
             extension_id: "xcode".into(),
@@ -2289,17 +2093,7 @@ async fn http_mcp_servers_session_new_serialization_tests() {
                     .collect(),
             },
         }],
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "codex")
     };
 
     let captured = build_session_new_params(&req, &AcpSessionConfig::default()).unwrap();
@@ -2316,8 +2110,6 @@ async fn http_mcp_servers_session_new_serialization_tests() {
 #[tokio::test]
 async fn transport_sends_set_mode_after_session_new_when_configured() {
     use acp::transport::{AcpSessionConfig, AcpTransportSession};
-    use acp::ExecutionRequest;
-    use domain::ids::RunId;
     use std::process::Stdio;
     use tokio::process::Command;
 
@@ -2330,44 +2122,7 @@ async fn transport_sends_set_mode_after_session_new_when_configured() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
-        stage_id: "stage_test".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
-        prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
-    };
+    let req = adapter_test_request(&tmp, "claude");
     let config = AcpSessionConfig {
         set_mode_after_session_new: true,
         ..AcpSessionConfig::default()
@@ -2390,7 +2145,6 @@ async fn transport_sends_set_mode_after_session_new_when_configured() {
 async fn transport_fails_when_required_config_option_is_rejected() {
     use acp::transport::{AcpSessionConfig, AcpTransportSession};
     use acp::ExecutionRequest;
-    use domain::ids::RunId;
     use std::process::Stdio;
     use tokio::process::Command;
 
@@ -2403,42 +2157,8 @@ async fn transport_fails_when_required_config_option_is_rejected() {
         .spawn()
         .unwrap();
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
-        stage_id: "stage_test".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
         model: Some("haiku".into()),
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
-        prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
     let config = AcpSessionConfig {
         required_config_options: vec![("model".to_string(), "haiku".to_string())],
@@ -2461,7 +2181,6 @@ async fn transport_fails_when_required_config_option_is_rejected() {
 async fn transport_resolves_required_model_alias_from_session_config_options() {
     use acp::transport::{AcpSessionConfig, AcpTransportSession};
     use acp::ExecutionRequest;
-    use domain::ids::RunId;
     use std::process::Stdio;
     use tokio::process::Command;
 
@@ -2474,42 +2193,8 @@ async fn transport_resolves_required_model_alias_from_session_config_options() {
         .spawn()
         .unwrap();
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
-        stage_id: "stage_test".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
         model: Some("opus".into()),
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
-        prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
     let config = AcpSessionConfig {
         required_config_options: vec![("model".to_string(), "opus".to_string())],
@@ -2833,46 +2518,11 @@ async fn adapter_launch_and_session_specs_are_prepared_separately() {
     use acp::adapters::gemini::GeminiCliAdapter;
     use acp::adapters::{AcpAdapter, LaunchResourceGuard};
     use acp::ExecutionRequest;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
-        stage_id: "stage_test".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "codex".into(),
         model: Some("gpt-5.4/high".into()),
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
-        prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "codex")
     };
 
     let codex = CodexAdapter::new_with_binary("/bin/codex-fixture");
@@ -2940,47 +2590,12 @@ async fn launch_resources_are_cleaned_when_spawn_fails() {
     use acp::adapters::codex::CodexAdapter;
     use acp::adapters::{AcpAdapter, LaunchResourceGuard};
     use acp::ExecutionRequest;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let missing_binary = tmp.path().join("missing-codex-acp");
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
-        stage_id: "stage_test".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "codex".into(),
         model: Some("gpt-5.4".into()),
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
-        prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "codex")
     };
 
     let adapter = CodexAdapter::new_with_binary(missing_binary.to_string_lossy().into_owned());
@@ -5957,49 +5572,16 @@ async fn test_claude_adapter_returns_failed_on_session_error() {
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_fail_script(tmp.path());
 
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_fail".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "fail".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6021,7 +5603,6 @@ async fn adapter_execute_closes_session_after_prompt_transport_error() {
     use acp::adapters::claude::ClaudeAgentAdapter;
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let close_marker = tmp.path().join("session_close_seen.txt");
@@ -6029,42 +5610,10 @@ async fn adapter_execute_closes_session_after_prompt_transport_error() {
 
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_prompt_transport_error".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "trigger stdout close".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let error = adapter
@@ -6093,7 +5642,6 @@ async fn test_gemini_adapter_executes_subprocess_and_returns_artifacts() {
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
 
@@ -6116,42 +5664,11 @@ async fn test_gemini_adapter_executes_subprocess_and_returns_artifacts() {
     let adapter = GeminiCliAdapter::new_with_binary(wrapper.to_str().unwrap());
 
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "gemini_stage".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "gemini-agent".into(),
-        provider: "gemini".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "generate report".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "gemini")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6168,7 +5685,6 @@ async fn test_claude_adapter_reports_expected_output_paths_when_overwriting_exis
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let existing = tmp.path().join("canonical.json");
@@ -6177,42 +5693,11 @@ async fn test_claude_adapter_reports_expected_output_paths_when_overwriting_exis
     let script = fixture::create_overwrite_script(tmp.path());
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_overwrite".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "overwrite canonical output".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
         expected_output_paths: vec![existing.to_string_lossy().into_owned()],
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6234,7 +5719,6 @@ async fn test_claude_adapter_does_not_report_unchanged_expected_output_path() {
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let existing = tmp.path().join("canonical.json");
@@ -6243,42 +5727,11 @@ async fn test_claude_adapter_does_not_report_unchanged_expected_output_path() {
     let script = fixture::create_noop_prompt_script(tmp.path());
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_stale_expected_output".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "leave canonical output untouched".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
         expected_output_paths: vec![existing.to_string_lossy().into_owned()],
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6301,7 +5754,6 @@ async fn test_claude_adapter_prefers_typed_expected_outputs_for_baseline_capture
         AuthorizedRoot, ExpectedOutputRole, ExpectedOutputSpec, ExpectedPathBaselineStatus,
         OutputReusePolicy, OutputRootClass, SourceGenerationOwner,
     };
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let stale_legacy_path = tmp.path().join("legacy-stale.json");
@@ -6316,20 +5768,12 @@ async fn test_claude_adapter_prefers_typed_expected_outputs_for_baseline_capture
     let stale_legacy_path_string = stale_legacy_path.to_string_lossy().into_owned();
     let agent_execution_id = domain::ids::AgentExecutionId::new();
     let req = ExecutionRequest {
-        run_id: RunId::new(),
         stage_execution_id: Some("stage-exec-typed".into()),
         stage_id: "stage_typed_expected_outputs".into(),
         attempt_number: 2,
         agent_execution_id: Some(agent_execution_id),
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
         workspace_root: workspace_root.clone(),
         prompt: "overwrite typed expected output".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
         expected_output_paths: vec![stale_legacy_path_string.clone()],
         expected_outputs: vec![ExpectedOutputSpec {
             output_name: "result".to_string(),
@@ -6348,26 +5792,8 @@ async fn test_claude_adapter_prefers_typed_expected_outputs_for_baseline_capture
             }],
             source_generation_owner: SourceGenerationOwner::Agent,
         }],
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6416,49 +5842,16 @@ async fn test_claude_adapter_excludes_initialize_created_file_from_prompt_artifa
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let initialize_artifact = tmp.path().join("initialize_created.json");
     let script = fixture::create_initialize_artifact_script(tmp.path(), &initialize_artifact);
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_initialize_artifact".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "create prompt artifact".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6488,48 +5881,15 @@ async fn test_claude_adapter_extracts_chainworks_output_envelopes_without_filesy
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_envelope_only_script(tmp.path());
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_envelope".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "emit proposal review envelope".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6555,48 +5915,15 @@ async fn test_claude_adapter_extracts_chainworks_output_from_terminal_result_out
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_terminal_output_envelope_script(tmp.path());
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_terminal_output_envelope".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "emit proposal review in terminal result output".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6625,7 +5952,6 @@ async fn p084_like_stringified_terminal_output_materializes_required_outputs() {
     use domain::discovery::{
         ExpectedOutputRole, ExpectedOutputSpec, OutputReusePolicy, SourceGenerationOwner,
     };
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_p084_like_stringified_terminal_output_script(tmp.path());
@@ -6687,42 +6013,11 @@ async fn p084_like_stringified_terminal_output_materializes_required_outputs() {
         },
     ];
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "state_8_implementation_continued".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "code_writer".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "emit P084-like required outputs".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
         expected_outputs,
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6753,48 +6048,15 @@ async fn test_claude_adapter_extracts_json_object_chainworks_output_envelope() {
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_json_object_envelope_script(tmp.path());
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_json_envelope".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
-        agent_id: "test-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "emit json object envelope".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6833,7 +6095,6 @@ async fn codex_task_complete_session_store_recovers_missing_acp_terminal_respons
     use domain::discovery::{
         ExpectedOutputRole, ExpectedOutputSpec, OutputReusePolicy, SourceGenerationOwner,
     };
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_codex_task_complete_without_terminal_script(tmp.path());
@@ -6844,21 +6105,10 @@ async fn codex_task_complete_session_store_recovers_missing_acp_terminal_respons
         .to_string_lossy()
         .into_owned();
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "state_9_implementation_reviewed".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "proposal_implementation_auditor".into(),
-        provider: "codex".into(),
         model: Some("gpt-5.6".into()),
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "audit".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
         expected_outputs: vec![ExpectedOutputSpec {
             output_name: "audit_report".into(),
             output_role: ExpectedOutputRole::Machine,
@@ -6873,26 +6123,7 @@ async fn codex_task_complete_session_store_recovers_missing_acp_terminal_respons
             authorized_roots: Vec::new(),
             source_generation_owner: SourceGenerationOwner::Agent,
         }],
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "codex")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6925,48 +6156,16 @@ async fn codex_prompt_error_uses_session_store_credits_signal_as_provider_quota(
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_codex_credits_exhausted_prompt_error_script(tmp.path());
     let adapter = CodexAdapter::new_with_binary(script);
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "state_9_implementation_reviewed".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "proposal_implementation_auditor".into(),
-        provider: "codex".into(),
         model: Some("gpt-5.6".into()),
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "audit".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "codex")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -7003,7 +6202,6 @@ async fn test_runtime_manager_reuses_live_session_handle() {
     use acp::adapters::claude::ClaudeAgentAdapter;
     use acp::adapters::AcpAdapter;
     use acp::{AcpRuntimeManager, ExecutionRequest};
-    use domain::ids::RunId;
     use std::sync::Arc;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -7013,42 +6211,13 @@ async fn test_runtime_manager_reuses_live_session_handle() {
         AcpRuntimeManager::new_with_adapters(vec![Arc::new(adapter) as Arc<dyn AcpAdapter>]);
 
     let first_req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_first".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "reuse-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "first turn".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
         keep_session_alive: true,
-        reuse_existing_session: false,
         session_generation_id: Some("generation-1".into()),
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let first_result = manager.execute(first_req).await.unwrap();
@@ -7066,42 +6235,13 @@ async fn test_runtime_manager_reuses_live_session_handle() {
     );
 
     let second_req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_second".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "reuse-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "second turn".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
         reuse_existing_session: true,
         session_generation_id: Some(session_generation_id.clone()),
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let second_result = manager.execute(second_req).await.unwrap();
@@ -7130,7 +6270,6 @@ async fn runtime_manager_reports_prompt_progress_before_terminal_response() {
         ExecutionRequest,
     };
     use anyhow::Result;
-    use domain::ids::RunId;
     use std::sync::Arc;
     use tokio::sync::mpsc;
     use tokio::time::{timeout, Duration};
@@ -7163,42 +6302,12 @@ async fn runtime_manager_reports_prompt_progress_before_terminal_response() {
         long_prompt_tail
     );
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_progress".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "progress-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: long_prompt.clone(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
         session_generation_id: Some("generation-progress".into()),
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let manager_for_task = Arc::clone(&manager);
@@ -7249,7 +6358,6 @@ async fn test_runtime_manager_closes_inflight_one_shot_session_by_generation_id(
     use acp::adapters::claude::ClaudeAgentAdapter;
     use acp::adapters::AcpAdapter;
     use acp::{AcpRuntimeManager, ExecutionRequest};
-    use domain::ids::RunId;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -7265,42 +6373,12 @@ async fn test_runtime_manager_closes_inflight_one_shot_session_by_generation_id(
     let generation_id = "generation-one-shot-close";
 
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_one_shot".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "one-shot-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "stay running until close".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
         session_generation_id: Some(generation_id.into()),
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: Default::default(),
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let execution = {
@@ -7344,7 +6422,6 @@ async fn adapter_execute_detects_provider_parent_exit_with_stdout_held_open() {
     use acp::adapters::claude::ClaudeAgentAdapter;
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
-    use domain::ids::RunId;
     use tokio::time::{timeout, Duration};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -7353,42 +6430,11 @@ async fn adapter_execute_detects_provider_parent_exit_with_stdout_held_open() {
         fixture::create_prompt_parent_exit_with_stdout_holder_script(tmp.path(), &holder_pid_path);
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_parent_exit".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "parent-exit-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "exit parent while stdout is inherited".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = timeout(Duration::from_secs(5), adapter.execute(req)).await;
@@ -7415,7 +6461,6 @@ async fn adapter_execute_detects_provider_parent_exit_during_initialize_with_std
     use acp::adapters::claude::ClaudeAgentAdapter;
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
-    use domain::ids::RunId;
     use tokio::time::{timeout, Duration};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -7426,42 +6471,11 @@ async fn adapter_execute_detects_provider_parent_exit_during_initialize_with_std
     );
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_initialize_parent_exit".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "initialize-parent-exit-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "exit parent during initialize while stdout is inherited".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = timeout(Duration::from_secs(5), adapter.execute(req)).await;
@@ -7487,7 +6501,6 @@ async fn test_runtime_manager_healthcheck_rejects_exited_live_session() {
     use acp::adapters::claude::ClaudeAgentAdapter;
     use acp::adapters::AcpAdapter;
     use acp::{AcpRuntimeManager, ExecutionRequest};
-    use domain::ids::RunId;
     use std::sync::Arc;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -7497,42 +6510,12 @@ async fn test_runtime_manager_healthcheck_rejects_exited_live_session() {
         AcpRuntimeManager::new_with_adapters(vec![Arc::new(adapter) as Arc<dyn AcpAdapter>]);
 
     let first_req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_first".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "reuse-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "first turn".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
         keep_session_alive: true,
-        reuse_existing_session: false,
         session_generation_id: Some("generation-1".into()),
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let first_result = manager.execute(first_req).await.unwrap();
@@ -7551,42 +6534,13 @@ async fn test_runtime_manager_healthcheck_rejects_exited_live_session() {
     );
 
     let reuse_req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_second".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "reuse-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "second turn".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
         reuse_existing_session: true,
         session_generation_id: Some(session_generation_id),
         provider_session_id,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let error = manager.execute(reuse_req).await.unwrap_err();
@@ -7605,49 +6559,16 @@ async fn test_claude_adapter_surfaces_usage_snapshot_from_stream_updates() {
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::ids::RunId;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_usage_script(tmp.path());
     let adapter = ClaudeAgentAdapter::new_with_binary(script);
 
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_usage".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "usage-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "stream usage".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -7674,7 +6595,6 @@ async fn test_claude_adapter_receives_chainworks_meta_root_env() {
     use acp::adapters::claude::ClaudeAgentAdapter;
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
-    use domain::ids::RunId;
 
     // Create a fixture that writes the CHAINWORKS_META_ROOT env to a file.
     let tmp = tempfile::tempdir().unwrap();
@@ -7719,47 +6639,14 @@ sys.exit(0)
 
     let adapter = ClaudeAgentAdapter::new_with_binary(script.to_str().unwrap());
     let req = ExecutionRequest {
-        run_id: RunId::new(),
-        stage_execution_id: None,
         stage_id: "env_probe".into(),
-        attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "env-probe-agent".into(),
-        provider: "claude".into(),
-        model: None,
-        effort: None,
-        workspace_root: tmp
-            .path()
-            .canonicalize()
-            .unwrap_or_else(|_| tmp.path().to_path_buf())
-            .to_string_lossy()
-            .into_owned(),
+        workspace_root: canonical_tempdir_path(&tmp),
         prompt: "probe env".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
         expected_output_paths: vec![],
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
         mcp_servers: vec![],
         chainworks_meta_root: Some(".chainworks/runs/env-test-run".into()),
-        legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..adapter_test_request(&tmp, "claude")
     };
 
     adapter
