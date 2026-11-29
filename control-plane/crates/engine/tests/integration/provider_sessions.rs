@@ -539,7 +539,7 @@ sys.exit(0)
         .unwrap();
 
     // Process the work item through the real executor path.
-    let processed = executor.process_next_item().await.unwrap();
+    let processed = process_due_item(&executor).await.unwrap();
     assert!(
         processed,
         "process_next_item must return true when a work item is available"
@@ -657,8 +657,7 @@ async fn test_invoke_agent_startup_error_marks_agent_execution_failed() {
         .await
         .unwrap();
 
-    let err = executor
-        .process_next_item()
+    let err = process_due_item(&executor)
         .await
         .expect_err("missing provider should fail ACP startup");
     assert!(
@@ -823,7 +822,7 @@ sys.exit(0)
         )
         .await
         .unwrap();
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let lineage =
         sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "proposal-loop")
@@ -1495,7 +1494,7 @@ sys.exit(0)
         )
         .await
         .unwrap();
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let lineage =
         sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "proposal-loop")
@@ -1856,7 +1855,7 @@ sys.exit(0)
         .await
         .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let updated_lineage =
         sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "proposal-loop")
@@ -2087,7 +2086,7 @@ sys.exit(0)
         .await
         .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let updated_lineage =
         sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "proposal-loop")

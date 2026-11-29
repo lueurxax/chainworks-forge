@@ -117,7 +117,7 @@ sys.exit(0)
         .await
         .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let persisted_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
     let artifact = persisted_artifacts
@@ -264,7 +264,7 @@ sys.exit(0)
         .await
         .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let persisted_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
     let artifact = persisted_artifacts
@@ -429,7 +429,7 @@ async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_
         .await
         .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let canonical = artifact_contracts::canonical_contract_field(
         &pool,
@@ -618,7 +618,7 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
         .await
         .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let canonical = artifact_contracts::canonical_contract_field(
         &pool,
