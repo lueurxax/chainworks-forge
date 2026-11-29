@@ -232,4 +232,5 @@ In other words, the MVP validates the product thesis that **workflow clarity + r
 ## Related documents
 
 - Product / MVP scope: `/Users/user/Documents/Chainworks Forge/docs/ps/chainworks-forge-mvp.md`
-- Architecture research: `/Users/user/Documents/Chainworks Forge/docs/research/goose_swiftui_agent_architecture_research.md`
+- [Current ACP runtime contract](../reference/acp-runtime-transport.md)
+- [Historical Goose and SwiftUI prototype study](https://github.com/lueurxax/chainworks-forge/blob/8196204054ed8f6208153d36acddabfc5715dbb7/docs/research/goose_swiftui_agent_architecture_research.md)
