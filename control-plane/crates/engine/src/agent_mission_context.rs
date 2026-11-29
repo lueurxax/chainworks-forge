@@ -18,6 +18,10 @@ const MISSION_CONTEXT_VERSION: &str = "agent_mission_context_v1";
 const MISSION_HEADER: &str = "## Mission Context";
 const PRECEDENCE_HEADER: &str = "Frozen precedence rules:";
 
+pub(super) fn uses_v1(plan: &RunPlan) -> bool {
+    plan.mission_context_version.as_deref() == Some(MISSION_CONTEXT_VERSION)
+}
+
 #[derive(Serialize)]
 struct AgentMissionContextV1<'a> {
     schema_version: &'static str,
