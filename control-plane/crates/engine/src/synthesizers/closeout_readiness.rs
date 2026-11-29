@@ -729,6 +729,27 @@ mod tests {
     use domain::proposal_gate_result::{ProposalGateLineage, ProposalGateResult};
     use domain::risk_lineage::{RiskAcceptanceLineage, RiskAcceptanceSource, RiskClassification};
 
+    fn closeout_inputs<'a>(
+        gate_result: &'a ProposalGateResult,
+        mode_result: &'a CloseoutReadinessModeResult,
+        self_assessment: Option<&'a ImplementationSelfAssessmentSummary>,
+    ) -> SynthesizerInputs<'a> {
+        SynthesizerInputs {
+            run_id: "run-1",
+            stage_id: "state_9",
+            gate_result,
+            mode_result,
+            self_assessment,
+            implementation_review_status: None,
+            accepted_risks: &[],
+            loop_budget_remaining: true,
+            fingerprint: None,
+            fingerprint_latency_exceeded: false,
+            controlled_reports_green: None,
+            previous_blocker_digest: None,
+        }
+    }
+
     fn advisory_mode() -> CloseoutReadinessModeResult {
         CloseoutReadinessModeResult::Known(CloseoutReadinessMode::Advisory)
     }
@@ -833,20 +854,11 @@ mod tests {
         let assessment = complete_assessment();
         let mode = advisory_mode();
 
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
-            controlled_reports_green: None,
-            previous_blocker_digest: None,
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(closeout_inputs(
+            &gate,
+            &mode,
+            Some(&assessment),
+        ));
 
         assert_eq!(
             result.readiness.decision,
@@ -874,18 +886,9 @@ mod tests {
         let mode = enforcement_mode();
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
             implementation_review_status: Some("needs_code_fixes"),
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(
@@ -910,18 +913,8 @@ mod tests {
         let mode = enforcement_mode();
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(
@@ -940,18 +933,8 @@ mod tests {
         let mode = advisory_mode();
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
             loop_budget_remaining: false,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
-            controlled_reports_green: None,
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(
@@ -969,20 +952,11 @@ mod tests {
         assessment.blocking_remaining_code_task_count = Some(0);
         let mode = advisory_mode();
 
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
-            controlled_reports_green: None,
-            previous_blocker_digest: None,
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(closeout_inputs(
+            &gate,
+            &mode,
+            Some(&assessment),
+        ));
 
         assert_eq!(
             result.readiness.status,
@@ -1001,18 +975,8 @@ mod tests {
         let mode = enforcement_mode();
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(result.readiness.status, CloseoutReadinessStatus::Ready);
@@ -1031,18 +995,9 @@ mod tests {
         let risks = vec![valid_risk_lineage()];
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
             accepted_risks: &risks,
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(
@@ -1063,18 +1018,8 @@ mod tests {
         let mode = advisory_mode();
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
             fingerprint_latency_exceeded: true,
-            controlled_reports_green: None,
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(result.readiness.status, CloseoutReadinessStatus::Unknown);
@@ -1096,20 +1041,11 @@ mod tests {
         let assessment = complete_assessment();
         let mode = advisory_mode();
 
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
-            controlled_reports_green: None,
-            previous_blocker_digest: None,
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(closeout_inputs(
+            &gate,
+            &mode,
+            Some(&assessment),
+        ));
 
         assert_eq!(
             result.readiness.decision,
@@ -1125,18 +1061,8 @@ mod tests {
         let mode = advisory_mode();
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
             loop_budget_remaining: false,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
-            controlled_reports_green: None,
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(
@@ -1151,34 +1077,16 @@ mod tests {
         let assessment = complete_assessment();
         let mode = advisory_mode();
 
-        let r1 = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
-            controlled_reports_green: None,
-            previous_blocker_digest: None,
-        });
-        let r2 = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
-            controlled_reports_green: None,
-            previous_blocker_digest: None,
-        });
+        let r1 = synthesize_implementation_closeout_readiness_for_state9(closeout_inputs(
+            &gate,
+            &mode,
+            Some(&assessment),
+        ));
+        let r2 = synthesize_implementation_closeout_readiness_for_state9(closeout_inputs(
+            &gate,
+            &mode,
+            Some(&assessment),
+        ));
 
         assert_ne!(
             r1.readiness.generation_id, r2.readiness.generation_id,
@@ -1195,18 +1103,8 @@ mod tests {
         let mode = diagnostic_mode();
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(
@@ -1235,18 +1133,8 @@ mod tests {
         ));
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(
@@ -1264,18 +1152,8 @@ mod tests {
         let mode = enforcement_mode();
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(
@@ -1318,18 +1196,8 @@ mod tests {
         let mode = enforcement_mode();
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(
@@ -1351,18 +1219,8 @@ mod tests {
         let mode = enforcement_mode();
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(
@@ -1379,20 +1237,11 @@ mod tests {
         let mode = enforcement_mode();
 
         // controlled_reports_green is None — should fail closed in enforcement mode.
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
-            controlled_reports_green: None,
-            previous_blocker_digest: None,
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(closeout_inputs(
+            &gate,
+            &mode,
+            Some(&assessment),
+        ));
 
         assert_eq!(
             result.readiness.decision,
@@ -1414,18 +1263,8 @@ mod tests {
         let mode = enforcement_mode();
 
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(false),
-            previous_blocker_digest: None,
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
 
         assert_eq!(
@@ -1443,20 +1282,11 @@ mod tests {
 
         // R14 Phase 1: advisory mode must NOT trigger transitions even when the full
         // decision matrix would otherwise produce EnterManualRelease.
-        let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
-            controlled_reports_green: None,
-            previous_blocker_digest: None,
-        });
+        let result = synthesize_implementation_closeout_readiness_for_state9(closeout_inputs(
+            &gate,
+            &mode,
+            Some(&assessment),
+        ));
 
         assert_eq!(
             result.readiness.decision,
@@ -1482,18 +1312,9 @@ mod tests {
 
         // First invocation without previous digest → returns to code refine.
         let r1 = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
             previous_blocker_digest: None, // no prior digest
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
         assert_eq!(
             r1.readiness.decision,
@@ -1506,18 +1327,10 @@ mod tests {
 
         // Second invocation with the same blockers and the prior digest → soft convergence.
         let r2 = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment),
-            accepted_risks: &[],
             loop_budget_remaining: true, // budget NOT exhausted
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
             previous_blocker_digest: Some(&digest), // same blockers as before
+            ..closeout_inputs(&gate, &mode, Some(&assessment))
         });
         assert_eq!(
             r2.readiness.decision,
@@ -1546,18 +1359,8 @@ mod tests {
 
         let result = synthesize_implementation_closeout_readiness_for_state9_with_runtime_guards(
             SynthesizerInputs {
-                run_id: "run-1",
-                stage_id: "state_9",
-                gate_result: &gate,
-                mode_result: &mode,
-                implementation_review_status: None,
-                self_assessment: Some(&assessment),
-                accepted_risks: &[],
-                loop_budget_remaining: true,
-                fingerprint: None,
-                fingerprint_latency_exceeded: false,
                 controlled_reports_green: Some(true),
-                previous_blocker_digest: None,
+                ..closeout_inputs(&gate, &mode, Some(&assessment))
             },
             Some(NoDiffConvergence {
                 consecutive_attempts: NO_DIFF_CONVERGENCE_THRESHOLD,
@@ -1587,18 +1390,8 @@ mod tests {
 
         let result = synthesize_implementation_closeout_readiness_for_state9_with_runtime_guards(
             SynthesizerInputs {
-                run_id: "run-1",
-                stage_id: "state_9",
-                gate_result: &gate,
-                mode_result: &mode,
-                implementation_review_status: None,
-                self_assessment: Some(&assessment),
-                accepted_risks: &[],
-                loop_budget_remaining: true,
-                fingerprint: None,
-                fingerprint_latency_exceeded: false,
                 controlled_reports_green: Some(true),
-                previous_blocker_digest: None,
+                ..closeout_inputs(&gate, &mode, Some(&assessment))
             },
             Some(NoDiffConvergence {
                 consecutive_attempts: NO_DIFF_CONVERGENCE_THRESHOLD - 1,
@@ -1627,18 +1420,9 @@ mod tests {
 
         // Different blocker count → different digest → no soft convergence.
         let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-            run_id: "run-1",
-            stage_id: "state_9",
-            gate_result: &gate,
-            mode_result: &mode,
-            implementation_review_status: None,
-            self_assessment: Some(&assessment2),
-            accepted_risks: &[],
-            loop_budget_remaining: true,
-            fingerprint: None,
-            fingerprint_latency_exceeded: false,
             controlled_reports_green: Some(true),
             previous_blocker_digest: Some(&digest1),
+            ..closeout_inputs(&gate, &mode, Some(&assessment2))
         });
         assert_eq!(
             result.readiness.decision,

@@ -64,6 +64,72 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     }
 }
 
+async fn seed_idea(
+    pool: &sqlx::SqlitePool,
+    title: &str,
+    body: &str,
+    created_at: chrono::DateTime<Utc>,
+) -> IdeaId {
+    let id = IdeaId::new();
+    ideas::insert(
+        pool,
+        &Idea {
+            id,
+            title: title.into(),
+            body: body.into(),
+            status: IdeaStatus::Active,
+            created_at,
+            ..crate::test_records::idea()
+        },
+    )
+    .await
+    .unwrap();
+    id
+}
+
+async fn seed_run(
+    pool: &sqlx::SqlitePool,
+    title: &str,
+    body: &str,
+    created_at: chrono::DateTime<Utc>,
+) -> RunId {
+    let idea_id = seed_idea(pool, title, body, created_at).await;
+    let id = RunId::new();
+    runs::insert(pool, &make_run(id, idea_id)).await.unwrap();
+    id
+}
+
+async fn seed_running_stage(
+    pool: &sqlx::SqlitePool,
+    title: &str,
+    body: &str,
+    created_at: chrono::DateTime<Utc>,
+    stage_name: &str,
+) -> (RunId, StageExecutionId) {
+    let run_id = seed_run(pool, title, body, created_at).await;
+    let stage_execution_id = StageExecutionId::new();
+    stages::insert(pool, &make_stage(run_id, stage_execution_id, stage_name))
+        .await
+        .unwrap();
+    (run_id, stage_execution_id)
+}
+
+fn command_handler(pool: &sqlx::SqlitePool) -> CommandHandler {
+    CommandHandler::new(
+        pool.clone(),
+        event_bus::new_bus(16),
+        WorkQueue::new(pool.clone()),
+    )
+}
+
+fn recovery_service(pool: &sqlx::SqlitePool) -> RecoveryService {
+    RecoveryService::new(
+        pool.clone(),
+        WorkQueue::new(pool.clone()),
+        event_bus::new_bus(16),
+    )
+}
+
 fn make_stage(
     run_id: RunId,
     stage_execution_id: StageExecutionId,
@@ -495,32 +561,15 @@ async fn command_handler_refreshes_scheduler_projection_with_configured_capacity
 #[tokio::test]
 async fn cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_refresh() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 cancel".into(),
-            body: "write coordination".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
-        },
+        "P061 cancel",
+        "write coordination",
+        Utc::now(),
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
     let running_execution = make_running_execution(stage_execution_id, "claude");
     let running_execution_id = running_execution.id;
     agent_executions::insert(&pool, &running_execution)
@@ -537,11 +586,7 @@ async fn cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_re
     running_work.status = WorkItemStatus::Running;
     work_items::enqueue(&pool, &running_work).await.unwrap();
 
-    let handler = CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    );
+    let handler = command_handler(&pool);
     let commanded = handler
         .handle(
             Command::CancelRun(CancelRunCmd {
@@ -608,38 +653,17 @@ async fn cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_re
 #[tokio::test]
 async fn reset_session_closes_journal_with_repair_wake_and_scheduler_refresh() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 reset".into(),
-            body: "write coordination".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
-        },
+        "P061 reset",
+        "write coordination",
+        Utc::now(),
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
 
-    let handler = CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    );
+    let handler = command_handler(&pool);
     let commanded = handler
         .handle(
             Command::ResetSession(ResetSessionCmd {
@@ -690,41 +714,20 @@ async fn reset_session_closes_journal_with_repair_wake_and_scheduler_refresh() {
 #[tokio::test]
 async fn startup_repair_blocks_stale_running_stage_enqueues_wake_and_scheduler_refresh() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 startup repair".into(),
-            body: "write coordination".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
-        },
+        "P061 startup repair",
+        "write coordination",
+        Utc::now(),
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
     agent_executions::insert(&pool, &make_running_execution(stage_execution_id, "claude"))
         .await
         .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-    );
+    let recovery = recovery_service(&pool);
     let summary = recovery.run_startup_repair().await.unwrap();
     assert_eq!(summary.runs_inspected, 1);
     assert_eq!(summary.runs_repaired, 1);
@@ -795,32 +798,15 @@ async fn startup_repair_blocks_stale_running_stage_enqueues_wake_and_scheduler_r
 #[tokio::test]
 async fn startup_repair_readback_counts_requeued_invoke_backpressure() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 startup recovery readback".into(),
-            body: "readback".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
-        },
+        "P061 startup recovery readback",
+        "readback",
+        Utc::now(),
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
 
     let mut invoke = make_invoke_work_item(
         "startup-requeued-invoke",
@@ -838,11 +824,7 @@ async fn startup_repair_readback_counts_requeued_invoke_backpressure() {
     invoke.status = WorkItemStatus::Running;
     work_items::enqueue(&pool, &invoke).await.unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-    );
+    let recovery = recovery_service(&pool);
     let summary = recovery.run_startup_repair().await.unwrap();
 
     assert_eq!(summary.runs_inspected, 1);
@@ -883,32 +865,15 @@ async fn startup_repair_readback_counts_requeued_invoke_backpressure() {
 #[tokio::test]
 async fn startup_repair_requeues_abandoned_running_invoke_agent() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 abandoned invoke".into(),
-            body: "restart recovery".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
-        },
+        "P061 abandoned invoke",
+        "restart recovery",
+        Utc::now(),
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
 
     let execution = make_running_execution(stage_execution_id, "gemini");
     let execution_id = execution.id;
@@ -929,11 +894,7 @@ async fn startup_repair_requeues_abandoned_running_invoke_agent() {
     invoke.status = WorkItemStatus::Running;
     work_items::enqueue(&pool, &invoke).await.unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-    );
+    let recovery = recovery_service(&pool);
     let summary = recovery.run_startup_repair().await.unwrap();
 
     assert_eq!(summary.work_items_requeued, 1);
@@ -954,37 +915,20 @@ async fn startup_repair_requeues_abandoned_running_invoke_agent() {
 #[tokio::test]
 async fn startup_repair_requeues_stale_acp_startup_without_provider_session() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
     let now = Utc::now();
     let stale_started_at = now - Duration::minutes(10);
     let lineage_id = uuid::Uuid::new_v4().to_string();
     let generation_id = uuid::Uuid::new_v4().to_string();
     let invocation_owner_key = "stale-acp-startup-owner";
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 stale ACP startup".into(),
-            body: "restart recovery".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "P061 stale ACP startup",
+        "restart recovery",
+        now,
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
     sessions::insert_lineage(
         &pool,
         &SessionLineage {
@@ -1062,11 +1006,7 @@ async fn startup_repair_requeues_stale_acp_startup_without_provider_session() {
         .await
         .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-    );
+    let recovery = recovery_service(&pool);
     let requeued = recovery
         .repair_stale_invoke_agent_startups(now, Duration::minutes(3))
         .await
@@ -1115,37 +1055,20 @@ async fn startup_repair_requeues_stale_acp_startup_without_provider_session() {
 #[tokio::test]
 async fn startup_repair_preserves_xcode_acp_startup_until_modal_grace_expires() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
     let now = Utc::now();
     let stale_started_at = now - Duration::minutes(10);
     let lineage_id = uuid::Uuid::new_v4().to_string();
     let generation_id = uuid::Uuid::new_v4().to_string();
     let invocation_owner_key = "xcode-acp-startup-owner";
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 xcode ACP startup grace".into(),
-            body: "restart recovery".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "P061 xcode ACP startup grace",
+        "restart recovery",
+        now,
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
     sessions::insert_lineage(
         &pool,
         &SessionLineage {
@@ -1225,11 +1148,7 @@ async fn startup_repair_preserves_xcode_acp_startup_until_modal_grace_expires() 
         .await
         .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-    );
+    let recovery = recovery_service(&pool);
     let requeued = recovery
         .repair_stale_invoke_agent_startups(now, Duration::minutes(3))
         .await
@@ -1259,34 +1178,17 @@ async fn startup_repair_preserves_xcode_acp_startup_until_modal_grace_expires() 
 #[tokio::test]
 async fn startup_repair_preserves_xcode_pre_session_startup_until_modal_grace_expires() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
     let now = Utc::now();
     let started_at = now - Duration::minutes(10);
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 xcode pre-session grace".into(),
-            body: "restart recovery".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "P061 xcode pre-session grace",
+        "restart recovery",
+        now,
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
 
     let mut execution = make_running_execution(stage_execution_id, "claude");
     execution.started_at = started_at;
@@ -1317,11 +1219,7 @@ async fn startup_repair_preserves_xcode_pre_session_startup_until_modal_grace_ex
         .await
         .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-    );
+    let recovery = recovery_service(&pool);
     let requeued = recovery
         .repair_stale_invoke_agent_startups(now, Duration::minutes(3))
         .await
@@ -1346,34 +1244,17 @@ async fn startup_repair_preserves_xcode_pre_session_startup_until_modal_grace_ex
 #[tokio::test]
 async fn startup_repair_requeues_non_xcode_pre_session_startup_after_short_grace() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
     let now = Utc::now();
     let started_at = now - Duration::minutes(10);
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 non-xcode pre-session".into(),
-            body: "restart recovery".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "P061 non-xcode pre-session",
+        "restart recovery",
+        now,
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
 
     let mut execution = make_running_execution(stage_execution_id, "claude");
     execution.started_at = started_at;
@@ -1402,11 +1283,7 @@ async fn startup_repair_requeues_non_xcode_pre_session_startup_after_short_grace
         .await
         .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-    );
+    let recovery = recovery_service(&pool);
     let requeued = recovery
         .repair_stale_invoke_agent_startups(now, Duration::minutes(3))
         .await
@@ -1426,27 +1303,10 @@ async fn startup_repair_requeues_non_xcode_pre_session_startup_after_short_grace
 #[tokio::test]
 async fn retry_stage_capacity_refresh_clears_superseded_invoke_backpressure() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
     let old_stage_execution_id = StageExecutionId::new();
     let old_agent_execution_id = AgentExecutionId::new();
 
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 retry".into(),
-            body: "write coordination".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
+    let run_id = seed_run(&pool, "P061 retry", "write coordination", Utc::now()).await;
 
     let mut old_stage = make_stage(run_id, old_stage_execution_id, "implementation");
     old_stage.status = StageStatus::Failed;
@@ -1486,11 +1346,7 @@ async fn retry_stage_capacity_refresh_clears_superseded_invoke_backpressure() {
         "precondition: stale pending InvokeAgent should be visible before retry"
     );
 
-    let handler = CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    );
+    let handler = command_handler(&pool);
     let commanded = handler
         .handle(
             Command::RetryStage(RetryStageCmd {
@@ -1574,27 +1430,16 @@ async fn retry_stage_injected_crashes_roll_back_and_startup_repair_clears_stale_
 
     for failpoint in failpoints {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
         let old_stage_execution_id = StageExecutionId::new();
         let old_agent_execution_id = AgentExecutionId::new();
 
-        ideas::insert(
+        let run_id = seed_run(
             &pool,
-            &Idea {
-                id: idea_id,
-                title: format!("P061 retry failpoint {failpoint}"),
-                body: "write coordination failure injection".into(),
-                status: IdeaStatus::Active,
-                created_at: Utc::now(),
-                ..crate::test_records::idea()
-            },
+            &format!("P061 retry failpoint {failpoint}"),
+            "write coordination failure injection",
+            Utc::now(),
         )
-        .await
-        .unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        .await;
 
         let mut old_stage = make_stage(run_id, old_stage_execution_id, "implementation");
         old_stage.status = StageStatus::Failed;
@@ -1619,17 +1464,13 @@ async fn retry_stage_injected_crashes_roll_back_and_startup_repair_clears_stale_
         work_items::enqueue(&pool, &running_work).await.unwrap();
 
         let injected_failpoint = failpoint.to_string();
-        let handler = CommandHandler::new(
-            pool.clone(),
-            event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        )
-        .with_retry_stage_failure_injection(Arc::new(move |step| {
-            if step == injected_failpoint {
-                anyhow::bail!("injected RetryStage failure after {step}");
-            }
-            Ok(())
-        }));
+        let handler =
+            command_handler(&pool).with_retry_stage_failure_injection(Arc::new(move |step| {
+                if step == injected_failpoint {
+                    anyhow::bail!("injected RetryStage failure after {step}");
+                }
+                Ok(())
+            }));
 
         let err = match handler
             .handle(
@@ -1664,11 +1505,7 @@ async fn retry_stage_injected_crashes_roll_back_and_startup_repair_clears_stale_
             "RetryStage failure at {failpoint} should roll back the new stage attempt"
         );
 
-        let recovery = RecoveryService::new(
-            pool.clone(),
-            WorkQueue::new(pool.clone()),
-            event_bus::new_bus(16),
-        );
+        let recovery = recovery_service(&pool);
         recovery.run_startup_repair().await.unwrap();
 
         let running_execution_count: i64 = sqlx::query_scalar(
@@ -1708,7 +1545,6 @@ async fn retry_stage_injected_crashes_roll_back_and_startup_repair_clears_stale_
 #[tokio::test]
 async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_scheduler_refresh() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
     let approve_run_id = RunId::new();
     let reject_run_id = RunId::new();
     let approve_stage_execution_id = StageExecutionId::new();
@@ -1717,19 +1553,7 @@ async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_schedule
     let reject_id = ApprovalId::new();
     let now = Utc::now();
 
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 approvals".into(),
-            body: "write coordination".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
-    )
-    .await
-    .unwrap();
+    let idea_id = seed_idea(&pool, "P061 approvals", "write coordination", now).await;
     runs::insert(&pool, &make_run(approve_run_id, idea_id))
         .await
         .unwrap();
@@ -1775,11 +1599,7 @@ async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_schedule
     .await
     .unwrap();
 
-    let handler = CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    );
+    let handler = command_handler(&pool);
     let approved = handler
         .handle(
             Command::ApproveStage(ApproveStageCmd {
@@ -1921,11 +1741,7 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
         worktrees.path().display()
     );
 
-    let handler = CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    );
+    let handler = command_handler(&pool);
     let commanded = handler
         .handle(
             Command::StartRun(StartRunCmd {
@@ -1989,28 +1805,11 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
 #[tokio::test]
 async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_provider() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
     let running_gemini_stage = StageExecutionId::new();
     let pending_gemini_stage = StageExecutionId::new();
     let pending_codex_stage = StageExecutionId::new();
 
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061".into(),
-            body: "backpressure".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
+    let run_id = seed_run(&pool, "P061", "backpressure", Utc::now()).await;
     for (stage_execution_id, stage_id) in [
         (running_gemini_stage, "running_gemini"),
         (pending_gemini_stage, "pending_gemini"),
@@ -2100,27 +1899,10 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
 #[tokio::test]
 async fn xcode_mcp_capacity_backpressure_is_reported_as_its_own_reason() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
     let running_xcode_stage = StageExecutionId::new();
     let pending_xcode_stage = StageExecutionId::new();
 
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061".into(),
-            body: "xcode capacity reason".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
+    let run_id = seed_run(&pool, "P061", "xcode capacity reason", Utc::now()).await;
     for (stage_execution_id, stage_id) in [
         (running_xcode_stage, "running_xcode"),
         (pending_xcode_stage, "pending_xcode"),
@@ -2183,28 +1965,11 @@ async fn xcode_mcp_capacity_backpressure_is_reported_as_its_own_reason() {
 #[tokio::test]
 async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
     let running_gemini_stage = StageExecutionId::new();
     let pending_gemini_stage = StageExecutionId::new();
     let pending_codex_stage = StageExecutionId::new();
 
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061".into(),
-            body: "capacity precheck".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
+    let run_id = seed_run(&pool, "P061", "capacity precheck", Utc::now()).await;
     for (stage_execution_id, stage_id) in [
         (running_gemini_stage, "running_gemini"),
         (pending_gemini_stage, "pending_gemini"),
@@ -2274,26 +2039,19 @@ async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked
 #[tokio::test]
 async fn invoke_agent_claim_prefers_least_recently_served_run_within_candidate_window() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
     let recently_served_run_id = RunId::new();
     let unserved_run_id = RunId::new();
     let recent_stage_execution_id = StageExecutionId::new();
     let unserved_stage_execution_id = StageExecutionId::new();
     let now = Utc::now();
 
-    ideas::insert(
+    let idea_id = seed_idea(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 fairness".into(),
-            body: "least recently served run wins".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "P061 fairness",
+        "least recently served run wins",
+        now,
     )
-    .await
-    .unwrap();
+    .await;
     runs::insert(&pool, &make_run(recently_served_run_id, idea_id))
         .await
         .unwrap();
@@ -2448,33 +2206,16 @@ async fn work_queue_refresh_publishes_scheduler_backpressure_domain_event_on_tra
 #[tokio::test]
 async fn host_interruption_records_epoch_cancels_execution_and_requeues_invoke_work() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
     let now = Utc::now();
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 host interruption".into(),
-            body: "host interruption retry".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "P061 host interruption",
+        "host interruption retry",
+        now,
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
 
     let mut execution = make_running_execution(stage_execution_id, "codex_cli");
     execution.started_at = now - Duration::seconds(45);
@@ -2597,33 +2338,16 @@ async fn host_interruption_records_epoch_cancels_execution_and_requeues_invoke_w
 #[tokio::test]
 async fn network_migration_records_epoch_without_cancelling_active_prompt() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
     let now = Utc::now();
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 network migration".into(),
-            body: "network migration should be non-disruptive".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "P061 network migration",
+        "network migration should be non-disruptive",
+        now,
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
 
     let mut execution = make_running_execution(stage_execution_id, "claude");
     execution.started_at = now - Duration::seconds(45);
@@ -2721,25 +2445,14 @@ async fn host_interruption_fanout_does_not_requeue_sibling_whose_cleanup_failed(
 async fn assert_host_interruption_fanout(fail_second_cleanup: bool) {
     let pool = test_pool().await;
     let now = Utc::now();
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
     let stage_id = StageExecutionId::new();
-    ideas::insert(
+    let run_id = seed_run(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "same-stage host recovery".into(),
-            body: "independent active prompts".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "same-stage host recovery",
+        "independent active prompts",
+        now,
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
+    .await;
     stages::insert(&pool, &make_stage(run_id, stage_id, "parallel"))
         .await
         .unwrap();
@@ -2940,34 +2653,17 @@ async fn assert_host_interruption_fanout(fail_second_cleanup: bool) {
 async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_over_retry_generation(
 ) {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
     let old_agent_execution_id = AgentExecutionId::new();
     let now = Utc::now();
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 host late output".into(),
-            body: "host retry late output settlement".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "P061 host late output",
+        "host retry late output settlement",
+        now,
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
 
     let mut old_execution = make_running_execution(stage_execution_id, "codex_cli");
     old_execution.id = old_agent_execution_id;
@@ -3161,33 +2857,16 @@ async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_ov
 #[tokio::test]
 async fn host_interruption_requires_runtime_cleanup_before_retry_enqueue() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
     let now = Utc::now();
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 host cleanup".into(),
-            body: "cleanup before retry".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "P061 host cleanup",
+        "cleanup before retry",
+        now,
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
 
     let mut execution = make_running_execution(stage_execution_id, "codex_cli");
     execution.started_at = now - Duration::seconds(45);
@@ -3281,33 +2960,16 @@ async fn host_interruption_requires_runtime_cleanup_before_retry_enqueue() {
 #[tokio::test]
 async fn host_interruption_retry_does_not_consume_provider_quota_budget() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
     let now = Utc::now();
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 host quota exemption".into(),
-            body: "host retry should not spend provider quota budget".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "P061 host quota exemption",
+        "host retry should not spend provider quota budget",
+        now,
+        "implementation",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation"),
-    )
-    .await
-    .unwrap();
+    .await;
 
     let mut execution = make_running_execution(stage_execution_id, "codex_cli");
     execution.started_at = now - Duration::seconds(45);
@@ -3364,33 +3026,16 @@ async fn host_interruption_retry_does_not_consume_provider_quota_budget() {
 #[tokio::test]
 async fn transient_persistence_contention_requeues_running_work_without_failure_settlement() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
     let now = Utc::now();
 
-    ideas::insert(
+    let (run_id, stage_execution_id) = seed_running_stage(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 transient DB contention".into(),
-            body: "SQLITE_BUSY should reschedule work, not fail the run".into(),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        "P061 transient DB contention",
+        "SQLITE_BUSY should reschedule work, not fail the run",
+        now,
+        "implementation_reviewed",
     )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    stages::insert(
-        &pool,
-        &make_stage(run_id, stage_execution_id, "implementation_reviewed"),
-    )
-    .await
-    .unwrap();
+    .await;
 
     let mut work_item = make_invoke_work_item(
         "p061-transient-persistence-contention",
