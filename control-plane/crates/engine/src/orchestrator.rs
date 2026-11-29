@@ -1,3 +1,10 @@
+use crate::command_handler::find_source_invoke_work_item;
+pub(crate) use crate::provider_health_fallback::provider_health_fallback_failure;
+use crate::provider_health_fallback::{
+    is_health_fallback_eligible_task, is_health_fallback_source_provider,
+    run_local_health_fallback_profile_candidates, same_provider_family_for_health_fallback,
+    HealthFallbackTask,
+};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use md5::Md5;
@@ -3046,16 +3053,19 @@ impl Orchestrator {
         task_outputs: &[String],
         output_contract: Option<&str>,
     ) -> Result<Option<serde_json::Value>> {
-        if !is_health_fallback_eligible_task(&agent.agent_id, task_outputs, output_contract)
-            || !is_health_fallback_source_provider(&agent.provider)
-        {
+        let Some(task) = HealthFallbackTask::classify(
+            &agent.agent_id,
+            task_outputs.iter().map(String::as_str),
+            output_contract,
+        ) else {
+            return Ok(None);
+        };
+        if !is_health_fallback_source_provider(&agent.provider) {
             return Ok(None);
         }
         let source_provider = agent.provider.clone();
 
-        if is_code_writer_implementation_output_task(&agent.agent_id, task_outputs, output_contract)
-            && matches!(source_provider.as_str(), "junie" | "junie_acp")
-        {
+        if task.uses_historical_junie_bridge(&source_provider) {
             let Some(catalog_json) = run.catalog_snapshot_json.as_deref() else {
                 return Ok(None);
             };
@@ -3915,7 +3925,7 @@ impl Orchestrator {
 
             let stage_execution_id = stage.id.to_string();
             let agent_execution_id = execution.id.to_string();
-            let Some(source_item) = p058_find_source_invoke_work_item(
+            let Some(source_item) = find_source_invoke_work_item(
                 &work_items_for_run,
                 &stage_execution_id,
                 &execution.agent_id,
@@ -8394,62 +8404,6 @@ fn is_code_writer_implementation_task(task: &workflow::plan::CompiledTask) -> bo
         )
 }
 
-pub(crate) fn is_health_fallback_eligible_task(
-    agent_id: &str,
-    task_outputs: &[String],
-    output_contract: Option<&str>,
-) -> bool {
-    output_contract == Some("proposal_review_v1")
-        || (agent_id == "lead_orchestrator"
-            && task_outputs
-                .iter()
-                .any(|output| output == "proposal_review_summary"))
-        || (agent_id == "proposal_writer"
-            && task_outputs
-                .iter()
-                .any(|output| output == "proposal_current"))
-        || (agent_id == "docs_guardian" && output_contract == Some("docs_report_v1"))
-        || (agent_id == "security_checker" && output_contract == Some("security_report_v1"))
-        || (agent_id == "prepush_code_reviewer" && output_contract == Some("prepush_review_v1"))
-        || is_code_writer_implementation_output_task(agent_id, task_outputs, output_contract)
-}
-
-pub(crate) fn is_health_fallback_source_provider(provider: &str) -> bool {
-    matches!(
-        provider,
-        "claude"
-            | "claude_acp"
-            | "gemini"
-            | "gemini_acp"
-            | "codex"
-            | "codex_acp"
-            | "junie"
-            | "junie_acp"
-    )
-}
-
-pub(crate) fn same_provider_family_for_health_fallback(left: &str, right: &str) -> bool {
-    matches!(
-        (left, right),
-        ("claude", "claude")
-            | ("claude", "claude_acp")
-            | ("claude_acp", "claude")
-            | ("claude_acp", "claude_acp")
-            | ("gemini", "gemini")
-            | ("gemini", "gemini_acp")
-            | ("gemini_acp", "gemini")
-            | ("gemini_acp", "gemini_acp")
-            | ("codex", "codex")
-            | ("codex", "codex_acp")
-            | ("codex_acp", "codex")
-            | ("codex_acp", "codex_acp")
-            | ("junie", "junie")
-            | ("junie", "junie_acp")
-            | ("junie_acp", "junie")
-            | ("junie_acp", "junie_acp")
-    )
-}
-
 #[derive(Debug, Clone)]
 struct RunLocalHealthFallbackProfile {
     backend_profile_id: String,
@@ -8470,7 +8424,7 @@ async fn select_run_local_health_fallback_profile(
     run_id: RunId,
 ) -> Result<Option<RunLocalHealthFallbackProfile>> {
     let mut skipped_for_quota = false;
-    for candidate in run_local_health_fallback_profile_candidates(
+    for &candidate in run_local_health_fallback_profile_candidates(
         agent_id,
         task_outputs,
         output_contract,
@@ -8832,65 +8786,6 @@ async fn provider_family_quota_wait_active(
     Ok(false)
 }
 
-fn p058_find_source_invoke_work_item<'a>(
-    work_items: &'a [WorkItem],
-    stage_execution_id: &str,
-    agent_id: &str,
-    agent_execution_id: &str,
-) -> Option<&'a WorkItem> {
-    work_items
-        .iter()
-        .filter(|item| item.kind == WorkItemKind::InvokeAgent)
-        .filter_map(|item| {
-            let payload = serde_json::from_str::<serde_json::Value>(&item.payload_json).ok()?;
-            let claimed_agent_execution_id = payload
-                .pointer("/p058_claimed/agent_execution_id")
-                .and_then(|value| value.as_str());
-            let payload_stage_execution_id = payload
-                .get("stage_execution_id")
-                .and_then(|value| value.as_str());
-            let payload_agent_id = payload.get("agent_id").and_then(|value| value.as_str());
-            let matches = claimed_agent_execution_id == Some(agent_execution_id)
-                || (payload_stage_execution_id == Some(stage_execution_id)
-                    && payload_agent_id == Some(agent_id));
-            matches.then_some(item)
-        })
-        .max_by_key(|item| item.created_at)
-}
-
-fn is_code_writer_implementation_output_task(
-    agent_id: &str,
-    task_outputs: &[String],
-    output_contract: Option<&str>,
-) -> bool {
-    agent_id == "code_writer"
-        && (output_contract == Some("implementation_self_assessment_v2")
-            || task_outputs.iter().any(|output| {
-                matches!(
-                    output.as_str(),
-                    "implementation_progress"
-                        | "implementation_self_assessment"
-                        | "implementation_self_assessment_v2"
-                        | "changed_files_manifest"
-                        | "tests_result"
-                )
-            }))
-}
-
-pub(crate) fn provider_health_fallback_failure(
-    facts: &domain::agent::AgentExecutionRuntimeFacts,
-) -> bool {
-    matches!(
-        facts.failure_kind.as_ref(),
-        Some(AgentFailureKind::ProviderQuota)
-            | Some(AgentFailureKind::MissingRequiredOutputs)
-            | Some(AgentFailureKind::ProviderTimeout)
-            | Some(AgentFailureKind::TransportClosed)
-            | Some(AgentFailureKind::TransportEpipe)
-            | Some(AgentFailureKind::TransportProtocolError)
-    ) || facts.output_settlement == AgentOutputSettlement::MissingRequiredOutputs
-}
-
 fn p058_requires_provider_force_detach(
     facts: Option<&domain::agent::AgentExecutionRuntimeFacts>,
 ) -> bool {
@@ -8910,90 +8805,6 @@ fn p058_requires_provider_force_detach(
                 | AgentFailureKind::TransportProtocolError
         )
     )
-}
-
-pub(crate) fn run_local_health_fallback_profile_candidates(
-    agent_id: &str,
-    task_outputs: &[String],
-    output_contract: Option<&str>,
-    source_provider: &str,
-) -> Vec<&'static str> {
-    if is_code_writer_implementation_output_task(agent_id, task_outputs, output_contract)
-        && matches!(source_provider, "junie" | "junie_acp")
-    {
-        return vec!["claude_builder_high"];
-    }
-    if agent_id == "lead_orchestrator"
-        && task_outputs
-            .iter()
-            .any(|output| output == "proposal_review_summary")
-    {
-        return vec!["codex_writer_high", "codex_architect_high"];
-    }
-    if agent_id == "proposal_writer"
-        && task_outputs
-            .iter()
-            .any(|output| output == "proposal_current")
-    {
-        if matches!(source_provider, "codex" | "codex_acp") {
-            return vec!["claude_writer_high", "claude_product_high"];
-        }
-        return vec!["codex_writer_high", "codex_architect_high"];
-    }
-    if output_contract == Some("proposal_review_v1") {
-        if matches!(source_provider, "gemini" | "gemini_acp") {
-            let design_reviewer =
-                agent_id.contains("ui") || agent_id.contains("ux") || agent_id.contains("macos");
-            if design_reviewer {
-                return vec![
-                    "claude_design_medium",
-                    "claude_product_high",
-                    "codex_architect_high",
-                ];
-            }
-            return vec!["claude_product_high", "codex_architect_high"];
-        }
-        if matches!(source_provider, "codex" | "codex_acp") {
-            let design_reviewer =
-                agent_id.contains("ui") || agent_id.contains("ux") || agent_id.contains("macos");
-            if design_reviewer {
-                return vec!["claude_design_medium", "claude_product_high"];
-            }
-            return vec!["claude_product_high", "claude_design_medium"];
-        }
-        return vec!["codex_architect_high", "codex_writer_high"];
-    }
-    if agent_id == "docs_guardian" && output_contract == Some("docs_report_v1") {
-        if matches!(source_provider, "gemini" | "gemini_acp") {
-            return vec![
-                "claude_docs_medium",
-                "claude_design_medium",
-                "codex_architect_high",
-            ];
-        }
-        return vec![
-            "gemini_docs_flash",
-            "claude_docs_medium",
-            "codex_architect_high",
-        ];
-    }
-    if agent_id == "security_checker" && output_contract == Some("security_report_v1") {
-        if matches!(source_provider, "claude" | "claude_acp") {
-            return vec![
-                "codex_architect_high",
-                "codex_audit_high",
-                "codex_writer_high",
-            ];
-        }
-        return vec!["claude_security_high", "claude_product_high"];
-    }
-    if agent_id == "prepush_code_reviewer" && output_contract == Some("prepush_review_v1") {
-        if matches!(source_provider, "claude" | "claude_acp") {
-            return vec!["codex_architect_high", "codex_writer_high"];
-        }
-        return vec!["claude_prepush_medium", "claude_product_high"];
-    }
-    Vec::new()
 }
 
 fn auto_contract_output_retry_reason(agent_id: &str) -> String {
@@ -11298,13 +11109,18 @@ mod tests {
         let frozen_agent: ResolvedAgent =
             serde_json::from_str(&binding.resolved_agent_snapshot_json)
                 .expect("dynamic binding must contain the resolved frozen agent");
-        let mut fallback_agent = frozen_agent.clone();
-        fallback_agent.backend_profile_id = Some("codex_architect_high".into());
-        fallback_agent.provider = "codex_acp".into();
-        fallback_agent.model = Some("gpt-5.6".into());
-        fallback_agent.effort = Some("xhigh".into());
-        fallback_agent.max_turns = Some(16);
-        fallback_agent.temperature = Some(0.1);
+        let catalog: workflow::catalog::AgentCatalogFile =
+            serde_json::from_str(&plan.catalog_snapshot_json).unwrap();
+        let profile_id = "codex_architect_high";
+        let profile = &catalog.backend_profiles.as_ref().unwrap()[profile_id];
+        let fallback_agent = ResolvedAgent {
+            backend_profile_id: Some(profile_id.into()),
+            provider: profile.provider.clone(),
+            model: profile.model.clone(),
+            effort: profile.effort.clone(),
+            max_turns: profile.max_turns,
+            ..frozen_agent.clone()
+        };
 
         let task = CompiledTask {
             agent: fallback_agent.clone(),
@@ -11372,6 +11188,16 @@ mod tests {
             &plan, &run, &idea, &payload,
         )
         .expect("attested health fallback must remain compatible with the frozen plan");
+
+        let mut tampered = payload;
+        tampered["model"] = serde_json::json!("model-outside-the-frozen-profile");
+        let error = crate::agent_mission_context::validate_persisted_v1_payload_prompt_with_truth(
+            &plan, &run, &idea, &tampered,
+        )
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("field 'model' differs from frozen authority"));
     }
 
     #[tokio::test]
