@@ -578,11 +578,9 @@ async fn seed_run(
             id: idea_id,
             title: "Trust admission fixture".into(),
             body: "fixture".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -615,32 +613,15 @@ async fn seed_run(
             workspace_root: root.repository.clone(),
             artifact_root: root.effective.clone(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
             current_state: Some("review".into()),
             workflow_yaml_path: Some("frozen-workflow.yaml".into()),
             agent_catalog_yaml_path: Some("frozen-agents.yaml".into()),
             worktree_root: Some(root.effective.clone()),
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
             workflow_snapshot_hash: Some(format!("{:x}", Sha256::digest(workflow.as_bytes()))),
             catalog_snapshot_hash: Some(format!("{:x}", Sha256::digest(catalog.as_bytes()))),
             workflow_snapshot_json: Some(workflow),
             catalog_snapshot_json: Some(catalog),
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         },
     )
     .await
@@ -655,17 +636,11 @@ async fn seed_run(
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
             owner_agent: Some("reviewer".into()),
             provider: Some("claude".into()),
             model: Some("sonnet".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -798,3 +773,6 @@ impl HeadlessProjectTrust for CancelDuringTrustCheck {
         self.store.check(project).await
     }
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

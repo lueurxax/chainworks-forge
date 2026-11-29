@@ -384,11 +384,10 @@ fn make_idea(id: IdeaId, fixture_id: &str) -> Idea {
         id,
         title: format!("P041 parity fixture {fixture_id}"),
         body: "fixture-backed parity replay".into(),
-        workspace_root_path: None,
         project_key: Some("p041".into()),
         status: IdeaStatus::Active,
         created_at: Utc::now(),
-        archived_at: None,
+        ..crate::test_records::idea()
     }
 }
 
@@ -2934,3 +2933,6 @@ fn proposal_041_gate_script_implements_reclaim_matrix_cases() -> Result<()> {
 
     Ok(())
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

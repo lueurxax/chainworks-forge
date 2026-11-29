@@ -10602,40 +10602,11 @@ mod tests {
             owner_execution_lineage_id: Some(stage_execution_id.to_string()),
             session_lineage_id: Some("lineage-1".into()),
             session_generation_id: Some("generation-1".into()),
-            rehydrated_from_checkpoint_artifact_id: None,
             invocation_owner_key: Some("owner-key".into()),
             session_reuse_scope: Some("same_agent_family_within_run".into()),
             session_family_id: Some("family-1".into()),
             session_reuse_disposition: Some("reused".into()),
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         };
         let facts_by_execution = HashMap::new();
 
@@ -10694,17 +10665,8 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         let mut plan = test_plan();
         plan.artifact_paths.insert(
@@ -10783,17 +10745,8 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         let mut plan = test_plan();
         plan.artifact_paths.insert(
@@ -10822,32 +10775,9 @@ mod tests {
             workspace_root: "/workspace".into(),
             artifact_root: "/artifact-root".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
             current_state: Some("review".into()),
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
             chainworks_meta_root: Some(format!(".chainworks/runs/{run_id}")),
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 
@@ -11089,17 +11019,9 @@ mod tests {
             status: StageStatus::Completed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &refine_stage).await.unwrap();
         refine_stage.id = StageExecutionId::new();
@@ -11152,11 +11074,9 @@ mod tests {
             id,
             title: "Test idea".into(),
             body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         }
     }
 
@@ -11253,17 +11173,9 @@ mod tests {
             status: StageStatus::Failed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -11468,17 +11380,9 @@ mod tests {
             status: StageStatus::Failed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -11609,17 +11513,9 @@ mod tests {
             status: StageStatus::Failed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -11715,17 +11611,9 @@ mod tests {
             status: StageStatus::Failed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -11864,17 +11752,8 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -12165,17 +12044,8 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
         let execution_id = AgentExecutionId::new();
@@ -12319,17 +12189,11 @@ mod tests {
             settlement_kind: Some(StageSettlementKind::Failed),
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
             retry_reason: Some(
                 "p058_escalation_retry:proposal_reviewer_product_owner:codex_tier:ledger-prior"
                     .into(),
             ),
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &prior_retry_stage).await.unwrap();
 
@@ -12342,17 +12206,8 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 2,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -12400,7 +12255,6 @@ mod tests {
                 id: "ledger-p058-scheduler".into(),
                 run_id,
                 stage_id: "review".into(),
-                stage_execution_id: None,
                 agent_id: "proposal_reviewer_product_owner".into(),
                 policy_id: "reviewer_escalation".into(),
                 policy_hash: "sha256:p058-test".into(),
@@ -12409,11 +12263,9 @@ mod tests {
                 current_tier_kind_raw: Some("backend_profile".into()),
                 chain_attempt_index: 1,
                 trigger_raw: Some("contract_output_failure".into()),
-                pause_reason_raw: None,
-                operator_action_hint: None,
-                runbook_anchor: None,
                 created_at: now,
                 updated_at: now,
+                ..crate::test_records::escalation_ledger()
             },
         )
         .await
@@ -12660,17 +12512,8 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -12706,7 +12549,6 @@ mod tests {
                 id: "ledger-p058-force".into(),
                 run_id,
                 stage_id: "review".into(),
-                stage_execution_id: None,
                 agent_id: "proposal_reviewer_product_owner".into(),
                 policy_id: "reviewer_escalation".into(),
                 policy_hash: "sha256:p058-force".into(),
@@ -12715,11 +12557,9 @@ mod tests {
                 current_tier_kind_raw: Some("backend_profile".into()),
                 chain_attempt_index: 1,
                 trigger_raw: Some("contract_output_failure".into()),
-                pause_reason_raw: None,
-                operator_action_hint: None,
-                runbook_anchor: None,
                 created_at: now,
                 updated_at: now,
+                ..crate::test_records::escalation_ledger()
             },
         )
         .await
@@ -12876,17 +12716,8 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -12923,7 +12754,6 @@ mod tests {
                 id: "ledger-p058-deadline".into(),
                 run_id,
                 stage_id: "review".into(),
-                stage_execution_id: None,
                 agent_id: "proposal_reviewer_product_owner".into(),
                 policy_id: "reviewer_escalation".into(),
                 policy_hash: "sha256:p058-deadline".into(),
@@ -12932,11 +12762,9 @@ mod tests {
                 current_tier_kind_raw: Some("backend_profile".into()),
                 chain_attempt_index: 1,
                 trigger_raw: Some("contract_output_failure".into()),
-                pause_reason_raw: None,
-                operator_action_hint: None,
-                runbook_anchor: None,
                 created_at: stale_created_at,
                 updated_at: stale_created_at,
+                ..crate::test_records::escalation_ledger()
             },
         )
         .await
@@ -13093,17 +12921,8 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -13139,7 +12958,6 @@ mod tests {
                 id: "ledger-p058-capacity".into(),
                 run_id,
                 stage_id: "review".into(),
-                stage_execution_id: None,
                 agent_id: "proposal_reviewer_product_owner".into(),
                 policy_id: "reviewer_escalation".into(),
                 policy_hash: "sha256:p058-capacity".into(),
@@ -13148,11 +12966,9 @@ mod tests {
                 current_tier_kind_raw: Some("backend_profile".into()),
                 chain_attempt_index: 1,
                 trigger_raw: Some("contract_output_failure".into()),
-                pause_reason_raw: None,
-                operator_action_hint: None,
-                runbook_anchor: None,
                 created_at: now,
                 updated_at: now,
+                ..crate::test_records::escalation_ledger()
             },
         )
         .await
@@ -13494,17 +13310,8 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -13712,17 +13519,8 @@ mod tests {
             status: StageStatus::Running,
             iteration: 8,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         let first_epoch = dynamic_materialization_epoch(&first_review);
 
@@ -13766,17 +13564,12 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
             owner_agent: Some(state.owner.agent_id.clone()),
             provider: Some(state.owner.provider.clone()),
             model: state.owner.model.clone(),
             stage_type: state.state_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
 
         let error = orchestrator
@@ -13913,27 +13706,20 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
             owner_agent: Some(state.owner.agent_id.clone()),
             provider: Some(state.owner.provider.clone()),
             model: state.owner.model.clone(),
             stage_type: state.state_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         let oversized = Idea {
             id: run.idea_id,
             title: String::new(),
             body: "x".repeat(crate::agent_mission_context::MAX_IDEA_CONTEXT_BYTES + 1),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         };
         ideas::insert(&pool, &oversized).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
@@ -14111,17 +13897,12 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
             owner_agent: Some(state.owner.agent_id.clone()),
             provider: Some(state.owner.provider.clone()),
             model: state.owner.model.clone(),
             stage_type: state.state_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
@@ -14253,17 +14034,12 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
             owner_agent: Some(state.owner.agent_id.clone()),
             provider: Some(state.owner.provider.clone()),
             model: state.owner.model.clone(),
             stage_type: state.state_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         ideas::insert(&pool, &idea).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
@@ -14412,17 +14188,8 @@ mod tests {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
@@ -15344,40 +15111,9 @@ mod tests {
             owner_execution_lineage_id: Some(stage_execution_id.to_string()),
             session_lineage_id: Some("lineage-1".into()),
             session_generation_id: Some("generation-1".into()),
-            rehydrated_from_checkpoint_artifact_id: None,
             invocation_owner_key: Some("owner-key".into()),
             session_reuse_scope: Some("none".into()),
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         };
         let facts_by_execution = HashMap::new();
 
@@ -15584,11 +15320,9 @@ mod tests {
                 id: idea_id,
                 title: "Idea".into(),
                 body: "Body".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: domain::idea::IdeaStatus::Active,
                 created_at: Utc::now(),
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await
@@ -15664,11 +15398,9 @@ mod tests {
                 id: run.idea_id,
                 title: "Fixture".into(),
                 body: "Fixture".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: domain::idea::IdeaStatus::Active,
                 created_at: Utc::now(),
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await
@@ -15736,11 +15468,9 @@ mod tests {
                 id: idea_id,
                 title: "Idea".into(),
                 body: "Body".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: domain::idea::IdeaStatus::Active,
                 created_at: Utc::now(),
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await
@@ -15881,11 +15611,9 @@ mod tests {
             id: IdeaId::new(),
             title: "Stale failed stage".into(),
             body: "re-entry should ignore old failed stages if a newer stage from another state exists".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         };
         db::repos::ideas::insert(&pool, &idea).await.unwrap();
 
@@ -15957,17 +15685,12 @@ permission_profiles:
             status: StageStatus::Failed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now - chrono::Duration::minutes(10),
             completed_at: Some(now - chrono::Duration::minutes(9)),
             owner_agent: Some("reviewer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         db::repos::stages::insert(&pool, &failed_state_9)
             .await
@@ -15982,17 +15705,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now - chrono::Duration::minutes(5),
             completed_at: Some(now - chrono::Duration::minutes(4)),
             owner_agent: Some("refiner".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         db::repos::stages::insert(&pool, &completed_state_10)
             .await
@@ -16039,17 +15757,13 @@ permission_profiles:
             status: StageStatus::Skipped,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now() - Duration::seconds(2),
             completed_at: Some(Utc::now() - Duration::seconds(1)),
             owner_agent: Some("code_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
             retry_reason: Some("superseded_by_retry".into()),
+            ..crate::test_records::stage_execution()
         };
         let mut completed_retry = skipped.clone();
         completed_retry.id = StageExecutionId::new();
@@ -16090,11 +15804,9 @@ permission_profiles:
             id: IdeaId::new(),
             title: "Loop budget".into(),
             body: "final refinement should still be reviewed".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         };
         db::repos::ideas::insert(&pool, &idea).await.unwrap();
 
@@ -16129,17 +15841,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now - chrono::Duration::seconds(10),
             completed_at: Some(now - chrono::Duration::seconds(9)),
             owner_agent: Some("proposal_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         let latest = StageExecution {
             id: StageExecutionId::new(),
@@ -16149,17 +15856,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 2,
             attempt_number: 3,
-            settlement_kind: None,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("proposal_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         db::repos::stages::insert(&pool, &first).await.unwrap();
         db::repos::stages::insert(&pool, &latest).await.unwrap();
@@ -16197,11 +15899,9 @@ permission_profiles:
             id: IdeaId::new(),
             title: "Loop budget".into(),
             body: "do not enter exhausted loop".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         };
         db::repos::ideas::insert(&pool, &idea).await.unwrap();
 
@@ -16238,17 +15938,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("lead_orchestrator".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         let skipped_retry = StageExecution {
             id: StageExecutionId::new(),
@@ -16258,17 +15953,13 @@ permission_profiles:
             status: StageStatus::Skipped,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now - chrono::Duration::seconds(20),
             completed_at: Some(now - chrono::Duration::seconds(19)),
             owner_agent: Some("proposal_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
             retry_reason: Some("retry superseded prior attempt".into()),
+            ..crate::test_records::stage_execution()
         };
         let first = StageExecution {
             id: StageExecutionId::new(),
@@ -16278,17 +15969,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 1,
             attempt_number: 2,
-            settlement_kind: None,
             started_at: now - chrono::Duration::seconds(18),
             completed_at: Some(now - chrono::Duration::seconds(17)),
             owner_agent: Some("proposal_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         let second = StageExecution {
             id: StageExecutionId::new(),
@@ -16298,17 +15984,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 2,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now - chrono::Duration::seconds(10),
             completed_at: Some(now - chrono::Duration::seconds(9)),
             owner_agent: Some("proposal_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         for stage in [&review, &skipped_retry, &first, &second] {
             db::repos::stages::insert(&pool, stage).await.unwrap();
@@ -16360,11 +16041,9 @@ permission_profiles:
             id: IdeaId::new(),
             title: "P017".into(),
             body: "workflow conflict runtime wiring".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         };
         db::repos::ideas::insert(&pool, &idea).await.unwrap();
 
@@ -16391,17 +16070,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("proposal_reviewer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         db::repos::stages::insert(&pool, &stage).await.unwrap();
 
@@ -16514,11 +16188,9 @@ permission_profiles:
             id: IdeaId::new(),
             title: "P017".into(),
             body: "workflow advisory rejection runtime wiring".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         };
         db::repos::ideas::insert(&pool, &idea).await.unwrap();
 
@@ -16537,17 +16209,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("proposal_reviewer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         db::repos::stages::insert(&pool, &stage).await.unwrap();
 
@@ -16667,11 +16334,9 @@ permission_profiles:
             id: IdeaId::new(),
             title: "P017".into(),
             body: "aggregate transition truth conflict".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         };
         db::repos::ideas::insert(&pool, &idea).await.unwrap();
 
@@ -16690,17 +16355,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("lead_orchestrator".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         db::repos::stages::insert(&pool, &stage).await.unwrap();
 
@@ -16788,11 +16448,9 @@ permission_profiles:
             id: IdeaId::new(),
             title: "P036".into(),
             body: "advisory follow ups should not block".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         };
         db::repos::ideas::insert(&pool, &idea).await.unwrap();
 
@@ -16811,17 +16469,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("lead_orchestrator".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         db::repos::stages::insert(&pool, &stage).await.unwrap();
 
@@ -16896,11 +16549,9 @@ permission_profiles:
             id: IdeaId::new(),
             title: "P017".into(),
             body: "terminal unverifiable workflow conflict".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         };
         db::repos::ideas::insert(&pool, &idea).await.unwrap();
 
@@ -16917,17 +16568,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("proposal_reviewer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         db::repos::stages::insert(&pool, &stage).await.unwrap();
 
@@ -17007,11 +16653,9 @@ permission_profiles:
             id: IdeaId::new(),
             title: "P017".into(),
             body: "workflow conflict resolution runtime wiring".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         };
         db::repos::ideas::insert(&pool, &idea).await.unwrap();
 
@@ -17028,17 +16672,12 @@ permission_profiles:
             status: StageStatus::Completed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("proposal_reviewer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         db::repos::stages::insert(&pool, &stage).await.unwrap();
 
@@ -17338,17 +16977,8 @@ permission_profiles:
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 2,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         };
         stages::insert(&pool, &stage).await.unwrap();
         let prompt = crate::agent_mission_context::finalize_task_prompt_v1(

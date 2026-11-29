@@ -54,32 +54,8 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
         workspace_root: "/tmp/workspace".into(),
         artifact_root: "/tmp/artifacts".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("implementation".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..crate::test_records::run()
     }
 }
 
@@ -117,11 +93,9 @@ async fn proposal_058_claim_start_precreates_execution_and_active_artifact_claim
             id: idea_id,
             title: "P058".into(),
             body: "claim/start".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -139,17 +113,8 @@ async fn proposal_058_claim_start_precreates_execution_and_active_artifact_claim
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -324,11 +289,9 @@ async fn proposal_058_claim_start_without_session_scope_does_not_fabricate_gener
             id: idea_id,
             title: "P058 no session scope".into(),
             body: "claim/start without reuse".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -346,17 +309,8 @@ async fn proposal_058_claim_start_without_session_scope_does_not_fabricate_gener
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -461,11 +415,9 @@ async fn proposal_058_reclaimed_null_scope_payload_clears_legacy_fake_generation
             id: idea_id,
             title: "P058 legacy no session scope".into(),
             body: "claim/start legacy fake generation".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -483,17 +435,8 @@ async fn proposal_058_reclaimed_null_scope_payload_clears_legacy_fake_generation
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -518,44 +461,12 @@ async fn proposal_058_reclaimed_null_scope_payload_clears_legacy_fake_generation
             model: Some("gemini-3.6-flash".into()),
             status: AgentStatus::Running,
             started_at: now,
-            completed_at: None,
             session_lineage_id: Some("fake-generation".into()),
             session_generation_id: Some("fake-generation".into()),
-            rehydrated_from_checkpoint_artifact_id: None,
             invocation_owner_key: Some("owner".into()),
-            session_reuse_scope: None,
-            session_family_id: None,
             session_reuse_disposition: Some("fresh".into()),
-            session_reset_reason: None,
             owner_execution_lineage_id: Some(stage_execution_id.to_string()),
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            actual_xcode_runtime_observation_json: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         },
     )
     .await
@@ -667,11 +578,9 @@ async fn proposal_058_startup_recovery_requeues_preclaimed_invoke_with_fresh_exe
             id: idea_id,
             title: "P058 recovery".into(),
             body: "claim/start crash".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -689,17 +598,8 @@ async fn proposal_058_startup_recovery_requeues_preclaimed_invoke_with_fresh_exe
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -833,11 +733,9 @@ async fn proposal_058_xcode_mcp_invoke_claim_respects_configured_xcode_capacity(
             id: idea_id,
             title: "P058 Xcode single flight".into(),
             body: "startup retry modal guard".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -855,17 +753,8 @@ async fn proposal_058_xcode_mcp_invoke_claim_respects_configured_xcode_capacity(
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -954,11 +843,9 @@ async fn proposal_090_junie_preflight_running_does_not_consume_provider_capacity
             id: idea_id,
             title: "P090 preflight capacity".into(),
             body: "preflight must not consume Junie provider capacity".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -980,17 +867,8 @@ async fn proposal_090_junie_preflight_running_does_not_consume_provider_capacity
                 status: StageStatus::Running,
                 iteration: 1,
                 attempt_number: 1,
-                settlement_kind: None,
                 started_at: Utc::now(),
-                completed_at: None,
-                owner_agent: None,
-                provider: None,
-                model: None,
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
+                ..crate::test_records::stage_execution()
             },
         )
         .await
@@ -1009,44 +887,12 @@ async fn proposal_090_junie_preflight_running_does_not_consume_provider_capacity
             model: Some("junie".into()),
             status: AgentStatus::Running,
             started_at: now,
-            completed_at: None,
             session_lineage_id: Some("junie-preflight".into()),
             session_generation_id: Some("junie-preflight".into()),
-            rehydrated_from_checkpoint_artifact_id: None,
             invocation_owner_key: Some("code_writer".into()),
-            session_reuse_scope: None,
-            session_family_id: None,
             session_reuse_disposition: Some("fresh".into()),
-            session_reset_reason: None,
             owner_execution_lineage_id: Some(first_stage_execution_id.to_string()),
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            actual_xcode_runtime_observation_json: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         },
     )
     .await
@@ -1121,11 +967,9 @@ async fn proposal_058_startup_repair_settles_terminal_preclaimed_invoke_executio
             id: idea_id,
             title: "P058 terminal settlement".into(),
             body: "terminal InvokeAgent work item settles its preclaimed execution".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1143,17 +987,8 @@ async fn proposal_058_startup_repair_settles_terminal_preclaimed_invoke_executio
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -1234,11 +1069,9 @@ async fn proposal_058_sessionless_invoke_agent_fails_closed_before_execution_cre
             id: idea_id,
             title: "P058 sessionless".into(),
             body: "fallback removal".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1256,17 +1089,8 @@ async fn proposal_058_sessionless_invoke_agent_fails_closed_before_execution_cre
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -1341,11 +1165,9 @@ async fn proposal_058_explicit_null_session_reuse_scope_claims_as_no_reuse() {
             id: idea_id,
             title: "P058 null reuse".into(),
             body: "explicit null session reuse scope".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1363,17 +1185,8 @@ async fn proposal_058_explicit_null_session_reuse_scope_claims_as_no_reuse() {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -1441,11 +1254,9 @@ async fn proposal_058_declared_output_claim_gets_durable_generation_without_reus
             id: idea_id,
             title: "P058 declared output lineage".into(),
             body: "declared outputs need repair-capable session identity".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1463,17 +1274,8 @@ async fn proposal_058_declared_output_claim_gets_durable_generation_without_reus
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -1577,11 +1379,9 @@ async fn proposal_058_production_executor_fails_sessionless_invoke_before_proces
             id: idea_id,
             title: "P058 production sessionless".into(),
             body: "production fallback removal".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1599,17 +1399,8 @@ async fn proposal_058_production_executor_fails_sessionless_invoke_before_proces
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -1691,11 +1482,9 @@ async fn proposal_058_production_loop_claims_pending_invoke_agent_items() {
             id: idea_id,
             title: "P058 production loop".into(),
             body: "production loop claims invoke_agent".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1713,17 +1502,8 @@ async fn proposal_058_production_loop_claims_pending_invoke_agent_items() {
             status: StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -1857,11 +1637,9 @@ async fn proposal_058_retry_stage_supersedes_old_claim_before_retry_work_is_clai
             id: idea_id,
             title: "P058 retry".into(),
             body: "supersession".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1879,17 +1657,9 @@ async fn proposal_058_retry_stage_supersedes_old_claim_before_retry_work_is_clai
             status: StageStatus::Failed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -1908,40 +1678,11 @@ async fn proposal_058_retry_stage_supersedes_old_claim_before_retry_work_is_clai
             owner_execution_lineage_id: Some(old_stage_execution_id.to_string()),
             session_lineage_id: Some("lineage-1".into()),
             session_generation_id: Some("generation-1".into()),
-            rehydrated_from_checkpoint_artifact_id: None,
             invocation_owner_key: Some("owner-key".into()),
             session_reuse_scope: Some("same_agent_family_within_run".into()),
             session_family_id: Some("code_writer".into()),
             session_reuse_disposition: Some("fresh".into()),
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         },
     )
     .await
@@ -2066,11 +1807,9 @@ async fn proposal_078_retry_release_stage_requires_effect_reconciliation_before_
             id: idea_id,
             title: "P078 retry".into(),
             body: "release guard".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2088,17 +1827,13 @@ async fn proposal_078_retry_release_stage_requires_effect_reconciliation_before_
             status: StageStatus::Failed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             owner_agent: Some("commit_and_push_to_github".into()),
             provider: Some("claude".into()),
             model: Some("sonnet".into()),
             stage_type: Some("release".into()),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -2117,40 +1852,11 @@ async fn proposal_078_retry_release_stage_requires_effect_reconciliation_before_
             owner_execution_lineage_id: Some(old_stage_execution_id.to_string()),
             session_lineage_id: Some("release-lineage-1".into()),
             session_generation_id: Some("release-generation-1".into()),
-            rehydrated_from_checkpoint_artifact_id: None,
             invocation_owner_key: Some("release-owner-key".into()),
             session_reuse_scope: Some("same_agent_family_within_run".into()),
             session_family_id: Some("commit_and_push_to_github".into()),
             session_reuse_disposition: Some("fresh".into()),
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         },
     )
     .await
@@ -2254,11 +1960,9 @@ async fn proposal_078_retry_manual_release_gate_checks_post_approval_release_tas
             id: idea_id,
             title: "P078 manual release retry".into(),
             body: "post approval release guard".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2279,17 +1983,13 @@ async fn proposal_078_retry_manual_release_gate_checks_post_approval_release_tas
             status: StageStatus::Failed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             owner_agent: Some("lead_orchestrator".into()),
             provider: Some("claude".into()),
             model: Some("sonnet".into()),
             stage_type: Some("manual_gate".into()),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -2349,11 +2049,9 @@ async fn proposal_078_targeted_release_retry_records_failed_journal_entry() {
             id: idea_id,
             title: "P078 targeted retry".into(),
             body: "targeted release audit".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2371,17 +2069,13 @@ async fn proposal_078_targeted_release_retry_records_failed_journal_entry() {
             status: StageStatus::Failed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             owner_agent: Some("lead_orchestrator".into()),
             provider: Some("claude".into()),
             model: Some("sonnet".into()),
             stage_type: Some("manual_gate".into()),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -2400,40 +2094,11 @@ async fn proposal_078_targeted_release_retry_records_failed_journal_entry() {
             owner_execution_lineage_id: Some(old_stage_execution_id.to_string()),
             session_lineage_id: Some("release-lineage-1".into()),
             session_generation_id: Some("release-generation-1".into()),
-            rehydrated_from_checkpoint_artifact_id: None,
             invocation_owner_key: Some("release-owner-key".into()),
             session_reuse_scope: Some("same_agent_family_within_run".into()),
             session_family_id: Some("commit_and_push_to_github".into()),
             session_reuse_disposition: Some("fresh".into()),
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         },
     )
     .await
@@ -2494,11 +2159,9 @@ async fn proposal_058_retry_stage_requires_explicit_quota_budget_before_reset() 
             id: idea_id,
             title: "P058 quota retry".into(),
             body: "quota budget".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2516,17 +2179,9 @@ async fn proposal_058_retry_stage_requires_explicit_quota_budget_before_reset() 
             status: StageStatus::Failed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -2545,40 +2200,11 @@ async fn proposal_058_retry_stage_requires_explicit_quota_budget_before_reset() 
             owner_execution_lineage_id: Some(old_stage_execution_id.to_string()),
             session_lineage_id: Some("lineage-1".into()),
             session_generation_id: Some("generation-1".into()),
-            rehydrated_from_checkpoint_artifact_id: None,
             invocation_owner_key: Some("owner-key".into()),
             session_reuse_scope: Some("same_agent_family_within_run".into()),
             session_family_id: Some("code_writer".into()),
             session_reuse_disposition: Some("fresh".into()),
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         },
     )
     .await
@@ -2750,11 +2376,9 @@ async fn p058_high_001_claim_uses_payload_backend_profile_for_escalation() {
             id: idea_id,
             title: "P058 HIGH-001".into(),
             body: "payload backend_profile escalation resolution".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2775,17 +2399,8 @@ async fn p058_high_001_claim_uses_payload_backend_profile_for_escalation() {
             status: domain::stage::StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -2956,11 +2571,9 @@ async fn p058_claim_uses_quota_free_escalation_backend_before_provider_quota_wai
             id: idea_id,
             title: "P058 quota fallback".into(),
             body: "quota-aware escalation before provider wait".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -2980,17 +2593,9 @@ async fn p058_claim_uses_quota_free_escalation_backend_before_provider_quota_wai
             status: StageStatus::Failed,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -3005,17 +2610,8 @@ async fn p058_claim_uses_quota_free_escalation_backend_before_provider_quota_wai
             status: StageStatus::Running,
             iteration: 2,
             attempt_number: 2,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -3034,42 +2630,8 @@ async fn p058_claim_uses_quota_free_escalation_backend_before_provider_quota_wai
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             owner_execution_lineage_id: Some(quota_stage_execution_id.to_string()),
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
             backend_profile_id: Some("claude_builder_high".into()),
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         },
     )
     .await
@@ -3214,11 +2776,9 @@ async fn p058_claim_writes_execution_metadata_row() {
             id: idea_id,
             title: "P058 metadata row test".into(),
             body: "proves executor writes execution_metadata".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -3238,17 +2798,8 @@ async fn p058_claim_writes_execution_metadata_row() {
             status: domain::stage::StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -3387,11 +2938,9 @@ async fn p058_startup_recovery_force_detaches_running_escalation_execution() {
             id: idea_id,
             title: "P058 shutdown drain replay".into(),
             body: "proves recovery force-detach for abandoned escalation provider sessions".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -3411,17 +2960,8 @@ async fn p058_startup_recovery_force_detaches_running_escalation_execution() {
             status: domain::stage::StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -3583,11 +3123,9 @@ async fn proposal_058_claim_start_concurrent_claimers_leave_exactly_one_agent_ex
             id: idea_id,
             title: "P058".into(),
             body: "concurrent claim atomicity".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -3603,32 +3141,8 @@ async fn proposal_058_claim_start_concurrent_claimers_leave_exactly_one_agent_ex
             workspace_root: "/tmp".into(),
             artifact_root: "/tmp".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
             current_state: Some("implementation".into()),
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         },
     )
     .await
@@ -3643,17 +3157,8 @@ async fn proposal_058_claim_start_concurrent_claimers_leave_exactly_one_agent_ex
             status: domain::stage::StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -3722,3 +3227,6 @@ async fn proposal_058_claim_start_concurrent_claimers_leave_exactly_one_agent_ex
         executions.len()
     );
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

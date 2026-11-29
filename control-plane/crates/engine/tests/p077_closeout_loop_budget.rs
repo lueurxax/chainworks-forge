@@ -100,17 +100,9 @@ fn stage(stage_id: &str, iteration: i64) -> StageExecution {
         status: StageStatus::Completed,
         iteration,
         attempt_number: 1,
-        settlement_kind: None,
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
-        owner_agent: None,
-        provider: None,
-        model: None,
-        stage_type: None,
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..crate::test_records::stage_execution()
     }
 }
 
@@ -177,3 +169,6 @@ fn closeout_loop_budget_remaining_is_true_without_loop_config() {
         "state_10_implementation_refined"
     ));
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

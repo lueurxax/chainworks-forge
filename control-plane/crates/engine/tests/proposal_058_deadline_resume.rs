@@ -148,11 +148,9 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
             id: idea_id,
             title: "P058 recovery".into(),
             body: "Resume an elapsed escalation deadline".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -167,32 +165,13 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
         workspace_root: workspace_root.clone(),
         artifact_root: format!("{workspace_root}/.chainworks"),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("state_5_proposal_refined".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
         workflow_snapshot_hash: Some(workflow_snapshot_hash),
         catalog_snapshot_hash: Some(catalog_snapshot_hash),
         workflow_snapshot_json: Some(workflow_snapshot),
         catalog_snapshot_json: Some(catalog_snapshot),
-        drift_detected_at: None,
-        drift_details_json: None,
         chainworks_meta_root: Some(format!(".chainworks/runs/{run_id}")),
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..crate::test_records::run()
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -214,11 +193,7 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
             owner_agent: Some("proposal_writer".into()),
             provider: Some("claude_acp".into()),
             model: Some("opus".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         },
     )
     .await
@@ -1163,3 +1138,6 @@ async fn p058_exhausted_chain_resume_requires_operator_at_engine_boundary() {
         .to_string()
         .contains("ResumeEscalationChain requires operator principal"));
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
