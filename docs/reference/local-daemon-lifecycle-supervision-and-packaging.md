@@ -9,7 +9,7 @@ This document is the implemented contract for the local Rust control-plane daemo
 | Release packaging readiness | Pending release-host packaging evidence |
 | Implementation gate | `./scripts/test-gate.sh proposal-042` |
 | Release-host gate | `./scripts/test-gate.sh proposal-042-packaging` |
-| Implementation evidence | `docs/evidence/042-local-daemon-lifecycle/proposal-042-gate-20260420T063230Z.log` |
+| Implementation evidence | [Recorded 2026-04-20 gate result](../evidence/042-local-daemon-lifecycle/README.md#implementation-evidence) |
 | Release evidence directory | `docs/evidence/042-local-daemon-lifecycle/` |
 
 The gate names retain the historical `proposal-042` and `p042` aliases because the test runner and proof logs use those stable identifiers. They are operational gate names, not active proposal dependencies.
@@ -209,11 +209,8 @@ This gate runs:
 - the Swift focused lane for daemon lifecycle client, diagnostics bundle, packaged binary checks, supervisor behavior, and crash-budget reset;
 - full Rust workspace regression.
 
-The implementation-ready evidence log is:
-
-```text
-docs/evidence/042-local-daemon-lifecycle/proposal-042-gate-20260420T063230Z.log
-```
+The [recorded 2026-04-20 gate result](../evidence/042-local-daemon-lifecycle/README.md#implementation-evidence) links to the
+original passing log.
 
 ### Release-host packaging gate
 
