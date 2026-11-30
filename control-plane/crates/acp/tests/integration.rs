@@ -9,6 +9,10 @@
 //! artifact discovery mechanism to be exercised.
 
 #[cfg(unix)]
+#[path = "support/xcode_bridge_pool.rs"]
+mod bridge_pool;
+
+#[cfg(unix)]
 mod fixture {
     use std::os::unix::fs::PermissionsExt;
 
@@ -2019,50 +2023,15 @@ async fn brokered_xcode_capability_cache_avoids_repeated_probe() {
 async fn xcode_mcp_bridge_pool_attaches_capacity_checks_and_releases_leases() {
     use acp::{
         ResolvedMcpServerTransport, XcodeBrokerLeaseAttacher, XcodeMcpBridgePool,
-        XcodeMcpBridgePoolConfig, XcodeMcpLeaseState, XcodeRuntimeObservationSink,
+        XcodeMcpLeaseState,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate};
     use std::sync::Arc;
-    use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     let tmp = tempfile::tempdir().unwrap();
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
-    let pool = XcodeMcpBridgePool::new_with_sink(
-        XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
-            spawn_init_timeout: Duration::from_secs(30),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
-            target_probe_context: None,
-            use_local_host_probe: false,
-        },
-        sink.clone(),
-    );
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
+    let pool = XcodeMcpBridgePool::new_with_sink(bridge_pool::config(), sink.clone());
     let mut req = brokered_xcode_request(&tmp, "claude");
     req.agent_execution_id = Some(AgentExecutionId::new());
 
@@ -2151,64 +2120,20 @@ async fn xcode_mcp_bridge_pool_attaches_capacity_checks_and_releases_leases() {
 async fn xcode_mcp_bridge_pool_resolves_target_snapshot_before_reserving_lease() {
     use acp::{
         HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeProcessCandidate, XcodeRuntimeObservationSink,
+        XcodeProcessCandidate,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate};
     use std::sync::Arc;
-    use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace.clone()),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace.clone());
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = XcodeMcpBridgePool::new_with_sink(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
-            spawn_init_timeout: Duration::from_secs(30),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host.clone()),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
     );
@@ -2240,20 +2165,9 @@ async fn xcode_mcp_bridge_pool_resolves_target_snapshot_before_reserving_lease()
         .await
         .unwrap();
 
-    let failure_sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let failure_sink = Arc::new(bridge_pool::CollectingSink::default());
     let failure_pool = XcodeMcpBridgePool::new_with_sink(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
-            spawn_init_timeout: Duration::from_secs(30),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(HostProbeContext {
                 candidate_xcodes: vec![XcodeProcessCandidate {
                     workspace_identity: Some("/other".to_string()),
@@ -2261,7 +2175,7 @@ async fn xcode_mcp_bridge_pool_resolves_target_snapshot_before_reserving_lease()
                 }],
                 ..host
             }),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         failure_sink.clone(),
     );
@@ -2297,64 +2211,20 @@ async fn xcode_mcp_bridge_pool_resolves_target_snapshot_before_reserving_lease()
 async fn xcode_mcp_bridge_pool_closes_drifted_pid_and_targets_refreshed_snapshot() {
     use acp::{
         HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeMcpLeaseState, XcodeProcessCandidate, XcodeRuntimeObservationSink,
+        XcodeMcpLeaseState, XcodeProcessCandidate,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate};
     use std::sync::Arc;
-    use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace.clone()),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace.clone());
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = XcodeMcpBridgePool::new_with_sink(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
-            spawn_init_timeout: Duration::from_secs(30),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host.clone()),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
     );
@@ -2416,32 +2286,14 @@ async fn xcode_mcp_bridge_pool_closes_drifted_pid_and_targets_refreshed_snapshot
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_serializes_initialize_per_xcode_pid() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
-        XcodeRuntimeObservationSink,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::XcodeRuntimeObservationUpdate;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     struct SerializingBackend {
         initialize_in_flight: AtomicUsize,
@@ -2479,42 +2331,18 @@ async fn xcode_mcp_bridge_pool_serializes_initialize_per_xcode_pid() {
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace);
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let backend = Arc::new(SerializingBackend {
         initialize_in_flight: AtomicUsize::new(0),
         max_initialize_in_flight: AtomicUsize::new(0),
     });
     let pool = Arc::new(XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
             max_active_leases: 2,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(1),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
         backend.clone(),
@@ -2580,32 +2408,15 @@ async fn xcode_mcp_bridge_pool_serializes_initialize_per_xcode_pid() {
 #[tokio::test(start_paused = true)]
 async fn xcode_mcp_bridge_pool_records_slow_initialize_lock_without_human_action_claim() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
-        XcodeRuntimeObservationSink,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::XcodeRuntimeObservationUpdate;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::{Mutex, Notify};
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
+    use tokio::sync::Notify;
 
     struct BlockingInitializeBackend {
         first_initialize_started: Notify,
@@ -2636,42 +2447,18 @@ async fn xcode_mcp_bridge_pool_records_slow_initialize_lock_without_human_action
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace);
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let backend = Arc::new(BlockingInitializeBackend {
         first_initialize_started: Notify::new(),
         initialize_calls: AtomicUsize::new(0),
     });
     let pool = Arc::new(XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
             max_active_leases: 2,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(10),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
         backend.clone(),
@@ -2747,31 +2534,13 @@ async fn xcode_mcp_bridge_pool_records_slow_initialize_lock_without_human_action
 #[tokio::test(start_paused = true)]
 async fn xcode_mcp_bridge_pool_records_slow_tools_list_without_human_action_claim() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
-        XcodeRuntimeObservationSink,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::XcodeRuntimeObservationUpdate;
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     struct SlowToolsListBackend;
 
@@ -2795,38 +2564,13 @@ async fn xcode_mcp_bridge_pool_records_slow_tools_list_without_human_action_clai
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace);
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = Arc::new(XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(10),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
         Arc::new(SlowToolsListBackend),
@@ -3037,8 +2781,8 @@ fn xcode_mcp_broker_default_timeouts_allow_startup_without_provider_race() {
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_process_backend_spawns_with_target_env_and_rewrites_ids() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig, XcodeProcessCandidate,
+        XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
+        XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig,
     };
     use std::sync::Arc;
     use std::time::Duration;
@@ -3081,22 +2825,7 @@ for line in sys.stdin:
     }
 
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
+    let host = bridge_pool::host_for_workspace(workspace);
     let backend = Arc::new(XcodeMcpProcessBackend::new(XcodeMcpProcessBackendConfig {
         command: python3_fixture_command(),
         args: vec![backend_script.to_string_lossy().into_owned()],
@@ -3104,17 +2833,9 @@ for line in sys.stdin:
     }));
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(1),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         Arc::new(acp::NoopXcodeRuntimeObservationSink),
         backend,
@@ -3175,9 +2896,8 @@ async fn xcode_mcp_bridge_pool_process_backend_shares_initialized_backend_per_xc
     // bound Xcode consent prompts across batched run retries; lease policy
     // remains enforced before forward.
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBridgePool,
-        XcodeMcpBridgePoolConfig, XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig,
-        XcodeProcessCandidate,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
+        XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig,
     };
     use domain::ids::RunId;
     use std::sync::Arc;
@@ -3227,22 +2947,7 @@ for line in sys.stdin:
     }
 
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
+    let host = bridge_pool::host_for_workspace(workspace);
     let backend = Arc::new(XcodeMcpProcessBackend::new(XcodeMcpProcessBackendConfig {
         command: python3_fixture_command(),
         args: vec![
@@ -3254,17 +2959,10 @@ for line in sys.stdin:
     }));
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
             max_active_leases: 3,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(1),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         Arc::new(acp::NoopXcodeRuntimeObservationSink),
         backend.clone(),
@@ -3407,8 +3105,8 @@ for line in sys.stdin:
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_process_backend_forwards_notifications_without_backend_ids() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig, XcodeProcessCandidate,
+        XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
+        XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig,
     };
     use std::sync::Arc;
     use std::time::Duration;
@@ -3448,22 +3146,7 @@ for line in sys.stdin:
     }
 
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
+    let host = bridge_pool::host_for_workspace(workspace);
     let backend = Arc::new(XcodeMcpProcessBackend::new(XcodeMcpProcessBackendConfig {
         command: python3_fixture_command(),
         args: vec![
@@ -3474,17 +3157,9 @@ for line in sys.stdin:
     }));
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(1),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         Arc::new(acp::NoopXcodeRuntimeObservationSink),
         backend,
@@ -3539,8 +3214,8 @@ for line in sys.stdin:
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_warmup_runs_full_handshake_before_provider_receives_endpoint() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use std::sync::Arc;
     use std::time::Duration;
@@ -3578,38 +3253,15 @@ async fn xcode_mcp_bridge_pool_warmup_runs_full_handshake_before_provider_receiv
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
+    let host = bridge_pool::host_for_workspace(workspace);
     let backend = Arc::new(RecordingBackend {
         methods: Mutex::new(Vec::new()),
     });
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(10),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         Arc::new(acp::NoopXcodeRuntimeObservationSink),
         backend.clone(),
@@ -3631,8 +3283,8 @@ async fn xcode_mcp_bridge_pool_warmup_runs_full_handshake_before_provider_receiv
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_warmup_refreshes_first_connect_deadline() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use std::sync::Arc;
     use std::time::Duration;
@@ -3662,35 +3314,13 @@ async fn xcode_mcp_bridge_pool_warmup_refreshes_first_connect_deadline() {
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
+    let host = bridge_pool::host_for_workspace(workspace);
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(10),
             first_connect_timeout: Duration::from_millis(10),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         Arc::new(acp::NoopXcodeRuntimeObservationSink),
         Arc::new(ReadyBackend),
@@ -3839,31 +3469,13 @@ for line in sys.stdin:
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_records_backend_request_observations() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
-        XcodeRuntimeObservationSink,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate};
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     struct ObservedBackend;
 
@@ -3891,38 +3503,13 @@ async fn xcode_mcp_bridge_pool_records_backend_request_observations() {
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace);
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(1),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
         Arc::new(ObservedBackend),
@@ -3993,49 +3580,19 @@ async fn xcode_mcp_bridge_pool_records_backend_request_observations() {
 #[cfg(unix)]
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_expires_reserved_first_connect_leases() {
-    use acp::{
-        XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeRuntimeObservationSink,
-    };
+    use acp::{XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig};
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate};
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     let tmp = tempfile::tempdir().unwrap();
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = XcodeMcpBridgePool::new_with_sink(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
             max_active_leases: 2,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
-            spawn_init_timeout: Duration::from_secs(30),
             first_connect_timeout: Duration::from_millis(0),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
-            target_probe_context: None,
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
     );
@@ -4137,49 +3694,19 @@ async fn xcode_mcp_bridge_pool_rejects_when_disabled() {
 #[cfg(unix)]
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_waits_for_queued_capacity() {
-    use acp::{
-        XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeRuntimeObservationSink,
-    };
+    use acp::{XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig};
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::XcodeRuntimeObservationUpdate;
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     let tmp = tempfile::tempdir().unwrap();
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = Arc::new(XcodeMcpBridgePool::new_with_sink(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
             max_queued_leases: 1,
             queue_timeout: Duration::from_secs(1),
-            spawn_init_timeout: Duration::from_secs(30),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
-            target_probe_context: None,
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
     ));
