@@ -12,6 +12,9 @@ use db::repos::{
 };
 use db::write_class::WriteLane;
 use db::writer::class_a_operation;
+// boundary-no-op: both transports use the same readback limits, path checks and session mapping.
+use domain::output_contract_repair::{parse_readback_json, safe_evidence_relative_path};
+use domain::session::fresh_provider_process_for_disposition;
 use domain::agent::{AgentExecution, AgentExecutionRuntimeFacts};
 use domain::artifact::Artifact;
 use domain::ids::RunId;
@@ -19,94 +22,6 @@ use domain::xcode_runtime::XcodeRuntimeObservation;
 use engine::command_handler::CommandHandler;
 
 use crate::protocol::McpTool;
-
-fn fresh_provider_process_for_disposition(disposition: Option<&str>) -> Option<bool> {
-    match disposition {
-        Some("reused") => Some(false),
-        Some("fresh")
-        | Some("reused_after_resume")
-        | Some("fresh_after_reset")
-        | Some("fresh_after_invalidation")
-        | Some("fresh_after_budget")
-        | Some("fresh_after_compaction")
-        | Some("fresh_after_transport_error")
-        | Some("fresh_after_timeout")
-        | Some("fresh_session_required")
-        | Some("unverifiable_session_history") => Some(true),
-        Some(_) | None => None,
-    }
-}
-
-// P079-SEC-LOW-002: cap per-field JSON deserialization to prevent resource exhaustion.
-fn p079_parse_json_capped(s: &str) -> Option<serde_json::Value> {
-    const MAX_BYTES: usize = 256 * 1024;
-    if s.len() > MAX_BYTES {
-        return None;
-    }
-    serde_json::from_str(s).ok()
-}
-
-// P079-SEC-LOW-001 / SEC-MED-002: reject absolute paths and all traversal forms before
-// returning evidence_artifact_path or provider_plan_evidence paths to callers.
-// Also rejects fully-encoded (%2e%2e, %2f, %5c) AND mixed literal/encoded traversal
-// (e.g. %2e. or .%2e) by validating the percent-decoded form as well (SEC-P079-LOW-001).
-fn p079_percent_decode_ascii(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_ascii_lowercase();
-            let lo = (bytes[i + 2] as char).to_ascii_lowercase();
-            let h = match hi {
-                '0'..='9' => (hi as u8) - b'0',
-                'a'..='f' => (hi as u8) - b'a' + 10,
-                _ => {
-                    out.push(bytes[i] as char);
-                    i += 1;
-                    continue;
-                }
-            };
-            let l = match lo {
-                '0'..='9' => (lo as u8) - b'0',
-                'a'..='f' => (lo as u8) - b'a' + 10,
-                _ => {
-                    out.push(bytes[i] as char);
-                    i += 1;
-                    continue;
-                }
-            };
-            out.push((h << 4 | l) as char);
-            i += 3;
-        } else {
-            out.push(bytes[i] as char);
-            i += 1;
-        }
-    }
-    out
-}
-
-fn p079_path_has_traversal(p: &str) -> bool {
-    p.starts_with('/')
-        || p.starts_with('\\')
-        || p.contains("../")
-        || p.contains("..\\")
-        || p.split('/').any(|c| c == "..")
-        || p.split('\\').any(|c| c == "..")
-}
-
-fn p079_safe_relative_path(path: Option<&str>) -> Option<&str> {
-    path.filter(|p| {
-        let p_lower = p.to_lowercase();
-        // SEC-P079-LOW-001: reject fully URL-encoded traversal sequences.
-        let no_encoded =
-            !p_lower.contains("%2e%2e") && !p_lower.contains("%2f") && !p_lower.contains("%5c");
-        // SEC-P079-LOW-001: also validate the percent-decoded form to catch mixed
-        // literal/encoded traversal such as %2e. or .%2e (e.g. "%2e./etc/passwd").
-        let decoded = p079_percent_decode_ascii(p);
-        !p079_path_has_traversal(p) && no_encoded && !p079_path_has_traversal(&decoded)
-    })
-}
 
 /// P079-SEC-MED-002: sanitize all path-bearing fields inside provider_plan_evidence
 /// before returning to MCP callers. Mirrors the GraphQL path sanitization.
@@ -117,7 +32,7 @@ fn p079_sanitize_plan_evidence_paths(evidence: serde_json::Value) -> serde_json:
                 if let serde_json::Value::Array(paths) = paths_val {
                     for path_entry in paths.iter_mut() {
                         if let serde_json::Value::String(s) = path_entry {
-                            if p079_safe_relative_path(Some(s.as_str())).is_none() {
+                            if safe_evidence_relative_path(Some(s.as_str())).is_none() {
                                 *path_entry =
                                     serde_json::Value::String("[redacted:unsafe_path]".to_string());
                             }
@@ -128,7 +43,7 @@ fn p079_sanitize_plan_evidence_paths(evidence: serde_json::Value) -> serde_json:
             for key in &["path", "file_path", "evidence_path"] {
                 if let Some(val) = map.get_mut(*key) {
                     if let serde_json::Value::String(s) = val {
-                        if p079_safe_relative_path(Some(s.as_str())).is_none() {
+                        if safe_evidence_relative_path(Some(s.as_str())).is_none() {
                             *val = serde_json::Value::String("[redacted:unsafe_path]".to_string());
                         }
                     }
@@ -1025,7 +940,7 @@ pub(crate) async fn execution_mcp_truth_json(
                     // and principal redaction. Must be pre-computed: json! does not support blocks.
                     let provider_fallback_value = {
                         let fb = row.provider_fallback_json.as_deref()
-                            .and_then(p079_parse_json_capped)
+                            .and_then(parse_readback_json)
                             .unwrap_or_else(|| serde_json::json!({"result": "not_needed", "deadline_seconds": 0}));
                         p079_redact_fallback_principal(fb, include_operator_debug)
                     };
@@ -1033,7 +948,7 @@ pub(crate) async fn execution_mcp_truth_json(
                     // redacted for non-operator callers. Must be pre-computed because serde_json::json!
                     // does not support block expressions inline.
                     let permission_decisions_value = {
-                        let raw = p079_parse_json_capped(&row.permission_decisions_json)
+                        let raw = parse_readback_json(&row.permission_decisions_json)
                             .unwrap_or(serde_json::Value::Array(vec![]));
                         if include_operator_debug {
                             raw
@@ -1068,10 +983,10 @@ pub(crate) async fn execution_mcp_truth_json(
                         // v1_compatibility_defaults: nested objects are non-null when the
                         // parent row exists; absent JSON columns materialize approved defaults.
                         "same_session_repair": row.same_session_repair_json.as_deref()
-                            .and_then(p079_parse_json_capped)
+                            .and_then(parse_readback_json)
                             .unwrap_or_else(|| serde_json::json!({"result": "not_needed", "turn_count": 0})),
                         "transcript_recovery": row.transcript_recovery_json.as_deref()
-                            .and_then(p079_parse_json_capped)
+                            .and_then(parse_readback_json)
                             .unwrap_or_else(|| serde_json::json!({
                                 "result": "not_needed",
                                 "max_recovery_payload_bytes": 262144,
@@ -1083,7 +998,7 @@ pub(crate) async fn execution_mcp_truth_json(
                         // fallback_principal_capability_hash for non-operator callers.
                         "provider_fallback": provider_fallback_value,
                         "provider_plan_evidence": row.provider_plan_evidence_json.as_deref()
-                            .and_then(p079_parse_json_capped)
+                            .and_then(parse_readback_json)
                             .map(p079_sanitize_plan_evidence_paths)
                             .unwrap_or_else(|| serde_json::json!({
                                 "paths": [],
@@ -1093,12 +1008,12 @@ pub(crate) async fn execution_mcp_truth_json(
                             })),
                         // P079-SEC-MED-001: canonical paths in required_outputs are operator-grade.
                         "required_outputs": if include_operator_debug {
-                            p079_parse_json_capped(&row.required_outputs_json)
+                            parse_readback_json(&row.required_outputs_json)
                                 .unwrap_or(serde_json::Value::Array(vec![]))
                         } else {
                             // Non-operator view: emit output names and contract IDs only,
                             // not canonical_path.
-                            p079_parse_json_capped(&row.required_outputs_json)
+                            parse_readback_json(&row.required_outputs_json)
                                 .and_then(|arr| arr.as_array().cloned().map(|entries| {
                                     serde_json::Value::Array(entries.into_iter().map(|mut e| {
                                         if let Some(obj) = e.as_object_mut() {
@@ -1119,11 +1034,11 @@ pub(crate) async fn execution_mcp_truth_json(
                         },
                         "repair_prompt_template_version": row.repair_prompt_template_version,
                         "recovery_parser_version": row.recovery_parser_version,
-                        "policy_feature_flags": p079_parse_json_capped(&row.policy_feature_flags_json)
+                        "policy_feature_flags": parse_readback_json(&row.policy_feature_flags_json)
                             .unwrap_or(serde_json::Value::Array(vec![])),
                         // P079-SEC-MED-001: evidence_artifact_path is operator-grade diagnostics.
                         "evidence_artifact_path": if include_operator_debug {
-                            p079_safe_relative_path(row.evidence_artifact_path.as_deref())
+                            safe_evidence_relative_path(row.evidence_artifact_path.as_deref())
                         } else {
                             None
                         },
@@ -3610,16 +3525,16 @@ mod tests {
         );
     }
 
-    // P079-SEC-LOW-003 parity: p079_safe_relative_path in MCP rejects absolute and traversal paths.
+    // P079-SEC-LOW-003 parity: safe_evidence_relative_path in MCP rejects absolute and traversal paths.
     #[test]
     fn p079_mcp_safe_relative_path_rejects_absolute_and_traversal() {
-        assert_eq!(p079_safe_relative_path(Some("/etc/passwd")), None);
-        assert_eq!(p079_safe_relative_path(Some("../../secret")), None);
+        assert_eq!(safe_evidence_relative_path(Some("/etc/passwd")), None);
+        assert_eq!(safe_evidence_relative_path(Some("../../secret")), None);
         assert_eq!(
-            p079_safe_relative_path(Some("output_contract_repair/abc/plan.json")),
+            safe_evidence_relative_path(Some("output_contract_repair/abc/plan.json")),
             Some("output_contract_repair/abc/plan.json")
         );
-        assert_eq!(p079_safe_relative_path(None), None);
+        assert_eq!(safe_evidence_relative_path(None), None);
     }
 
     // SEC-P079-LOW-001: server-side safe_relative_path must reject URL-encoded traversal
@@ -3628,31 +3543,31 @@ mod tests {
     fn p079_mcp_safe_relative_path_rejects_url_encoded_traversal() {
         // %2e%2e is URL-encoded ".."
         assert_eq!(
-            p079_safe_relative_path(Some("%2e%2e/secret")),
+            safe_evidence_relative_path(Some("%2e%2e/secret")),
             None,
             "%2e%2e traversal must be rejected"
         );
         // Mixed case
         assert_eq!(
-            p079_safe_relative_path(Some("%2E%2E/secret")),
+            safe_evidence_relative_path(Some("%2E%2E/secret")),
             None,
             "uppercase %2E%2E must be rejected"
         );
         // %2f is URL-encoded "/"
         assert_eq!(
-            p079_safe_relative_path(Some("foo%2fetc%2fpasswd")),
+            safe_evidence_relative_path(Some("foo%2fetc%2fpasswd")),
             None,
             "%2f slash must be rejected"
         );
         // %5c is URL-encoded backslash
         assert_eq!(
-            p079_safe_relative_path(Some("foo%5csecret")),
+            safe_evidence_relative_path(Some("foo%5csecret")),
             None,
             "%5c backslash must be rejected"
         );
         // Safe path still passes
         assert_eq!(
-            p079_safe_relative_path(Some("output_contract_repair/abc/plan.json")),
+            safe_evidence_relative_path(Some("output_contract_repair/abc/plan.json")),
             Some("output_contract_repair/abc/plan.json"),
             "safe path must still pass"
         );
@@ -3662,32 +3577,32 @@ mod tests {
     #[test]
     fn p079_mcp_safe_relative_path_rejects_mixed_encoded_traversal() {
         assert_eq!(
-            p079_safe_relative_path(Some("%2e./etc/passwd")),
+            safe_evidence_relative_path(Some("%2e./etc/passwd")),
             None,
             "%2e. must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some(".%2e/etc/passwd")),
+            safe_evidence_relative_path(Some(".%2e/etc/passwd")),
             None,
             ".%2e must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some("%2E./etc/passwd")),
+            safe_evidence_relative_path(Some("%2E./etc/passwd")),
             None,
             "%2E. uppercase must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some(".%2E/etc/passwd")),
+            safe_evidence_relative_path(Some(".%2E/etc/passwd")),
             None,
             ".%2E uppercase must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some("..%2Fetc%2Fpasswd")),
+            safe_evidence_relative_path(Some("..%2Fetc%2Fpasswd")),
             None,
             "..%2F must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some("output_contract_repair/plan_evidence/plan.md")),
+            safe_evidence_relative_path(Some("output_contract_repair/plan_evidence/plan.md")),
             Some("output_contract_repair/plan_evidence/plan.md"),
             "safe path must still pass"
         );

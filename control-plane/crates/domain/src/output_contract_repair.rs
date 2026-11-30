@@ -733,6 +733,77 @@ pub const INFRA_RETRY_BACKOFF_MS: u64 = 250;
 pub const PROJECTION_REBUILD_MAX_ATTEMPTS: u32 = 12;
 /// Transcript recovery byte limit.
 pub const MAX_RECOVERY_PAYLOAD_BYTES: usize = 256 * 1024;
+
+// P079-SEC-LOW-002: cap per-field JSON deserialization to prevent resource exhaustion.
+pub fn parse_readback_json(s: &str) -> Option<serde_json::Value> {
+    const MAX_BYTES: usize = 256 * 1024;
+    if s.len() > MAX_BYTES {
+        return None;
+    }
+    serde_json::from_str(s).ok()
+}
+
+// P079-SEC-LOW-001 / SEC-MED-002: reject absolute paths and all traversal forms before
+// returning evidence_artifact_path or provider_plan_evidence paths to callers.
+// Also rejects fully-encoded (%2e%2e, %2f, %5c) AND mixed literal/encoded traversal
+// (e.g. %2e. or .%2e) by validating the percent-decoded form as well (SEC-P079-LOW-001).
+fn percent_decode_ascii(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_ascii_lowercase();
+            let lo = (bytes[i + 2] as char).to_ascii_lowercase();
+            let h = match hi {
+                '0'..='9' => (hi as u8) - b'0',
+                'a'..='f' => (hi as u8) - b'a' + 10,
+                _ => {
+                    out.push(bytes[i] as char);
+                    i += 1;
+                    continue;
+                }
+            };
+            let l = match lo {
+                '0'..='9' => (lo as u8) - b'0',
+                'a'..='f' => (lo as u8) - b'a' + 10,
+                _ => {
+                    out.push(bytes[i] as char);
+                    i += 1;
+                    continue;
+                }
+            };
+            out.push((h << 4 | l) as char);
+            i += 3;
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn path_has_traversal(p: &str) -> bool {
+    p.starts_with('/')
+        || p.starts_with('\\')
+        || p.contains("../")
+        || p.contains("..\\")
+        || p.split('/').any(|c| c == "..")
+        || p.split('\\').any(|c| c == "..")
+}
+
+pub fn safe_evidence_relative_path(path: Option<&str>) -> Option<&str> {
+    path.filter(|p| {
+        let p_lower = p.to_lowercase();
+        // SEC-P079-LOW-001: reject fully URL-encoded traversal sequences.
+        let no_encoded =
+            !p_lower.contains("%2e%2e") && !p_lower.contains("%2f") && !p_lower.contains("%5c");
+        // SEC-P079-LOW-001: also validate the percent-decoded form to catch mixed
+        // literal/encoded traversal such as %2e. or .%2e (e.g. "%2e./etc/passwd").
+        let decoded = percent_decode_ascii(p);
+        !path_has_traversal(p) && no_encoded && !path_has_traversal(&decoded)
+    })
+}
 /// Transcript recovery JSON depth.
 pub const MAX_JSON_DEPTH: u32 = 32;
 /// Transcript recovery chunk scan limit.
