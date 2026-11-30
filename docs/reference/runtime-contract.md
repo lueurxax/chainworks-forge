@@ -1,99 +1,18 @@
-# Runtime Contract
+# Runtime contract
 
-This document captures the minimum runtime contracts that should stay stable while the app implementation grows.
+## Starting and continuing a run
 
-## 1. Frozen run snapshot
+The [workflow compiler](../../control-plane/crates/workflow/src/compiler.rs) freezes workflow and catalog inputs for a new run. The engine reads the stored snapshot to continue it. Existing invocations retain their permission, mission and output bindings. See the [engine contract](workflow-execution-engine.md) for transitions, approvals, retry authority and recovery.
 
-When a run starts, the app must compile the current workflow and agent catalog into an immutable `RunPlanSnapshot`.
+The [domain model](domain-model.md) defines distinct lifecycles for runs, stages, agent attempts, system tasks, approvals and side effects. SQLite stores these records and their projections. The operator app reads state through the daemon.
 
-That snapshot freezes:
+## Artifacts and workspaces
 
-- `WorkflowVersion`
-- `AgentCatalogVersion`
-- `BackendProfileVersion`
-- stage graph and agent bindings
-- permission bindings
-- artifact paths
-- runtime settings such as resume/retry policy
+Artifacts belong to their producing run and attempt. The metadata records the location and provenance of content stored on disk. A retry must preserve evidence from the original attempt.
 
-Resume always uses the stored snapshot, not the latest YAML files on disk.
+The [workspace isolation contract](per-run-workspace-isolation.md) defines the run root and write boundaries. The [side-effect ledger](domain-model.md#sideeffect-rust-only) tracks external effects through settlement. Recovery must reconcile outstanding effects before replay.
 
-## 2. State machines
-
-The runtime should track separate status machines instead of one overloaded enum.
-
-Recommended status sets:
-
-- **Run**: `pending`, `ready`, `running`, `waiting_approval`, `blocked`, `completed`, `failed`, `cancelled`
-- **Stage**: `pending`, `ready`, `running`, `waiting_approval`, `blocked`, `completed`, `failed`, `skipped`
-- **Agent execution**: `pending`, `ready`, `running`, `completed`, `failed`, `cancelled`, `skipped`
-- **System execution**: `queued`, `running`, `succeeded`, `blocked`, `failed`
-- **Approval**: `pending`, `requested`, `granted`, `rejected`, `expired`
-- **Side effect**: `pending`, `armed`, `running`, `completed`, `failed`, `blocked`
-
-These states should be visible in SwiftData metadata and in the governed UI through read-only GraphQL projections.
-
-## 3. Artifact model
-
-Artifacts are first-class objects.
-
-Examples:
-
-- `idea.md`
-- `proposal.md`
-- `agent_selection_plan.v1.json`
-- `routing_receipt.v1.json`
-- `review.json`
-- `audit.md`
-- `patch.diff`
-- `run-report.json`
-
-Each artifact should carry provenance:
-
-- `artifact_id`
-- `run_id`
-- `stage_id`
-- `agent_id`
-- `provider`
-- `model`
-- `effort`
-- `created_at`
-- `path`
-- `checksum`
-
-Artifacts should be immutable per stage attempt. New attempts create new artifacts instead of mutating old ones.
-
-## 4. Storage boundary
-
-SwiftData should store only:
-
-- ids
-- statuses
-- indexes
-- aggregates
-- artifact references
-- checksums
-- lightweight previews
-
-The artifact store on disk should keep:
-
-- raw logs
-- markdown summaries
-- structured JSON payloads
-- diffs
-- large reports
-
-## 5. Filesystem and worktree policy
-
-Minimum MVP policy:
-
-- one run = one workspace root
-- code-writing happens in a dedicated writable repo worktree
-- review agents read from snapshot or read-only workspace state
-- no two write-capable agents may write to the same worktree concurrently in MVP
-- release side effects stay outside general write-capable agents
-
-## 6. Bounded Artifact Discovery
+## Bounded artifact discovery
 
 The system uses a bounded discovery model to minimize startup latency and ensure artifact integrity.
 
@@ -102,17 +21,8 @@ The system uses a bounded discovery model to minimize startup latency and ensure
 - **Pre-Prompt Metadata**: Metadata is captured per-execution to ensure freshness.
 - **Engine-owned Settlement**: The engine discovery pipeline settles artifacts based on typed expected outputs and discovery decisions.
 
-## 7. Resume and retry policy
+## Operator decisions and providers
 
-- safe local stages may auto-resume
-- approval stages return to `waiting_approval`
-- external side-effect stages never auto-resume silently
-- retries are bounded by stage/workflow policy
-- each retry creates a new stage attempt and new artifacts
+Approval stages persist the outstanding decision. Retry eligibility and limits follow the frozen run policy and durable attempt evidence. Consult [execution truth and recovery](execution-truth-and-recovery.md) for interruption handling, and the [ACP transport](acp-runtime-transport.md#implemented-transport-families) for live adapters and historical identities.
 
-## 8. Provider boundary
-
-MVP provider boundary:
-
-- live runtime families: `codex_acp`, `claude_acp`, and `gemini_acp`
-- post-MVP via provider adapter extension: additional backends beyond the MVP provider set
+[First runtime specification and SwiftData storage design](https://github.com/lueurxax/chainworks-forge/blob/9ef75093fd6f4aa92d2e2e11ab3cb69e85ecbc9f/docs/reference/runtime-contract.md).

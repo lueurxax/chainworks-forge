@@ -6,7 +6,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 ## Foundation Layer
 
-- [domain-model.md](domain-model.md) — SwiftData persistence: `Idea`, `Run`, `StageExecution`, `AgentExecution`, `Approval`, `Artifact`, Steward records, provenance snapshots, drift detection, cost tracking; plus Rust-only **lead mediation, side effects, and confirmation** models
+- [domain-model.md](domain-model.md) — Daemon-owned records, status types, artifact provenance, mediation, side effects and operator projections
 - [yaml-dsl-parser.md](yaml-dsl-parser.md) — YAML parsing, validation (10 check categories), compact workflow normalization, provenance hashing, verification scaffold
 - [architecture-decisions.md](architecture-decisions.md) — Key AD decisions: CodingKeys, single-active-run, drift detection, snapshot storage, integer cost, derived currentStageID, and **owner-aware execution identity**
 
@@ -14,7 +14,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 - [blocked-run-carry-forward.md](blocked-run-carry-forward.md) - Fenced historical sources, independent successors, preserved inputs, fresh approval and default-disabled admission
 
-- [workflow-execution-engine.md](workflow-execution-engine.md) — RunPlan compiler, Workflow Orchestrator, Agent Executor protocol, Artifact Manager, Transition Evaluator, Resume Manager, Execution Service, **durable side effects**, **quality-gate blocker boundary routing**, and **lead conflict mediation**
+- [workflow-execution-engine.md](workflow-execution-engine.md) — Frozen graph, queue and execution owners, transition authority, quality-gate boundary routing, side effects and lead mediation
 - [artifact-discovery-and-settlement-optimization.md](artifact-discovery-and-settlement-optimization.md) — Bounded discovery, settlement pipeline, and pre-prompt metadata
 - [runtime-contract.md](runtime-contract.md) — Frozen run snapshots, state machines, artifact model, storage boundaries, resume/retry rules, and **mediation-owned execution identity**
 - [execution-truth-and-recovery.md](execution-truth-and-recovery.md) — Canonical terminal outcomes, durable execution-truth ownership, command idempotency, shutdown recovery, manual identity holds, atomic transition settlement, cursor-driven resume, stage-owned recovery evidence, approval restore, runtime binding truth, host interruption, **side-effect reconciliation**, **mediation settlement**, and startup recovery progress readback
@@ -52,7 +52,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 ## Live Execution
 
-- [live-provider-execution-slice.md](live-provider-execution-slice.md) — Live proposal-loop slice: runtime boundary, safety contract, approval flow, app surfaces, verification
+- [live-provider-execution-slice.md](live-provider-execution-slice.md) — Operating live providers, reading attempt evidence and historical fallback
 - [operator-experience.md](operator-experience.md) — Read-only operator shell baseline: Runs workbench, reports, recovery guidance, comparison, artifact inspection, notifications, **mediation resolution**, backpressure visibility, and host interruption labels
 - [p031-operator-write-path-guide.md](p031-operator-write-path-guide.md) — External workflow mapping for removed governed thin UI write controls; the `p031` filename is a retained gate alias
 - [macos-operator-navigation.md](macos-operator-navigation.md) — Consolidated macOS operator navigation, Runs workbench, Ideas read-first surface, Definitions, Settings System Readiness, stage-grouped parallel agent Timeline lanes, metrics, and retained proof aliases
@@ -75,7 +75,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 ## Test Strategy
 
-- [test-suite-architecture.md](test-suite-architecture.md) — Swift Testing unit-suite structure, conventions, mock lanes, tags, plans, residual gaps
+- [test-suite-architecture.md](test-suite-architecture.md) — Swift and Rust suite ownership, gate selection, fixtures and remote UI proof
 - [test-gates.md](test-gates.md) — Layered local and CI execution gates, gate ownership, crash-aware runner behavior
 - [p041-generated-artifact-schemas.md](p041-generated-artifact-schemas.md) — Versioned schemas for server parity runtime artifacts, publication rows, and work products
 - [p031-p041-parity-evidence.json](p031-p041-parity-evidence.json) — Promoted reference snapshot for server parity evidence
@@ -84,7 +84,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 ## System Health
 
-- [forge-steward.md](forge-steward.md) — Forge Steward V1 (Observer): deterministic metrics, anomaly detection, cohorting, dossier building, trigger mechanisms
+- [forge-steward.md](forge-steward.md) — Interpreting Steward cohorts, recommendations, triggers and readback
 - [steward-analysis-system.md](steward-analysis-system.md) — Rust Steward implementation: frozen cohort owners, deterministic analysis, active-catalog IO, triggers, persistence, and northbound readback
 
 ## Risk Analysis
