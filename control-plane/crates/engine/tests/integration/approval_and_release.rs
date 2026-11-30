@@ -14,40 +14,26 @@
 async fn test_approve_stage_resolves_approval_and_advances_stage() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "review_stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(run_id, "review_stage", ApprovalDecision::Pending);
-    approvals::insert(&pool, &approval).await.unwrap();
+    let approval = seed_pending_approval(&pool, run_id, stage_exec_id, "review_stage", None).await;
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::ApproveStage(ApproveStageCmd {
-                run_id,
-                stage_id: "review_stage".into(),
-                comment: Some("LGTM".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::ApproveStage(ApproveStageCmd {
+            run_id,
+            stage_id: "review_stage".into(),
+            comment: Some("LGTM".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
     // Approval must now be Granted.
-    let resolved = approvals::find_by_id(&pool, approval.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let resolved = stored_approval(&pool, approval.id).await;
     assert_eq!(
         resolved.decision,
         ApprovalDecision::Granted,
@@ -56,10 +42,7 @@ async fn test_approve_stage_resolves_approval_and_advances_stage() {
     assert!(resolved.decided_at.is_some(), "decided_at must be set");
 
     // Stage must have transitioned to Running.
-    let updated_stage = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let updated_stage = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
         updated_stage.status,
         StageStatus::Running,
@@ -73,40 +56,26 @@ async fn test_approve_stage_resolves_approval_and_advances_stage() {
 async fn test_reject_stage_resolves_approval_and_blocks_stage() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "gated_stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(run_id, "gated_stage", ApprovalDecision::Pending);
-    approvals::insert(&pool, &approval).await.unwrap();
+    let approval = seed_pending_approval(&pool, run_id, stage_exec_id, "gated_stage", None).await;
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RejectStage(RejectStageCmd {
-                run_id,
-                stage_id: "gated_stage".into(),
-                comment: Some("Not ready".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RejectStage(RejectStageCmd {
+            run_id,
+            stage_id: "gated_stage".into(),
+            comment: Some("Not ready".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
     // Approval must now be Rejected.
-    let resolved = approvals::find_by_id(&pool, approval.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let resolved = stored_approval(&pool, approval.id).await;
     assert_eq!(
         resolved.decision,
         ApprovalDecision::Rejected,
@@ -114,10 +83,7 @@ async fn test_reject_stage_resolves_approval_and_blocks_stage() {
     );
 
     // Stage must have transitioned to Blocked.
-    let updated_stage = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let updated_stage = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
         updated_stage.status,
         StageStatus::Blocked,
@@ -134,36 +100,27 @@ async fn test_resolve_approval_rejects_mismatched_command_provenance() {
     let other_run_id = RunId::new();
     let stage_exec_id = StageExecutionId::new();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     runs::insert(&pool, &make_run(other_run_id, idea_id, RunStatus::Running))
         .await
         .unwrap();
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "gated_stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(run_id, "gated_stage", ApprovalDecision::Pending);
-    approvals::insert(&pool, &approval).await.unwrap();
+    let approval = seed_pending_approval(&pool, run_id, stage_exec_id, "gated_stage", None).await;
 
     let handler = make_command_handler(pool.clone());
-    let result = handler
-        .handle(
-            Command::ResolveApproval(ResolveApprovalCmd {
-                approval_id: approval.id,
-                decision: ApprovalResolutionDecision::Approved,
-                rationale: Some("mismatch should fail".into()),
-                run_id: other_run_id,
-                stage_id: "gated_stage".into(),
-                idempotency_key: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await;
+    let result = fixture_command(
+        &handler,
+        Command::ResolveApproval(ResolveApprovalCmd {
+            approval_id: approval.id,
+            decision: ApprovalResolutionDecision::Approved,
+            rationale: Some("mismatch should fail".into()),
+            run_id: other_run_id,
+            stage_id: "gated_stage".into(),
+            idempotency_key: None,
+            request_id: Some(uuid::Uuid::new_v4().to_string()),
+        }),
+    )
+    .await;
     let err = match result {
         Ok(_) => panic!("mismatched ResolveApproval unexpectedly succeeded"),
         Err(err) => err,
@@ -173,10 +130,7 @@ async fn test_resolve_approval_rejects_mismatched_command_provenance() {
         "ResolveApproval must reject command/approval run-stage mismatch: {err}"
     );
 
-    let unresolved = approvals::find_by_id(&pool, approval.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let unresolved = stored_approval(&pool, approval.id).await;
     assert_eq!(
         unresolved.decision,
         ApprovalDecision::Pending,
@@ -188,60 +142,40 @@ async fn test_resolve_approval_rejects_mismatched_command_provenance() {
 async fn test_resolve_approval_rejection_matches_reject_stage_semantics() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "gated_stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(run_id, "gated_stage", ApprovalDecision::Pending);
-    approvals::insert(&pool, &approval).await.unwrap();
+    let approval = seed_pending_approval(&pool, run_id, stage_exec_id, "gated_stage", None).await;
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::ResolveApproval(ResolveApprovalCmd {
-                approval_id: approval.id,
-                decision: ApprovalResolutionDecision::Rejected,
-                rationale: Some("not ready".into()),
-                run_id,
-                stage_id: "gated_stage".into(),
-                idempotency_key: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::ResolveApproval(ResolveApprovalCmd {
+            approval_id: approval.id,
+            decision: ApprovalResolutionDecision::Rejected,
+            rationale: Some("not ready".into()),
+            run_id,
+            stage_id: "gated_stage".into(),
+            idempotency_key: None,
+            request_id: Some(uuid::Uuid::new_v4().to_string()),
+        }),
+    )
+    .await
+    .unwrap();
 
-    let resolved = approvals::find_by_id(&pool, approval.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let resolved = stored_approval(&pool, approval.id).await;
     assert_eq!(resolved.decision, ApprovalDecision::Rejected);
 
-    let updated_stage = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let updated_stage = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
         updated_stage.status,
         StageStatus::Blocked,
         "non-manual ResolveApproval rejection must block the stage"
     );
 
-    let advance_items = work_items::list_by_run(&pool, run_id)
+    let advance_items = work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun)
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| item.kind == db::work_item::WorkItemKind::AdvanceRun)
         .count();
     assert_eq!(
         advance_items, 0,
@@ -253,22 +187,25 @@ async fn test_resolve_approval_rejection_matches_reject_stage_semantics() {
 async fn test_resolve_approval_rejects_manual_release_to_implementation_refinement() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::WaitingApproval);
-    run.current_state = Some("state_11_manual_release".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(
+        &pool,
+        idea_id,
+        run_id,
+        RunStatus::WaitingApproval,
+        "state_11_manual_release",
+    )
+    .await;
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "state_11_manual_release".into();
-    stage.stage_type = Some("manual_gate".into());
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(run_id, "state_11_manual_release", ApprovalDecision::Pending);
-    approvals::insert(&pool, &approval).await.unwrap();
+    let approval = seed_pending_approval(
+        &pool,
+        run_id,
+        stage_exec_id,
+        "state_11_manual_release",
+        Some("manual_gate"),
+    )
+    .await;
 
     let handler = make_command_handler(pool.clone());
     handler
@@ -291,16 +228,10 @@ async fn test_resolve_approval_rejects_manual_release_to_implementation_refineme
         .await
         .unwrap();
 
-    let resolved = approvals::find_by_id(&pool, approval.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let resolved = stored_approval(&pool, approval.id).await;
     assert_eq!(resolved.decision, ApprovalDecision::Rejected);
 
-    let rejected_stage = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let rejected_stage = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
         rejected_stage.status,
         StageStatus::Completed,
@@ -315,11 +246,8 @@ async fn test_resolve_approval_rejects_manual_release_to_implementation_refineme
         "rejected manual release must loop back to implementation refinement"
     );
 
-    let advance_items = work_items::list_by_run(&pool, run_id)
+    let advance_items = work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun)
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| item.kind == db::work_item::WorkItemKind::AdvanceRun)
         .count();
     assert_eq!(
         advance_items, 1,
@@ -333,9 +261,7 @@ async fn test_resolve_approval_rejects_manual_release_to_implementation_refineme
 async fn test_reject_manual_gate_can_transition_on_rejected_approval() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
@@ -344,44 +270,35 @@ async fn test_reject_manual_gate_can_transition_on_rejected_approval() {
     run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
     runs::insert(&pool, &run).await.unwrap();
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "state_6_implementation_approval".into();
-    stage.stage_type = Some("manual_gate".into());
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(
+    seed_pending_approval(
+        &pool,
         run_id,
+        stage_exec_id,
         "state_6_implementation_approval",
-        ApprovalDecision::Pending,
-    );
-    approvals::insert(&pool, &approval).await.unwrap();
+        Some("manual_gate"),
+    )
+    .await;
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RejectStage(RejectStageCmd {
-                run_id,
-                stage_id: "state_6_implementation_approval".into(),
-                comment: Some("Refine before implementation".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RejectStage(RejectStageCmd {
+            run_id,
+            stage_id: "state_6_implementation_approval".into(),
+            comment: Some("Refine before implementation".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
-    let rejected_stage = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let rejected_stage = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
         rejected_stage.status,
         StageStatus::Completed,
         "manual_gate rejection must settle the gate so transition predicates can evaluate"
     );
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     let updated_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
@@ -427,9 +344,7 @@ async fn test_reject_manual_gate_can_transition_on_rejected_approval() {
 async fn test_approve_manual_gate_with_post_approval_tasks_sets_running() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -455,23 +370,19 @@ async fn test_approve_manual_gate_with_post_approval_tasks_sets_running() {
     approvals::insert(&pool, &approval).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::ApproveStage(ApproveStageCmd {
-                run_id,
-                stage_id: "state_11_manual_release".into(),
-                comment: Some("Ship it".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::ApproveStage(ApproveStageCmd {
+            run_id,
+            stage_id: "state_11_manual_release".into(),
+            comment: Some("Ship it".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
     // Stage must be Running (not Completed) because post_approval_tasks exist.
-    let updated = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let updated = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
         updated.status,
         StageStatus::Running,
@@ -486,9 +397,7 @@ async fn test_approve_manual_gate_with_post_approval_tasks_sets_running() {
 async fn test_approve_simple_manual_gate_settles_completed() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -502,36 +411,29 @@ async fn test_approve_simple_manual_gate_settles_completed() {
     run.agent_catalog_yaml_path = Some(cat_path);
     runs::insert(&pool, &run).await.unwrap();
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "state_3_initial_proposal_approval".into();
-    stage.stage_type = Some("manual_gate".into());
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(
+    seed_pending_approval(
+        &pool,
         run_id,
+        stage_exec_id,
         "state_3_initial_proposal_approval",
-        ApprovalDecision::Pending,
-    );
-    approvals::insert(&pool, &approval).await.unwrap();
+        Some("manual_gate"),
+    )
+    .await;
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::ApproveStage(ApproveStageCmd {
-                run_id,
-                stage_id: "state_3_initial_proposal_approval".into(),
-                comment: Some("Looks good".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::ApproveStage(ApproveStageCmd {
+            run_id,
+            stage_id: "state_3_initial_proposal_approval".into(),
+            comment: Some("Looks good".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
     // Stage must be Completed because state_3 has no post_approval_tasks.
-    let updated = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let updated = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
         updated.status,
         StageStatus::Completed,
@@ -547,13 +449,9 @@ async fn test_approve_simple_manual_gate_settles_completed() {
 /// enqueue InvokeAgent work items for the post-approval tasks.
 #[tokio::test]
 async fn test_post_approval_tasks_enqueued_after_approval() {
-    use engine::orchestrator::Orchestrator;
-
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -570,33 +468,31 @@ async fn test_post_approval_tasks_enqueued_after_approval() {
     run.current_state = Some("state_11_manual_release".into());
     runs::insert(&pool, &run).await.unwrap();
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "state_11_manual_release".into();
-    stage.stage_type = Some("manual_gate".into());
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(run_id, "state_11_manual_release", ApprovalDecision::Pending);
-    approvals::insert(&pool, &approval).await.unwrap();
+    seed_pending_approval(
+        &pool,
+        run_id,
+        stage_exec_id,
+        "state_11_manual_release",
+        Some("manual_gate"),
+    )
+    .await;
 
     // Approve via CommandHandler — this transitions the stage to Running.
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::ApproveStage(ApproveStageCmd {
-                run_id,
-                stage_id: "state_11_manual_release".into(),
-                comment: Some("Ship it".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::ApproveStage(ApproveStageCmd {
+            run_id,
+            stage_id: "state_11_manual_release".into(),
+            comment: Some("Ship it".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
     // Now call advance_run — the orchestrator should detect the post-approval
     // context and enqueue InvokeAgent work items for the post-approval tasks.
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     // Verify InvokeAgent work items were enqueued for post-approval tasks.
@@ -629,8 +525,6 @@ async fn test_post_approval_tasks_enqueued_after_approval() {
 /// a Running stage, and enqueue tasks.
 #[tokio::test]
 async fn test_end_state_with_tasks_does_not_short_circuit() {
-    use engine::orchestrator::Orchestrator;
-
     let pool = test_pool().await;
 
     let idea_id = IdeaId::new();
@@ -652,9 +546,7 @@ async fn test_end_state_with_tasks_does_not_short_circuit() {
     runs::insert(&pool, &run).await.unwrap();
 
     // No stages yet — the orchestrator should create one and NOT immediately complete.
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     // A stage must have been created for the end state.
@@ -704,12 +596,8 @@ async fn test_end_state_with_tasks_does_not_short_circuit() {
 /// completes.
 #[tokio::test]
 async fn test_n_phase_sequence_ordering() {
-    use engine::orchestrator::Orchestrator;
-
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -726,30 +614,28 @@ async fn test_n_phase_sequence_ordering() {
     run.current_state = Some("state_11_manual_release".into());
     runs::insert(&pool, &run).await.unwrap();
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "state_11_manual_release".into();
-    stage.stage_type = Some("manual_gate".into());
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(run_id, "state_11_manual_release", ApprovalDecision::Pending);
-    approvals::insert(&pool, &approval).await.unwrap();
+    seed_pending_approval(
+        &pool,
+        run_id,
+        stage_exec_id,
+        "state_11_manual_release",
+        Some("manual_gate"),
+    )
+    .await;
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::ApproveStage(ApproveStageCmd {
-                run_id,
-                stage_id: "state_11_manual_release".into(),
-                comment: Some("Ship it".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::ApproveStage(ApproveStageCmd {
+            run_id,
+            stage_id: "state_11_manual_release".into(),
+            comment: Some("Ship it".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     // Only phase 0 tasks should be enqueued — phase 1 waits.
@@ -792,12 +678,8 @@ async fn test_n_phase_sequence_ordering() {
 
 #[tokio::test]
 async fn test_n_phase_does_not_advance_after_failed_agent_execution() {
-    use engine::orchestrator::Orchestrator;
-
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -814,30 +696,28 @@ async fn test_n_phase_does_not_advance_after_failed_agent_execution() {
     run.current_state = Some("state_11_manual_release".into());
     runs::insert(&pool, &run).await.unwrap();
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "state_11_manual_release".into();
-    stage.stage_type = Some("manual_gate".into());
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(run_id, "state_11_manual_release", ApprovalDecision::Pending);
-    approvals::insert(&pool, &approval).await.unwrap();
+    seed_pending_approval(
+        &pool,
+        run_id,
+        stage_exec_id,
+        "state_11_manual_release",
+        Some("manual_gate"),
+    )
+    .await;
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::ApproveStage(ApproveStageCmd {
-                run_id,
-                stage_id: "state_11_manual_release".into(),
-                comment: Some("Ship it".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::ApproveStage(ApproveStageCmd {
+            run_id,
+            stage_id: "state_11_manual_release".into(),
+            comment: Some("Ship it".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     let work_items = db::repos::work_items::list_by_run(&pool, run_id)
@@ -886,12 +766,8 @@ async fn test_n_phase_does_not_advance_after_failed_agent_execution() {
 
 #[tokio::test]
 async fn test_n_phase_fan_in_ignores_historical_failed_attempt_after_valid_claimed_retry() {
-    use engine::orchestrator::Orchestrator;
-
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -908,30 +784,28 @@ async fn test_n_phase_fan_in_ignores_historical_failed_attempt_after_valid_claim
     run.current_state = Some("state_11_manual_release".into());
     runs::insert(&pool, &run).await.unwrap();
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "state_11_manual_release".into();
-    stage.stage_type = Some("manual_gate".into());
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(run_id, "state_11_manual_release", ApprovalDecision::Pending);
-    approvals::insert(&pool, &approval).await.unwrap();
+    seed_pending_approval(
+        &pool,
+        run_id,
+        stage_exec_id,
+        "state_11_manual_release",
+        Some("manual_gate"),
+    )
+    .await;
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::ApproveStage(ApproveStageCmd {
-                run_id,
-                stage_id: "state_11_manual_release".into(),
-                comment: Some("Ship it".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::ApproveStage(ApproveStageCmd {
+            run_id,
+            stage_id: "state_11_manual_release".into(),
+            comment: Some("Ship it".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     let work_items = db::repos::work_items::list_by_run(&pool, run_id)
@@ -1007,22 +881,22 @@ async fn test_n_phase_fan_in_ignores_historical_failed_attempt_after_valid_claim
 #[tokio::test]
 async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_agent() {
     use acp::AcpRuntimeManager;
-    use engine::executor::BackgroundExecutor;
 
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     let agent_exec_id = AgentExecutionId::new();
     let retry_authority_id = format!("p091-retry-authority:{stage_exec_id}");
     let item_id = "targeted-invoke-close-hung-after-output";
     let now = Utc::now();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.current_state = Some("implementation_review".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(
+        &pool,
+        idea_id,
+        run_id,
+        RunStatus::Running,
+        "implementation_review",
+    )
+    .await;
 
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
     stage.stage_id = "implementation_review".into();
@@ -1140,13 +1014,7 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue,
@@ -1160,10 +1028,7 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
         "idle executor pass should recover the stale invoke and surface queued follow-up work"
     );
 
-    let recovered_item = work_items::find_by_id(&pool, item_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let recovered_item = stored_work_item(&pool, item_id).await;
     assert_eq!(recovered_item.status, WorkItemStatus::Completed);
 
     let advance_item = work_items::find_by_id(&pool, &format!("advance-after-invoke:{item_id}"))
@@ -1178,12 +1043,8 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
 /// Pending with incremented attempt_number.
 #[tokio::test]
 async fn test_post_approval_retry_requires_fresh_approval() {
-    use engine::orchestrator::Orchestrator;
-
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -1219,27 +1080,17 @@ async fn test_post_approval_retry_requires_fresh_approval() {
     // Step 1: RetryStage command creates the new attempt and enqueues
     // AdvanceRun. The old stage is Skipped, the new attempt is Pending.
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "state_6_implementation_approval".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(
+            run_id,
+            "state_6_implementation_approval".into(),
+        )),
+    )
+    .await
+    .unwrap();
 
-    let old = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let old = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
         old.status,
         StageStatus::Skipped,
@@ -1261,17 +1112,12 @@ async fn test_post_approval_retry_requires_fresh_approval() {
     // Step 2: P044 §3g — advance_run must restore the retried stage to
     // WaitingApproval on the same stage execution (no lineage fork) and
     // create a fresh Approval record so the operator must re-approve.
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     // The retried stage (attempt=2) must now be WaitingApproval, preserved
     // by ID — not superseded by a new create_stage_for_state execution.
-    let retried_after = stages::find_by_id(&pool, retried_stage.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let retried_after = stored_stage(&pool, retried_stage.id).await;
     assert_eq!(
         retried_after.status,
         StageStatus::WaitingApproval,
@@ -1341,9 +1187,7 @@ async fn test_post_approval_retry_requires_fresh_approval() {
 #[tokio::test]
 async fn test_simple_manual_gate_no_regression() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -1359,35 +1203,28 @@ async fn test_simple_manual_gate_no_regression() {
     run.agent_catalog_yaml_path = Some(cat_path);
     runs::insert(&pool, &run).await.unwrap();
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "state_6_implementation_approval".into();
-    stage.stage_type = Some("manual_gate".into());
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let approval = make_approval(
+    seed_pending_approval(
+        &pool,
         run_id,
+        stage_exec_id,
         "state_6_implementation_approval",
-        ApprovalDecision::Pending,
-    );
-    approvals::insert(&pool, &approval).await.unwrap();
+        Some("manual_gate"),
+    )
+    .await;
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::ApproveStage(ApproveStageCmd {
-                run_id,
-                stage_id: "state_6_implementation_approval".into(),
-                comment: Some("Approved".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::ApproveStage(ApproveStageCmd {
+            run_id,
+            stage_id: "state_6_implementation_approval".into(),
+            comment: Some("Approved".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
-    let updated = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let updated = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
         updated.status,
         StageStatus::Completed,
@@ -1422,7 +1259,6 @@ async fn test_state_11_to_state_12_happy_path() {
     use chrono::Utc;
     use domain::artifact::{Artifact, ArtifactFormat};
     use domain::ids::ArtifactId;
-    use engine::orchestrator::Orchestrator;
 
     let _meta_root_env_lock = META_ROOT_ENV_LOCK.lock().await;
     let pool = test_pool().await;
@@ -1482,22 +1318,18 @@ async fn test_state_11_to_state_12_happy_path() {
 
     // ── Step 1: approve state_11 -> stage transitions to Running ──────────
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::ApproveStage(ApproveStageCmd {
-                run_id,
-                stage_id: "state_11_manual_release".into(),
-                comment: Some("Ship it".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::ApproveStage(ApproveStageCmd {
+            run_id,
+            stage_id: "state_11_manual_release".into(),
+            comment: Some("Ship it".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
-    let s11_after_approval = stages::find_by_id(&pool, stage_11_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let s11_after_approval = stored_stage(&pool, stage_11_id).await;
     assert_eq!(
         s11_after_approval.status,
         StageStatus::Running,
@@ -1664,10 +1496,7 @@ async fn test_state_11_to_state_12_happy_path() {
     // ── Step 6: advance_run settles state_11, transitions to state_12 ────
     orchestrator.advance_run(run_id).await.unwrap();
 
-    let s11_settled = stages::find_by_id(&pool, stage_11_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let s11_settled = stored_stage(&pool, stage_11_id).await;
     assert_eq!(
         s11_settled.status,
         StageStatus::Completed,
@@ -1771,7 +1600,7 @@ async fn test_state_11_to_state_12_happy_path() {
     // ── Step 9: advance_run settles state_12 and marks run Completed ─────
     orchestrator.advance_run(run_id).await.unwrap();
 
-    let s12_settled = stages::find_by_id(&pool, s12.id).await.unwrap().unwrap();
+    let s12_settled = stored_stage(&pool, s12.id).await;
     assert_eq!(
         s12_settled.status,
         StageStatus::Completed,

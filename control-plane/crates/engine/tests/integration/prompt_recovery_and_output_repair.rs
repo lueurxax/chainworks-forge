@@ -148,14 +148,11 @@ async fn test_active_prompt_close_at_limit_does_not_trust_host_retry_marker() {
 
 async fn assert_ordinary_active_prompt_recovery(at_limit_with_untrusted_marker: bool) {
     use acp::AcpRuntimeManager;
-    use engine::executor::BackgroundExecutor;
 
     let pool = test_pool().await;
     let workspace_root = tempfile::tempdir().unwrap();
     let workspace_root = workspace_root.path().display().to_string();
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     let now = Utc::now();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
@@ -169,13 +166,7 @@ async fn assert_ordinary_active_prompt_recovery(at_limit_with_untrusted_marker: 
     stage.started_at = now;
     stages::insert(&pool, &stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![Arc::new(
         ActivePromptCloseOnceAdapter::default(),
     )]));
@@ -526,9 +517,7 @@ async fn assert_host_interruption_prompt_result(
     } else {
         test_pool().await
     };
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_execution_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.workspace_root = workspace.path().display().to_string();
@@ -545,13 +534,7 @@ async fn assert_host_interruption_prompt_result(
     let acp = Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![
         adapter.clone()
     ]));
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = Arc::new(
         if progress == HostRetryProgress::NonHostCancelledAtResultGate {
             engine::executor::BackgroundExecutor::new_with_steward_runtime_inputs_and_db_writer(
@@ -694,19 +677,11 @@ async fn assert_host_interruption_prompt_result(
             "non-host cancellation must still reach P082 claim-CAS quarantine"
         );
         assert_eq!(
-            work_items::find_by_id(&pool, &running[0].id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
+            stored_work_item(&pool, &running[0].id).await.status,
             WorkItemStatus::Failed
         );
         assert_eq!(
-            agent_executions::find_by_id(&pool, execution.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
+            stored_agent_execution(&pool, execution.id).await.status,
             AgentStatus::Cancelled
         );
         assert_eq!(
@@ -776,14 +751,8 @@ async fn assert_host_interruption_prompt_result(
             .await
             .unwrap();
         }
-        let before_settlement = work_items::find_by_id(&pool, &running[0].id)
-            .await
-            .unwrap()
-            .unwrap();
-        let before_execution = agent_executions::find_by_id(&pool, execution.id)
-            .await
-            .unwrap()
-            .unwrap();
+        let before_settlement = stored_work_item(&pool, &running[0].id).await;
+        let before_execution = stored_agent_execution(&pool, execution.id).await;
         let epochs = scheduler::list_host_interruption_epochs_by_run(&pool, &run_id.to_string())
             .await
             .unwrap();
@@ -805,10 +774,7 @@ async fn assert_host_interruption_prompt_result(
                 .await
                 .unwrap()
                 .unwrap();
-            let current_stage = stages::find_by_id(&pool, stage_execution_id)
-                .await
-                .unwrap()
-                .unwrap();
+            let current_stage = stored_stage(&pool, stage_execution_id).await;
             let work_items = work_items::list_by_run(&pool, run_id).await.unwrap();
             assert_eq!(
                 (
@@ -881,10 +847,7 @@ async fn assert_host_interruption_prompt_result(
                 event_bus::new_bus(16),
             );
             recovery.run_startup_repair().await.unwrap();
-            let recovered = work_items::find_by_id(&pool, &running[0].id)
-                .await
-                .unwrap()
-                .unwrap();
+            let recovered = stored_work_item(&pool, &running[0].id).await;
             assert_eq!(recovered.status, WorkItemStatus::Pending);
             assert!(
                 serde_json::from_str::<serde_json::Value>(&recovered.payload_json)
@@ -922,11 +885,7 @@ async fn assert_host_interruption_prompt_result(
             adapter.finish_retry.notify_one();
             assert!(executor.process_next_item().await.unwrap());
             assert_eq!(
-                work_items::find_by_id(&pool, &recovered.id)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .status,
+                stored_work_item(&pool, &recovered.id).await.status,
                 WorkItemStatus::Completed
             );
             let requests = adapter.requests.lock().unwrap();
@@ -959,10 +918,7 @@ async fn assert_host_interruption_prompt_result(
         assert_eq!(summary.runtime_cleanup_failed, 1);
         assert_eq!(summary.retries_deferred_cleanup_failed, 1);
         assert_eq!(summary.retries_enqueued, 0);
-        let held = work_items::find_by_id(&pool, &running[0].id)
-            .await
-            .unwrap()
-            .unwrap();
+        let held = stored_work_item(&pool, &running[0].id).await;
         assert_eq!(held.status, WorkItemStatus::Running);
         if fail_diagnostic_read {
             sqlx::query(
@@ -1034,19 +990,11 @@ async fn assert_host_interruption_prompt_result(
         assert_eq!(after[0].attempt_count, held.attempt_count);
         assert_eq!(after[0].last_error, held.last_error);
         assert_eq!(
-            agent_executions::find_by_id(&pool, execution.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
+            stored_agent_execution(&pool, execution.id).await.status,
             AgentStatus::Cancelled
         );
         assert_eq!(
-            stages::find_by_id(&pool, stage_execution_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
+            stored_stage(&pool, stage_execution_id).await.status,
             StageStatus::Running
         );
         assert_eq!(
@@ -1136,16 +1084,9 @@ async fn assert_host_interruption_prompt_result(
         .unwrap()
         .unwrap());
     }
-    let owned_retry = work_items::find_by_id(&pool, &pending.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let owned_retry = stored_work_item(&pool, &pending.id).await;
     let owned_item_count = work_items::list_by_run(&pool, run_id).await.unwrap().len();
-    let owned_stage_status = stages::find_by_id(&pool, stage_execution_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .status;
+    let owned_stage_status = stored_stage(&pool, stage_execution_id).await.status;
     if fail_diagnostic_read {
         // Force the old worker's generic error finalizer after host ownership
         // transferred, without a production-only test hook or live DB access.
@@ -1199,19 +1140,11 @@ async fn assert_host_interruption_prompt_result(
         assert!(outcome.unwrap());
     }
     assert_eq!(
-        agent_executions::find_by_id(&pool, execution.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        stored_agent_execution(&pool, execution.id).await.status,
         AgentStatus::Cancelled
     );
     assert_eq!(
-        stages::find_by_id(&pool, stage_execution_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        stored_stage(&pool, stage_execution_id).await.status,
         owned_stage_status
     );
     let claim = artifact_contracts::load_source_generation_claim(&pool, &claim_key)
@@ -1314,7 +1247,6 @@ async fn assert_host_interruption_prompt_result(
 async fn proposal_088_code_writer_stale_implementation_active_enters_receipt_path_not_auto_requeue()
 {
     use acp::AcpRuntimeManager;
-    use engine::executor::BackgroundExecutor;
 
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("p088-stale-implementation-active.sqlite");
@@ -1329,9 +1261,7 @@ async fn proposal_088_code_writer_stale_implementation_active_enters_receipt_pat
         .output()
         .expect("git init should run");
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     let output_path = tmp
         .path()
         .join(".chainworks/review/implementation-summary.json");
@@ -1350,13 +1280,7 @@ async fn proposal_088_code_writer_stale_implementation_active_enters_receipt_pat
     stage.owner_agent = Some("code_writer".into());
     stages::insert(&pool, &stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![Arc::new(
         P088StaleImplementationActiveAdapter,
     )]));
@@ -1486,9 +1410,7 @@ async fn proposal_088_startup_repair_recovers_receipt_artifact_without_db_row() 
         .await
         .expect("test shared DbWriter registration failed");
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.artifact_root = tmp.path().to_string_lossy().into_owned();
@@ -1644,9 +1566,7 @@ async fn proposal_090_startup_repair_publishes_recovered_committed_active_pointe
     let db_path = tmp.path().join("p090-startup-recovery.sqlite");
     let pool = file_backed_test_pool(&db_path).await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.artifact_root = tmp.path().to_string_lossy().into_owned();

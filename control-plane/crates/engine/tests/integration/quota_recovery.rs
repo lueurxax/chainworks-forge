@@ -1,9 +1,7 @@
 async fn assert_terminal_quota_preclaim_replay(valid_outputs: bool, same_owner: bool) {
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.current_state = Some("implementation".into());
@@ -118,11 +116,7 @@ async fn assert_terminal_quota_preclaim_replay(valid_outputs: bool, same_owner: 
         WorkItemStatus::Failed
     };
     assert_eq!(
-        work_items::find_by_id(&pool, &claimed.work_item_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        stored_work_item(&pool, &claimed.work_item_id).await.status,
         expected_status
     );
     let generations_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_generations")
@@ -177,13 +171,15 @@ async fn quota_ledger_terminal_preclaim_replay_rejects_foreign_output_claim() {
 #[tokio::test]
 async fn quota_ledger_missing_facts_requires_explicit_retry_after_verified_reset() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("proposal_refined".into());
-    runs::insert(&pool, &run).await.unwrap();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
+    seed_run_at(
+        &pool,
+        idea_id,
+        run_id,
+        RunStatus::Blocked,
+        "proposal_refined",
+    )
+    .await;
     let mut stage = make_stage(stage_id, run_id, StageStatus::Failed);
     stage.stage_id = "proposal_refined".into();
     stage.completed_at = Some(Utc::now() - chrono::Duration::minutes(2));
@@ -217,22 +213,12 @@ async fn quota_ledger_missing_facts_requires_explicit_retry_after_verified_reset
         0,
         "NULL facts must not be treated as proof of quota failure for automatic retry"
     );
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "proposal_refined".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(run_id, "proposal_refined".into())),
+    )
+    .await
+    .unwrap();
     let stages_after = stages::list_by_run(&pool, run_id).await.unwrap();
     assert_eq!(stages_after.len(), 2);
     let target = stages_after
@@ -272,14 +258,9 @@ async fn quota_ledger_missing_facts_requires_explicit_retry_after_verified_reset
 async fn quota_ledger_elapsed_auto_resume_schedules_stage_retry_once() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("implementation".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "implementation").await;
 
     let mut stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
     stage.stage_id = "implementation".into();
@@ -316,10 +297,7 @@ async fn quota_ledger_elapsed_auto_resume_schedules_stage_retry_once() {
         .unwrap();
     assert_eq!(scheduled, 1);
 
-    let old_after = stages::find_by_id(&pool, old_stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let old_after = stored_stage(&pool, old_stage_exec_id).await;
     assert_eq!(old_after.status, StageStatus::Skipped);
 
     let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
@@ -389,14 +367,8 @@ async fn quota_ledger_elapsed_auto_resume_does_not_roll_clock_reset_into_next_da
         .unwrap()
         .with_timezone(&Utc);
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("implementation".into());
-    runs::insert(&pool, &run).await.unwrap();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "implementation").await;
 
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Failed);
     stage.stage_id = "implementation".into();
@@ -480,14 +452,15 @@ async fn quota_ledger_auto_resume_reconciles_historical_daily_reset_before_retry
         .unwrap()
         .with_timezone(&Utc);
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("proposal_refined".into());
-    runs::insert(&pool, &run).await.unwrap();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
+    seed_run_at(
+        &pool,
+        idea_id,
+        run_id,
+        RunStatus::Blocked,
+        "proposal_refined",
+    )
+    .await;
 
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Failed);
     stage.stage_id = "proposal_refined".into();
@@ -586,14 +559,15 @@ async fn quota_ledger_auto_resume_defers_fallback_before_explicit_claude_reset()
     let retry_now = Utc::now();
     let fallback_retry_after = retry_now - chrono::Duration::minutes(1);
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("proposal_refined".into());
-    runs::insert(&pool, &run).await.unwrap();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
+    seed_run_at(
+        &pool,
+        idea_id,
+        run_id,
+        RunStatus::Blocked,
+        "proposal_refined",
+    )
+    .await;
 
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Failed);
     stage.stage_id = "proposal_refined".into();
@@ -674,15 +648,17 @@ async fn quota_ledger_auto_resume_defers_fallback_before_explicit_claude_reset()
 async fn quota_ledger_elapsed_auto_resume_selects_current_stage_despite_newer_historical_ledger() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let earlier_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, earlier_stage_exec_id) = new_stage_ids();
     let latest_stage_exec_id = StageExecutionId::new();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("proposal_refined".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(
+        &pool,
+        idea_id,
+        run_id,
+        RunStatus::Blocked,
+        "proposal_refined",
+    )
+    .await;
 
     let mut earlier_stage = make_stage(earlier_stage_exec_id, run_id, StageStatus::Failed);
     earlier_stage.stage_id = "proposal_reviewed".into();
@@ -775,14 +751,9 @@ async fn quota_ledger_elapsed_auto_resume_selects_current_stage_despite_newer_hi
 async fn quota_ledger_elapsed_auto_resume_skips_when_run_has_active_work() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("implementation".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "implementation").await;
 
     let mut stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
     stage.stage_id = "implementation".into();
@@ -862,9 +833,7 @@ async fn quota_ledger_elapsed_auto_resume_skips_when_run_has_active_work() {
 async fn quota_ledger_elapsed_auto_resume_skips_settled_cancelled_run() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Blocked);

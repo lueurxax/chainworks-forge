@@ -2,6 +2,9 @@
 #[path = "fixtures/acp_session.rs"]
 mod acp_session;
 
+#[path = "fixtures/workflow_yaml.rs"]
+mod workflow_fixtures;
+
 #[path = "fixtures/executor_queue.rs"]
 mod executor_queue;
 use executor_queue::process_due_item;
@@ -53,6 +56,7 @@ use domain::workflow_conflict::{
 use domain::PrincipalClass;
 use engine::command_handler::{CommandHandler, CommandResult};
 use engine::event_bus;
+use engine::executor::BackgroundExecutor;
 use engine::orchestrator::Orchestrator;
 use engine::recovery::RecoveryService;
 use engine::work_queue::WorkQueue;
@@ -201,6 +205,168 @@ fn make_approval(run_id: RunId, stage_id: &str, decision: ApprovalDecision) -> A
         comment: None,
         expires_at: None,
     }
+}
+
+async fn seed_workspace_stage(
+    pool: &sqlx::SqlitePool,
+    workspace: &str,
+    (workflow_id, workflow_title): (&str, &str),
+    (stage_id, stage_label): (&str, &str),
+) -> (RunId, StageExecutionId) {
+    let (idea_id, run_id, stage_execution_id) = new_stage_ids();
+    ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+    runs::insert(
+        pool,
+        &Run {
+            id: run_id,
+            idea_id,
+            status: RunStatus::Running,
+            workflow_id: workflow_id.into(),
+            workflow_title: workflow_title.into(),
+            workspace_root: workspace.to_owned(),
+            artifact_root: workspace.to_owned(),
+            started_at: Utc::now(),
+            ..crate::test_records::run()
+        },
+    )
+    .await
+    .unwrap();
+    let mut execution = make_stage(stage_execution_id, run_id, StageStatus::Running);
+    execution.stage_id = stage_id.into();
+    execution.label = stage_label.into();
+    stages::insert(pool, &execution).await.unwrap();
+    (run_id, stage_execution_id)
+}
+
+fn executor_and_queue(
+    pool: &sqlx::SqlitePool,
+    acp: Arc<acp::AcpRuntimeManager>,
+) -> (WorkQueue, engine::executor::BackgroundExecutor) {
+    let (events, queue, orchestrator) = runtime_parts(pool);
+    let executor = engine::executor::BackgroundExecutor::new(
+        pool.clone(),
+        queue.clone(),
+        orchestrator,
+        acp,
+        events,
+    );
+    (queue, executor)
+}
+
+fn new_stage_ids() -> (IdeaId, RunId, StageExecutionId) {
+    (IdeaId::new(), RunId::new(), StageExecutionId::new())
+}
+
+async fn seed_run_at(
+    pool: &sqlx::SqlitePool,
+    idea_id: IdeaId,
+    run_id: RunId,
+    status: RunStatus,
+    state: &str,
+) {
+    ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+    let mut run = make_run(run_id, idea_id, status);
+    run.current_state = Some(state.into());
+    runs::insert(pool, &run).await.unwrap();
+}
+
+async fn seed_pending_approval(
+    pool: &sqlx::SqlitePool,
+    run_id: RunId,
+    stage_execution_id: StageExecutionId,
+    stage_id: &str,
+    stage_type: Option<&str>,
+) -> Approval {
+    let mut stage = make_stage(stage_execution_id, run_id, StageStatus::WaitingApproval);
+    stage.stage_id = stage_id.into();
+    stage.stage_type = stage_type.map(str::to_owned);
+    stages::insert(pool, &stage).await.unwrap();
+    let approval = make_approval(run_id, stage_id, ApprovalDecision::Pending);
+    approvals::insert(pool, &approval).await.unwrap();
+    approval
+}
+
+async fn work_of_kind(
+    pool: &sqlx::SqlitePool,
+    run_id: RunId,
+    kind: WorkItemKind,
+) -> impl Iterator<Item = db::work_item::WorkItem> {
+    work_items::list_by_run(pool, run_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(move |item| item.kind == kind)
+}
+
+fn runtime_parts(
+    pool: &sqlx::SqlitePool,
+) -> (event_bus::EventSender, WorkQueue, Arc<Orchestrator>) {
+    let events = event_bus::new_bus(64);
+    let queue = WorkQueue::new(pool.clone());
+    let orchestrator = Arc::new(Orchestrator::new(
+        pool.clone(),
+        events.clone(),
+        queue.clone(),
+    ));
+    (events, queue, orchestrator)
+}
+
+fn test_orchestrator(pool: &sqlx::SqlitePool) -> Orchestrator {
+    let events = event_bus::new_bus(64);
+    let queue = WorkQueue::new(pool.clone());
+    Orchestrator::new(pool.clone(), events, queue)
+}
+
+async fn seed_idea_and_run(
+    pool: &sqlx::SqlitePool,
+    idea_id: IdeaId,
+    run_id: RunId,
+    status: RunStatus,
+) {
+    ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+    runs::insert(pool, &make_run(run_id, idea_id, status))
+        .await
+        .unwrap();
+}
+
+fn retry_stage_command(run_id: RunId, stage_id: String) -> RetryStageCmd {
+    RetryStageCmd {
+        run_id,
+        stage_id,
+        consume_quota_budget_now: false,
+        agent_execution_id: None,
+        legacy_discovery_override_policy: None,
+        legacy_discovery_override_reason: None,
+        operator_instruction: None,
+        request_id: Some(uuid::Uuid::new_v4().to_string()),
+    }
+}
+
+// boundary-no-op: scenarios still submit commands through the same handler with the fixture caller.
+async fn fixture_command(
+    handler: &CommandHandler,
+    command: Command,
+) -> anyhow::Result<engine::command_handler::Commanded> {
+    handler.handle(command, CallerContext::test_fixture()).await
+}
+
+async fn stored_stage(pool: &sqlx::SqlitePool, id: StageExecutionId) -> StageExecution {
+    stages::find_by_id(pool, id).await.unwrap().unwrap()
+}
+
+async fn stored_approval(pool: &sqlx::SqlitePool, id: ApprovalId) -> Approval {
+    approvals::find_by_id(pool, id).await.unwrap().unwrap()
+}
+
+async fn stored_agent_execution(pool: &sqlx::SqlitePool, id: AgentExecutionId) -> AgentExecution {
+    agent_executions::find_by_id(pool, id)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn stored_work_item(pool: &sqlx::SqlitePool, id: &str) -> db::work_item::WorkItem {
+    work_items::find_by_id(pool, id).await.unwrap().unwrap()
 }
 
 fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {

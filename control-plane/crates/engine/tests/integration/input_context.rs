@@ -172,14 +172,10 @@ async fn assert_p049_targeted_rehydration(scenario: &str) {
     let result = make_command_handler(pool.clone())
         .handle(
             Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: stage_id.into(),
                 consume_quota_budget_now: true,
                 agent_execution_id: Some(failed.id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
                 operator_instruction: Some("PRESERVE_RETRY_OBLIGATION".into()),
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
+                ..retry_stage_command(run_id, stage_id.into())
             }),
             CallerContext::test_fixture(),
         )
@@ -361,13 +357,9 @@ async fn assert_input_context_failure_stays_terminal(
     fixture_message: Option<&'static str>,
     reject_diagnostic_write: bool,
 ) {
-    use engine::executor::BackgroundExecutor;
-
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let workflow_json = serde_json::json!({
         "workflow": {"id": "p049_preflight"},
@@ -564,11 +556,7 @@ async fn assert_input_context_failure_stays_terminal(
         "AdvanceRun must settle the failed stage"
     );
     assert_eq!(
-        stages::find_by_id(&pool, stage_exec_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        stored_stage(&pool, stage_exec_id).await.status,
         StageStatus::Failed
     );
     assert_eq!(
@@ -667,8 +655,6 @@ impl acp::adapters::AcpAdapter for InputContextContinuationLaunchProbe {
 #[tokio::test]
 async fn p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_final_prompt_before_launch(
 ) {
-    use engine::executor::BackgroundExecutor;
-
     for scenario in [
         "deleted_snapshot",
         "oversized_final_prompt",
@@ -678,9 +664,7 @@ async fn p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_
         let delete_snapshot = scenario == "deleted_snapshot";
         let pool = test_pool().await;
         let tmp = tempfile::tempdir().unwrap();
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
+        let (idea_id, run_id, stage_id) = new_stage_ids();
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
         let mut run = make_run(run_id, idea_id, RunStatus::Running);
         run.workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -740,13 +724,7 @@ async fn p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_
             .bind(run_id.to_string()).bind(stage_id.to_string()).bind(execution.id.to_string())
             .bind("a".repeat(64)).bind(serde_json::json!({"operator_instruction": instruction}).to_string())
             .bind(&now).execute(&pool).await.unwrap();
-        let events = event_bus::new_bus(64);
-        let queue = WorkQueue::new(pool.clone());
-        let orchestrator = Arc::new(Orchestrator::new(
-            pool.clone(),
-            events.clone(),
-            queue.clone(),
-        ));
+        let (events, queue, orchestrator) = runtime_parts(&pool);
         let launches = Arc::new(AtomicUsize::new(0));
         let manager = Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(
             InputContextContinuationLaunchProbe(launches.clone()),
@@ -788,11 +766,7 @@ async fn p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_
             "failure diagnostic must be durable"
         );
         assert_eq!(
-            agent_executions::find_by_id(&pool, execution.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
+            stored_agent_execution(&pool, execution.id).await.status,
             AgentStatus::Completed
         );
     }

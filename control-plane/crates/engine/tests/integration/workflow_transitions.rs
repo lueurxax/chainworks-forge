@@ -2,59 +2,15 @@
 async fn test_advance_run_consumes_pending_compute_retry_stage() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
     let temp = tempfile::tempdir().unwrap();
     let workflow_path = temp.path().join("workflow.yaml");
     let catalog_path = temp.path().join("catalog.yaml");
-    std::fs::write(
-        &workflow_path,
-        r#"
-workflow:
-  id: compute-retry
-initial_state: build
-states:
-  build:
-    label: Build
-    owner: worker
-    run:
-      sequence:
-        - agent: worker
-          task: implement
-          outputs:
-            - implementation_progress
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        &catalog_path,
-        r#"
-backend_profiles:
-  worker_profile:
-    provider: claude
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields:
-      - resolution_mode
-      - requires_operator_confirmation
-      - recommended_action
-      - rationale_summary
-agents:
-  - id: worker
-    system_role: lead
-    backend_profile: worker_profile
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-"#,
-    )
-    .unwrap();
+    std::fs::write(&workflow_path, workflow_fixtures::COMPUTE_RETRY_WORKFLOW).unwrap();
+    std::fs::write(&catalog_path, workflow_fixtures::COMPUTE_RETRY_CATALOG).unwrap();
 
     let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
     run.current_state = Some("build".into());
@@ -68,22 +24,12 @@ agents:
     stages::insert(&pool, &old_stage).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "build".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(run_id, "build".into())),
+    )
+    .await
+    .unwrap();
 
     let pending_retry = stages::list_by_run(&pool, run_id)
         .await
@@ -93,15 +39,10 @@ agents:
         .expect("RetryStage must create attempt=2");
     assert_eq!(pending_retry.status, StageStatus::Pending);
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
-    let retry_after = stages::find_by_id(&pool, pending_retry.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let retry_after = stored_stage(&pool, pending_retry.id).await;
     assert_eq!(
         retry_after.status,
         StageStatus::Running,
@@ -125,11 +66,8 @@ agents:
         "advance_run must not fork an extra build stage execution"
     );
 
-    let invoke_items: Vec<_> = db::repos::work_items::list_by_run(&pool, run_id)
+    let invoke_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::InvokeAgent)
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|w| w.kind == db::work_item::WorkItemKind::InvokeAgent)
         .collect();
     assert_eq!(invoke_items.len(), 1);
     assert!(
@@ -144,59 +82,15 @@ agents:
 async fn test_advance_run_kickstarts_running_compute_retry_without_invokes() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let retry_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, retry_stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
     let temp = tempfile::tempdir().unwrap();
     let workflow_path = temp.path().join("workflow.yaml");
     let catalog_path = temp.path().join("catalog.yaml");
-    std::fs::write(
-        &workflow_path,
-        r#"
-workflow:
-  id: compute-retry
-initial_state: build
-states:
-  build:
-    label: Build
-    owner: worker
-    run:
-      sequence:
-        - agent: worker
-          task: implement
-          outputs:
-            - implementation_progress
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        &catalog_path,
-        r#"
-backend_profiles:
-  worker_profile:
-    provider: claude
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields:
-      - resolution_mode
-      - requires_operator_confirmation
-      - recommended_action
-      - rationale_summary
-agents:
-  - id: worker
-    system_role: lead
-    backend_profile: worker_profile
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-"#,
-    )
-    .unwrap();
+    std::fs::write(&workflow_path, workflow_fixtures::COMPUTE_RETRY_WORKFLOW).unwrap();
+    std::fs::write(&catalog_path, workflow_fixtures::COMPUTE_RETRY_CATALOG).unwrap();
 
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.current_state = Some("build".into());
@@ -210,22 +104,14 @@ agents:
     retry_stage.retry_reason = Some("operator_retry".into());
     stages::insert(&pool, &retry_stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
-    let retry_after = stages::find_by_id(&pool, retry_stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let retry_after = stored_stage(&pool, retry_stage_exec_id).await;
     assert_eq!(retry_after.status, StageStatus::Running);
 
-    let invoke_items: Vec<_> = db::repos::work_items::list_by_run(&pool, run_id)
+    let invoke_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::InvokeAgent)
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|w| w.kind == db::work_item::WorkItemKind::InvokeAgent)
         .collect();
     assert_eq!(
         invoke_items.len(),
@@ -244,9 +130,7 @@ agents:
 async fn test_self_loop_transition_creates_next_iteration_before_reentering() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let completed_stage_id = StageExecutionId::new();
+    let (idea_id, run_id, completed_stage_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -396,9 +280,7 @@ agents:
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
 
     orchestrator.advance_run(run_id).await.unwrap();
 
@@ -420,11 +302,8 @@ agents:
         .expect("self-loop must create iteration 2");
     assert_eq!(next_iteration.status, StageStatus::Pending);
 
-    let advance_items: Vec<_> = db::repos::work_items::list_by_run(&pool, run_id)
+    let advance_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun)
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|w| w.kind == db::work_item::WorkItemKind::AdvanceRun)
         .collect();
     assert_eq!(
         advance_items.len(),
@@ -434,21 +313,15 @@ agents:
 
     orchestrator.advance_run(run_id).await.unwrap();
 
-    let next_after_reentry = stages::find_by_id(&pool, next_iteration.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let next_after_reentry = stored_stage(&pool, next_iteration.id).await;
     assert_eq!(
         next_after_reentry.status,
         StageStatus::Running,
         "queued self-loop re-entry must start the pending next iteration"
     );
 
-    let invoke_items: Vec<_> = db::repos::work_items::list_by_run(&pool, run_id)
+    let invoke_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::InvokeAgent)
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|w| w.kind == db::work_item::WorkItemKind::InvokeAgent)
         .collect();
     assert_eq!(invoke_items.len(), 1);
     assert!(
@@ -463,9 +336,7 @@ agents:
 async fn test_end_state_self_transition_completes_run_without_reentering() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let completed_stage_id = StageExecutionId::new();
+    let (idea_id, run_id, completed_stage_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -495,31 +366,7 @@ states:
 "#,
     )
     .unwrap();
-    std::fs::write(
-        &catalog_path,
-        r#"
-backend_profiles:
-  worker_profile:
-    provider: claude
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields:
-      - resolution_mode
-      - requires_operator_confirmation
-      - recommended_action
-      - rationale_summary
-agents:
-  - id: worker
-    backend_profile: worker_profile
-    system_role: lead
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-"#,
-    )
-    .unwrap();
+    std::fs::write(&catalog_path, workflow_fixtures::TERMINAL_WORKER_CATALOG).unwrap();
 
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.current_state = Some("done".into());
@@ -543,9 +390,7 @@ agents:
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
 
     orchestrator.advance_run(run_id).await.unwrap();
 
@@ -564,11 +409,8 @@ agents:
         "end-state self-transition must not create another finalization stage"
     );
 
-    let advance_items: Vec<_> = db::repos::work_items::list_by_run(&pool, run_id)
+    let advance_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun)
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|w| w.kind == db::work_item::WorkItemKind::AdvanceRun)
         .collect();
     assert!(
         advance_items.is_empty(),
@@ -580,9 +422,7 @@ agents:
 async fn test_end_state_failed_retry_after_completed_attempt_keeps_run_completed() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let completed_stage_id = StageExecutionId::new();
+    let (idea_id, run_id, completed_stage_id) = new_stage_ids();
     let failed_stage_id = StageExecutionId::new();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
@@ -610,31 +450,7 @@ states:
 "#,
     )
     .unwrap();
-    std::fs::write(
-        &catalog_path,
-        r#"
-backend_profiles:
-  worker_profile:
-    provider: claude
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields:
-      - resolution_mode
-      - requires_operator_confirmation
-      - recommended_action
-      - rationale_summary
-agents:
-  - id: worker
-    backend_profile: worker_profile
-    system_role: lead
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-"#,
-    )
-    .unwrap();
+    std::fs::write(&catalog_path, workflow_fixtures::TERMINAL_WORKER_CATALOG).unwrap();
 
     let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
     run.current_state = Some("done".into());
@@ -661,9 +477,7 @@ agents:
     failed_stage.completed_at = Some(Utc::now());
     stages::insert(&pool, &failed_stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
 
     orchestrator.advance_run(run_id).await.unwrap();
 
@@ -859,9 +673,7 @@ agents:
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
+    let orchestrator = test_orchestrator(&pool);
 
     orchestrator.advance_run(run_id).await.unwrap();
 
@@ -896,9 +708,7 @@ async fn test_proposal_017_code_writer_start_missing_handoff_blocks_before_invok
     let db_path = temp.path().join("missing-handoff.sqlite");
     let pool = file_backed_test_pool(&db_path).await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_execution_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -932,46 +742,7 @@ states:
 "#,
     )
     .unwrap();
-    std::fs::write(
-        &catalog_path,
-        r#"
-artifacts:
-  lead_resolution: ${CHAINWORKS_META_ROOT:-.chainworks}/mediation/lead-resolution.json
-  approved_proposal: ${CHAINWORKS_META_ROOT:-.chainworks}/proposals/approved/proposal.md
-  implementation_self_assessment: ${CHAINWORKS_META_ROOT:-.chainworks}/implementation/self-assessment.json
-backend_profiles:
-  code_writer_profile:
-    provider: codex
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields:
-      - resolution_mode
-      - requires_operator_confirmation
-      - recommended_action
-      - rationale_summary
-  implementation_self_assessment_v2:
-    format: json
-    required_fields:
-      - implementation_complete
-      - verification_green
-      - remaining_code_tasks
-      - handoff_tasks
-      - known_risks
-      - tests_run
-      - docs_impacted
-agents:
-  - id: code_writer
-    system_role: lead
-    backend_profile: code_writer_profile
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-    output_contract: implementation_self_assessment_v2
-"#,
-    )
-    .unwrap();
+    std::fs::write(&catalog_path, workflow_fixtures::IMPLEMENTATION_CATALOG).unwrap();
 
     let meta_root = temp.path().join(".chainworks");
     std::fs::create_dir_all(&meta_root).unwrap();
@@ -990,17 +761,12 @@ agents:
     pending_stage.label = "Implementation".into();
     stages::insert(&pool, &pending_stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
+    let orchestrator = test_orchestrator(&pool);
 
     orchestrator.advance_run(run_id).await.unwrap();
 
-    let invoke_items: Vec<_> = work_items::list_by_run(&pool, run_id)
+    let invoke_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::InvokeAgent)
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|w| w.kind == db::work_item::WorkItemKind::InvokeAgent)
         .collect();
     assert!(
         invoke_items.is_empty(),
@@ -1009,10 +775,7 @@ agents:
 
     let stored_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(stored_run.status, RunStatus::Blocked);
-    let stored_stage = stages::find_by_id(&pool, stage_execution_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let stored_stage = stored_stage(&pool, stage_execution_id).await;
     assert_eq!(stored_stage.status, StageStatus::Blocked);
 
     let handoff = workflow_conflicts::get_implementation_handoff_status(&pool, run_id)
@@ -1050,9 +813,7 @@ async fn test_proposal_017_invalid_proposal_current_surfaces_fail_and_blocked_pr
         .await
         .unwrap();
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_execution_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -1086,46 +847,7 @@ states:
 "#,
     )
     .unwrap();
-    std::fs::write(
-        &catalog_path,
-        r#"
-artifacts:
-  lead_resolution: ${CHAINWORKS_META_ROOT:-.chainworks}/mediation/lead-resolution.json
-  approved_proposal: ${CHAINWORKS_META_ROOT:-.chainworks}/proposals/approved/proposal.md
-  implementation_self_assessment: ${CHAINWORKS_META_ROOT:-.chainworks}/implementation/self-assessment.json
-backend_profiles:
-  code_writer_profile:
-    provider: codex
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields:
-      - resolution_mode
-      - requires_operator_confirmation
-      - recommended_action
-      - rationale_summary
-  implementation_self_assessment_v2:
-    format: json
-    required_fields:
-      - implementation_complete
-      - verification_green
-      - remaining_code_tasks
-      - handoff_tasks
-      - known_risks
-      - tests_run
-      - docs_impacted
-agents:
-  - id: code_writer
-    system_role: lead
-    backend_profile: code_writer_profile
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-    output_contract: implementation_self_assessment_v2
-"#,
-    )
-    .unwrap();
+    std::fs::write(&catalog_path, workflow_fixtures::IMPLEMENTATION_CATALOG).unwrap();
 
     let meta_root = temp.path().join(".chainworks");
     std::fs::create_dir_all(&meta_root).unwrap();
@@ -1175,9 +897,7 @@ agents:
     pending_stage.label = "Implementation".into();
     stages::insert(&pool, &pending_stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
+    let orchestrator = test_orchestrator(&pool);
 
     orchestrator.advance_run(run_id).await.unwrap();
 
@@ -1214,9 +934,7 @@ async fn test_proposal_017_code_writer_start_snapshots_proposal_current_before_i
         .await
         .unwrap();
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_execution_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
@@ -1250,46 +968,7 @@ states:
 "#,
     )
     .unwrap();
-    std::fs::write(
-        &catalog_path,
-        r#"
-artifacts:
-  lead_resolution: ${CHAINWORKS_META_ROOT:-.chainworks}/mediation/lead-resolution.json
-  approved_proposal: ${CHAINWORKS_META_ROOT:-.chainworks}/proposals/approved/proposal.md
-  implementation_self_assessment: ${CHAINWORKS_META_ROOT:-.chainworks}/implementation/self-assessment.json
-backend_profiles:
-  code_writer_profile:
-    provider: codex
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields:
-      - resolution_mode
-      - requires_operator_confirmation
-      - recommended_action
-      - rationale_summary
-  implementation_self_assessment_v2:
-    format: json
-    required_fields:
-      - implementation_complete
-      - verification_green
-      - remaining_code_tasks
-      - handoff_tasks
-      - known_risks
-      - tests_run
-      - docs_impacted
-agents:
-  - id: code_writer
-    system_role: lead
-    backend_profile: code_writer_profile
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-    output_contract: implementation_self_assessment_v2
-"#,
-    )
-    .unwrap();
+    std::fs::write(&catalog_path, workflow_fixtures::IMPLEMENTATION_CATALOG).unwrap();
 
     let meta_root = temp.path().join(".chainworks");
     std::fs::create_dir_all(&meta_root).unwrap();
@@ -1423,17 +1102,12 @@ agents:
     pending_stage.label = "Implementation".into();
     stages::insert(&pool, &pending_stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
+    let orchestrator = test_orchestrator(&pool);
 
     orchestrator.advance_run(run_id).await.unwrap();
 
-    let invoke_items: Vec<_> = work_items::list_by_run(&pool, run_id)
+    let invoke_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::InvokeAgent)
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|w| w.kind == db::work_item::WorkItemKind::InvokeAgent)
         .collect();
     assert!(
         !invoke_items.is_empty(),
@@ -1575,9 +1249,7 @@ async fn implementation_status_transitions_use_active_contract_summary() {
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     let updated = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
@@ -1766,9 +1438,7 @@ async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     let updated = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
@@ -1883,9 +1553,7 @@ async fn implementation_loop_budget_exhaustion_still_allows_complete_exit() {
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     let updated = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
@@ -1926,10 +1594,7 @@ async fn test_daemon_vs_swift_report_behavioral_parity() {
     // Seed the daemon path: idea + run + 2 stages + 2 artifacts matching golden
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
     let now = Utc::now();
     let golden_stages = golden["stages"].as_array().unwrap();

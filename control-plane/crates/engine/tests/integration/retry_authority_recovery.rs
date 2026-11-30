@@ -8,10 +8,7 @@ async fn p091_startup_orphan_repair_enforce_settles_retry_with_recovered_authori
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.current_state = Some("stage_test".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "stage_test").await;
 
     let orphan_id = StageExecutionId::new();
     let sibling_id = StageExecutionId::new();
@@ -209,10 +206,7 @@ async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
         .await
         .unwrap();
 
-    let refreshed_retry = stages::find_by_id(&pool, retry_stage_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let refreshed_retry = stored_stage(&pool, retry_stage_id).await;
     assert_eq!(
         refreshed_retry.status,
         StageStatus::Completed,
@@ -428,7 +422,7 @@ async fn p091_startup_orphan_repair_preserves_legitimate_waits() {
         retry_after_stage,
         snapshot_stage,
     ] {
-        let stage = stages::find_by_id(&pool, stage_id).await.unwrap().unwrap();
+        let stage = stored_stage(&pool, stage_id).await;
         assert_eq!(
             stage.status,
             StageStatus::Pending,
@@ -478,10 +472,7 @@ async fn p091_startup_orphan_repair_terminalizes_stale_active_authority() {
     );
     recovery.run_startup_repair().await.unwrap();
 
-    let stage = stages::find_by_id(&pool, orphan_stage_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let stage = stored_stage(&pool, orphan_stage_id).await;
     assert_eq!(stage.status, StageStatus::Skipped);
     let terminal_reason: String =
         sqlx::query_scalar("SELECT terminal_reason FROM stage_executions WHERE id = ?1")
@@ -504,13 +495,8 @@ async fn p091_startup_orphan_repair_terminalizes_stale_active_authority() {
 #[tokio::test]
 async fn p091_startup_recovery_requeues_abandoned_targeted_advance_by_authority() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let target_id = StageExecutionId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.current_state = Some("stage_test".into());
-    runs::insert(&pool, &run).await.unwrap();
+    let (idea_id, run_id, target_id) = new_stage_ids();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "stage_test").await;
     let mut target = make_stage(target_id, run_id, StageStatus::Pending);
     target.attempt_number = 2;
     stages::insert(&pool, &target).await.unwrap();
@@ -558,10 +544,7 @@ async fn p091_startup_recovery_requeues_abandoned_targeted_advance_by_authority(
     );
     recovery.run_startup_repair().await.unwrap();
 
-    let item = work_items::find_by_id(&pool, "advance-targeted-running")
-        .await
-        .unwrap()
-        .unwrap();
+    let item = stored_work_item(&pool, "advance-targeted-running").await;
     assert_eq!(item.status, db::work_item::WorkItemStatus::Pending);
     assert_eq!(
         item.last_error.as_deref(),
@@ -572,17 +555,12 @@ async fn p091_startup_recovery_requeues_abandoned_targeted_advance_by_authority(
 #[tokio::test]
 async fn auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invoke() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
     let source_exec_id = AgentExecutionId::new();
     let retry_exec_id = AgentExecutionId::new();
     let work_item_id = format!("auto-contract-output-retry:{stage_id}:{source_exec_id}");
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.current_state = Some("stage_test".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "stage_test").await;
 
     let mut stage = make_stage(stage_id, run_id, StageStatus::Running);
     stage.retry_reason = Some("auto_contract_output_retry:security_checker".into());
@@ -661,10 +639,7 @@ async fn auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invok
         authority.source_agent_execution_id.as_deref(),
         Some(source_exec_id.to_string().as_str())
     );
-    let item = work_items::find_by_id(&pool, &work_item_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let item = stored_work_item(&pool, &work_item_id).await;
     assert_eq!(item.status, db::work_item::WorkItemStatus::Completed);
     let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
     assert_eq!(
@@ -696,19 +671,14 @@ async fn auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invok
 #[tokio::test]
 async fn startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_authority() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
     let agent_execution_id = AgentExecutionId::new();
     let authority_id = format!("p091-retry-authority:{stage_id}");
     let stale_source_work_item_id = format!("auto-contract-output-retry:{stage_id}:stale");
     let normal_work_item_id = format!("p058-invoke:{stage_id}:2");
     let now = Utc::now();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.current_state = Some("stage_test".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "stage_test").await;
 
     let mut stage = make_stage(stage_id, run_id, StageStatus::Running);
     stage.stage_id = "stage_test".into();
@@ -783,10 +753,7 @@ async fn startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_auth
     );
     recovery.run_startup_repair().await.unwrap();
 
-    let item = work_items::find_by_id(&pool, &normal_work_item_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let item = stored_work_item(&pool, &normal_work_item_id).await;
     assert_eq!(item.status, db::work_item::WorkItemStatus::Completed);
     let authority = retry_stage_execution_authorities::find_by_id(&pool, &authority_id)
         .await
@@ -816,17 +783,12 @@ async fn startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_auth
 #[tokio::test]
 async fn terminal_targeted_advance_recovery_terminalizes_authority_and_clears_failure() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
     let authority_id = format!("p091-retry-authority:{stage_id}");
     let advance_id = format!("advance-after-invoke:auto-contract-output-retry:{stage_id}:source");
     let now = Utc::now();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("stage_test".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "stage_test").await;
 
     let mut stage = make_stage(stage_id, run_id, StageStatus::Blocked);
     stage.stage_id = "stage_test".into();
@@ -893,10 +855,7 @@ async fn terminal_targeted_advance_recovery_terminalizes_authority_and_clears_fa
         authority.terminal_reason.as_deref(),
         Some("target_stage_terminal")
     );
-    let item = work_items::find_by_id(&pool, &advance_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let item = stored_work_item(&pool, &advance_id).await;
     assert_eq!(item.status, db::work_item::WorkItemStatus::Completed);
     assert!(item.last_error.is_none());
 }
@@ -905,14 +864,9 @@ async fn terminal_targeted_advance_recovery_terminalizes_authority_and_clears_fa
 async fn test_retry_stage_creates_new_attempt_and_skips_old() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
     let mut stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
     stage.stage_id = "flaky_stage".into();
@@ -920,28 +874,15 @@ async fn test_retry_stage_creates_new_attempt_and_skips_old() {
     stages::insert(&pool, &stage).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "flaky_stage".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(run_id, "flaky_stage".into())),
+    )
+    .await
+    .unwrap();
 
     // Old stage must be settled as Skipped.
-    let old = stages::find_by_id(&pool, old_stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let old = stored_stage(&pool, old_stage_exec_id).await;
     assert_eq!(
         old.status,
         StageStatus::Skipped,
@@ -982,9 +923,7 @@ async fn test_retry_stage_creates_new_attempt_and_skips_old() {
 #[tokio::test]
 async fn p091_targeted_advance_uses_explicit_stage_execution_under_sibling_pressure() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let target_id = StageExecutionId::new();
+    let (idea_id, run_id, target_id) = new_stage_ids();
     let sibling_id = StageExecutionId::new();
     let now = Utc::now();
 
@@ -1050,11 +989,8 @@ async fn p091_targeted_advance_uses_explicit_stage_execution_under_sibling_press
         .await
         .unwrap();
 
-    let target_after = stages::find_by_id(&pool, target_id).await.unwrap().unwrap();
-    let sibling_after = stages::find_by_id(&pool, sibling_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let target_after = stored_stage(&pool, target_id).await;
+    let sibling_after = stored_stage(&pool, sibling_id).await;
     assert_eq!(target_after.status, StageStatus::WaitingApproval);
     assert_eq!(sibling_after.status, StageStatus::Pending);
 }
@@ -1062,9 +998,7 @@ async fn p091_targeted_advance_uses_explicit_stage_execution_under_sibling_press
 #[tokio::test]
 async fn p091_completed_targeted_retry_advances_the_workflow() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let target_id = StageExecutionId::new();
+    let (idea_id, run_id, target_id) = new_stage_ids();
     let now = Utc::now();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
@@ -1370,11 +1304,7 @@ async fn p091_runtime_advance_matrix_returns_typed_target_authority_outcomes() {
         .await
         .unwrap();
     assert_eq!(
-        stages::find_by_id(&pool, superseded_target)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        stored_stage(&pool, superseded_target).await.status,
         StageStatus::Pending
     );
 
@@ -1423,9 +1353,7 @@ async fn seed_p091_post_invoke_settlement_case(
     entry_kind: &str,
     should_fail: bool,
 ) -> (RunId, StageExecutionId, StageExecutionId, String) {
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let target_id = StageExecutionId::new();
+    let (idea_id, run_id, target_id) = new_stage_ids();
     let sibling_id = StageExecutionId::new();
     let agent_execution_id = AgentExecutionId::new();
     let invoke_id = format!("invoke-{entry_kind}-{should_fail}-{target_id}");
@@ -1560,11 +1488,8 @@ async fn p091_post_invoke_completion_failure_settle_exact_retry_target_end_to_en
             .await
             .unwrap();
 
-        let target = stages::find_by_id(&pool, target_id).await.unwrap().unwrap();
-        let sibling = stages::find_by_id(&pool, sibling_id)
-            .await
-            .unwrap()
-            .unwrap();
+        let target = stored_stage(&pool, target_id).await;
+        let sibling = stored_stage(&pool, sibling_id).await;
         assert_eq!(
             target.status, expected_status,
             "{entry_kind}/{should_fail} must settle intended target"
@@ -1580,9 +1505,7 @@ async fn p091_post_invoke_completion_failure_settle_exact_retry_target_end_to_en
 async fn seed_p092_stranded_retry_payload_case(
     pool: &sqlx::SqlitePool,
 ) -> (RunId, StageExecutionId, StageExecutionId, String) {
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let target_id = StageExecutionId::new();
+    let (idea_id, run_id, target_id) = new_stage_ids();
     let stale_id = StageExecutionId::new();
     let agent_execution_id = AgentExecutionId::new();
     let invoke_id = format!("auto-contract-output-retry:{target_id}:old-agent");
@@ -1682,10 +1605,7 @@ async fn p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeu
 
     recovery.run_startup_repair().await.unwrap();
 
-    let invoke = work_items::find_by_id(&pool, &invoke_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let invoke = stored_work_item(&pool, &invoke_id).await;
     assert_eq!(invoke.status, db::work_item::WorkItemStatus::Running);
     let events = retry_payload_recovery_events::list_by_run(&pool, run_id)
         .await
@@ -1711,16 +1631,11 @@ async fn p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeu
 #[tokio::test]
 async fn p082_retry_agent_execution_stale_rejection_writes_valid_r08_readback() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stale_stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stale_stage_id) = new_stage_ids();
     let latest_stage_id = StageExecutionId::new();
     let now = Utc::now();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
     let mut stale_stage = make_stage(stale_stage_id, run_id, StageStatus::Failed);
     stale_stage.stage_id = "review".into();
@@ -1746,21 +1661,14 @@ async fn p082_retry_agent_execution_stale_rejection_writes_valid_r08_readback() 
         .unwrap();
 
     let handler = make_command_handler(pool.clone());
-    let err = match handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "review".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: Some(stale_agent_execution_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
+    let err = match fixture_command(
+        &handler,
+        Command::RetryStage(RetryStageCmd {
+            agent_execution_id: Some(stale_agent_execution_id),
+            ..retry_stage_command(run_id, "review".into())
+        }),
+    )
+    .await
     {
         Ok(_) => panic!("stale targeted retry must be rejected before mutation"),
         Err(err) => err,
@@ -1827,10 +1735,7 @@ async fn p092_startup_enforce_completes_stranded_retry_and_enqueues_targeted_adv
 
     recovery.run_startup_repair().await.unwrap();
 
-    let invoke = work_items::find_by_id(&pool, &invoke_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let invoke = stored_work_item(&pool, &invoke_id).await;
     assert_eq!(invoke.status, db::work_item::WorkItemStatus::Completed);
     let payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
     assert_eq!(
@@ -1889,10 +1794,7 @@ async fn p092_live_helper_promotes_existing_diagnostic_row_idempotently() {
         .unwrap();
 
     assert_eq!(repaired, 1);
-    let invoke = work_items::find_by_id(&pool, &invoke_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let invoke = stored_work_item(&pool, &invoke_id).await;
     assert_eq!(invoke.status, db::work_item::WorkItemStatus::Completed);
     let advance = work_items::list_by_run(&pool, run_id)
         .await
@@ -1938,14 +1840,8 @@ async fn p092_live_helper_honors_configured_batch_limit() {
         .unwrap();
 
     assert_eq!(repaired, 1);
-    let first = work_items::find_by_id(&pool, &first_invoke_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let second = work_items::find_by_id(&pool, &second_invoke_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let first = stored_work_item(&pool, &first_invoke_id).await;
+    let second = stored_work_item(&pool, &second_invoke_id).await;
     let completed = [first.status, second.status]
         .into_iter()
         .filter(|status| *status == db::work_item::WorkItemStatus::Completed)
@@ -1961,10 +1857,7 @@ async fn p092_live_helper_emits_source_provenance_reason_for_source_only_repair(
     let pool = test_pool().await;
     let (run_id, target_id, _stale_id, invoke_id) =
         seed_p092_stranded_retry_payload_case(&pool).await;
-    let mut invoke = work_items::find_by_id(&pool, &invoke_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut invoke = stored_work_item(&pool, &invoke_id).await;
     let mut payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
     payload["target_stage_execution_id"] = serde_json::json!(target_id.to_string());
     invoke.payload_json = serde_json::to_string(&payload).unwrap();
@@ -2003,10 +1896,7 @@ async fn p092_live_helper_emits_valid_recovery_reason_for_clean_stranded_retry()
     let pool = test_pool().await;
     let (run_id, target_id, _stale_id, invoke_id) =
         seed_p092_stranded_retry_payload_case(&pool).await;
-    let invoke = work_items::find_by_id(&pool, &invoke_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let invoke = stored_work_item(&pool, &invoke_id).await;
     let mut payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
     payload["target_stage_execution_id"] = serde_json::json!(target_id.to_string());
     payload
@@ -2068,10 +1958,7 @@ async fn p092_live_helper_disabled_records_excluded_counter() {
         .unwrap();
 
     assert_eq!(repaired, 0);
-    let invoke = work_items::find_by_id(&pool, &invoke_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let invoke = stored_work_item(&pool, &invoke_id).await;
     assert_eq!(invoke.status, db::work_item::WorkItemStatus::Running);
     let events = retry_payload_recovery_events::list_by_run(&pool, run_id)
         .await

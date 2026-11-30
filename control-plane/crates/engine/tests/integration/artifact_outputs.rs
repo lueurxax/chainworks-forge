@@ -1,11 +1,6 @@
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifact() {
-
-    use domain::run::Run;
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
-
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
     let workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -36,42 +31,15 @@ sys.exit(0)
 "#,
     );
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(
+    let (run_id, stage_exec_id) = seed_workspace_stage(
         &pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-undeclared-envelope".into(),
-            workflow_title: "Undeclared Envelope Workflow".into(),
-            workspace_root: workspace_root.clone(),
-            artifact_root: workspace_root.clone(),
-            started_at: chrono::Utc::now(),
-            ..crate::test_records::run()
-        },
+        &workspace_root,
+        ("wf-undeclared-envelope", "Undeclared Envelope Workflow"),
+        ("undeclared_stage", "Undeclared Stage"),
     )
-    .await
-    .unwrap();
+    .await;
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "undeclared_stage".into();
-    stage.label = "Undeclared Stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor =
-        BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp, events);
+    let (work_queue, executor) = executor_and_queue(&pool, acp);
 
     work_queue
         .enqueue(
@@ -104,11 +72,6 @@ sys.exit(0)
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_persists_declared_machine_artifact_under_normalized_name() {
-
-    use domain::run::Run;
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
-
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
     let workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -140,42 +103,15 @@ sys.exit(0)
 "#,
     );
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(
+    let (run_id, stage_exec_id) = seed_workspace_stage(
         &pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-normalized-name".into(),
-            workflow_title: "Normalized Name Workflow".into(),
-            workspace_root: workspace_root.clone(),
-            artifact_root: workspace_root.clone(),
-            started_at: chrono::Utc::now(),
-            ..crate::test_records::run()
-        },
+        &workspace_root,
+        ("wf-normalized-name", "Normalized Name Workflow"),
+        ("normalized_stage", "Normalized Stage"),
     )
-    .await
-    .unwrap();
+    .await;
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "normalized_stage".into();
-    stage.label = "Normalized Stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor =
-        BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp, events);
+    let (work_queue, executor) = executor_and_queue(&pool, acp);
 
     work_queue
         .enqueue(
@@ -226,9 +162,6 @@ sys.exit(0)
 async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_index() {
     use acp::{AcpRuntimeManager, ExecutionRequest, ExecutionResult};
     use domain::agent::AgentStatus;
-    use domain::run::Run;
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
 
     struct P057FixtureAdapter;
 
@@ -299,9 +232,7 @@ async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_
     let fixture_adapter = Arc::new(P057FixtureAdapter) as Arc<dyn acp::adapters::AcpAdapter>;
     let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![fixture_adapter]));
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     runs::insert(
         &pool,
@@ -327,15 +258,7 @@ async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_
     stage.label = "Review Stage".into();
     stages::insert(&pool, &stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor =
-        BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp, events);
+    let (work_queue, executor) = executor_and_queue(&pool, acp);
 
     work_queue
         .enqueue(
@@ -406,9 +329,6 @@ async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_
 async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_policy() {
     use acp::{AcpRuntimeManager, ExecutionRequest, ExecutionResult};
     use domain::agent::{AgentFailureKind, AgentOutputSettlement};
-    use domain::run::Run;
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
 
     struct P057FailedFixtureAdapter;
 
@@ -479,9 +399,7 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
         Arc::new(P057FailedFixtureAdapter) as Arc<dyn acp::adapters::AcpAdapter>,
     ]));
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     runs::insert(
         &pool,
@@ -507,15 +425,7 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
     stage.label = "Review Stage".into();
     stages::insert(&pool, &stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor =
-        BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp, events);
+    let (work_queue, executor) = executor_and_queue(&pool, acp);
 
     work_queue
         .enqueue(
@@ -607,11 +517,7 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_imports_implementation_self_assessment_summary() {
-
     use domain::artifact_contracts::ImplementationSelfAssessmentStatus;
-    use domain::run::Run;
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -658,42 +564,15 @@ sys.exit(0)
 "#,
     );
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(
+    let (run_id, stage_exec_id) = seed_workspace_stage(
         &pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-self-assessment".into(),
-            workflow_title: "Self Assessment Workflow".into(),
-            workspace_root: workspace_root.clone(),
-            artifact_root: workspace_root.clone(),
-            started_at: Utc::now(),
-            ..crate::test_records::run()
-        },
+        &workspace_root,
+        ("wf-self-assessment", "Self Assessment Workflow"),
+        ("implementation_stage", "Implementation Stage"),
     )
-    .await
-    .unwrap();
+    .await;
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "implementation_stage".into();
-    stage.label = "Implementation Stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor =
-        BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp, events);
+    let (work_queue, executor) = executor_and_queue(&pool, acp);
 
     work_queue
         .enqueue(
@@ -763,7 +642,6 @@ async fn malformed_implementation_self_assessment_import_persists_invalid_active
         IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
     };
     use domain::ids::ArtifactId;
-    use engine::executor::BackgroundExecutor;
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -802,13 +680,7 @@ async fn malformed_implementation_self_assessment_import_persists_invalid_active
     };
     artifacts::insert(&pool, &artifact).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue,
@@ -962,9 +834,7 @@ async fn blocked_implementation_assessment_routes_back_to_refinement() {
         ImplementationSelfAssessmentStatus::Blocked
     );
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue.clone());
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     let review_artifact = artifacts::list_by_run(&pool, run_id)
