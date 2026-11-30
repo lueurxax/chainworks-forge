@@ -13,6 +13,9 @@
 //! middleware → graphql handler → mutation resolver → command journal)
 //! through tower's `oneshot` so no real socket is opened.
 
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use axum::Router;
@@ -91,32 +94,7 @@ fn make_run(id: RunId, idea_id: IdeaId) -> Run {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: chrono::Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: None,
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     }
 }
 
@@ -129,17 +107,9 @@ fn make_manual_gate_stage(run_id: RunId, stage_id: &str) -> StageExecution {
         status: StageStatus::WaitingApproval,
         iteration: 0,
         attempt_number: 1,
-        settlement_kind: None,
         started_at: chrono::Utc::now(),
-        completed_at: None,
-        owner_agent: None,
-        provider: None,
-        model: None,
         stage_type: Some("manual_gate".into()),
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..test_records::stage_execution()
     }
 }
 

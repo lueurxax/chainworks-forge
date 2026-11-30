@@ -8411,13 +8411,7 @@ mod tests {
     #[tokio::test]
     async fn graphql_mutation_root_exposes_only_approval_mutations() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let sdl = schema.sdl();
 
         assert!(sdl.contains("approveApproval("));
@@ -8442,13 +8436,7 @@ mod tests {
     #[tokio::test]
     async fn p083_graphql_sdl_exposes_caller_request_id_scalar_and_identity_hold_query() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let sdl = schema.sdl();
 
         assert!(
@@ -8546,13 +8534,7 @@ mod tests {
                 .unwrap()
         );
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -8615,13 +8597,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_timeline_p093_readback_fields_are_in_schema() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let sdl = schema.sdl();
 
         for field in [
@@ -8696,13 +8672,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let raw = format!("{}{}", "a".repeat(530_000), "tail-marker");
         let expected_digest = sha256_digest(&raw);
         let mut stream = schema.execute_stream(
@@ -8796,13 +8766,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_timeline_p093_raw_detail_resolver_covers_status_matrix() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let raw = "full retained raw response";
         let digest = sha256_digest(raw);
         let idea_id = IdeaId::new();
@@ -9040,13 +9004,7 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(
@@ -9143,13 +9101,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -9255,13 +9207,7 @@ mod tests {
         )
         .await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -9329,35 +9275,11 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 
@@ -9383,17 +9305,8 @@ mod tests {
             status: domain::stage::StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at,
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         }
     }
 
@@ -9410,45 +9323,9 @@ mod tests {
             provider: provider.into(),
             model: Some("test-model".into()),
             started_at,
-            completed_at: None,
             status: domain::agent::AgentStatus::Running,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
             session_generation_id: Some(format!("session-{agent_id}")),
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         }
     }
 
@@ -9641,6 +9518,29 @@ mod tests {
         Arc::new(CommandHandler::new(pool, events, work_queue))
     }
 
+    // boundary-no-op: schema tests use the same handler, event buses, principals and reporter.
+    fn test_schema(pool: &SqlitePool) -> AppSchema {
+        test_schema_with(
+            pool,
+            event_bus::new_bus(64),
+            auth::PrincipalTable::test_fixture(),
+        )
+    }
+
+    fn test_schema_with(
+        pool: &SqlitePool,
+        events: event_bus::EventSender,
+        principals: auth::PrincipalTable,
+    ) -> AppSchema {
+        build_schema(
+            pool.clone(),
+            make_command_handler(pool.clone()),
+            events,
+            principals,
+            test_reporter(),
+        )
+    }
+
     fn assert_enum_values(json: &serde_json::Value, alias: &str, expected: &[&str]) {
         let values = json[alias]["enumValues"]
             .as_array()
@@ -9734,12 +9634,7 @@ mod tests {
                 completed_at: Some(Utc::now()),
                 owner_agent: Some("validation_agent".to_string()),
                 provider: Some("system".to_string()),
-                model: None,
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
+                ..crate::test_records::stage_execution()
             },
         )
         .await
@@ -9751,17 +9646,9 @@ mod tests {
                 stage_execution_id: Some(stage_id),
                 agent_id: "validation_agent".to_string(),
                 provider: "system".to_string(),
-                model: None,
                 started_at: Utc::now(),
                 completed_at: Some(Utc::now()),
                 status: domain::agent::AgentStatus::Failed,
-                owner_execution_lineage_id: None,
-                session_lineage_id: None,
-                session_generation_id: None,
-                rehydrated_from_checkpoint_artifact_id: None,
-                invocation_owner_key: None,
-                session_reuse_scope: None,
-                session_family_id: None,
                 session_reuse_disposition: Some("reused".into()),
                 session_reset_reason: Some("operator_reset".into()),
                 backend_profile_id: Some("codex_with_mcp".into()),
@@ -9775,25 +9662,8 @@ mod tests {
                 actual_mcp_observation_json: Some(
                     r#"{"source":"provider_session_new_response"}"#.into(),
                 ),
-                actual_xcode_runtime_observation_json: None,
                 mcp_session_startup_latency_ms: Some(17),
-                owner_kind: None,
-                owner_id: None,
-                lead_mediation_record_id: None,
-                origin_stage_execution_id: None,
-                total_cost_cents: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_input_tokens: None,
-                transcript_artifact_id: None,
-                actual_toolchain_mapping_diagnostics_json: None,
-                escalation_policy_id: None,
-                escalation_policy_hash: None,
-                escalation_tier_id: None,
-                escalation_tier_kind_raw: None,
-                escalation_trigger_raw: None,
-                escalation_digest_version: None,
-                escalation_ledger_id: None,
+                ..crate::test_records::agent_execution()
             },
         )
         .await
@@ -9944,13 +9814,7 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -10011,13 +9875,7 @@ mod tests {
         run.delivery_configuration_json = Some(delivery_json.clone());
         runs::insert(&pool, &run).await.unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
         let response = schema
             .execute(
@@ -10057,13 +9915,7 @@ mod tests {
             .unwrap();
         persist_blocked_implementation_summary(&pool, run_id).await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -10115,13 +9967,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(
@@ -10177,13 +10023,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -10267,13 +10107,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -10326,13 +10160,7 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         assert!(!schema.sdl().contains("operatorRationale"));
 
         let response = schema
@@ -10470,50 +10298,16 @@ mod tests {
         // Insert two mediation-owned agent_executions (no stage_execution_id).
         let exec_one = domain::agent::AgentExecution {
             id: domain::ids::AgentExecutionId::new(),
-            stage_execution_id: None,
             agent_id: "lead-agent-1".into(),
             provider: "claude".into(),
             model: Some("sonnet".into()),
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             status: domain::agent::AgentStatus::Failed,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
             owner_kind: Some("lead_conflict_mediation".into()),
             owner_id: Some(mediation_id.into()),
             lead_mediation_record_id: Some(mediation_id.into()),
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         };
         let exec_one_id = exec_one.id;
         db::repos::agent_executions::insert(&pool, &exec_one)
@@ -10531,13 +10325,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
         let response = schema
             .execute(
@@ -10652,13 +10440,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(
@@ -10728,13 +10510,7 @@ mod tests {
         runs::insert(&pool, &run).await.unwrap();
         persist_rollout_contract_readback(&pool, run_id).await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -10793,13 +10569,7 @@ mod tests {
             .unwrap();
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -10877,17 +10647,11 @@ mod tests {
                 status: domain::stage::StageStatus::Running,
                 iteration: 1,
                 attempt_number: 2,
-                settlement_kind: None,
                 started_at: Utc::now(),
-                completed_at: None,
                 owner_agent: Some("proposal_writer".into()),
                 provider: Some("codex".into()),
                 model: Some("gpt-5.5".into()),
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
+                ..crate::test_records::stage_execution()
             },
         )
         .await
@@ -10901,45 +10665,9 @@ mod tests {
                 provider: "codex".into(),
                 model: Some("gpt-5.5".into()),
                 started_at: Utc::now(),
-                completed_at: None,
                 status: domain::agent::AgentStatus::Running,
-                owner_execution_lineage_id: None,
-                session_lineage_id: None,
-                session_generation_id: None,
-                rehydrated_from_checkpoint_artifact_id: None,
-                invocation_owner_key: None,
-                session_reuse_scope: None,
-                session_family_id: None,
-                session_reuse_disposition: None,
-                session_reset_reason: None,
                 backend_profile_id: Some("codex".into()),
-                requested_mcp_extensions_json: None,
-                predicted_mcp_extensions_json: None,
-                predicted_mcp_runtime_ids_json: None,
-                actual_mcp_extensions_json: None,
-                actual_mcp_runtime_ids_json: None,
-                denied_mcp_extensions_json: None,
-                mcp_blocking_issues_json: None,
-                actual_mcp_observation_json: None,
-                actual_xcode_runtime_observation_json: None,
-                mcp_session_startup_latency_ms: None,
-                owner_kind: None,
-                owner_id: None,
-                lead_mediation_record_id: None,
-                origin_stage_execution_id: None,
-                total_cost_cents: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_input_tokens: None,
-                transcript_artifact_id: None,
-                actual_toolchain_mapping_diagnostics_json: None,
-                escalation_policy_id: None,
-                escalation_policy_hash: None,
-                escalation_tier_id: None,
-                escalation_tier_kind_raw: None,
-                escalation_trigger_raw: None,
-                escalation_digest_version: None,
-                escalation_ledger_id: None,
+                ..crate::test_records::agent_execution()
             },
         )
         .await
@@ -10972,13 +10700,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -11080,13 +10802,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -11152,13 +10868,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -11204,13 +10914,7 @@ mod tests {
         run.catalog_snapshot_hash = Some("0".repeat(64));
         runs::insert(&pool, &run).await.unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -11384,13 +11088,7 @@ mod tests {
             assert_eq!(stage_scoped.provider, execution.provider);
         }
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -11485,13 +11183,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -11583,13 +11275,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -11664,13 +11350,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(
@@ -11705,13 +11385,7 @@ mod tests {
         run.completed_at = Some(Utc::now());
         runs::insert(&pool, &run).await.unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
         let default_response = schema
             .execute(Request::new("{ runs { id } }").data(test_principal()))
@@ -11767,13 +11441,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let mut stream = schema.execute_stream(
             Request::new(format!(
                 r#"
@@ -11843,13 +11511,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let mut stream = schema.execute_stream(
             Request::new(format!(
                 r#"
@@ -11897,13 +11559,7 @@ mod tests {
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
         let run_id = RunId::new();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
 
         let mut live_stream = schema.execute_stream(
             Request::new(format!(
@@ -12037,13 +11693,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let mut stream = schema.execute_stream(
             Request::new(format!(
                 r#"
@@ -12132,13 +11782,7 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let mut stream = schema.execute_stream(
             Request::new(
                 r#"
@@ -12201,13 +11845,7 @@ mod tests {
             .unwrap();
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -12261,13 +11899,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_031_schema_exposes_required_enum_values() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(
@@ -12369,13 +12001,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_075_storage_health_is_typed_graphql_contract() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let sdl = schema.sdl();
         assert!(sdl.contains("type StorageHealth"));
         assert!(sdl.contains("type DbWriterHealth"));
@@ -12549,13 +12175,7 @@ mod tests {
             .unwrap();
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
         let lagging = schema
             .execute(
@@ -12644,13 +12264,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(
@@ -12742,13 +12356,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -12821,13 +12429,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -12918,13 +12520,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -13007,13 +12603,7 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -13100,13 +12690,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -13207,13 +12791,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -13323,13 +12901,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -13421,13 +12993,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let approval_response = schema
             .execute(
                 Request::new(
@@ -13508,13 +13074,7 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -13576,17 +13136,10 @@ mod tests {
                 status: domain::stage::StageStatus::Running,
                 iteration: 0,
                 attempt_number: 2,
-                settlement_kind: None,
                 started_at: now,
-                completed_at: None,
                 owner_agent: Some("code_writer".to_string()),
                 provider: Some("junie".to_string()),
-                model: None,
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
+                ..crate::test_records::stage_execution()
             },
         )
         .await
@@ -13689,13 +13242,7 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -13796,13 +13343,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(
@@ -13878,13 +13419,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(format!(
@@ -14013,13 +13548,7 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(
@@ -14117,13 +13646,7 @@ mod tests {
             )
             .await
             .expect("register P041 fixture shared writer");
-            let schema = build_schema(
-                pool.clone(),
-                make_command_handler(pool.clone()),
-                event_bus::new_bus(64),
-                auth::PrincipalTable::test_fixture(),
-                test_reporter(),
-            );
+            let schema = test_schema(&pool);
             let response = schema
                 .execute(
                     Request::new(format!(
@@ -14429,13 +13952,7 @@ mod tests {
         run.chainworks_meta_root = Some(format!(".chainworks/runs/{run_id}"));
         runs::insert(&pool, &run).await.unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 async_graphql::Request::new(format!(
@@ -14508,17 +14025,9 @@ mod tests {
             status: StageStatus::WaitingApproval,
             iteration: 0,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
             stage_type: Some("manual_gate".into()),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         }
     }
 
@@ -15038,13 +14547,7 @@ mod tests {
         approvals::insert(&pool, &approval).await.unwrap();
 
         let (principal_table, default_operator, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let allowed_with_default_operator = schema
             .execute(
@@ -15130,13 +14633,7 @@ mod tests {
         approvals::insert(&pool, &approval).await.unwrap();
         force_p081_audit_budget_safe_mode(&pool).await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
         let denied = schema
             .execute(
@@ -15183,13 +14680,7 @@ mod tests {
         stages::insert(&pool, &stage).await.unwrap();
 
         let (principal_table, default_operator, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let cases = [
             "mutation { startRun }".to_string(),
@@ -15217,13 +14708,7 @@ mod tests {
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
         let (principal_table, principal) = p072_legacy_default_operator_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let response = schema
             .execute(Request::new("mutation { startRun }").data(principal))
@@ -15254,13 +14739,7 @@ mod tests {
                 (table, principal, "agent")
             },
         ] {
-            let schema = build_schema(
-                pool.clone(),
-                make_command_handler(pool.clone()),
-                event_bus::new_bus(64),
-                principal_table,
-                test_reporter(),
-            );
+            let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
             let response = schema.execute(Request::new(query).data(principal)).await;
             assert!(
@@ -15296,13 +14775,7 @@ mod tests {
         approvals::insert(&pool, &approval).await.unwrap();
 
         let (principal_table, _, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let missing_id = ApprovalId::new();
         let missing = schema
@@ -15386,13 +14859,7 @@ mod tests {
         approvals::insert(&pool, &approval).await.unwrap();
 
         let (principal_table, _, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         // P081: each attempt uses a distinct idempotency key.
         let approve = |fields: &str, key: &str| {
@@ -15475,13 +14942,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_085_conflict_enum_matches_backend_emitted_codes() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(
@@ -15525,13 +14986,7 @@ mod tests {
         approvals::insert(&pool, &approval).await.unwrap();
 
         let (principal_table, _, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let approve = schema
             .execute(
@@ -15724,13 +15179,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let list = schema
             .execute(
                 Request::new(format!(
@@ -15885,13 +15334,7 @@ mod tests {
             .unwrap();
 
         let (principal_table, _, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let query = format!(
             r#"
@@ -15987,13 +15430,7 @@ mod tests {
         approvals::insert(&pool, &approval).await.unwrap();
 
         let (principal_table, default_operator, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let allowed_with_default_operator = schema
             .execute(
@@ -16059,13 +15496,7 @@ mod tests {
             .unwrap();
 
         let (principal_table, _, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table.clone(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table.clone());
 
         let ui_allowed = schema
             .execute(
@@ -16482,13 +15913,7 @@ mod tests {
             guard.record_violation("timeout").await.unwrap();
         }
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
         let resp = schema
             .execute(
@@ -16538,13 +15963,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_087_swift_storage_diagnostics_query_matches_graphql_schema() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
         // Exact field set from DaemonLifecycleClient.swift storageDiagnosticsQuery.
         // Must stay in sync: if schema changes break this test, update both the query and schema.
@@ -16605,13 +16024,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_087_graphql_storage_health_projections_type_is_projection_storage_health() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
         // Introspect StorageHealth to verify the `projections` field type.
         let introspect_query = r#"{
@@ -16834,13 +16247,7 @@ mod tests {
         let table = auth::PrincipalTable::load_or_bootstrap(file.path()).unwrap();
         let ro_principal = auth::resolve_bearer("ro-deny-token", &table).unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), table);
 
         let result = schema
             .execute(
