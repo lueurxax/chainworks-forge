@@ -1,70 +1,8 @@
-# ACP Runtime Transport
+# ACP runtime transport
 
-Stable reference for the ACP-only runtime transport layer in Chainworks Forge, including runtime selection, adapter families, and persisted runtime truth.
+The [ACP transport](../../control-plane/crates/acp/src/transport.rs) exchanges JSON-RPC messages with provider subprocesses over stdio. The [provider adapters](../../control-plane/crates/acp/src/adapters) own launch and session configuration. Run scheduling, approvals, artifact settlement and recovery belong to the [engine](workflow-execution-engine.md).
 
-## Purpose
-
-Runtime execution should be transport-neutral at the control-plane level.
-
-The app must be able to:
-
-- compile runs without binding orchestration to provider-specific endpoint semantics,
-- select a runtime through catalog/runtime-profile truth,
-- persist transport-neutral execution truth,
-- support multiple ACP-capable runtimes,
-- and keep the control plane independent from any one adapter family.
-
-## Scope
-
-This reference covers:
-
-- `RuntimeTransportProtocol`,
-- runtime transport factory selection,
-- catalog-owned runtime profiles,
-- backend-profile to runtime-profile binding,
-- ACP adapter families,
-- runtime-profile and backend-profile interaction,
-- persisted transport-neutral run truth,
-- and operator-facing consequences of runtime selection.
-
-It does not define:
-
-- provider credentials and setup UX,
-- MCP policy semantics,
-- or future second-wave runtime expansion beyond the currently implemented adapters.
-
-## Related docs
-
-- [workflow-execution-engine.md](workflow-execution-engine.md)
-- [runtime-contract.md](runtime-contract.md)
-- [provider-platform.md](provider-platform.md)
-- [per-agent-mcp-policy-and-runtime-validation.md](per-agent-mcp-policy-and-runtime-validation.md)
-- [live-provider-execution-slice.md](live-provider-execution-slice.md)
-- [bounded-tool-output-and-safe-search-policy.md](bounded-tool-output-and-safe-search-policy.md)
-- [P049 bounded input handoff proof and recovery conditions](../evidence/p049-bounded-input-handoff-2026-09-07.md)
-
-## Canonical transport contract
-
-Core execution depends on `RuntimeTransportProtocol` as the stable ACP runtime boundary.
-
-The transport contract owns:
-
-- session creation,
-- prompt submission,
-- stream events,
-- session close,
-- runtime namespace/capability hints,
-- and transport-level diagnostics.
-
-The control plane still owns:
-
-- run lifecycle,
-- stage transitions,
-- approvals,
-- artifact persistence,
-- recovery,
-- reports,
-- and frozen run truth.
+Agents select a backend profile. The [compiler](../../control-plane/crates/workflow/src/compiler.rs) resolves the provider and model against the catalog and freezes the binding with the run. Read the [binding contract](provider-binding-truth.md) to distinguish the selected profile from the provider recorded for a particular attempt, including a historical fallback. See [MCP policy](per-agent-mcp-policy-and-runtime-validation.md) for permission and readiness rules.
 
 ## Bounded input handoff (P049 slice)
 
@@ -182,27 +120,11 @@ strategy MCP tools, pressure registry, simulation, and automatic adaptation are
 not implemented by this slice. A successful fixture is not a live-provider
 acceptance claim or authorization to retry a blocked run.
 
-## Runtime selection model
-
-Runtime selection is catalog-driven.
-
-The current chain is:
-
-```text
-AgentCatalog backend_profile/runtime_profile
-  -> BackendProfileResolverV2
-  -> ResolvedProviderBinding
-  -> RuntimeTransportFactory
-  -> selected adapter family
-```
-
-No screen or executor should invent a second runtime owner path.
-
 ## Catalog-owned runtime profiles
 
 Runtime profile intent is stored in the agent catalog, not invented in view code or machine-local settings.
 
-Current owner fields live in `AgentCatalog.RuntimeProfile`:
+The [agent catalog](../../examples/agents/agents.yaml) declares these runtime-profile fields:
 
 - `capability_class`
 - `adapter_family`
@@ -219,36 +141,6 @@ Current repo-backed runtime profiles are:
 | `codex_acp` | `codex_acp` | `operator_grade` | `acp_stdio` | `acp_native` |
 
 `RuntimeProfile.requires` is a normative capability map — it gates launch, startup preflight, and MCP-policy reconciliation. Profiles that are known but missing required capabilities block run execution via the deterministic readiness contract. Disabled, configured, and unavailable states remain distinct in operator-facing surfaces (not collapsed into a single message path).
-
-## Backend-profile ownership
-
-Agents continue to select only `backend_profile`.
-
-`backend_profile` remains the single repo-owned bundle for:
-
-- provider family,
-- model,
-- effort,
-- structured-output intent,
-- and backend-owned required MCP.
-
-This keeps runtime selection attached to the same binding lane that already owns provider/model intent.
-
-In the current catalog:
-
-- Claude-backed operator and writer profiles bind to `claude_agent_acp`
-- Gemini review profiles bind to `gemini_cli_acp`
-- Codex-backed implementation and authoring profiles bind to `codex_acp`
-
-The current resolver path is:
-
-```text
-backend_profile
-  -> optional runtime_profile
-  -> BackendProfileResolverV2
-  -> ResolvedProviderBinding(runtimeProfileID, adapterFamily, capabilityClass)
-  -> RuntimeTransportFactory
-```
 
 ## Implemented transport families
 
@@ -369,95 +261,4 @@ Broad filesystem discovery is not part of the pre-`initialize` path. Instead of 
 - **Pre-Prompt Metadata**: Metadata capture is now a per-execution, per-prompt-turn step for both fresh and reused sessions.
 - **Settlement Pipeline**: An engine-owned pipeline settles discovered artifacts based on typed expected outputs and discovery decisions.
 
-## Current app factory behavior
-
-`DefaultRuntimeTransportFactory` is app-local only. It accepts fixture transport
-injection for tests and fails closed for non-empty live adapter families such as
-`claude_agent_acp`, `gemini_cli_acp`, and `codex_acp`.
-
-## Persisted runtime truth
-
-The runtime slice is only useful if transport decisions become durable execution truth.
-
-Current persisted lanes include:
-
-- run-start provider/runtime binding snapshot,
-- runtime-profile and adapter-family truth on execution records,
-- effective runtime namespace used for MCP/runtime settlement,
-- report/comparison visibility of actual runtime family used,
-- recovery logic that reasons from frozen runtime truth instead of current disk defaults.
-
-This is what keeps an ACP-backed run explainable after relaunch or resume.
-
-Concrete persisted execution truth includes:
-
-- `ResolvedProviderBinding.runtimeProfileID`
-- `ResolvedProviderBinding.adapterFamily`
-- `ResolvedProviderBinding.capabilityClass`
-- `AgentExecution.runtimeProfileID`
-- `AgentExecution.actualAdapterFamily`
-
-## ACP operator impact
-
-Operator surfaces continue to read persisted Forge truth rather than adapter internals.
-
-That means:
-
-- reports describe the effective runtime family used,
-- comparison can explain runtime-family drift,
-- recovery works from frozen transport/runtime truth,
-- and runtime selection is visible without exposing raw adapter implementation details.
-
-## Integration with the rest of the app
-
-The transport layer plugs into the app in five stable places:
-
-1. catalog/runtime-profile selection,
-2. run-start binding freeze,
-3. executor session lifecycle,
-4. persisted execution and report truth,
-5. operator-facing recovery and comparison.
-
-This is how ACP support became part of the system without rewriting the operator shell.
-
-## Current invariants
-
-The implemented ACP baseline currently guarantees:
-
-1. core execution code depends on `RuntimeTransportProtocol` as the canonical ACP transport boundary,
-2. runtime profile choice is frozen into run-start binding truth,
-3. operator/report/recovery surfaces read persisted Forge truth rather than adapter-local heuristics,
-4. unknown adapter families fail closed,
-5. repo-owned catalog data can target the Claude, Gemini, and Codex ACP families.
-
-The P090 fixture gate checks completion extraction, authoritative failure
-envelopes, and output settlement.
-
-## Current implementation owners
-
-- `Chainworks Forge/Engine/RuntimeTransport.swift`
-- `Chainworks Forge/Providers/BackendProfileResolverV2.swift`
-- `Chainworks Forge/Engine/ExecutionService.swift`
-- `Chainworks Forge/Engine/RuntimeSessionBridge.swift`
-- `Chainworks Forge/Engine/RuntimeAgentExecutor.swift`
-- `control-plane/crates/acp/src/manager.rs`
-- `control-plane/crates/acp/src/transport.rs`
-- `control-plane/crates/acp/src/adapters/claude.rs`
-- `control-plane/crates/acp/src/adapters/gemini.rs`
-- `control-plane/crates/acp/src/adapters/codex.rs`
-- `Chainworks Forge/Models/AgentExecution.swift`
-- `Chainworks Forge/Engine/RunReportBuilder.swift`
-- `Chainworks Forge/Engine/RunComparisonService.swift`
-
-## Verification baseline
-
-Current stable verification for this slice is:
-
-- dedicated Rust ACP adapter and transport regression coverage on the current tree
-- `proposal-090|p090` fixture and Rust regression checks for completion-contract readback and settlement
-- current focused verification summary `71/71` passed
-- capability verification includes both canonical ACP-backed proof flows:
-  - proposal loop
-  - implementation path to manual release gate
-- same-tree approved-host `full` green basis:
-  - `full-20260408-101540.xcresult`
+[Historical app transport protocol, selection path and proof inventory](https://github.com/lueurxax/chainworks-forge/blob/9ef75093fd6f4aa92d2e2e11ab3cb69e85ecbc9f/docs/reference/acp-runtime-transport.md).

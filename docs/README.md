@@ -48,7 +48,7 @@ The canonical source of truth for implemented behavior is [`reference/`](referen
 
 ### Foundations
 
-- [reference/domain-model.md](reference/domain-model.md) — SwiftData models and persistence
+- [reference/domain-model.md](reference/domain-model.md) — Daemon-owned records, status types, artifact provenance, mediation, side effects and operator projections
 - [reference/yaml-dsl-parser.md](reference/yaml-dsl-parser.md) — YAML workflow and agent catalog parsing and validation
 - [reference/architecture-decisions.md](reference/architecture-decisions.md) — Architectural decision log
 
@@ -56,7 +56,7 @@ The canonical source of truth for implemented behavior is [`reference/`](referen
 
 - [reference/blocked-run-carry-forward.md](reference/blocked-run-carry-forward.md) - Preserved blocked-run material, independent successor review, source fences and admission boundaries
 
-- [reference/workflow-execution-engine.md](reference/workflow-execution-engine.md) — RunPlan compiler, orchestrator, executors, artifact management, resume, declarative workflow authority, quality-gate blocker boundary routing, durable side-effect ledger, and conflict resolution / lead mediation
+- [reference/workflow-execution-engine.md](reference/workflow-execution-engine.md) — Frozen graph, queue and execution owners, transition authority, quality-gate boundary routing, side effects and lead mediation
 - [reference/artifact-discovery-and-settlement-optimization.md](reference/artifact-discovery-and-settlement-optimization.md) — Bounded discovery, settlement pipeline, and pre-prompt metadata
 - [reference/runtime-contract.md](reference/runtime-contract.md) — Frozen run snapshots, state machines, artifact model
 - [reference/execution-truth-and-recovery.md](reference/execution-truth-and-recovery.md) — Terminal outcomes, durable execution-truth ownership, command idempotency, shutdown recovery, manual identity holds, atomic transition settlement, cursor-driven resume, recovery precedence, durable side-effect reconciliation, and startup recovery progress
@@ -78,7 +78,7 @@ The canonical source of truth for implemented behavior is [`reference/`](referen
 - [reference/xcode-mcp-bridge-pool.md](reference/xcode-mcp-bridge-pool.md) — Brokered Xcode MCP leases, host-user Xcode boundary, shim dispatch, runtime observations, and broker health
 - [reference/xcode-headless-runtime.md](reference/xcode-headless-runtime.md) - Headless preparation, trusted-project admission, canonical gates, operator diagnostics and production transition
 - [reference/session-lineage-reuse-and-operator-reset.md](reference/session-lineage-reuse-and-operator-reset.md) — Session reuse, invocation-owner keys, binding fingerprints, context budget, checkpoint rehydration, operator reset
-- [reference/live-provider-execution-slice.md](reference/live-provider-execution-slice.md) — Live proposal loop runtime contract
+- [reference/live-provider-execution-slice.md](reference/live-provider-execution-slice.md) — Operating live providers, reading attempt evidence and historical fallback
 
 ### Outputs, contracts, and feedback
 
@@ -121,12 +121,12 @@ The canonical source of truth for implemented behavior is [`reference/`](referen
 
 ### System health
 
-- [reference/forge-steward.md](reference/forge-steward.md) — Forge Steward V1 observer: metrics, anomaly detection, cohorting, triggers
+- [reference/forge-steward.md](reference/forge-steward.md) — Interpreting Steward cohorts, recommendations, triggers and readback
 - [reference/steward-analysis-system.md](reference/steward-analysis-system.md) — Rust Steward: frozen cohort owners, deterministic analysis, triggers
 
 ### Testing
 
-- [reference/test-suite-architecture.md](reference/test-suite-architecture.md) — Swift Testing suite structure
+- [reference/test-suite-architecture.md](reference/test-suite-architecture.md) — Swift and Rust suite ownership, gate selection, fixtures and remote UI proof
 - [reference/test-gates.md](reference/test-gates.md) — Layered fast/UI/focused/full gates
 - [reference/p041-generated-artifact-schemas.md](reference/p041-generated-artifact-schemas.md) — Versioned schemas for server parity runtime artifacts, publication rows, and work products
 - [reference/recovery-retry-state-machine-test-matrix.md](reference/recovery-retry-state-machine-test-matrix.md) — Canonical P082 recovery/retry state-machine matrix, reason-code vocabulary, readback schemas, lane placement, and `proposal-082|p082` proof gate ownership

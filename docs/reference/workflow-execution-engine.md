@@ -1,129 +1,18 @@
-# Workflow Execution Engine
+# Workflow execution engine
 
-## Purpose
+The Rust engine advances runs through a frozen graph. The macOS app reads projections and submits operator commands. For field definitions and wire values, use the [domain model](domain-model.md).
 
-The Workflow Execution Engine compiles YAML workflow definitions and agent catalogs
-into executable run plans, then drives them through a state machine to completion.
-It handles sequential and parallel agent execution, human approval gates, bounded
-loops, artifact persistence, transition evaluation, and safe resume after app
-interruption.
+| Operation | Implementation | Contract |
+| --- | --- | --- |
+| Compile a new run | [Workflow compiler](../../control-plane/crates/workflow/src/compiler.rs) | `compile_for_new_run_v1` freezes workflow and catalog inputs. `compile_from_snapshot_json` reads persisted inputs. |
+| Accept an operator command | [Command handler](../../control-plane/crates/engine/src/command_handler.rs) | Validate and journal the command, then persist the state change. |
+| Select work and transitions | [Orchestrator](../../control-plane/crates/engine/src/orchestrator.rs) | Evaluate the compiled graph against approvals, artifacts and recorded evidence. |
+| Dispatch an agent | [Background executor](../../control-plane/crates/engine/src/executor.rs) | Claim queued work, build the invocation from frozen inputs and collect attempt evidence. |
+| Recover interrupted work | [Recovery service](../../control-plane/crates/engine/src/recovery.rs) | Reconcile durable execution and queue state before continuing. |
 
-All core engine code lives under `Chainworks Forge/Engine/` (SwiftUI client) or
-`control-plane/crates/engine/` (Rust daemon).
+The [ACP transport](acp-runtime-transport.md) defines bounded input handoff, session capture and provider limits. Required outputs normally arrive in `CHAINWORKS_OUTPUT`. The engine validates the envelope and materializes the accepted content. Bounded exact-path discovery supports compatible file-based outputs. See the [output and recovery contract](output-contracts-failure-evidence-and-recovery.md) for missing, rejected and partially produced evidence.
 
-**Thin UI Boundary:**
-The production macOS UI is a **thin client** focused on read-side truth
-and governed human gates. While the Swift engine remains implemented for
-parity, the governed UI is prohibited from calling most mutation paths in
-`ExecutionService` or `WorkflowOrchestrator` directly. Start, Cancel, and
-other operational commands remain in external CLI/MCP workflows. Approval resolution
-is the only governed mutation path allowed in the macOS UI via GraphQL.
-
-**Rust Daemon Implementation:**
-The Rust control-plane daemon implements the same state machine and transition
-semantics while adding robust capacity-aware scheduling, scheduler fairness,
-executor backpressure, evidence spooling, and host interruption recovery to handle
-concurrent runs on a single host. See [rust-control-plane.md](rust-control-plane.md)
-for details on the daemon's scheduler, write serialization, and recovery logic.
-
-Related stable docs:
-
-- [skill-resolution-and-runtime-integration.md](skill-resolution-and-runtime-integration.md)
-- [per-agent-mcp-policy-and-runtime-validation.md](per-agent-mcp-policy-and-runtime-validation.md)
-- [acp-runtime-transport.md](acp-runtime-transport.md)
-- [output-contracts-failure-evidence-and-recovery.md](output-contracts-failure-evidence-and-recovery.md)
-
----
-
-## Components
-
-### RunPlan (`RunPlan.swift`)
-
-An immutable, `Sendable` value type representing a compiled execution topology.
-A RunPlan carries no run-scoped identity -- identity lives on the `Run` SwiftData
-model. The orchestrator receives a `(Run, RunPlan, RunWorkspace)` tuple.
-
-Contents:
-
-- **states** -- `[String: ExecutableState]` resolved state machine.
-- **initialStateID** -- entry point for execution.
-- **agentBindings** -- `[String: ResolvedAgent]` with backend profiles resolved to
-  concrete provider/model/effort/maxTurns/temperature values.
-- **variables** -- frozen at compile time from the workflow definition.
-- **scoring / failurePolicy** -- optional workflow-level configuration.
-- **provenance** -- SHA-256 hashes and JSON snapshots of the source workflow and
-  catalog, enabling drift detection on resume.
-- **planCompilerVersion** -- monotonic integer (currently `1`); persisted on `Run`
-  so the resume path can reject version mismatches.
-
-Supporting types: `ExecutableState`, `ExecutableRunBlock`, `ExecutionPhase`
-(`.sequential` / `.parallel`), `ExecutableTransition`, `TransitionCondition`
-(`.always`, `.artifactExists`, `.approvalGranted`, `.expression`),
-`ResolvedLoopConfig`, `ResolvedAgent`.
-
-### RunPlan Compiler (`RunPlanCompiler.swift`)
-
-A `@MainActor` two-phase compiler (ARCH-021).
-
-**Phase 1 -- `previewCompile`** (no persistence, safe to cancel):
-
-1. Validate via `YAMLValidator.validateAll`.
-2. Resolve agent references against the catalog; resolve backend profiles.
-3. Resolve skills and role-specific injected content for each agent.
-4. Freeze MCP-profile intent on resolved agents.
-5. Parse transition `when` clauses into `TransitionCondition` variants.
-6. Resolve loop budgets -- `vars.*` references substituted at compile time.
-7. Build `ExecutableState` instances with run blocks, transitions, and loops.
-8. Compute provenance hashes via `DefinitionHasher`.
-9. Assemble and return an in-memory `RunPlan`.
-
-A `previewCompileCompact` variant normalizes compact workflow definitions through
-`CompactNormalizer` before delegating to `previewCompile`.
-
-**Phase 2 -- `createRun`** (irreversible):
-
-1. Generate a run UUID.
-2. Provision a workspace directory under Application Support
-   (`~/Library/Application Support/Chainworks Forge/runs/{runID}/`).
-3. Persist a `Run` record via `RunRepository`.
-
-**Resume path -- `rebuildPlanFromSnapshot`**: Decodes frozen JSON snapshots stored
-on a `Run` record and re-runs `previewCompile`. Rejects compiler version mismatches.
-
-### Skill and MCP compilation
-
-`RunPlanCompiler` also owns the compile-time resolution that turns catalog declarations into runtime-authoritative agent bindings:
-
-- `skill_ref` / `skill_role` -> frozen `ResolvedSkill`
-- `AgentEntry.backend_profile` / `backend_profile.mcp` -> `ResolvedAgent.backend_profile_id` plus frozen `ResolvedAgent.requested_mcp_server_ids`
-- `backend_profile` / `runtime_profile` -> transport-ready provider binding truth
-
-### Workflow Orchestrator (`WorkflowOrchestrator.swift`)
-
-A `@MainActor @Observable` per-run state machine driver. Design invariants:
-
-- `StageExecution` and `AgentExecution` records are created lazily when entering a
-  state (ARCH-027), not upfront.
-- `Run.currentStageID` stays derived from the orchestrator's `currentStateID`.
-- Agent execution runs off-MainActor; results are marshalled back.
-
-**State machine loop** (`executeStateMachine`):
-
-1. Check for end state -- if reached, mark run completed.
-2. Execute the current state (create `StageExecution`, run the run block).
-3. If the state requires approval, pause and publish an `ApprovalRequest` via callback.
-4. Handle loops: increment counter, check budget, update runtime variables.
-5. Evaluate transitions via `TransitionEvaluator` to determine the next state.
-6. Advance `currentStateID` and repeat.
-
-**Run block execution**: Phases execute in declaration order. `.sequential` tasks
-run one-by-one; `.parallel` tasks run via `withTaskGroup`; `.dynamic_parallel`
-tasks read a typed selector artifact (e.g. `AgentSelectionPlanV1`) and materialize
-only the selected agent executions from compiled candidate bindings. Each task
-creates an `AgentExecution`, gathers input artifacts, builds an `ExecutionContext`,
-calls the executor, then persists outputs through `ArtifactManager`.
-
-### System Tasks and Routing (`proposal_review_router.rs`)
+### System tasks and deterministic proposal review routing
 
 The engine supports first-class `SystemTask` types that execute without provider
 invocation. The `proposal_review_router` uses `executor_mode: system.routing` to
@@ -139,7 +28,7 @@ Replaces fixed proposal-review fan-out with a scoring-based model that selects
   Rust architecture, reliability, security, API contract, and observability/rollout)
   while cataloging others as disabled until a golden-output gate is passed.
 - **Determinism**: The same inputs must produce identical selected order, evidence
-  IDs, and plan hashes across Swift and Rust implementations.
+  IDs, and plan hashes on replay.
 
 **Key Artifacts:**
 - **`AgentSelectionPlanV1`** -- the authoritative plan for selected reviewers,
@@ -162,7 +51,7 @@ granted resumes execution (including any `runAfterApproval` block); rejected typ
 cancels the run, but some workflows define explicit loopback transitions for
 `approval.rejected == true` (e.g., looping back to proposal refinement).
 
-**Cancellation**: Sets `isCancelled`, updates run status, stops the loop.
+**Cancellation**: The engine records the cancellation request and settles outstanding work. The [run status](../../control-plane/crates/domain/src/run.rs) distinguishes `cancelling` from `cancelled`.
 
 **Retry profile authority (Rust control plane)**: V1 copied invocation payloads
 retain their frozen mission, permissions and output contract. A sanctioned
@@ -175,75 +64,6 @@ normalized; omitted nullable profile settings clear the prior profile's values.
 An incompatible retry payload at failed-stage scheduling is persisted as
 `retry_payload_authority_invalid` and settles the stage failed/run blocked
 atomically, rather than leaving a running stage with an exhausted queue.
-
-### Agent Executor Protocol (`AgentExecutor.swift`)
-
-```swift
-protocol AgentExecutor: Sendable {
-    func execute(task: AgentTask, agent: ResolvedAgent,
-                 context: ExecutionContext) async throws -> AgentResult
-}
-```
-
-Executors return `[String: Data]` (in-memory) or write to disk via the discovery settlement pipeline. The `ArtifactManager` is the primary disk writer for in-memory results and the metadata authority for all artifacts (ARCH-030).
-
-The executor path consumes:
-
-- frozen skill truth,
-- frozen MCP intent,
-- and resolved runtime transport selection.
-
-- **`ExecutionContext`** -- workspace, stageID, iteration, attempt number, input
-  artifacts, runtime variables, idea body.
-- **`AgentResult`** -- output data map, log snippet, cost estimate, success flag,
-  session ID, wall-clock duration.
-- **`OutputContractResolver`** -- resolves expected outputs and contract IDs from
-  task/agent/catalog definitions.
-
-#### SimulatedAgentExecutor (`SimulatedAgentExecutor.swift`)
-
-Deterministic mock. Generates structurally valid outputs via
-`OutputContractTemplates`. Supports injectable failures (`failingAgentIDs`) and
-configurable delay. Thread-safe task tracking for test assertions.
-
-#### RuntimeAgentExecutor (`RuntimeAgentExecutor.swift`)
-
-Live executor using the selected ACP runtime transport. Per-execution flow:
-
-1. Validate workspace boundaries.
-2. **Toolchain Cache Mapping**: Prepare isolated toolchain roots (Xcode/Go) based on agent policy and session/run scope. Acquire exclusive per-run lease for Xcode work.
-3. Capture pre-prompt metadata for the per-execution baseline.
-4. Create an isolated session via `RuntimeSessionBridge`.
-5. **Prompt Augmentation (P065)**: if an operator retry instruction is active, the executor renders a reserved engine-owned prompt section (`## Operator Retry Instruction`) before the task text.
-6. Stream execution events through `ExecutionEventBridge`.
-7. Build receipt and transcript artifacts (`ExecutionReceiptBuilder`).
-8. Bounded output discovery: read declared output files and meta-root outputs through the discovery settlement pipeline.
-9. Validate required outputs -- missing or rejected (over-cap) outputs fail the stage.
-
-On stream failure, the executor salvages any files the agent already wrote to disk
-before the transport closed, governed by the discovery settlement policy.
-
-### Artifact Manager (`ArtifactManager.swift`)
-
-`@MainActor` bridge between nonisolated disk I/O (`ArtifactStorage`) and SwiftData
-metadata (ARCH-023).
-
-- **`persistOutputs`** -- writes each output via `ArtifactStorage.write`, determines
-  format from the catalog contract (`ArtifactFormat.detect`), creates `Artifact`
-  SwiftData records with checksum, size, and contract metadata.
-- **`readArtifact`** -- reads data from disk with path boundary validation.
-- **`producedArtifactNames`** -- returns the set of artifact names for a run
-  (consumed by `TransitionEvaluator`).
-- **`persistSystemArtifact`** -- for artifacts not attached to a specific agent
-  execution (e.g., reports).
-
-### Artifact Storage (`ArtifactStorage.swift`)
-
-Nonisolated, `Sendable` disk I/O layer.
-
-- Path layout: `{artifactRoot}/{stageID}.{iteration}/{agentID}/{attemptNumber}/{name}`
-- Path traversal guard: rejects any resolved path outside `workspaceRoot`.
-- Atomic writes with SHA-256 checksums.
 
 ### Durable Side Effects and Release Settlement
 
@@ -261,8 +81,7 @@ To protect worktrees during orchestrated mutations (like main-sync), the engine 
 - **Consumer Blocking**: The scheduler prevents new read/write work items from being claimed while the barrier is active for a worktree.
 - **Read-only Reviewers**: Review agents that read directly from the implementation worktree must declare `read` access and are subject to barrier blocking.
 
-### Transition Evaluator (`TransitionEvaluator.swift`)
-...
+### Transition evaluator
 
 Stateless evaluator for transition `when` clauses (ARCH-031). Supports only
 canonical patterns:
@@ -280,7 +99,7 @@ Value resolution supports `vars.*` (runtime variables), `artifact.field` (artifa
 metadata), and literals (int, double, bool, quoted string). Comparison operators:
 `==`, `>`, `>=`, `!=`. Unrecognized expressions fail closed (return false).
 
-### Transition Authority Resolver (`WorkflowOrchestrator.swift`)
+### Transition authority resolver
 
 The Transition Authority Resolver (ARCH-032) enforces the compiled workflow graph
 as the sole authority for stage progression.
@@ -453,104 +272,10 @@ After an accepted boundary, the workflow still owns the tail:
 release-blocking external evidence enters an external evidence hold, and the
 absence of release-blocking external blockers enters manual release.
 
----
-
-## Resume Manager (`ResumeManager.swift`)
-Classifies interrupted runs at app launch (ARCH-029). Three outcomes per run:
-
-- **`.resume`** -- plan rebuilt successfully, no drift, no mid-side-effect
-  interruption. Safe to restart.
-- **`.needsDecision`** -- drift detected (workflow/catalog source hash mismatch) or
-  interrupted during a side-effect stage. Requires user intervention.
-- **`.cannotResume`** -- compiler version mismatch or snapshot corruption. Marked
-  failed.
-
 ### Transition Cursor Authority
 
 Transition completion and cursor update are one atomic settlement unit (ARCH-034).
 The run-level transition cursor is the authoritative continuation signal,
 anchoring the run at the current state when a blocking conflict exists.
 
----
-
-## Architectural Invariants
-
-| ID | Invariant |
-|---|---|
-| ARCH-021 | Two-phase compilation: `previewCompile` is side-effect free; `createRun` is irreversible. |
-| ARCH-022 | `ExecutionService` is app-scoped `@Observable`, injected via SwiftUI environment. |
-| ARCH-023 | `ArtifactStorage` handles disk I/O (nonisolated); `ArtifactManager` handles SwiftData metadata (`@MainActor`). |
-| ARCH-024 | `RunPlan` carries no run-scoped identity. Identity lives on `Run`. |
-| ARCH-025 | `RunWorkspace` defines the isolation boundary. All artifact paths must resolve within it. |
-| ARCH-026 | Artifact root is `{workspaceRoot}/artifacts/` -- already run-scoped, no extra nesting. |
-| ARCH-027 | `StageExecution` and `AgentExecution` records are created lazily on state entry, not upfront. |
-| ARCH-028 | `ExecutionService` maintains a collection of orchestrators, not a singleton. |
-| ARCH-029 | Resume safety: compiler version check, drift detection, side-effect stage detection. |
-| ARCH-030 | Executors return `[String: Data]`. `ArtifactManager` is the sole disk writer. |
-| ARCH-031 | Transition conditions use only the canonical pattern set; unrecognized expressions fail closed. |
-| ARCH-032 | Workflow Authority: The compiled graph is the sole authority; agent hints are advisory only. |
-| ARCH-033 | Conflict Truth: Blocking graph outcomes must persist as typed `WorkflowConflictRecord`. |
-| ARCH-034 | Cursor Authority: Transition settlement and cursor update are atomic; cursor anchors on conflicts. |
-
----
-
-## Data Flow
-
-```
-  WorkflowDefinition + AgentCatalog
-               |
-               v
-      ┌─────────────────┐
-      │ RunPlanCompiler  │  previewCompile (Phase 1: validate, resolve, assemble)
-      │                  │  createRun      (Phase 2: persist Run + workspace)
-      └────────┬────────┘
-               │ (Run, RunPlan, RunWorkspace)
-               v
-      ┌─────────────────┐
-      │ExecutionService  │  selects executor, creates orchestrator
-      └────────┬────────┘
-               │
-               v
-      ┌─────────────────────────────────────────┐
-      │       WorkflowOrchestrator              │
-      │                                         │
-      │  State Machine Loop                     │
-      │  ┌───────────┐   ┌───────────────────┐  │
-      │  │ Execute   │──>│TransitionEvaluator │  │
-      │  │ State     │   │ (evaluate when)    │  │
-      │  └─────┬─────┘   └───────────────────┘  │
-      │        │                                 │
-      │        v                                 │
-      │  ┌─────────────┐                         │
-      │  │AgentExecutor│  (Simulated or ACP)     │
-      │  └─────┬───────┘                         │
-      │        │ AgentResult ([String: Data])     │
-      │        v                                 │
-      │  ┌──────────────┐  ┌────────────────┐    │
-      │  │ArtifactManager│─>│ArtifactStorage │    │
-      │  │ (SwiftData)  │  │ (disk I/O)     │    │
-      │  └──────────────┘  └────────────────┘    │
-      └─────────────────────────────────────────┘
-               │
-               v
-         Run.status = .completed / .failed / .cancelled
-```
-
----
-
-## Source File Index
-
-| File | Role |
-|---|---|
-| `Engine/RunPlan.swift` | Immutable compiled plan, supporting value types |
-| `Engine/RunPlanCompiler.swift` | Two-phase compiler (preview + persist) |
-| `Engine/WorkflowOrchestrator.swift` | Per-run state machine driver |
-| `Engine/AgentExecutor.swift` | Executor protocol, ExecutionContext, AgentResult |
-| `Engine/SimulatedAgentExecutor.swift` | Deterministic mock executor |
-| `Engine/RuntimeAgentExecutor.swift` | Live executor via ACP runtime transport |
-| `Engine/ArtifactManager.swift` | SwiftData metadata bridge for artifacts |
-| `Engine/ArtifactStorage.swift` | Nonisolated disk I/O with path guards |
-| `Engine/TransitionEvaluator.swift` | Stateless transition condition evaluator |
-| `Engine/ResumeManager.swift` | Interrupted run classification for safe resume |
-| `Engine/ExecutionService.swift` | App-scoped orchestrator and approval manager |
-| `Models/Artifact.swift` | SwiftData Artifact model and format detection |
+[Historical Swift orchestration, file map and architectural invariants](https://github.com/lueurxax/chainworks-forge/blob/9ef75093fd6f4aa92d2e2e11ab3cb69e85ecbc9f/docs/reference/workflow-execution-engine.md).
