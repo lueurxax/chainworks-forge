@@ -6,52 +6,22 @@ use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 
 use domain::mediation::{LeadConflictMediationRecord, LeadMediationStatus};
 
-pub async fn insert(pool: &SqlitePool, record: &LeadConflictMediationRecord) -> Result<()> {
-    crate::execute_repository_write!(
-        pool,
-        "lead_conflict_mediations.insert",
-        sqlx::query(
-            r#"INSERT INTO lead_conflict_mediations
-           (id, run_id, conflict_id, conflict_fingerprint, lead_agent_id, status,
-            settlement_result, recovery_action, chosen_action, chosen_next_state_id,
-            chosen_next_state_label, operator_rationale, sanitized_progress,
-            validation_errors_json, cost_summary_json, metric_event_id,
-            superseded_by_event_ref, agent_execution_id, confirmation_subject_id,
-            created_at, updated_at, settled_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                   ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)"#,
+macro_rules! select_lead_conflict_mediations {
+    ($clause:literal) => {
+        concat!(
+            "SELECT id, run_id, conflict_id, conflict_fingerprint, lead_agent_id, status,
+                 settlement_result, recovery_action, chosen_action, chosen_next_state_id,
+                 chosen_next_state_label, operator_rationale, sanitized_progress,
+                 validation_errors_json, cost_summary_json, metric_event_id,
+                 superseded_by_event_ref, agent_execution_id, confirmation_subject_id,
+                 created_at, updated_at, settled_at
+                 FROM lead_conflict_mediations ",
+            $clause
         )
-        .bind(&record.id)
-        .bind(&record.run_id)
-        .bind(&record.conflict_id)
-        .bind(&record.conflict_fingerprint)
-        .bind(&record.lead_agent_id)
-        .bind(record.status.to_string())
-        .bind(&record.settlement_result)
-        .bind(&record.recovery_action)
-        .bind(&record.chosen_action)
-        .bind(&record.chosen_next_state_id)
-        .bind(&record.chosen_next_state_label)
-        .bind(&record.operator_rationale)
-        .bind(&record.sanitized_progress)
-        .bind(&record.validation_errors_json)
-        .bind(&record.cost_summary_json)
-        .bind(&record.metric_event_id)
-        .bind(&record.superseded_by_event_ref)
-        .bind(&record.agent_execution_id)
-        .bind(&record.confirmation_subject_id)
-        .bind(record.created_at.to_rfc3339())
-        .bind(record.updated_at.to_rfc3339())
-        .bind(record.settled_at.map(|t| t.to_rfc3339()))
-    )
-    .context("insert lead_conflict_mediation")?;
-    Ok(())
+    };
 }
 
-pub async fn insert_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-    record: &LeadConflictMediationRecord,
-) -> Result<()> {
+fn mediation_insert(record: &LeadConflictMediationRecord) -> super::WriteQuery<'_> {
     sqlx::query(
         r#"INSERT INTO lead_conflict_mediations
            (id, run_id, conflict_id, conflict_fingerprint, lead_agent_id, status,
@@ -85,9 +55,26 @@ pub async fn insert_tx(
     .bind(record.created_at.to_rfc3339())
     .bind(record.updated_at.to_rfc3339())
     .bind(record.settled_at.map(|t| t.to_rfc3339()))
-    .execute(&mut **tx)
-    .await
-    .context("insert lead_conflict_mediation (tx)")?;
+}
+
+pub async fn insert(pool: &SqlitePool, record: &LeadConflictMediationRecord) -> Result<()> {
+    crate::execute_repository_write!(
+        pool,
+        "lead_conflict_mediations.insert",
+        mediation_insert(record)
+    )
+    .context("insert lead_conflict_mediation")?;
+    Ok(())
+}
+
+pub async fn insert_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    record: &LeadConflictMediationRecord,
+) -> Result<()> {
+    mediation_insert(record)
+        .execute(&mut **tx)
+        .await
+        .context("insert lead_conflict_mediation (tx)")?;
     Ok(())
 }
 
@@ -111,18 +98,11 @@ async fn query_active_for_conflict<'e>(
     conflict_fingerprint: &str,
     context: &'static str,
 ) -> Result<Option<LeadConflictMediationRecord>> {
-    let row = sqlx::query(
-        r#"SELECT id, run_id, conflict_id, conflict_fingerprint, lead_agent_id, status,
-                  settlement_result, recovery_action, chosen_action, chosen_next_state_id,
-                  chosen_next_state_label, operator_rationale, sanitized_progress,
-                  validation_errors_json, cost_summary_json, metric_event_id,
-                  superseded_by_event_ref, agent_execution_id, confirmation_subject_id,
-                  created_at, updated_at, settled_at
-           FROM lead_conflict_mediations
-           WHERE run_id = ?1 AND conflict_fingerprint = ?2
+    let row = sqlx::query(select_lead_conflict_mediations!(
+        r#"WHERE run_id = ?1 AND conflict_fingerprint = ?2
              AND status NOT IN ('settled', 'terminal_unverifiable', 'canceled', 'superseded')
-           LIMIT 1"#,
-    )
+           LIMIT 1"#
+    ))
     .bind(run_id)
     .bind(conflict_fingerprint)
     .fetch_optional(reader)
@@ -136,19 +116,11 @@ pub async fn find_by_id(
     pool: &SqlitePool,
     id: &str,
 ) -> Result<Option<LeadConflictMediationRecord>> {
-    let row = sqlx::query(
-        r#"SELECT id, run_id, conflict_id, conflict_fingerprint, lead_agent_id, status,
-                  settlement_result, recovery_action, chosen_action, chosen_next_state_id,
-                  chosen_next_state_label, operator_rationale, sanitized_progress,
-                  validation_errors_json, cost_summary_json, metric_event_id,
-                  superseded_by_event_ref, agent_execution_id, confirmation_subject_id,
-                  created_at, updated_at, settled_at
-           FROM lead_conflict_mediations WHERE id = ?1"#,
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .context("find lead_conflict_mediation by id")?;
+    let row = sqlx::query(select_lead_conflict_mediations!("WHERE id = ?1"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .context("find lead_conflict_mediation by id")?;
 
     row.map(|r| parse_row(&r)).transpose()
 }
@@ -157,19 +129,11 @@ pub async fn find_by_id_tx(
     tx: &mut Transaction<'_, Sqlite>,
     id: &str,
 ) -> Result<Option<LeadConflictMediationRecord>> {
-    let row = sqlx::query(
-        r#"SELECT id, run_id, conflict_id, conflict_fingerprint, lead_agent_id, status,
-                  settlement_result, recovery_action, chosen_action, chosen_next_state_id,
-                  chosen_next_state_label, operator_rationale, sanitized_progress,
-                  validation_errors_json, cost_summary_json, metric_event_id,
-                  superseded_by_event_ref, agent_execution_id, confirmation_subject_id,
-                  created_at, updated_at, settled_at
-           FROM lead_conflict_mediations WHERE id = ?1"#,
-    )
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await
-    .context("find lead_conflict_mediation by id (tx)")?;
+    let row = sqlx::query(select_lead_conflict_mediations!("WHERE id = ?1"))
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("find lead_conflict_mediation by id (tx)")?;
 
     row.map(|r| parse_row(&r)).transpose()
 }
@@ -192,15 +156,9 @@ pub async fn list_by_run(
     pool: &SqlitePool,
     run_id: &str,
 ) -> Result<Vec<LeadConflictMediationRecord>> {
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, conflict_id, conflict_fingerprint, lead_agent_id, status,
-                  settlement_result, recovery_action, chosen_action, chosen_next_state_id,
-                  chosen_next_state_label, operator_rationale, sanitized_progress,
-                  validation_errors_json, cost_summary_json, metric_event_id,
-                  superseded_by_event_ref, agent_execution_id, confirmation_subject_id,
-                  created_at, updated_at, settled_at
-           FROM lead_conflict_mediations WHERE run_id = ?1 ORDER BY created_at ASC"#,
-    )
+    let rows = sqlx::query(select_lead_conflict_mediations!(
+        "WHERE run_id = ?1 ORDER BY created_at ASC"
+    ))
     .bind(run_id)
     .fetch_all(pool)
     .await

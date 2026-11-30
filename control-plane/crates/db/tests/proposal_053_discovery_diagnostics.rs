@@ -4,7 +4,6 @@ mod test_records;
 use std::collections::BTreeMap;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{
     agent_execution_discovery_diagnostics, agent_execution_runtime_facts, agent_executions,
     command_journal, ideas, legacy_discovery_overrides, runs, stages,
@@ -23,14 +22,9 @@ use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::run::{Run, RunStatus};
 use domain::stage::{StageExecution, StageStatus};
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as test_pool;
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {

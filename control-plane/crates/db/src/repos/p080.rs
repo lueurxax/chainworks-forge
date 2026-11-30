@@ -3342,16 +3342,7 @@ mod tests {
         );
     }
 
-    async fn setup_db() -> SqlitePool {
-        let pool = crate::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
-        crate::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register writer");
-        pool
-    }
+    use crate::pool_fixture::registered_pool as setup_db;
 
     #[tokio::test]
     async fn p080_seed_rollout_control_inserts_all_classes() {

@@ -7,42 +7,7 @@ use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 
 use domain::mediation::{LeadMediationConfirmation, MediationConfirmationStatus};
 
-pub async fn insert(pool: &SqlitePool, record: &LeadMediationConfirmation) -> Result<()> {
-    crate::execute_repository_write!(
-        pool,
-        "lead_mediation_confirmations.insert",
-        sqlx::query(
-            r#"INSERT INTO lead_mediation_confirmations
-           (id, mediation_record_id, run_id, conflict_id, conflict_fingerprint,
-            status, suggested_action, requested_at, deadline_at, readback_ref,
-            idempotency_scope_key, resolved_at, resolved_by_principal_id,
-            resolution_decision, resolution_comment)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"#,
-        )
-        .bind(&record.id)
-        .bind(&record.mediation_record_id)
-        .bind(&record.run_id)
-        .bind(&record.conflict_id)
-        .bind(&record.conflict_fingerprint)
-        .bind(record.status.to_string())
-        .bind(&record.suggested_action)
-        .bind(record.requested_at.to_rfc3339())
-        .bind(record.deadline_at.map(|t| t.to_rfc3339()))
-        .bind(&record.readback_ref)
-        .bind(&record.idempotency_scope_key)
-        .bind(record.resolved_at.map(|t| t.to_rfc3339()))
-        .bind(&record.resolved_by_principal_id)
-        .bind(&record.resolution_decision)
-        .bind(&record.resolution_comment)
-    )
-    .context("insert lead_mediation_confirmation")?;
-    Ok(())
-}
-
-pub async fn insert_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-    record: &LeadMediationConfirmation,
-) -> Result<()> {
+fn confirmation_insert(record: &LeadMediationConfirmation) -> super::WriteQuery<'_> {
     sqlx::query(
         r#"INSERT INTO lead_mediation_confirmations
            (id, mediation_record_id, run_id, conflict_id, conflict_fingerprint,
@@ -66,9 +31,26 @@ pub async fn insert_tx(
     .bind(&record.resolved_by_principal_id)
     .bind(&record.resolution_decision)
     .bind(&record.resolution_comment)
-    .execute(&mut **tx)
-    .await
-    .context("insert lead_mediation_confirmation (tx)")?;
+}
+
+pub async fn insert(pool: &SqlitePool, record: &LeadMediationConfirmation) -> Result<()> {
+    crate::execute_repository_write!(
+        pool,
+        "lead_mediation_confirmations.insert",
+        confirmation_insert(record)
+    )
+    .context("insert lead_mediation_confirmation")?;
+    Ok(())
+}
+
+pub async fn insert_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    record: &LeadMediationConfirmation,
+) -> Result<()> {
+    confirmation_insert(record)
+        .execute(&mut **tx)
+        .await
+        .context("insert lead_mediation_confirmation (tx)")?;
     Ok(())
 }
 

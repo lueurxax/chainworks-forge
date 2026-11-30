@@ -1501,42 +1501,18 @@ async fn p082_r05_stale_xcode_startup_accessor_derives_operator_message() {
     let run_id_str = run_id.to_string();
     insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
 
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES ('p082-r05-lineage', ?1, 'agent-r05', 'p082-r05-lineage', 'run', NULL,
-                   'p082-r05-generation', ?2, NULL)"#,
-    )
-    .bind(&run_id_str)
-    .bind(stale_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert stale lineage");
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at)
-           VALUES ('p082-r05-generation', 'p082-r05-lineage', 1, 'invocation-owner-r05', NULL,
-                   'binding-r05', NULL, '/', 'read_write', 'xcode', 'xcode-test', 'active', ?1)"#,
-    )
-    .bind(stale_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert stale generation");
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES ('p082-r05-ae', 'agent-r05', 'xcode', 'running', ?1,
-                   'p082-r05-generation', 'p082-r05-lineage', 'lead_conflict_mediation', 'p082-r05-ae')"#,
-    )
-    .bind(stale_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert running agent execution");
+    RunningSession {
+        agent: "agent-r05",
+        execution: "p082-r05-ae",
+        lineage: "p082-r05-lineage",
+        generation: "p082-r05-generation",
+        invocation_owner: "invocation-owner-r05",
+        binding: "binding-r05",
+        provider: "xcode",
+        model: "xcode-test",
+    }
+    .insert(&pool, &run_id_str, &stale_at.to_rfc3339())
+    .await;
     sqlx::query(
         r#"INSERT INTO work_items
            (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
@@ -2326,20 +2302,14 @@ async fn p082_tampered_stage_snapshot_fallback_row_validates_readback_shape() {
         "p082_recovery_matrix_readback": readback,
     });
 
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO stage_executions
-           (id, run_id, stage_id, label, status, iteration, attempt_number,
-            started_at, owner_agent, provider, model, stage_type,
-            recovery_snapshot_json)
-           VALUES (?1, ?2, 'implement', 'impl', 'completed', 1, 1,
-                   ?3, 'agent-1', 'provider-1', 'model-1', 'standard',
-                   ?4)"#,
+    insert_stage_snapshot(
+        &pool,
+        &stage_exec_id,
+        &run_id_str,
+        "completed",
+        &now.to_rfc3339(),
+        snapshot.to_string(),
     )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
     .await
     .expect("insert stage_execution with tampered recovery_snapshot_json");
 
@@ -2378,49 +2348,18 @@ async fn p082_readback_accessor_tolerates_malformed_mutable_json_columns() {
 
     insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
 
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-json-valid', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at, last_activity_at)
-	           VALUES (?1, ?2, 1, 'p082-json-valid-owner-work', NULL, 'binding-json-valid', NULL, '/',
-	                   'read_write', 'codex', 'gpt-5.6', 'active', ?3, NULL)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert generation");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES ('p082-json-valid-ae', 'agent-json-valid', 'codex', 'running', ?1,
-                   ?2, ?3, 'lead_conflict_mediation', 'p082-json-valid-ae')"#,
-    )
-    .bind(stale_started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert valid agent execution for stale startup evidence");
+    RunningSession {
+        agent: "agent-json-valid",
+        execution: "p082-json-valid-ae",
+        lineage: &lineage_id,
+        generation: &generation_id,
+        invocation_owner: "p082-json-valid-owner-work",
+        binding: "binding-json-valid",
+        provider: "codex",
+        model: "gpt-5.6",
+    }
+    .insert(&pool, &run_id_str, &stale_started_at.to_rfc3339())
+    .await;
 
     sqlx::query(
         r#"INSERT INTO work_items
@@ -2494,50 +2433,18 @@ async fn p082_readback_accessor_ignores_oversized_work_item_payload_json_claims(
 
     insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
 
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-json-size', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at, last_activity_at)
-           VALUES (?1, ?2, 1, 'p082-json-size-owner', NULL, 'binding-json-size',
-                   NULL, '/', 'read_write', 'codex', 'gpt-5.6', 'active', ?3, NULL)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert generation");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES (?1, 'agent-json-size', 'codex', 'running', ?2,
-                   ?3, ?4, 'lead_conflict_mediation', ?1)"#,
-    )
-    .bind(&ae_id)
-    .bind(stale_started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert agent execution");
+    RunningSession {
+        agent: "agent-json-size",
+        execution: &ae_id,
+        lineage: &lineage_id,
+        generation: &generation_id,
+        invocation_owner: "p082-json-size-owner",
+        binding: "binding-json-size",
+        provider: "codex",
+        model: "gpt-5.6",
+    }
+    .insert(&pool, &run_id_str, &stale_started_at.to_rfc3339())
+    .await;
 
     let oversized_payload = serde_json::json!({
         "run_id": run_id_str,
@@ -2587,49 +2494,18 @@ async fn p082_stale_startup_requeue_ignores_malformed_work_item_payload_json() {
 
     insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
 
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-json-valid-requeue', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at, last_activity_at)
-           VALUES (?1, ?2, 1, 'json-valid-requeue-owner', NULL, 'binding-json-valid-requeue',
-                   NULL, '/', 'read_write', 'codex', 'gpt-5.6', 'active', ?3, NULL)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert generation");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id, owner_kind, owner_id)
-           VALUES (?1, 'agent-json-valid-requeue', 'codex', 'running', ?2,
-                   ?3, ?4, 'lead_conflict_mediation', ?1)"#,
-    )
-    .bind(&ae_id)
-    .bind(stale_started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert agent execution");
+    RunningSession {
+        agent: "agent-json-valid-requeue",
+        execution: &ae_id,
+        lineage: &lineage_id,
+        generation: &generation_id,
+        invocation_owner: "json-valid-requeue-owner",
+        binding: "binding-json-valid-requeue",
+        provider: "codex",
+        model: "gpt-5.6",
+    }
+    .insert(&pool, &run_id_str, &stale_started_at.to_rfc3339())
+    .await;
 
     sqlx::query(
         r#"INSERT INTO work_items
@@ -2993,15 +2869,9 @@ async fn p082_r11_cancellation_settlement_log_accessor_reads_readback() {
     });
     let log = serde_json::json!([entry]).to_string();
 
-    sqlx::query(
-        r#"UPDATE runs SET cancellation_settlement_log = ?1, cancellation_requested_at = ?2 WHERE id = ?3"#,
-    )
-    .bind(&log)
-    .bind(now.to_rfc3339())
-    .bind(&run_id_str)
-    .execute(&pool)
-    .await
-    .expect("update cancellation settlement log");
+    set_cancellation_log(&pool, &run_id_str, &log, &now.to_rfc3339())
+        .await
+        .expect("update cancellation settlement log");
 
     let readbacks = run_readbacks(&pool, run_id).await;
 
@@ -3065,15 +2935,9 @@ async fn p082_r11_cancellation_settlement_log_allows_parallel_entries_with_share
     ])
     .to_string();
 
-    sqlx::query(
-        r#"UPDATE runs SET cancellation_settlement_log = ?1, cancellation_requested_at = ?2 WHERE id = ?3"#,
-    )
-    .bind(&log)
-    .bind(now.to_rfc3339())
-    .bind(&run_id_str)
-    .execute(&pool)
-    .await
-    .expect("update cancellation settlement log");
+    set_cancellation_log(&pool, &run_id_str, &log, &now.to_rfc3339())
+        .await
+        .expect("update cancellation settlement log");
 
     let readbacks = run_readbacks(&pool, run_id).await;
     let r11_rows: Vec<_> = readbacks
@@ -3149,15 +3013,9 @@ async fn p082_r11_cancellation_settlement_log_missing_or_duplicate_action_id_tam
     let log =
         serde_json::json!([missing_action_entry, duplicate_entry_1, duplicate_entry_2]).to_string();
 
-    sqlx::query(
-        r#"UPDATE runs SET cancellation_settlement_log = ?1, cancellation_requested_at = ?2 WHERE id = ?3"#,
-    )
-    .bind(&log)
-    .bind(now.to_rfc3339())
-    .bind(&run_id_str)
-    .execute(&pool)
-    .await
-    .expect("update cancellation settlement log");
+    set_cancellation_log(&pool, &run_id_str, &log, &now.to_rfc3339())
+        .await
+        .expect("update cancellation settlement log");
 
     let readbacks = run_readbacks(&pool, run_id).await;
 
@@ -3225,20 +3083,14 @@ async fn p082_r03_stage_recovery_snapshot_json_accessor_reads_readback() {
         "p082_recovery_matrix_readback": readback_with_settlement,
     });
 
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO stage_executions
-           (id, run_id, stage_id, label, status, iteration, attempt_number,
-            started_at, owner_agent, provider, model, stage_type,
-            recovery_snapshot_json)
-           VALUES (?1, ?2, 'implement', 'impl', 'completed', 1, 1,
-                   ?3, 'agent-1', 'provider-1', 'model-1', 'standard',
-                   ?4)"#,
+    insert_stage_snapshot(
+        &pool,
+        &stage_exec_id,
+        &run_id_str,
+        "completed",
+        &now.to_rfc3339(),
+        snapshot.to_string(),
     )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
     .await
     .expect("insert stage_execution with recovery_snapshot_json");
 
@@ -3302,20 +3154,14 @@ async fn p082_r03_tampered_stage_recovery_snapshot_produces_valid_tamper_fallbac
         "p082_recovery_matrix_readback": tampered_readback,
     });
 
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO stage_executions
-           (id, run_id, stage_id, label, status, iteration, attempt_number,
-            started_at, owner_agent, provider, model, stage_type,
-            recovery_snapshot_json)
-           VALUES (?1, ?2, 'implement', 'impl', 'completed', 1, 1,
-                   ?3, 'agent-1', 'provider-1', 'model-1', 'standard',
-                   ?4)"#,
+    insert_stage_snapshot(
+        &pool,
+        &stage_exec_id,
+        &run_id_str,
+        "completed",
+        &now.to_rfc3339(),
+        snapshot.to_string(),
     )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
     .await
     .expect("insert stage_execution with tampered recovery_snapshot_json");
 
@@ -4007,19 +3853,14 @@ async fn p082_r17_cancelled_provider_late_output_accessor_reads_readback() {
     );
     let snapshot = serde_json::json!({ "p082_recovery_matrix_readback": readback });
 
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO stage_executions
-           (id, run_id, stage_id, label, status, iteration, attempt_number,
-            started_at, owner_agent, provider, model, stage_type,
-            recovery_snapshot_json)
-           VALUES (?1, ?2, 'implement', 'impl', 'cancelled', 1, 1,
-                   ?3, 'agent-1', 'provider-1', 'model-1', 'standard', ?4)"#,
+    insert_stage_snapshot(
+        &pool,
+        &stage_exec_id,
+        &run_id_str,
+        "cancelled",
+        &now.to_rfc3339(),
+        snapshot.to_string(),
     )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
     .await
     .expect("insert stage_execution with R17 recovery_snapshot_json");
 
@@ -4731,52 +4572,19 @@ async fn p082_r05_xcode_payload_claude_default_not_standard_stale_within_grace()
     let ae_id = format!("p082-r05-xc-ae-{run_id_str}");
     let wi_id = format!("p082-r05-xc-wi-{run_id_str}");
 
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-r05-xc', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
     // runtime_provider/model are 'claude'/'default' — NOT xcode in runtime fields.
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at)
-           VALUES (?1, ?2, 1, ?3, NULL, 'binding-r05-xc', NULL, '/', 'read_write',
-                   'claude', 'default', 'active', ?4)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(&wi_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert session generation with claude/default runtime");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES (?1, 'agent-r05-xc', 'claude', 'running', ?2,
-                   ?3, ?4, 'lead_conflict_mediation', ?1)"#,
-    )
-    .bind(&ae_id)
-    .bind(started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert agent execution");
+    RunningSession {
+        agent: "agent-r05-xc",
+        execution: &ae_id,
+        lineage: &lineage_id,
+        generation: &generation_id,
+        invocation_owner: &wi_id,
+        binding: "binding-r05-xc",
+        provider: "claude",
+        model: "default",
+    }
+    .insert(&pool, &run_id_str, &started_at.to_rfc3339())
+    .await;
 
     // Payload has xcode_broker_required=true — this is the payload-based Xcode signal.
     let payload = serde_json::json!({
@@ -4826,51 +4634,18 @@ async fn p082_r05_durable_readback_persists_after_stale_startup_repair() {
     let ae_id = format!("p082-r05-dur-ae-{run_id_str}");
     let wi_id = format!("p082-r05-dur-wi-{run_id_str}");
 
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-r05-dur', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at)
-           VALUES (?1, ?2, 1, ?3, NULL, 'binding-r05-dur', NULL, '/', 'read_write',
-                   'claude', 'default', 'active', ?4)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(&wi_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert session generation");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES (?1, 'agent-r05-dur', 'claude', 'running', ?2,
-                   ?3, ?4, 'lead_conflict_mediation', ?1)"#,
-    )
-    .bind(&ae_id)
-    .bind(started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert agent execution");
+    RunningSession {
+        agent: "agent-r05-dur",
+        execution: &ae_id,
+        lineage: &lineage_id,
+        generation: &generation_id,
+        invocation_owner: &wi_id,
+        binding: "binding-r05-dur",
+        provider: "claude",
+        model: "default",
+    }
+    .insert(&pool, &run_id_str, &started_at.to_rfc3339())
+    .await;
 
     let payload = serde_json::json!({
         "run_id": run_id_str,
@@ -5512,15 +5287,9 @@ async fn p082_r15_crash_after_cancellation_settlement_log_update_readback_access
     .to_string();
 
     // Write the cancellation settlement log (simulates log update completed before crash).
-    sqlx::query(
-        r#"UPDATE runs SET cancellation_settlement_log = ?1, cancellation_requested_at = ?2 WHERE id = ?3"#,
-    )
-    .bind(&settlement_log)
-    .bind(now.to_rfc3339())
-    .bind(&run_id_str)
-    .execute(&pool)
-    .await
-    .expect("set cancellation_settlement_log on run");
+    set_cancellation_log(&pool, &run_id_str, &settlement_log, &now.to_rfc3339())
+        .await
+        .expect("set cancellation_settlement_log on run");
 
     // Recovery: readbacks_for_run must surface the P082-R11 readback.
     let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
@@ -5771,51 +5540,18 @@ async fn p082_r05_repair_writes_real_source_command_journal_id_and_requeue_gener
     let ae_id = format!("ae-r05-real-{run_id_str}");
     let wi_id = format!("wi-r05-real-{run_id_str}");
 
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-r05', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at)
-           VALUES (?1, ?2, 1, ?3, NULL, 'binding-r05-real', NULL, '/', 'read_write',
-                   'claude', 'default', 'active', ?4)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(&wi_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert session generation");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES (?1, 'agent-r05', 'claude', 'running', ?2,
-                   ?3, ?4, 'lead_conflict_mediation', ?1)"#,
-    )
-    .bind(&ae_id)
-    .bind(started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert agent execution");
+    RunningSession {
+        agent: "agent-r05",
+        execution: &ae_id,
+        lineage: &lineage_id,
+        generation: &generation_id,
+        invocation_owner: &wi_id,
+        binding: "binding-r05-real",
+        provider: "claude",
+        model: "default",
+    }
+    .insert(&pool, &run_id_str, &started_at.to_rfc3339())
+    .await;
 
     let payload = serde_json::json!({
         "run_id": run_id_str,

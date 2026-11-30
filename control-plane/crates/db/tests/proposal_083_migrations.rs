@@ -1,15 +1,15 @@
-use db::pool::create_pool;
 use sqlx::Row;
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as test_pool;
+
+async fn table_count(pool: &sqlx::SqlitePool, name: &str) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name = ?")
+        .bind(name)
+        .fetch_one(pool)
         .await
-        .expect("in-memory pool failed");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
+        .unwrap()
 }
 
 // ── artifact_lineage ────────────────────────────────────────────────────────
@@ -17,12 +17,7 @@ async fn test_pool() -> sqlx::SqlitePool {
 #[tokio::test]
 async fn artifact_lineage_table_exists_after_migration() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='artifact_lineage'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = table_count(&pool, "artifact_lineage").await;
     assert_eq!(count, 1);
 }
 
@@ -171,24 +166,14 @@ async fn artifact_lineage_active_report_kind_unique_per_run() {
 #[tokio::test]
 async fn command_idempotency_table_exists() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='command_idempotency'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = table_count(&pool, "command_idempotency").await;
     assert_eq!(count, 1);
 }
 
 #[tokio::test]
 async fn command_request_aliases_table_exists() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='command_request_aliases'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = table_count(&pool, "command_request_aliases").await;
     assert_eq!(count, 1);
 }
 
@@ -230,12 +215,7 @@ async fn command_idempotency_unique_active_per_request() {
 #[tokio::test]
 async fn shutdown_receipts_table_exists() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='shutdown_interrupted_receipts'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = table_count(&pool, "shutdown_interrupted_receipts").await;
     assert_eq!(count, 1);
 }
 
@@ -302,12 +282,7 @@ async fn shutdown_receipts_valid_grace_deadline_expired_null_queue_rank() {
 #[tokio::test]
 async fn shutdown_signal_side_effects_table_exists() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='shutdown_signal_side_effects'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = table_count(&pool, "shutdown_signal_side_effects").await;
     assert_eq!(count, 1);
 }
 
@@ -372,12 +347,7 @@ async fn shutdown_signal_side_effects_preserve_baseline_sample_id() {
 #[tokio::test]
 async fn cancel_late_output_overflow_table_exists() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='cancel_late_output_overflow'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = table_count(&pool, "cancel_late_output_overflow").await;
     assert_eq!(count, 1);
 }
 
@@ -561,12 +531,7 @@ async fn p083_rollback_audit_requires_valid_target_enforcement_mode() {
 #[tokio::test]
 async fn durable_monotonic_clock_samples_table_exists() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='durable_monotonic_clock_samples'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = table_count(&pool, "durable_monotonic_clock_samples").await;
     assert_eq!(count, 1);
 }
 
@@ -621,12 +586,7 @@ async fn durable_monotonic_clock_baseline_generation_unique_per_boot() {
 #[tokio::test]
 async fn provider_sessions_table_exists() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='provider_sessions'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = table_count(&pool, "provider_sessions").await;
     assert_eq!(count, 1);
 }
 
@@ -669,12 +629,7 @@ async fn provider_sessions_default_process_fate_is_running() {
 #[tokio::test]
 async fn provider_cancellation_intents_table_exists() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='provider_cancellation_intents'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = table_count(&pool, "provider_cancellation_intents").await;
     assert_eq!(count, 1);
 }
 

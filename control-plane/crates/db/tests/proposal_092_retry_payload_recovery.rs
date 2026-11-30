@@ -2,23 +2,15 @@
 mod test_records;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{ideas, retry_payload_recovery_events, runs};
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{IdeaId, RunId, StageExecutionId};
 use domain::retry_authority::RetryPayloadRecoveryEvent;
 use domain::run::{Run, RunStatus};
 
-async fn setup_db() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
-        .await
-        .expect("in-memory pool failed");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as setup_db;
 
 async fn seed_run(pool: &sqlx::SqlitePool) -> RunId {
     let idea_id = IdeaId::new();

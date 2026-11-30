@@ -16,3 +16,9 @@ pub use repos::artifact_contracts;
 #[cfg(test)]
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+
+#[cfg(test)]
+extern crate self as db;
+#[cfg(test)]
+#[path = "../tests/fixtures/registered_pool.rs"]
+mod pool_fixture;

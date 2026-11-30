@@ -713,16 +713,7 @@ mod tests {
     use domain::proposal_gate_result::{ProposalGateResult, ProposalGateStatus};
     use domain::risk_lineage::{RiskAcceptanceLineage, RiskAcceptanceSource, RiskClassification};
 
-    async fn setup_test_db() -> SqlitePool {
-        let pool = crate::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool failed");
-        let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
-        crate::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
-    }
+    use crate::pool_fixture::registered_pool as setup_test_db;
 
     fn make_gate(run_id: &str, status: ProposalGateStatus) -> ProposalGateResult {
         ProposalGateResult {
