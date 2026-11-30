@@ -464,63 +464,20 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         let status: String
         let statusText: String
         let isCurrent: Bool
-        let iterationText: String?
-        let attemptText: String?
-        let attemptNumber: Int?
-        let startedLabel: String?
-        let completedLabel: String?
-        let durationLabel: String?
-        let evidenceLabels: [String]
-        let artifactCount: Int
-        let communicationCount: Int
-        let approvalRequired: Bool
-        let occurrences: [StageOccurrence]
-        let hiddenOccurrenceCount: Int
-        let transitions: [StageTransition]
+        private(set) var iterationText: String?
+        private(set) var attemptText: String?
+        private(set) var attemptNumber: Int?
+        private(set) var startedLabel: String?
+        private(set) var completedLabel: String?
+        private(set) var durationLabel: String?
+        private(set) var evidenceLabels: [String] = []
+        private(set) var artifactCount: Int = 0
+        private(set) var communicationCount: Int = 0
+        private(set) var approvalRequired: Bool = false
+        private(set) var occurrences: [StageOccurrence] = []
+        private(set) var hiddenOccurrenceCount: Int = 0
+        private(set) var transitions: [StageTransition] = []
 
-        init(
-            id: String,
-            ordinal: Int,
-            title: String,
-            ownerAgentTitle: String,
-            status: String,
-            statusText: String,
-            isCurrent: Bool,
-            iterationText: String? = nil,
-            attemptText: String? = nil,
-            attemptNumber: Int? = nil,
-            startedLabel: String? = nil,
-            completedLabel: String? = nil,
-            durationLabel: String? = nil,
-            evidenceLabels: [String] = [],
-            artifactCount: Int = 0,
-            communicationCount: Int = 0,
-            approvalRequired: Bool = false,
-            occurrences: [StageOccurrence] = [],
-            hiddenOccurrenceCount: Int = 0,
-            transitions: [StageTransition] = []
-        ) {
-            self.id = id
-            self.ordinal = ordinal
-            self.title = title
-            self.ownerAgentTitle = ownerAgentTitle
-            self.status = status
-            self.statusText = statusText
-            self.isCurrent = isCurrent
-            self.iterationText = iterationText
-            self.attemptText = attemptText
-            self.attemptNumber = attemptNumber
-            self.startedLabel = startedLabel
-            self.completedLabel = completedLabel
-            self.durationLabel = durationLabel
-            self.evidenceLabels = evidenceLabels
-            self.artifactCount = artifactCount
-            self.communicationCount = communicationCount
-            self.approvalRequired = approvalRequired
-            self.occurrences = occurrences
-            self.hiddenOccurrenceCount = hiddenOccurrenceCount
-            self.transitions = transitions
-        }
     }
 
     struct StageTopologyColumn: Identifiable, Equatable {
@@ -790,8 +747,8 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         let id: String
         let title: String
         let providerID: String?
-        let modelID: String?
-        let plannedAssignment: CodexPlannedAssignmentPresentation
+        private(set) var modelID: String?
+        private(set) var plannedAssignment: CodexPlannedAssignmentPresentation = .unavailable
         let stageID: String?
         let stageLabel: String?
         let taskLabel: String?
@@ -801,50 +758,11 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         let eventCount: Int
         let selectionOrder: Int?
         let selectionUnavailableReason: String?
-        let agentExecutionID: String?
-        let stageExecutionID: String?
-        let attemptIndex: Int?
-        let clientObservedAt: Date
+        private(set) var agentExecutionID: String?
+        private(set) var stageExecutionID: String?
+        private(set) var attemptIndex: Int?
+        private(set) var clientObservedAt: Date = Date()
 
-        init(
-            id: String,
-            title: String,
-            providerID: String?,
-            modelID: String? = nil,
-            plannedAssignment: CodexPlannedAssignmentPresentation = .unavailable,
-            stageID: String?,
-            stageLabel: String?,
-            taskLabel: String?,
-            status: String,
-            sessionID: String?,
-            latestAt: Date,
-            eventCount: Int,
-            selectionOrder: Int?,
-            selectionUnavailableReason: String?,
-            agentExecutionID: String? = nil,
-            stageExecutionID: String? = nil,
-            attemptIndex: Int? = nil,
-            clientObservedAt: Date = Date()
-        ) {
-            self.id = id
-            self.title = title
-            self.providerID = providerID
-            self.modelID = modelID
-            self.plannedAssignment = plannedAssignment
-            self.stageID = stageID
-            self.stageLabel = stageLabel
-            self.taskLabel = taskLabel
-            self.status = status
-            self.sessionID = sessionID
-            self.latestAt = latestAt
-            self.eventCount = eventCount
-            self.selectionOrder = selectionOrder
-            self.selectionUnavailableReason = selectionUnavailableReason
-            self.agentExecutionID = agentExecutionID
-            self.stageExecutionID = stageExecutionID
-            self.attemptIndex = attemptIndex
-            self.clientObservedAt = clientObservedAt
-        }
     }
 
     nonisolated static func activeAgents(
@@ -881,89 +799,26 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         let agentID: String?
         let sessionID: String?
         let isCollapsed: Bool
-        let rawDetail: String?
-        let rawDetailBytes: Int?
-        let rawDetailTruncated: Bool
-        let rawDetailHandle: String?
-        let rawDetailDigest: String?
-        let fullRawAvailable: Bool
-        let detailDigest: String?
-        let detailCharCount: Int?
-        let chunkCount: Int?
-        let isStreaming: Bool
-        let isTerminal: Bool
-        let stateLabel: String?
-        let providerID: String?
-        let attemptIndex: Int?
-        let agentExecutionID: String?
-        let stageExecutionID: String?
-        let receivedAt: Date
-        let terminalOutcome: String?
-        let eventKind: String?
+        private(set) var rawDetail: String?
+        private(set) var rawDetailBytes: Int?
+        private(set) var rawDetailTruncated: Bool = false
+        private(set) var rawDetailHandle: String?
+        private(set) var rawDetailDigest: String?
+        private(set) var fullRawAvailable: Bool = true
+        private(set) var detailDigest: String?
+        private(set) var detailCharCount: Int?
+        private(set) var chunkCount: Int?
+        private(set) var isStreaming: Bool = false
+        private(set) var isTerminal: Bool = false
+        private(set) var stateLabel: String?
+        private(set) var providerID: String?
+        private(set) var attemptIndex: Int?
+        private(set) var agentExecutionID: String?
+        private(set) var stageExecutionID: String?
+        private(set) var receivedAt: Date = Date()
+        private(set) var terminalOutcome: String?
+        private(set) var eventKind: String?
 
-        init(
-            id: String,
-            kind: TimelineEntryKind,
-            title: String,
-            detail: String,
-            timestamp: Date,
-            displayTime: String?,
-            stageID: String?,
-            surfaceLabel: String,
-            agentID: String?,
-            sessionID: String?,
-            isCollapsed: Bool,
-            rawDetail: String? = nil,
-            rawDetailBytes: Int? = nil,
-            rawDetailTruncated: Bool = false,
-            rawDetailHandle: String? = nil,
-            rawDetailDigest: String? = nil,
-            fullRawAvailable: Bool = true,
-            detailDigest: String? = nil,
-            detailCharCount: Int? = nil,
-            chunkCount: Int? = nil,
-            isStreaming: Bool = false,
-            isTerminal: Bool = false,
-            stateLabel: String? = nil,
-            providerID: String? = nil,
-            attemptIndex: Int? = nil,
-            agentExecutionID: String? = nil,
-            stageExecutionID: String? = nil,
-            receivedAt: Date = Date(),
-            terminalOutcome: String? = nil,
-            eventKind: String? = nil
-        ) {
-            self.id = id
-            self.kind = kind
-            self.title = title
-            self.detail = detail
-            self.timestamp = timestamp
-            self.displayTime = displayTime
-            self.stageID = stageID
-            self.surfaceLabel = surfaceLabel
-            self.agentID = agentID
-            self.sessionID = sessionID
-            self.isCollapsed = isCollapsed
-            self.rawDetail = rawDetail
-            self.rawDetailBytes = rawDetailBytes
-            self.rawDetailTruncated = rawDetailTruncated
-            self.rawDetailHandle = rawDetailHandle
-            self.rawDetailDigest = rawDetailDigest
-            self.fullRawAvailable = fullRawAvailable
-            self.detailDigest = detailDigest
-            self.detailCharCount = detailCharCount
-            self.chunkCount = chunkCount
-            self.isStreaming = isStreaming
-            self.isTerminal = isTerminal
-            self.stateLabel = stateLabel
-            self.providerID = providerID
-            self.attemptIndex = attemptIndex
-            self.agentExecutionID = agentExecutionID
-            self.stageExecutionID = stageExecutionID
-            self.receivedAt = receivedAt
-            self.terminalOutcome = terminalOutcome
-            self.eventKind = eventKind
-        }
     }
 
     enum TimelineEntryKind: String, Codable, CaseIterable {
