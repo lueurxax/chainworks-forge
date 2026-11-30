@@ -165,23 +165,109 @@ fn p082_reason_set(readbacks: &[serde_json::Value]) -> std::collections::BTreeSe
         .collect()
 }
 
+// boundary-no-op: each scenario still supplies its principal and calls the same MCP tool.
+struct ReadbackRun {
+    pool: sqlx::SqlitePool,
+    id: RunId,
+    handler: CommandHandler,
+}
+
+impl ReadbackRun {
+    async fn new() -> Self {
+        let pool = test_pool().await;
+        let id = seed_run(&pool).await;
+        let handler = command_handler(pool.clone());
+        Self { pool, id, handler }
+    }
+
+    async fn get_run(&self, principal: &auth::Principal) -> anyhow::Result<serde_json::Value> {
+        mcp_runs::execute(
+            "runs.get",
+            serde_json::json!({ "run_id": self.id.to_string() }),
+            &self.pool,
+            &self.handler,
+            principal,
+        )
+        .await
+    }
+
+    async fn get_report(&self, principal: &auth::Principal) -> anyhow::Result<serde_json::Value> {
+        reports::execute(
+            "reports.get",
+            serde_json::json!({ "run_id": self.id.to_string() }),
+            &self.pool,
+            &self.handler,
+            principal,
+        )
+        .await
+    }
+
+    async fn record_repair(
+        &self,
+        repair_id: &str,
+        kind: &str,
+        recorded_at: chrono::DateTime<Utc>,
+        notes: &str,
+    ) -> anyhow::Result<()> {
+        startup_repairs::record(
+            &self.pool,
+            repair_id,
+            &self.id.to_string(),
+            kind,
+            recorded_at,
+            Some(notes),
+        )
+        .await
+    }
+}
+
+fn startup_requeue_readback(
+    repair_id: &str,
+    work_item: &str,
+    journal: &str,
+    next_action: &str,
+    observed_at: &str,
+) -> serde_json::Value {
+    use domain::recovery_matrix;
+    p082_attach_startup_summary(
+        recovery_matrix::build_readback_v1(
+            "P082-R01",
+            "repaired",
+            "retry",
+            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
+            next_action,
+            "startup_repairs",
+            "startup_repairs, work_items",
+            repair_id,
+            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
+            "valid",
+            observed_at,
+        ),
+        repair_id,
+        work_item,
+        journal,
+    )
+}
+
+fn requeue_notes(readback: &serde_json::Value) -> String {
+    serde_json::json!({
+        "requeue_generation": 1,
+        "max_requeue_generation": 1,
+        "p082_recovery_matrix_readback": readback,
+    })
+    .to_string()
+}
+
 /// P082: runs.get must include both singular and plural P082 readback fields.
 #[tokio::test]
 async fn p082_runs_get_includes_singular_and_plural_readback() {
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
 
-    let result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("runs.get must succeed");
+    let result = run
+        .get_run(&principal)
+        .await
+        .expect("runs.get must succeed");
 
     // Singular: must be present (null when no rows, but key must exist)
     assert!(
@@ -204,9 +290,8 @@ async fn p082_runs_get_includes_singular_and_plural_readback() {
 
 #[tokio::test]
 async fn p082_runs_get_singular_matches_latest_plural_dynamic_readback() {
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
     let stale_at = Utc::now() - chrono::Duration::minutes(5);
     let work_item_id = format!("wi-p082-dynamic-r06-{run_id}");
@@ -222,7 +307,7 @@ async fn p082_runs_get_singular_matches_latest_plural_dynamic_readback() {
     .bind(run_id.to_string())
     .bind(serde_json::json!({"run_id": run_id.to_string()}).to_string())
     .bind(stale_at.to_rfc3339())
-    .execute(&pool)
+    .execute(&run.pool)
     .await
     .expect("insert stale running InvokeAgent work item");
     sqlx::query(
@@ -239,19 +324,14 @@ async fn p082_runs_get_singular_matches_latest_plural_dynamic_readback() {
     .bind(stage_execution_id)
     .bind(format!("idem-p082-dynamic-r06-{run_id}"))
     .bind(Utc::now().to_rfc3339())
-    .execute(&pool)
+    .execute(&run.pool)
     .await
     .expect("insert unresolved side-effect evidence for held R06");
 
-    let result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("runs.get must succeed");
+    let result = run
+        .get_run(&principal)
+        .await
+        .expect("runs.get must succeed");
 
     let singular = result
         .get("p082_recovery_matrix_readback")
@@ -281,16 +361,15 @@ async fn p082_runs_get_singular_matches_latest_plural_dynamic_readback() {
 
 #[tokio::test]
 async fn p082_runs_cancel_rejects_missing_caller_request_id_before_mutation() {
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
 
     let err = mcp_runs::execute(
         "runs.cancel",
         serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
+        &run.pool,
+        &run.handler,
         &principal,
     )
     .await
@@ -301,7 +380,7 @@ async fn p082_runs_cancel_rejects_missing_caller_request_id_before_mutation() {
         "missing caller_request_id must be rejected before CancelRun mutation, got {err}"
     );
     let journal_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM command_journal")
-        .fetch_one(&pool)
+        .fetch_one(&run.pool)
         .await
         .unwrap();
     assert_eq!(
@@ -312,13 +391,12 @@ async fn p082_runs_cancel_rejects_missing_caller_request_id_before_mutation() {
 
 #[tokio::test]
 async fn p082_mcp_readbacks_cover_all_recovery_reason_codes() {
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
 
     for (index, reason_code) in domain::recovery_matrix::ALL_REASON_CODES.iter().enumerate() {
-        seed_p082_readback_for_reason(&pool, run_id, index, reason_code).await;
+        seed_p082_readback_for_reason(&run.pool, run_id, index, reason_code).await;
     }
 
     let expected: std::collections::BTreeSet<String> = domain::recovery_matrix::ALL_REASON_CODES
@@ -326,15 +404,10 @@ async fn p082_mcp_readbacks_cover_all_recovery_reason_codes() {
         .map(|reason| (*reason).to_string())
         .collect();
 
-    let runs_result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("runs.get must succeed");
+    let runs_result = run
+        .get_run(&principal)
+        .await
+        .expect("runs.get must succeed");
     let runs_readbacks = runs_result
         .get("p082_recovery_matrix_readbacks")
         .and_then(|value| value.as_array())
@@ -345,15 +418,10 @@ async fn p082_mcp_readbacks_cover_all_recovery_reason_codes() {
         "runs.get must expose every canonical P082 recovery reason code"
     );
 
-    let reports_result = reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("reports.get must succeed");
+    let reports_result = run
+        .get_report(&principal)
+        .await
+        .expect("reports.get must succeed");
     let reports_readbacks = reports_result
         .get("p082_recovery_matrix_readbacks")
         .and_then(|value| value.as_array())
@@ -368,20 +436,13 @@ async fn p082_mcp_readbacks_cover_all_recovery_reason_codes() {
 /// P082: reports.get mcp_execution_truth report must include plural but NOT singular P082 readback field.
 #[tokio::test]
 async fn p082_reports_get_includes_plural_not_singular() {
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
 
-    let result = reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("reports.get must succeed");
+    let result = run
+        .get_report(&principal)
+        .await
+        .expect("reports.get must succeed");
 
     assert!(
         result.get("p082_recovery_matrix_readbacks").is_some(),
@@ -427,64 +488,32 @@ async fn p082_reports_get_includes_plural_not_singular() {
 /// runs.get must return a non-null singular readback and a non-empty plural array.
 #[tokio::test]
 async fn p082_runs_get_returns_non_empty_readback_when_startup_repair_row_exists() {
-    use db::repos::startup_repairs;
-    use domain::recovery_matrix;
-
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
 
     // Build a valid P082 readback for P082-R01 (startup_requeue_once).
     let repair_id = format!("p082-requeue:cj-mcp-test:{run_id}:1");
-    let readback = p082_attach_startup_summary(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue scheduled; startup_repairs row created with requeue_generation=1.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            "2026-05-21T10:03:01Z",
-        ),
+    let readback = startup_requeue_readback(
         &repair_id,
         "wi-mcp-test",
         "cj-mcp-test",
+        "Startup requeue scheduled; startup_repairs row created with requeue_generation=1.",
+        "2026-05-21T10:03:01Z",
     );
 
     // Embed the readback in the startup_repair notes JSON.
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": readback,
-    })
-    .to_string();
+    let notes = requeue_notes(&readback);
 
-    startup_repairs::record(
-        &pool,
-        &repair_id,
-        &run_id.to_string(),
-        "requeue_once",
-        Utc::now(),
-        Some(&notes),
-    )
-    .await
-    .expect("seed startup_repair with P082 readback");
+    run.record_repair(&repair_id, "requeue_once", Utc::now(), &notes)
+        .await
+        .expect("seed startup_repair with P082 readback");
 
     // runs.get must return a non-null singular readback.
-    let result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("runs.get must succeed");
+    let result = run
+        .get_run(&principal)
+        .await
+        .expect("runs.get must succeed");
 
     let singular = result
         .get("p082_recovery_matrix_readback")
@@ -528,15 +557,10 @@ async fn p082_runs_get_returns_non_empty_readback_when_startup_repair_row_exists
     );
 
     // reports.get mcp_execution_truth must also expose the non-empty plural.
-    let reports_result = reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("reports.get must succeed");
+    let reports_result = run
+        .get_report(&principal)
+        .await
+        .expect("reports.get must succeed");
 
     let reports_array = reports_result
         .get("reports")
@@ -560,9 +584,8 @@ async fn p082_runs_get_returns_non_empty_readback_when_startup_repair_row_exists
 
 #[tokio::test]
 async fn p082_runs_get_singular_is_latest_row_from_same_plural_snapshot() {
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
     let now = Utc::now();
     let stale_started_at = now - chrono::Duration::minutes(4);
@@ -580,7 +603,7 @@ async fn p082_runs_get_singular_is_latest_row_from_same_plural_snapshot() {
     .bind(run_id.to_string())
     .bind(&generation_id)
     .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
+    .execute(&run.pool)
     .await
     .expect("insert session lineage");
 
@@ -596,7 +619,7 @@ async fn p082_runs_get_singular_is_latest_row_from_same_plural_snapshot() {
     .bind(&lineage_id)
     .bind(&owner_key)
     .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
+    .execute(&run.pool)
     .await
     .expect("insert stale session generation");
 
@@ -611,7 +634,7 @@ async fn p082_runs_get_singular_is_latest_row_from_same_plural_snapshot() {
     .bind(stale_started_at.to_rfc3339())
     .bind(&generation_id)
     .bind(&lineage_id)
-    .execute(&pool)
+    .execute(&run.pool)
     .await
     .expect("insert stale startup agent execution");
 
@@ -631,19 +654,14 @@ async fn p082_runs_get_singular_is_latest_row_from_same_plural_snapshot() {
         .to_string(),
     )
     .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
+    .execute(&run.pool)
     .await
     .expect("insert stale startup work item owner");
 
-    let result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("runs.get must succeed");
+    let result = run
+        .get_run(&principal)
+        .await
+        .expect("runs.get must succeed");
 
     let singular = result
         .get("p082_recovery_matrix_readback")
@@ -678,16 +696,15 @@ async fn p082_runs_get_returns_readback_from_command_journal_rejected_envelope()
     use db::repos::command_journal;
     use domain::recovery_matrix;
 
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
     let now = Utc::now();
 
     // Write a rejected command with a p082_rejected_command_error_v1 envelope.
     let journal_id = format!("p082-mcp-rejected-{run_id}");
     command_journal::record(
-        &pool,
+        &run.pool,
         &journal_id,
         "RetryStage",
         &serde_json::json!({"run_id": run_id.to_string(), "stage_id": "implement"}).to_string(),
@@ -730,20 +747,15 @@ async fn p082_runs_get_returns_readback_from_command_journal_rejected_envelope()
     .bind(&envelope)
     .bind(now.to_rfc3339())
     .bind(&journal_id)
-    .execute(&pool)
+    .execute(&run.pool)
     .await
     .expect("reject command journal entry with p082 envelope");
 
     // runs.get must return a non-null singular readback from the rejected command.
-    let result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("runs.get must succeed");
+    let result = run
+        .get_run(&principal)
+        .await
+        .expect("runs.get must succeed");
 
     let singular = result
         .get("p082_recovery_matrix_readback")
@@ -774,7 +786,7 @@ async fn p082_runs_get_returns_readback_from_command_journal_rejected_envelope()
     let payload: Option<String> =
         sqlx::query_scalar("SELECT payload_json FROM command_journal WHERE id = ?1")
             .bind(&journal_id)
-            .fetch_optional(&pool)
+            .fetch_optional(&run.pool)
             .await
             .expect("fetch payload_json");
     let payload_str = payload.expect("payload_json must exist");
@@ -792,16 +804,15 @@ async fn p082_runs_get_returns_readback_from_command_journal_rejected_envelope()
 async fn p082_runs_get_includes_legacy_fallback_row_with_unavailable_integrity() {
     use db::repos::command_journal;
 
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
     let now = Utc::now();
 
     // Write a failed command with a legacy plain-text error (not a P082 envelope)
     let journal_id = format!("p082-mcp-legacy-{run_id}");
     command_journal::record(
-        &pool,
+        &run.pool,
         &journal_id,
         "RetryStage",
         &serde_json::json!({"run_id": run_id.to_string(), "stage_id": "deploy"}).to_string(),
@@ -821,7 +832,7 @@ async fn p082_runs_get_includes_legacy_fallback_row_with_unavailable_integrity()
 
     // Legacy plain-text error (pre-P082 format — no schema_version)
     command_journal::fail_entry(
-        &pool,
+        &run.pool,
         &journal_id,
         now,
         "Stage deploy is not retryable: current status is running",
@@ -830,15 +841,10 @@ async fn p082_runs_get_includes_legacy_fallback_row_with_unavailable_integrity()
     .expect("fail command journal with legacy plain text");
 
     // runs.get must include the fallback row with unavailable integrity
-    let result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("runs.get must succeed");
+    let result = run
+        .get_run(&principal)
+        .await
+        .expect("runs.get must succeed");
 
     let plural = result
         .get("p082_recovery_matrix_readbacks")
@@ -879,33 +885,18 @@ async fn p082_runs_get_includes_legacy_fallback_row_with_unavailable_integrity()
 /// being returned to MCP callers (SEC-P082-001 regression test).
 #[tokio::test]
 async fn p082_runs_get_strips_injected_sensitive_keys_from_startup_repair_notes() {
-    use db::repos::startup_repairs;
-    use domain::recovery_matrix;
-
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
 
     // Build a readback with injected sensitive keys
     let repair_id = format!("p082-requeue:cj-sec-mcp:{run_id}:1");
-    let readback = p082_attach_startup_summary(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue scheduled.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            "2026-05-21T10:03:01Z",
-        ),
+    let readback = startup_requeue_readback(
         &repair_id,
         "wi-sec-mcp",
         "cj-sec-mcp",
+        "Startup requeue scheduled.",
+        "2026-05-21T10:03:01Z",
     );
 
     let mut readback_obj = readback.as_object().cloned().unwrap();
@@ -919,33 +910,16 @@ async fn p082_runs_get_strips_injected_sensitive_keys_from_startup_repair_notes(
     );
     let injected_readback = serde_json::Value::Object(readback_obj);
 
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": injected_readback,
-    })
-    .to_string();
+    let notes = requeue_notes(&injected_readback);
 
-    startup_repairs::record(
-        &pool,
-        &repair_id,
-        &run_id.to_string(),
-        "requeue_once",
-        Utc::now(),
-        Some(&notes),
-    )
-    .await
-    .expect("seed startup_repair with injected readback");
+    run.record_repair(&repair_id, "requeue_once", Utc::now(), &notes)
+        .await
+        .expect("seed startup_repair with injected readback");
 
-    let result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("runs.get must succeed");
+    let result = run
+        .get_run(&principal)
+        .await
+        .expect("runs.get must succeed");
 
     let plural = result
         .get("p082_recovery_matrix_readbacks")
@@ -979,12 +953,10 @@ async fn p082_runs_get_strips_injected_sensitive_keys_from_startup_repair_notes(
 /// mcp_execution_truth p082_recovery_matrix_readbacks must agree on row count and scenario IDs.
 #[tokio::test]
 async fn p082_runs_get_and_reports_get_readbacks_parity() {
-    use db::repos::startup_repairs;
     use domain::recovery_matrix;
 
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
 
     // Seed two rows: one startup repair (R01) and one rejected command (R07).
@@ -992,46 +964,23 @@ async fn p082_runs_get_and_reports_get_readbacks_parity() {
 
     // R01 row via startup_repairs.notes
     let parity_repair_id = format!("p082-requeue:cj-parity:{run_id}:1");
-    let r01_readback = p082_attach_startup_summary(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue scheduled.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &parity_repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            "2026-05-22T00:00:00Z",
-        ),
+    let r01_readback = startup_requeue_readback(
         &parity_repair_id,
         "wi-parity",
         "cj-parity",
+        "Startup requeue scheduled.",
+        "2026-05-22T00:00:00Z",
     );
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": r01_readback,
-    })
-    .to_string();
-    startup_repairs::record(
-        &pool,
-        &parity_repair_id,
-        &run_id.to_string(),
-        "requeue_once",
-        now,
-        Some(&notes),
-    )
-    .await
-    .expect("seed R01 startup repair");
+    let notes = requeue_notes(&r01_readback);
+    run.record_repair(&parity_repair_id, "requeue_once", now, &notes)
+        .await
+        .expect("seed R01 startup repair");
 
     // R07 row via command_journal.error
     use db::repos::command_journal;
     let journal_id = format!("p082-parity-r07-{run_id}");
     command_journal::record(
-        &pool,
+        &run.pool,
         &journal_id,
         "RetryStage",
         &serde_json::json!({"run_id": run_id.to_string(), "stage_id": "release"}).to_string(),
@@ -1071,20 +1020,15 @@ async fn p082_runs_get_and_reports_get_readbacks_parity() {
         "Retry blocked due to side effects.",
         r07_readback,
     );
-    command_journal::fail_entry(&pool, &journal_id, now, &envelope)
+    command_journal::fail_entry(&run.pool, &journal_id, now, &envelope)
         .await
         .expect("fail command journal with R07 envelope");
 
     // Query runs.get
-    let runs_result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("runs.get must succeed");
+    let runs_result = run
+        .get_run(&principal)
+        .await
+        .expect("runs.get must succeed");
 
     let runs_plural = runs_result
         .get("p082_recovery_matrix_readbacks")
@@ -1092,15 +1036,10 @@ async fn p082_runs_get_and_reports_get_readbacks_parity() {
         .expect("runs.get must have p082_recovery_matrix_readbacks");
 
     // Query reports.get
-    let reports_result = reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("reports.get must succeed");
+    let reports_result = run
+        .get_report(&principal)
+        .await
+        .expect("reports.get must succeed");
 
     let reports_array = reports_result
         .get("reports")
@@ -1169,61 +1108,29 @@ async fn p082_runs_get_and_reports_get_readbacks_parity() {
 /// not be exposed to lower-privilege principals.
 #[tokio::test]
 async fn p082_runs_get_agent_principal_receives_null_and_empty_readbacks() {
-    use db::repos::startup_repairs;
-    use domain::recovery_matrix;
-
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
 
     // Seed a valid P082 startup repair row so Operator would see real data.
     let authz_repair_id = format!("p082-requeue:cj-agent-authz:{run_id}:1");
-    let readback = p082_attach_startup_summary(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue scheduled.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &authz_repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            "2026-05-21T10:03:01Z",
-        ),
+    let readback = startup_requeue_readback(
         &authz_repair_id,
         "wi-agent-authz",
         "cj-agent-authz",
+        "Startup requeue scheduled.",
+        "2026-05-21T10:03:01Z",
     );
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": readback,
-    })
-    .to_string();
-    startup_repairs::record(
-        &pool,
-        &authz_repair_id,
-        &run_id.to_string(),
-        "requeue_once",
-        chrono::Utc::now(),
-        Some(&notes),
-    )
-    .await
-    .expect("seed startup_repair");
+    let notes = requeue_notes(&readback);
+    run.record_repair(&authz_repair_id, "requeue_once", chrono::Utc::now(), &notes)
+        .await
+        .expect("seed startup_repair");
 
     // Agent principal: p082 readbacks must be null/empty.
     let agent = auth::Principal::new("test-agent", auth::PrincipalClass::Agent);
-    let agent_result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &agent,
-    )
-    .await
-    .expect("runs.get must succeed for Agent principal");
+    let agent_result = run
+        .get_run(&agent)
+        .await
+        .expect("runs.get must succeed for Agent principal");
 
     assert!(
         agent_result
@@ -1241,15 +1148,10 @@ async fn p082_runs_get_agent_principal_receives_null_and_empty_readbacks() {
 
     // Observer principal: same gating.
     let observer = auth::Principal::new("test-observer", auth::PrincipalClass::Observer);
-    let observer_result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &observer,
-    )
-    .await
-    .expect("runs.get must succeed for Observer principal");
+    let observer_result = run
+        .get_run(&observer)
+        .await
+        .expect("runs.get must succeed for Observer principal");
 
     assert!(
         observer_result
@@ -1267,15 +1169,10 @@ async fn p082_runs_get_agent_principal_receives_null_and_empty_readbacks() {
 
     // Operator principal: must still receive real data.
     let operator = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-    let operator_result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &operator,
-    )
-    .await
-    .expect("runs.get must succeed for Operator principal");
+    let operator_result = run
+        .get_run(&operator)
+        .await
+        .expect("runs.get must succeed for Operator principal");
 
     let operator_singular = operator_result
         .get("p082_recovery_matrix_readback")
@@ -1297,61 +1194,34 @@ async fn p082_runs_get_agent_principal_receives_null_and_empty_readbacks() {
 /// P082 SEC-P082-HIGH-1: Agent principal must receive empty readbacks on reports.get.
 #[tokio::test]
 async fn p082_reports_get_agent_principal_receives_empty_readbacks() {
-    use db::repos::startup_repairs;
-    use domain::recovery_matrix;
-
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
 
     // Seed a valid P082 startup repair row.
     let agent_reports_repair_id = format!("p082-requeue:cj-agent-reports:{run_id}:1");
-    let readback = p082_attach_startup_summary(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue scheduled.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &agent_reports_repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            "2026-05-21T10:03:01Z",
-        ),
+    let readback = startup_requeue_readback(
         &agent_reports_repair_id,
         "wi-agent-reports",
         "cj-agent-reports",
+        "Startup requeue scheduled.",
+        "2026-05-21T10:03:01Z",
     );
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": readback,
-    })
-    .to_string();
-    startup_repairs::record(
-        &pool,
+    let notes = requeue_notes(&readback);
+    run.record_repair(
         &agent_reports_repair_id,
-        &run_id.to_string(),
         "requeue_once",
         chrono::Utc::now(),
-        Some(&notes),
+        &notes,
     )
     .await
     .expect("seed startup_repair");
 
     let agent = auth::Principal::new("test-agent", auth::PrincipalClass::Agent);
-    let error = reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &agent,
-    )
-    .await
-    .expect_err("reports.get must reject Agent principal before reading report lanes")
-    .to_string();
+    let error = run
+        .get_report(&agent)
+        .await
+        .expect_err("reports.get must reject Agent principal before reading report lanes")
+        .to_string();
     assert!(
         error.contains("requires Operator"),
         "P082 SEC-HIGH-1: Agent principal must be denied before reports.get lanes load; got {error}"
@@ -1360,49 +1230,29 @@ async fn p082_reports_get_agent_principal_receives_empty_readbacks() {
 
 #[tokio::test]
 async fn p082_reports_get_run_report_artifact_includes_plural_readbacks() {
-    use db::repos::startup_repairs;
     use domain::recovery_matrix;
 
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let now = chrono::Utc::now();
     let repair_id = format!("p082-requeue:cj-run-report:{run_id}:1");
-    let readback = p082_attach_startup_summary(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue scheduled.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
-        ),
+    let readback = startup_requeue_readback(
         &repair_id,
         "wi-run-report",
         "cj-run-report",
+        "Startup requeue scheduled.",
+        &now.to_rfc3339(),
     );
     let notes = serde_json::json!({
         "p082_recovery_matrix_readback": readback,
     })
     .to_string();
-    startup_repairs::record(
-        &pool,
-        &repair_id,
-        &run_id.to_string(),
-        "p082_requeue_once",
-        now,
-        Some(&notes),
-    )
-    .await
-    .expect("seed startup repair");
+    run.record_repair(&repair_id, "p082_requeue_once", now, &notes)
+        .await
+        .expect("seed startup repair");
 
     artifacts::insert(
-        &pool,
+        &run.pool,
         &Artifact {
             id: ArtifactId::new(),
             run_id,
@@ -1441,15 +1291,10 @@ async fn p082_reports_get_run_report_artifact_includes_plural_readbacks() {
             recovery_matrix::REASON_STARTUP_REQUEUE_ONCE
         ),
     );
-    let result = reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("reports.get must succeed");
+    let result = run
+        .get_report(&principal)
+        .await
+        .expect("reports.get must succeed");
     let reports_array = result["reports"]
         .as_array()
         .expect("reports.get returns array");
@@ -1496,49 +1341,27 @@ async fn p082_reports_get_run_report_artifact_includes_plural_readbacks() {
 
 #[tokio::test]
 async fn p082_reports_get_run_report_artifact_empty_for_agent_and_observer() {
-    use db::repos::startup_repairs;
-    use domain::recovery_matrix;
-
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let now = chrono::Utc::now();
     let repair_id = format!("p082-requeue:cj-run-report-authz:{run_id}:1");
-    let readback = p082_attach_startup_summary(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue scheduled.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
-        ),
+    let readback = startup_requeue_readback(
         &repair_id,
         "wi-run-report-authz",
         "cj-run-report-authz",
+        "Startup requeue scheduled.",
+        &now.to_rfc3339(),
     );
     let notes = serde_json::json!({
         "p082_recovery_matrix_readback": readback,
     })
     .to_string();
-    startup_repairs::record(
-        &pool,
-        &repair_id,
-        &run_id.to_string(),
-        "p082_requeue_once",
-        now,
-        Some(&notes),
-    )
-    .await
-    .expect("seed startup repair");
+    run.record_repair(&repair_id, "p082_requeue_once", now, &notes)
+        .await
+        .expect("seed startup repair");
 
     artifacts::insert(
-        &pool,
+        &run.pool,
         &Artifact {
             id: ArtifactId::new(),
             run_id,
@@ -1564,16 +1387,13 @@ async fn p082_reports_get_run_report_artifact_empty_for_agent_and_observer() {
 
     for principal_class in [auth::PrincipalClass::Agent, auth::PrincipalClass::Observer] {
         let principal = auth::Principal::new("test-non-operator", principal_class);
-        let error = reports::execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .expect_err("reports.get must reject non-Operator principal before reading report lanes")
-        .to_string();
+        let error = run
+            .get_report(&principal)
+            .await
+            .expect_err(
+                "reports.get must reject non-Operator principal before reading report lanes",
+            )
+            .to_string();
         assert!(
             error.contains("requires Operator"),
             "P082 SEC-HIGH-1: non-Operator run_report artifacts must not be reachable; got {error}"
@@ -1586,35 +1406,20 @@ async fn p082_reports_get_run_report_artifact_empty_for_agent_and_observer() {
 /// Covers top-level fields, string arrays, nested subcontract strings, and file:// URIs.
 #[tokio::test]
 async fn p082_runs_get_redacts_embedded_absolute_paths_in_allowed_fields() {
-    use db::repos::startup_repairs;
-    use domain::recovery_matrix;
-
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
 
     // Build a readback with embedded absolute paths in top-level allowed fields,
     // string arrays, and nested subcontract values.
     let path_repair_id = format!("p082-requeue:cj-path-sec:{run_id}:1");
-    let mut readback = p082_attach_startup_summary(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            // Embedded path in recovery_next_action (allowed field)
-            "Inspect /Users/alice/Documents/run-output.txt for details.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &path_repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            "2026-05-21T10:03:01Z",
-        ),
+    let mut readback = startup_requeue_readback(
         &path_repair_id,
         "wi-path-sec",
         "cj-path-sec",
+        // Embedded path in recovery_next_action (allowed field)
+        "Inspect /Users/alice/Documents/run-output.txt for details.",
+        "2026-05-21T10:03:01Z",
     )
     .as_object()
     .cloned()
@@ -1635,35 +1440,18 @@ async fn p082_runs_get_redacts_embedded_absolute_paths_in_allowed_fields() {
     );
 
     let readback_val = serde_json::Value::Object(readback);
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": readback_val,
-    })
-    .to_string();
+    let notes = requeue_notes(&readback_val);
 
     let repair_id = format!("p082-requeue:cj-path-sec:{run_id}:1");
-    startup_repairs::record(
-        &pool,
-        &repair_id,
-        &run_id.to_string(),
-        "p082_requeue_once",
-        Utc::now(),
-        Some(&notes),
-    )
-    .await
-    .expect("seed startup repair with embedded paths");
+    run.record_repair(&repair_id, "p082_requeue_once", Utc::now(), &notes)
+        .await
+        .expect("seed startup repair with embedded paths");
 
     // runs.get: verify Operator lane does not expose any absolute paths
-    let result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("runs.get must succeed");
+    let result = run
+        .get_run(&principal)
+        .await
+        .expect("runs.get must succeed");
 
     let result_str = serde_json::to_string(&result).unwrap();
     for forbidden in &[
@@ -1693,15 +1481,10 @@ async fn p082_runs_get_redacts_embedded_absolute_paths_in_allowed_fields() {
     );
 
     // reports.get: same guarantee for the mcp_execution_truth lane
-    let reports_result = reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("reports.get must succeed");
+    let reports_result = run
+        .get_report(&principal)
+        .await
+        .expect("reports.get must succeed");
 
     let reports_str = serde_json::to_string(&reports_result).unwrap();
     for forbidden in &[
@@ -1725,46 +1508,26 @@ async fn p082_runs_get_redacts_embedded_absolute_paths_in_allowed_fields() {
 /// p082_recovery_matrix_readbacks and no recovery command affordances.
 #[tokio::test]
 async fn p082_release_receipt_lane_includes_readbacks_and_no_command_affordances() {
-    use db::repos::startup_repairs;
     use domain::recovery_matrix;
 
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
 
     // Seed a P082-R01 readback via startup_repairs.
-    let readback = p082_attach_startup_summary(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue for release_receipt lane test.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &format!("p082-requeue:cj-release:{run_id}:1"),
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            "2026-05-21T10:03:01Z",
-        ),
+    let readback = startup_requeue_readback(
         &format!("p082-requeue:cj-release:{run_id}:1"),
         "wi-release",
         "cj-release",
+        "Startup requeue for release_receipt lane test.",
+        "2026-05-21T10:03:01Z",
     );
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": readback,
-    })
-    .to_string();
-    startup_repairs::record(
-        &pool,
+    let notes = requeue_notes(&readback);
+    run.record_repair(
         &format!("p082-requeue:cj-release:{run_id}:1"),
-        &run_id.to_string(),
         "requeue_once",
         Utc::now(),
-        Some(&notes),
+        &notes,
     )
     .await
     .expect("seed startup repair for release_receipt test");
@@ -1789,7 +1552,7 @@ async fn p082_release_receipt_lane_includes_readbacks_and_no_command_affordances
         report_version: None,
         agent_execution_id: None,
     };
-    artifacts::insert(&pool, &artifact)
+    artifacts::insert(&run.pool, &artifact)
         .await
         .expect("insert delivery_receipt artifact");
 
@@ -1807,15 +1570,10 @@ async fn p082_release_receipt_lane_includes_readbacks_and_no_command_affordances
             recovery_matrix::REASON_STARTUP_REQUEUE_ONCE
         ),
     );
-    let result = reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .expect("reports.get must succeed");
+    let result = run
+        .get_report(&principal)
+        .await
+        .expect("reports.get must succeed");
 
     let reports_array = result
         .get("reports")
@@ -1881,8 +1639,13 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
     // Seed a run with sensitive fields populated.
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
+    let run = ReadbackRun {
+        pool,
+        id: run_id,
+        handler,
+    };
     ideas::insert(
-        &pool,
+        &run.pool,
         &Idea {
             id: idea_id,
             title: "SEC-HIGH-002 redaction test".into(),
@@ -1897,7 +1660,7 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
     .await
     .unwrap();
     runs::insert(
-        &pool,
+        &run.pool,
         &domain::run::Run {
             id: run_id,
             idea_id,
@@ -1958,15 +1721,10 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
 
     for class in [auth::PrincipalClass::Agent, auth::PrincipalClass::Observer] {
         let principal = auth::Principal::new("test-non-op", class.clone());
-        let result = mcp_runs::execute(
-            "runs.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .expect("runs.get must succeed");
+        let result = run
+            .get_run(&principal)
+            .await
+            .expect("runs.get must succeed");
 
         for field in &sensitive_fields {
             assert!(
@@ -2005,15 +1763,10 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
 
     // Operator must still see sensitive fields.
     let operator = auth::Principal::new("test-op", auth::PrincipalClass::Operator);
-    let op_result = mcp_runs::execute(
-        "runs.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &operator,
-    )
-    .await
-    .expect("runs.get must succeed for Operator");
+    let op_result = run
+        .get_run(&operator)
+        .await
+        .expect("runs.get must succeed for Operator");
     assert!(
         op_result.get("workspace_root").is_some(),
         "SEC-HIGH-002: Operator must still see workspace_root"
@@ -2033,12 +1786,11 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
 /// and override state. Non-Operator principals must not receive that report.
 #[tokio::test]
 async fn sec_high_001_reports_get_omits_canonical_artifact_contracts_for_non_operator() {
-    let pool = test_pool().await;
-    let run_id = seed_run(&pool).await;
-    let handler = command_handler(pool.clone());
+    let run = ReadbackRun::new().await;
+    let run_id = run.id;
 
     artifact_contracts::upsert_generation_and_rebuild(
-        &pool,
+        &run.pool,
         ActiveArtifactGenerationInput {
             run_id,
             artifact_id: ArtifactId::new(),
@@ -2060,7 +1812,7 @@ async fn sec_high_001_reports_get_omits_canonical_artifact_contracts_for_non_ope
     .await
     .unwrap();
     artifact_contracts::create_override_and_rebuild(
-        &pool,
+        &run.pool,
         ArtifactContractOverrideInput {
             run_id,
             contract_id: "prepush_review_v1".into(),
@@ -2079,16 +1831,11 @@ async fn sec_high_001_reports_get_omits_canonical_artifact_contracts_for_non_ope
 
     for class in [auth::PrincipalClass::Agent, auth::PrincipalClass::Observer] {
         let principal = auth::Principal::new("test-non-op", class.clone());
-        let error = reports::execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .expect_err("reports.get must reject non-operators before sensitive report lanes load")
-        .to_string();
+        let error = run
+            .get_report(&principal)
+            .await
+            .expect_err("reports.get must reject non-operators before sensitive report lanes load")
+            .to_string();
         assert!(
             error.contains("requires Operator"),
             "SEC-P082-HIGH-001: {:?} must be denied before canonical_artifact_contracts can load; got {error}",
@@ -2097,15 +1844,10 @@ async fn sec_high_001_reports_get_omits_canonical_artifact_contracts_for_non_ope
     }
 
     let operator = auth::Principal::new("test-op", auth::PrincipalClass::Operator);
-    let op_result = reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &handler,
-        &operator,
-    )
-    .await
-    .expect("reports.get must succeed for Operator");
+    let op_result = run
+        .get_report(&operator)
+        .await
+        .expect("reports.get must succeed for Operator");
     let canonical = op_result
         .get("reports")
         .and_then(serde_json::Value::as_array)
