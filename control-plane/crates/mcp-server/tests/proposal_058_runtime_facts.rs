@@ -1,3 +1,6 @@
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -356,32 +359,7 @@ async fn p058_sec004_non_operator_summary_excludes_dominant_pause_reason() {
             workspace_root: "/tmp".into(),
             artifact_root: "/tmp".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..test_records::run()
         },
     )
     .await
@@ -393,20 +371,16 @@ async fn p058_sec004_non_operator_summary_excludes_dominant_pause_reason() {
         id: "ledger-sec004-authz".into(),
         run_id,
         stage_id: "state_3".into(),
-        stage_execution_id: None,
         agent_id: "code_writer".into(),
         policy_id: "policy-sec004".into(),
         policy_hash: "sha256:s4authz".into(),
         status_raw: "paused".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
         chain_attempt_index: 1,
         trigger_raw: Some("contract_output_failure".into()),
         pause_reason_raw: Some("escalation_chain_exhausted".into()),
-        operator_action_hint: None,
-        runbook_anchor: None,
         created_at: now,
         updated_at: now,
+        ..test_records::escalation_ledger()
     };
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
@@ -473,34 +447,23 @@ async fn p058_sec001_run_resource_agent_cannot_see_snapshot_fields() {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
             current_state: Some("state_1".into()),
             workflow_yaml_path: Some("/workspace/workflows/main.yaml".into()),
             agent_catalog_yaml_path: Some("/workspace/agents/agents.yaml".into()),
             worktree_root: Some("/tmp/worktrees/cw-test".into()),
             base_branch: Some("main".into()),
-            base_revision: None,
             target_branch: Some("cw/feature".into()),
             delivery_configuration_json: Some(r#"{"repo_identifier":"repo-snap"}"#.into()),
             delivery_preflight_json: Some(r#"{"passed":true}"#.into()),
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
             workflow_snapshot_hash: Some("sha256:wf-snap".into()),
             catalog_snapshot_hash: Some("sha256:cat-snap".into()),
             workflow_snapshot_json: Some(r#"{"states":{"state_1":{}}}"#.into()),
             catalog_snapshot_json: Some(
                 r#"{"escalation_policies":[{"policy_id":"p_secret"}]}"#.into(),
             ),
-            drift_detected_at: None,
             drift_details_json: Some(r#"{"policy_hash_mismatch":true}"#.into()),
             chainworks_meta_root: Some("/Users/user/Documents/Chainworks Forge/.chainworks".into()),
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..test_records::run()
         },
     )
     .await

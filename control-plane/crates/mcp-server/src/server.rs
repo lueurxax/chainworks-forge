@@ -3628,35 +3628,12 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
             delivery_preflight_json: Some(r#"{"passed":true,"checks":[{"id":"repo_root_exists","passed":true}]}"#.into()),
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 
@@ -3855,12 +3832,7 @@ mod tests {
                 completed_at: Some(Utc::now()),
                 owner_agent: Some("validation_agent".to_string()),
                 provider: Some("system".to_string()),
-                model: None,
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
+                ..crate::test_records::stage_execution()
             },
         )
         .await
@@ -3872,17 +3844,9 @@ mod tests {
                 stage_execution_id: Some(stage_execution_id),
                 agent_id: "validation_agent".to_string(),
                 provider: "system".to_string(),
-                model: None,
                 started_at: Utc::now(),
                 completed_at: Some(Utc::now()),
                 status: domain::agent::AgentStatus::Failed,
-                owner_execution_lineage_id: None,
-                session_lineage_id: None,
-                session_generation_id: None,
-                rehydrated_from_checkpoint_artifact_id: None,
-                invocation_owner_key: None,
-                session_reuse_scope: None,
-                session_family_id: None,
                 session_reuse_disposition: Some("reused".into()),
                 session_reset_reason: Some("operator_reset".into()),
                 backend_profile_id: Some("codex_with_mcp".into()),
@@ -3896,30 +3860,30 @@ mod tests {
                 actual_mcp_observation_json: Some(
                     r#"{"source":"provider_session_new_response"}"#.into(),
                 ),
-                actual_xcode_runtime_observation_json: None,
                 mcp_session_startup_latency_ms: Some(17),
-                owner_kind: None,
-                owner_id: None,
-                lead_mediation_record_id: None,
-                origin_stage_execution_id: None,
-                total_cost_cents: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_input_tokens: None,
-                transcript_artifact_id: None,
-                actual_toolchain_mapping_diagnostics_json: None,
-                escalation_policy_id: None,
-                escalation_policy_hash: None,
-                escalation_tier_id: None,
-                escalation_tier_kind_raw: None,
-                escalation_trigger_raw: None,
-                escalation_digest_version: None,
-                escalation_ledger_id: None,
+                ..crate::test_records::agent_execution()
             },
         )
         .await
         .unwrap();
         (stage_execution_id, agent_execution_id)
+    }
+
+    // boundary-no-op: tests exercise the same MCP server with its original principal table.
+    fn test_server(pool: &SqlitePool) -> McpServer {
+        McpServer::new(
+            pool.clone(),
+            make_command_handler(pool.clone()),
+            auth::PrincipalTable::test_fixture(),
+        )
+    }
+
+    async fn seed_run(pool: &SqlitePool) -> RunId {
+        let idea_id = IdeaId::new();
+        let run_id = RunId::new();
+        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+        runs::insert(pool, &make_run(run_id, idea_id)).await.unwrap();
+        run_id
     }
 
     fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {
@@ -4024,11 +3988,7 @@ mod tests {
         persist_blocked_implementation_summary(&pool, run_id).await;
         persist_rollout_contract_readback(&pool, run_id).await;
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("run://{}", run_id))
             .await
@@ -4067,22 +4027,13 @@ mod tests {
     #[tokio::test]
     async fn p082_report_resource_includes_plural_readbacks_not_singular() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
         let expected = persist_p082_startup_repair_readback(&pool, run_id).await;
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("report://{}", run_id))
             .await
@@ -4106,22 +4057,13 @@ mod tests {
     #[tokio::test]
     async fn p082_report_resource_non_empty_readbacks_when_startup_repair_exists() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
         persist_p082_startup_repair_readback(&pool, run_id).await;
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("report://{}", run_id))
             .await
@@ -4141,12 +4083,7 @@ mod tests {
     #[tokio::test]
     async fn p082_report_resource_run_report_artifact_empty_for_non_operator() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
         persist_p082_startup_repair_readback(&pool, run_id).await;
         let artifact = Artifact {
             id: ArtifactId::new(),
@@ -4187,12 +4124,7 @@ mod tests {
     #[tokio::test]
     async fn report_resource_decodes_validation_failure_payload() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
 
         let payload_path =
             std::env::temp_dir().join(format!("validation-failure-report-{}.json", run_id));
@@ -4234,11 +4166,7 @@ mod tests {
             .await
             .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("report://{}", run_id))
             .await
@@ -4271,22 +4199,13 @@ mod tests {
     #[tokio::test]
     async fn report_resource_exposes_mcp_execution_truth() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
         seed_validation_attempt(&pool, run_id).await;
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("report://{}", run_id))
             .await
@@ -4364,11 +4283,7 @@ mod tests {
             .await
             .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("report://{}", run_id))
             .await
@@ -4735,11 +4650,7 @@ mod tests {
         .await
         .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource("steward-analysis://analysis-resource")
             .await
@@ -4879,12 +4790,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        )
-        .with_boundary_policy(policy);
+        let server = test_server(&pool).with_boundary_policy(policy);
 
         let response = server
             .handle_request(
@@ -4925,12 +4831,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        )
-        .with_boundary_policy(policy);
+        let server = test_server(&pool).with_boundary_policy(policy);
 
         let response = server
             .handle_request(
@@ -4968,11 +4869,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_075_storage_tool_dispatch_returns_typed_unauthorized() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let observer = auth::Principal::new("storage-observer", auth::PrincipalClass::Observer);
 
         let payload =
@@ -4986,11 +4883,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_075_storage_tool_dispatch_returns_typed_maintenance_disabled() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
 
         std::env::set_var("CHAINWORKS_STORAGE_MAINTENANCE_DISABLED", "1");
         let payload = call_tool_and_parse(
@@ -5015,18 +4908,9 @@ mod tests {
         // runs.cancel is a command tool — its payload must carry journal_id
         // inside the MCP content[0].text wire format.
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let payload = call_tool_and_parse(
             &server,
             &operator_principal(),
@@ -5052,11 +4936,7 @@ mod tests {
         // runs.list never invokes CommandHandler — no journal row is written,
         // so no journal_id should appear in the response payload.
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let payload = call_tool_and_parse(
             &server,
             &operator_principal(),
@@ -5079,11 +4959,7 @@ mod tests {
     async fn tools_list_records_mcp_liveness_duration_metric() {
         db::repos::storage_health::reset_read_path_metrics_for_tests();
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id: Some(serde_json::json!(1)),
@@ -5112,11 +4988,7 @@ mod tests {
     #[tokio::test]
     async fn p080_tools_list_omits_codex_aliases_when_rollout_control_unreadable() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id: Some(serde_json::json!(1)),
@@ -5145,11 +5017,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_087_runtime_health_returns_projection_backed_summary() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
 
         let payload = call_tool_and_parse(
             &server,
@@ -5180,11 +5048,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_096_runtime_health_includes_tool_output_guard() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
 
         let payload = call_tool_and_parse(
             &server,
@@ -5249,12 +5113,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        )
-        .with_boundary_policy(policy);
+        let server = test_server(&pool).with_boundary_policy(policy);
 
         let payload = call_tool_and_parse(
             &server,
@@ -5334,12 +5193,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        )
-        .with_boundary_policy(policy);
+        let server = test_server(&pool).with_boundary_policy(policy);
 
         let payload = call_tool_and_parse(
             &server,
@@ -5378,11 +5232,7 @@ mod tests {
     async fn proposal_087_mcp_liveness_gate_covers_required_read_sequence() {
         db::repos::storage_health::reset_read_path_metrics_for_tests();
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let principal = operator_principal();
 
         let initialize = server
@@ -5481,11 +5331,7 @@ mod tests {
     async fn test_mcp_steward_list_analyses_response_omits_journal_id() {
         // steward.list_analyses is a direct reader, not a command tool.
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let payload = call_tool_and_parse(
             &server,
             &operator_principal(),
@@ -5558,11 +5404,7 @@ mod tests {
         .await
         .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let payload = call_tool_and_parse(
             &server,
             &operator_principal(),
@@ -5593,11 +5435,7 @@ mod tests {
         // call succeeds (returns Some(result)), the parsed payload contains
         // a journal_id key. Failure handling is tested elsewhere.
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
 
         let req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
@@ -5642,11 +5480,7 @@ mod tests {
     #[tokio::test]
     async fn p081_ideas_create_records_command_journal_and_idempotency_linkage() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let key = uuid::Uuid::now_v7().to_string();
 
         let payload = call_tool_and_parse(
@@ -5705,11 +5539,7 @@ mod tests {
     #[tokio::test]
     async fn p081_ideas_create_idempotency_replay_does_not_duplicate_command_commit() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let key = uuid::Uuid::now_v7().to_string();
         let args = serde_json::json!({
             "title": "P081 replayed idea",

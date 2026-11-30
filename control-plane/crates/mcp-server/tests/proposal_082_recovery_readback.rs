@@ -5,6 +5,9 @@
 //! p082_recovery_matrix_readbacks (plural) but NOT p082_recovery_matrix_readback
 //! (singular).
 
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -43,32 +46,8 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
         workspace_root: "cw-test/ws".into(),
         artifact_root: "cw-test/artifacts".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("implement".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     }
 }
 
@@ -1928,9 +1907,6 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
             workspace_root: "/Users/user/Documents/SecretProject".into(),
             artifact_root: "/Users/user/.chainworks/artifacts/secret".into(),
             started_at: chrono::Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
             cancellation_settlement_log: Some("secret settlement log".into()),
             current_state: Some("implement".into()),
             workflow_yaml_path: Some("/Users/user/workflows/secret.yaml".into()),
@@ -1941,19 +1917,14 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
             target_branch: Some("cw/secret/abc123".into()),
             delivery_configuration_json: Some("{\"secret\":\"delivery\"}".into()),
             delivery_preflight_json: Some("{\"secret\":\"preflight\"}".into()),
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
             workflow_snapshot_hash: Some("sha256-secret-hash".into()),
             catalog_snapshot_hash: Some("sha256-catalog-hash".into()),
             workflow_snapshot_json: Some("{\"secret\":\"workflow\"}".into()),
             catalog_snapshot_json: Some("{\"secret\":\"catalog\"}".into()),
-            drift_detected_at: None,
             drift_details_json: Some("{\"secret\":\"drift\"}".into()),
             chainworks_meta_root: Some("/Users/user/.chainworks/runs/secret".into()),
             review_routing_json: Some("{\"secret\":\"routing\"}".into()),
-            closeout_readiness_mode: None,
+            ..test_records::run()
         },
     )
     .await

@@ -179,10 +179,17 @@ mod tests {
         .unwrap();
 
         assert_eq!(result["queued"], true);
-        let item = work_items::claim_next(&pool)
-            .await
-            .unwrap()
-            .expect("steward work item should be queued");
+        // SQLite compares eligibility at whole-second precision.
+        let item = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(item) = work_items::claim_next(&pool).await.unwrap() {
+                    return item;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("steward work item should become eligible");
         assert_eq!(item.kind, db::work_item::WorkItemKind::StewardAnalysis);
     }
 
@@ -220,18 +227,6 @@ mod tests {
                 artifact_root: "/tmp/art".into(),
                 started_at: now,
                 completed_at: Some(now),
-                cancellation_requested_at: None,
-                cancellation_settled_at: None,
-                cancellation_settlement_log: None,
-                current_state: None,
-                workflow_yaml_path: None,
-                agent_catalog_yaml_path: None,
-                worktree_root: None,
-                base_branch: None,
-                base_revision: None,
-                target_branch: None,
-                delivery_configuration_json: None,
-                delivery_preflight_json: None,
                 workflow_family: Some("mvp".into()),
                 project_key: Some("project".into()),
                 risk_class: Some("standard".into()),
@@ -240,11 +235,7 @@ mod tests {
                 catalog_snapshot_hash: Some("b".repeat(64)),
                 workflow_snapshot_json: Some("{}".into()),
                 catalog_snapshot_json: Some("{}".into()),
-                drift_detected_at: None,
-                drift_details_json: None,
-                chainworks_meta_root: None,
-                review_routing_json: None,
-                closeout_readiness_mode: None,
+                ..crate::test_records::run()
             },
         )
         .await

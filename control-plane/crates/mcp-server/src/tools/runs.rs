@@ -2856,35 +2856,12 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
             delivery_preflight_json: Some(r#"{"passed":true,"checks":[{"id":"repo_root_exists","passed":true}]}"#.into()),
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 
@@ -3686,7 +3663,6 @@ mod tests {
             id: uuid::Uuid::new_v4().to_string(),
             run_id: run.id,
             stage_id: "state_10_implementation".to_string(),
-            stage_execution_id: None,
             agent_id: "code_writer".to_string(),
             policy_id: "code_writer_default_escalation".to_string(),
             policy_hash: "sha256:abc123".to_string(),
@@ -3695,11 +3671,9 @@ mod tests {
             current_tier_kind_raw: Some("same_backend_retry".to_string()),
             chain_attempt_index: 0,
             trigger_raw: None, // no trigger yet — first attempt underway
-            pause_reason_raw: None,
-            operator_action_hint: None,
-            runbook_anchor: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            ..crate::test_records::escalation_ledger()
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
@@ -3812,7 +3786,6 @@ mod tests {
             id: uuid::Uuid::new_v4().to_string(),
             run_id: run.id,
             stage_id: "state_10_implementation".to_string(),
-            stage_execution_id: None,
             agent_id: "code_writer".to_string(),
             policy_id: "policy_escalation_v1".to_string(),
             policy_hash: "sha256:deadbeef".to_string(),
@@ -3821,11 +3794,9 @@ mod tests {
             current_tier_kind_raw: Some("same_backend_retry".to_string()),
             chain_attempt_index: 1,
             trigger_raw: Some("contract_output_failure".to_string()),
-            pause_reason_raw: None,
-            operator_action_hint: None,
-            runbook_anchor: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            ..crate::test_records::escalation_ledger()
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
@@ -4032,20 +4003,14 @@ mod tests {
             id: uuid::Uuid::new_v4().to_string(),
             run_id: run.id,
             stage_id: "state_10".to_string(),
-            stage_execution_id: None,
             agent_id: "code_writer".to_string(),
             policy_id: "p1".to_string(),
             policy_hash: "sha256:abc".to_string(),
             status_raw: "active".to_string(),
-            current_tier_id: None,
-            current_tier_kind_raw: None,
             chain_attempt_index: 0,
-            trigger_raw: None,
-            pause_reason_raw: None,
-            operator_action_hint: None,
-            runbook_anchor: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            ..crate::test_records::escalation_ledger()
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
@@ -4101,32 +4066,21 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: chrono::Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
             current_state: Some("state_1".into()),
             workflow_yaml_path: Some("/workspace/workflows/main.yaml".into()),
             agent_catalog_yaml_path: Some("/workspace/agents/agents.yaml".into()),
             worktree_root: Some("/tmp/worktrees/cw-abc123".into()),
             base_branch: Some("main".into()),
-            base_revision: None,
             target_branch: Some("cw/feature".into()),
             delivery_configuration_json: Some(r#"{"repo_identifier":"repo-3"}"#.into()),
             delivery_preflight_json: Some(r#"{"passed":true}"#.into()),
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
             workflow_snapshot_hash: Some("sha256:wf-hash".into()),
             catalog_snapshot_hash: Some("sha256:cat-hash".into()),
             workflow_snapshot_json: Some(r#"{"states":{"state_1":{"owner":"code_writer"}}}"#.into()),
             catalog_snapshot_json: Some(r#"{"escalation_policies":[{"policy_id":"p1","secret_tier_data":"must-not-leak"}]}"#.into()),
-            drift_detected_at: None,
             drift_details_json: Some(r#"{"policy_hash_mismatch":true}"#.into()),
             chainworks_meta_root: Some("/Users/user/Documents/Chainworks Forge/.chainworks".into()),
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 

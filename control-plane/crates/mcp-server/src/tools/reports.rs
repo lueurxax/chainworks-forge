@@ -2342,12 +2342,7 @@ mod tests {
                 completed_at: Some(Utc::now()),
                 owner_agent: Some("validation_agent".to_string()),
                 provider: Some("system".to_string()),
-                model: None,
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
+                ..crate::test_records::stage_execution()
             },
         )
         .await
@@ -2359,17 +2354,9 @@ mod tests {
                 stage_execution_id: Some(stage_execution_id),
                 agent_id: "validation_agent".to_string(),
                 provider: "system".to_string(),
-                model: None,
                 started_at: Utc::now(),
                 completed_at: Some(Utc::now()),
                 status: domain::agent::AgentStatus::Failed,
-                owner_execution_lineage_id: None,
-                session_lineage_id: None,
-                session_generation_id: None,
-                rehydrated_from_checkpoint_artifact_id: None,
-                invocation_owner_key: None,
-                session_reuse_scope: None,
-                session_family_id: None,
                 session_reuse_disposition: Some("reused".into()),
                 session_reset_reason: Some("operator_reset".into()),
                 backend_profile_id: Some("codex_with_mcp".into()),
@@ -2426,23 +2413,7 @@ mod tests {
                     .to_string(),
                 ),
                 mcp_session_startup_latency_ms: Some(17),
-                owner_kind: None,
-                owner_id: None,
-                lead_mediation_record_id: None,
-                origin_stage_execution_id: None,
-                total_cost_cents: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_input_tokens: None,
-                transcript_artifact_id: None,
-                actual_toolchain_mapping_diagnostics_json: None,
-                escalation_policy_id: None,
-                escalation_policy_hash: None,
-                escalation_tier_id: None,
-                escalation_tier_kind_raw: None,
-                escalation_trigger_raw: None,
-                escalation_digest_version: None,
-                escalation_ledger_id: None,
+                ..crate::test_records::agent_execution()
             },
         )
         .await
@@ -2571,35 +2542,11 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-1\",\"repo_root\":\"/repo\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 
@@ -2817,6 +2764,20 @@ mod tests {
         .unwrap();
     }
 
+    async fn operator_reports(pool: &SqlitePool, run_id: RunId) -> Vec<serde_json::Value> {
+        let handler = make_command_handler(pool.clone());
+        let mut result = execute(
+            "reports.get",
+            serde_json::json!({ "run_id": run_id.to_string() }),
+            pool,
+            &handler,
+            &test_principal(),
+        )
+        .await
+        .unwrap();
+        serde_json::from_value(result["reports"].take()).expect("reports.get must return a reports array")
+    }
+
     #[tokio::test]
     async fn reports_get_includes_release_artifacts_and_report_kind_entries() {
         let pool = test_pool().await;
@@ -2843,21 +2804,7 @@ mod tests {
             .await
             .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        // reports.get returns enriched serde_json::Value objects with file_path stripped,
-        // so we extract names from the JSON array rather than deserializing as Vec<Artifact>.
-        let reports: Vec<serde_json::Value> = serde_json::from_value(result).unwrap();
+        let reports = operator_reports(&pool, run_id).await;
         let names: Vec<String> = reports
             .into_iter()
             .filter_map(|v| v["name"].as_str().map(String::from))
@@ -2890,19 +2837,7 @@ mod tests {
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -2944,19 +2879,7 @@ mod tests {
             .unwrap();
         persist_handoff_required_summary(&pool, run_id).await;
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -2988,19 +2911,7 @@ mod tests {
             .await
             .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -3062,19 +2973,7 @@ mod tests {
             .await
             .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -3109,19 +3008,7 @@ mod tests {
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -3225,50 +3112,16 @@ mod tests {
         // Insert two mediation-owned agent_executions (no stage_execution_id).
         let exec_one = AgentExecution {
             id: domain::ids::AgentExecutionId::new(),
-            stage_execution_id: None,
             agent_id: "lead-agent-1".into(),
             provider: "claude".into(),
             model: Some("sonnet".into()),
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             status: domain::agent::AgentStatus::Failed,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
             owner_kind: Some("lead_conflict_mediation".into()),
             owner_id: Some(mediation_id.into()),
             lead_mediation_record_id: Some(mediation_id.into()),
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         };
         let exec_one_id = exec_one.id;
         db::repos::agent_executions::insert(&pool, &exec_one)
@@ -3323,19 +3176,7 @@ mod tests {
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|r| r["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -3482,19 +3323,7 @@ mod tests {
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("array");
+        let reports = operator_reports(&pool, run_id).await;
         let validation_failure = reports
             .iter()
             .find(|artifact| artifact["report_kind"] == serde_json::json!("validation_failure"))
@@ -3529,19 +3358,7 @@ mod tests {
             .unwrap();
         seed_validation_attempt(&pool, run_id).await;
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -3593,18 +3410,7 @@ mod tests {
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         assert!(reports.iter().any(|report| {
             report["name"] == serde_json::json!("p041_operator_report")
                 && report["report_kind"] == serde_json::json!("operator_summary")
@@ -3682,18 +3488,7 @@ mod tests {
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let evidence = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("failed_stage_evidence"))
@@ -3758,18 +3553,7 @@ mod tests {
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let evidence = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("failed_stage_evidence"))
