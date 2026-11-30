@@ -1090,17 +1090,9 @@ fn parse_row(row: sqlx::sqlite::SqliteRow) -> Result<EvidenceSpoolRef> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pool::create_pool;
     use chrono::Utc;
 
-    async fn test_pool() -> SqlitePool {
-        let pool = create_pool("sqlite::memory:").await.unwrap();
-        let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
-        crate::writer::register_shared_writer(&pool, writer)
-            .await
-            .unwrap();
-        pool
-    }
+    use crate::pool_fixture::registered_pool as test_pool;
 
     // Valid 64-char lowercase hex sha256 checksum for test fixtures.
     // P075-SEC-MED-004: test fixtures use the correct format so that Rust-side

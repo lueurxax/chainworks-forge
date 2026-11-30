@@ -9,7 +9,6 @@
 mod test_records;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{agent_executions, ideas, runs, stages};
 use domain::agent::{AgentExecution, AgentStatus};
 use domain::idea::{Idea, IdeaStatus};
@@ -17,16 +16,9 @@ use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::run::{Run, RunStatus};
 use domain::stage::{StageExecution, StageStatus};
 
-async fn setup_db() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
-        .await
-        .expect("in-memory pool failed");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as setup_db;
 
 async fn seed_execution(pool: &sqlx::SqlitePool) -> AgentExecutionId {
     let idea_id = IdeaId::new();

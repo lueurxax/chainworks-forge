@@ -1,8 +1,9 @@
+#[path = "fixtures/artifact_generation.rs"]
+mod generation;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{
     agent_execution_runtime_facts, agent_executions, agent_retry_budget_ledger, artifact_contracts,
     artifacts, escalation, ideas, runs, stages, work_items,
@@ -24,14 +25,9 @@ use domain::mediation::OwnerKind;
 use domain::run::{Run, RunStatus};
 use domain::stage::{StageExecution, StageStatus};
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as test_pool;
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
@@ -654,21 +650,16 @@ async fn proposal_058_retry_enqueue_pending_supersession_blocks_late_import() {
         &key,
         "generation-1",
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
-            raw_path: "review/prepush.json".into(),
-            raw_status: "PASS".into(),
-            generation_id: "artifact-generation-old".into(),
             source_agent_execution_id: Some(agent_execution_id.to_string()),
             source_stage_execution_id: Some(stage_execution_id.to_string()),
             source_session_generation_id: Some("generation-1".into()),
             source_work_item_id: Some(source_work_item_id),
-            supersedes_generation_id: None,
-            output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::prepush_generation(
+                run_id,
+                ArtifactId::new(),
+                "artifact-generation-old",
+                "PASS",
+            )
         },
     )
     .await
@@ -753,21 +744,16 @@ async fn proposal_058_import_before_supersession_keeps_accepted_active_truth() {
         &key,
         "generation-1",
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
-            raw_path: "review/prepush.json".into(),
-            raw_status: "PASS".into(),
-            generation_id: "accepted-before-retry".into(),
             source_agent_execution_id: Some(agent_execution_id.to_string()),
             source_stage_execution_id: Some(stage_execution_id.to_string()),
             source_session_generation_id: Some("generation-1".into()),
             source_work_item_id: Some(source_work_item_id.clone()),
-            supersedes_generation_id: None,
-            output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::prepush_generation(
+                run_id,
+                ArtifactId::new(),
+                "accepted-before-retry",
+                "PASS",
+            )
         },
     )
     .await
@@ -834,21 +820,16 @@ async fn proposal_058_ignored_late_projection_and_runtime_facts_commit_or_rollba
     .unwrap();
 
     let input = ActiveArtifactGenerationInput {
-        run_id,
-        artifact_id: ArtifactId::new(),
-        contract_id: "prepush_review_v1".into(),
-        canonical_path: "review/prepush.json".into(),
-        raw_path: "review/prepush.json".into(),
-        raw_status: "PASS".into(),
-        generation_id: "ignored-late-commit-or-rollback".into(),
         source_agent_execution_id: Some(agent_execution_id.to_string()),
         source_stage_execution_id: Some(stage_execution_id.to_string()),
         source_session_generation_id: Some("generation-1".into()),
         source_work_item_id: Some(source_work_item_id),
-        supersedes_generation_id: None,
-        output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-        partial: false,
-        warnings: vec![],
+        ..generation::prepush_generation(
+            run_id,
+            ArtifactId::new(),
+            "ignored-late-commit-or-rollback",
+            "PASS",
+        )
     };
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, Utc::now());
     facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs;
@@ -973,21 +954,16 @@ async fn proposal_058_import_cas_and_runtime_facts_share_transaction_boundary() 
         agent_execution_id: None,
     };
     let input = ActiveArtifactGenerationInput {
-        run_id,
-        artifact_id,
-        contract_id: "prepush_review_v1".into(),
-        canonical_path: "review/prepush.json".into(),
-        raw_path: "review/prepush.json".into(),
-        raw_status: "PASS".into(),
-        generation_id: "artifact-generation-commit-or-rollback".into(),
         source_agent_execution_id: Some(agent_execution_id.to_string()),
         source_stage_execution_id: Some(stage_execution_id.to_string()),
         source_session_generation_id: Some("generation-1".into()),
         source_work_item_id: Some(source_work_item_id),
-        supersedes_generation_id: None,
-        output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-        partial: false,
-        warnings: vec![],
+        ..generation::prepush_generation(
+            run_id,
+            artifact_id,
+            "artifact-generation-commit-or-rollback",
+            "PASS",
+        )
     };
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, Utc::now());
     facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;

@@ -10,7 +10,7 @@ use chrono::Utc;
 use sqlx::{Row, SqlitePool};
 
 /// A row from the provider_sessions table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ProviderSession {
     pub provider_session_id: String,
     pub run_id: String,
@@ -26,7 +26,7 @@ pub struct ProviderSession {
 }
 
 /// A row from the provider_cancellation_intents table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ProviderCancellationIntent {
     pub provider_session_id: String,
     pub cancellation_epoch: i64,
@@ -37,36 +37,6 @@ pub struct ProviderCancellationIntent {
     pub baseline_sample_id: Option<String>,
     pub shutdown_epoch: Option<i64>,
     pub shutdown_epoch_assigned_at: Option<String>,
-}
-
-fn map_session(r: sqlx::sqlite::SqliteRow) -> ProviderSession {
-    ProviderSession {
-        provider_session_id: r.get("provider_session_id"),
-        run_id: r.get("run_id"),
-        agent_execution_id: r.get("agent_execution_id"),
-        provider: r.get("provider"),
-        lifecycle_state: r.get("lifecycle_state"),
-        process_id: r.get("process_id"),
-        process_start_identity: r.get("process_start_identity"),
-        process_fate: r.get("process_fate"),
-        process_fate_updated_at: r.get("process_fate_updated_at"),
-        created_at: r.get("created_at"),
-        updated_at: r.get("updated_at"),
-    }
-}
-
-fn map_intent(r: sqlx::sqlite::SqliteRow) -> ProviderCancellationIntent {
-    ProviderCancellationIntent {
-        provider_session_id: r.get("provider_session_id"),
-        cancellation_epoch: r.get("cancellation_epoch"),
-        intent_state: r.get("intent_state"),
-        reason: r.get("reason"),
-        requested_at_monotonic_ms: r.get("requested_at_monotonic_ms"),
-        requested_at_wall_clock: r.get("requested_at_wall_clock"),
-        baseline_sample_id: r.get("baseline_sample_id"),
-        shutdown_epoch: r.get("shutdown_epoch"),
-        shutdown_epoch_assigned_at: r.get("shutdown_epoch_assigned_at"),
-    }
 }
 
 const SESSION_SELECT: &str = r#"SELECT provider_session_id, run_id, agent_execution_id,
@@ -172,7 +142,7 @@ pub async fn find_by_id(
     .fetch_optional(pool)
     .await
     .context("provider_sessions: find_by_id")?;
-    Ok(row.map(map_session))
+    Ok(row.map(super::decode_row))
 }
 
 /// Find all provider sessions for a run.
@@ -184,7 +154,7 @@ pub async fn find_by_run_id(pool: &SqlitePool, run_id: &str) -> Result<Vec<Provi
     .fetch_all(pool)
     .await
     .context("provider_sessions: find_by_run_id")?;
-    Ok(rows.into_iter().map(map_session).collect())
+    Ok(rows.into_iter().map(super::decode_row).collect())
 }
 
 /// Find all provider sessions with process_fate='identity_ambiguous'.
@@ -196,7 +166,7 @@ pub async fn find_identity_ambiguous(pool: &SqlitePool) -> Result<Vec<ProviderSe
     .fetch_all(pool)
     .await
     .context("provider_sessions: find_identity_ambiguous")?;
-    Ok(rows.into_iter().map(map_session).collect())
+    Ok(rows.into_iter().map(super::decode_row).collect())
 }
 
 /// Update process_fate. Per identity_ambiguous_canonical_rule: sets
@@ -307,7 +277,7 @@ pub async fn find_active_cancellation_intent(
     .fetch_optional(pool)
     .await
     .context("provider_cancellation_intents: find_active")?;
-    Ok(row.map(map_intent))
+    Ok(row.map(super::decode_row))
 }
 
 /// Find all cancellation intents for a provider session.
@@ -323,7 +293,7 @@ pub async fn find_cancellation_intents(
     .fetch_all(pool)
     .await
     .context("provider_cancellation_intents: find_all")?;
-    Ok(rows.into_iter().map(map_intent).collect())
+    Ok(rows.into_iter().map(super::decode_row).collect())
 }
 
 /// Update intent_state for a given (provider_session_id, cancellation_epoch).
@@ -559,5 +529,5 @@ pub async fn find_requested_intents_null_shutdown_epoch(
     .fetch_all(pool)
     .await
     .context("provider_cancellation_intents: find_requested_null_shutdown_epoch")?;
-    Ok(rows.into_iter().map(map_intent).collect())
+    Ok(rows.into_iter().map(super::decode_row).collect())
 }

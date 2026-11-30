@@ -6,6 +6,22 @@ use domain::steward::{
     StewardAnalysis, StewardAnalysisRunLink, StewardAnalysisStatus, StewardRecommendation,
 };
 
+macro_rules! select_steward_analyses {
+    ($clause:literal) => {
+        concat!(
+            "SELECT id, created_at, window_start, window_end, run_count, cohort_keys_json, cohort_quality,
+                 status, degradation_count, improvement_count, workflow_snapshot_artifact_hash,
+                 agent_catalog_snapshot_hash, steward_config_snapshot_hash, metrics_snapshot_artifact_id,
+                 baseline_snapshot_artifact_id, agent_catalog_snapshot_artifact_id,
+                 workflow_snapshot_artifact_id, config_change_log_artifact_id, health_report_artifact_id,
+                 degradation_alert_artifact_id, agent_tuning_artifact_id, workflow_tuning_artifact_id,
+                 experiment_plan_artifact_id, audit_report_artifact_id, trigger_reason, error_summary
+                 FROM steward_analyses ",
+            $clause
+        )
+    };
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingConfigChange {
     pub config_hash: Option<String>,
@@ -112,23 +128,11 @@ pub async fn insert_recommendation(
 }
 
 pub async fn find_analysis(pool: &SqlitePool, id: &str) -> Result<Option<StewardAnalysis>> {
-    let row = sqlx::query(
-        r#"
-        SELECT id, created_at, window_start, window_end, run_count, cohort_keys_json, cohort_quality,
-               status, degradation_count, improvement_count, workflow_snapshot_artifact_hash,
-               agent_catalog_snapshot_hash, steward_config_snapshot_hash, metrics_snapshot_artifact_id,
-               baseline_snapshot_artifact_id, agent_catalog_snapshot_artifact_id,
-               workflow_snapshot_artifact_id, config_change_log_artifact_id, health_report_artifact_id,
-               degradation_alert_artifact_id, agent_tuning_artifact_id, workflow_tuning_artifact_id,
-               experiment_plan_artifact_id, audit_report_artifact_id, trigger_reason, error_summary
-        FROM steward_analyses
-        WHERE id = ?1
-        "#,
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .context("find steward analysis")?;
+    let row = sqlx::query(select_steward_analyses!("WHERE id = ?1"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .context("find steward analysis")?;
 
     row.map(|r| parse_analysis_row(&r)).transpose()
 }
@@ -140,41 +144,21 @@ pub async fn list_analyses(
 ) -> Result<Vec<StewardAnalysis>> {
     let limit = limit.clamp(1, 200);
     let rows = if let Some(status) = status {
-        sqlx::query(
-            r#"
-            SELECT id, created_at, window_start, window_end, run_count, cohort_keys_json, cohort_quality,
-                   status, degradation_count, improvement_count, workflow_snapshot_artifact_hash,
-                   agent_catalog_snapshot_hash, steward_config_snapshot_hash, metrics_snapshot_artifact_id,
-                   baseline_snapshot_artifact_id, agent_catalog_snapshot_artifact_id,
-                   workflow_snapshot_artifact_id, config_change_log_artifact_id, health_report_artifact_id,
-                   degradation_alert_artifact_id, agent_tuning_artifact_id, workflow_tuning_artifact_id,
-                   experiment_plan_artifact_id, audit_report_artifact_id, trigger_reason, error_summary
-            FROM steward_analyses
-            WHERE status = ?1
+        sqlx::query(select_steward_analyses!(
+            r#"WHERE status = ?1
             ORDER BY created_at DESC
-            LIMIT ?2
-            "#,
-        )
+            LIMIT ?2"#
+        ))
         .bind(status.to_string())
         .bind(limit)
         .fetch_all(pool)
         .await
         .context("list steward analyses by status")?
     } else {
-        sqlx::query(
-            r#"
-            SELECT id, created_at, window_start, window_end, run_count, cohort_keys_json, cohort_quality,
-                   status, degradation_count, improvement_count, workflow_snapshot_artifact_hash,
-                   agent_catalog_snapshot_hash, steward_config_snapshot_hash, metrics_snapshot_artifact_id,
-                   baseline_snapshot_artifact_id, agent_catalog_snapshot_artifact_id,
-                   workflow_snapshot_artifact_id, config_change_log_artifact_id, health_report_artifact_id,
-                   degradation_alert_artifact_id, agent_tuning_artifact_id, workflow_tuning_artifact_id,
-                   experiment_plan_artifact_id, audit_report_artifact_id, trigger_reason, error_summary
-            FROM steward_analyses
-            ORDER BY created_at DESC
-            LIMIT ?1
-            "#,
-        )
+        sqlx::query(select_steward_analyses!(
+            r#"ORDER BY created_at DESC
+            LIMIT ?1"#
+        ))
         .bind(limit)
         .fetch_all(pool)
         .await

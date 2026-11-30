@@ -2122,23 +2122,12 @@ fn is_busy_error(err: &anyhow::Error) -> bool {
 mod tests {
     use super::*;
     use crate::pool::begin_immediate_with_retry;
-    use crate::write_class::{ReplayPolicy, WriteClass, WriteLane, WriteOperation, WriteResult};
+    use crate::write_class::write_fixture;
+    use crate::write_class::{WriteClass, WriteLane, WriteOperation, WriteResult};
     use std::time::Duration;
 
     fn make_class_a_op() -> WriteOperation {
-        WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_barrier",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
-            deadline: WriteClass::A.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/barrier-1".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
-        }
+        write_fixture::operation(WriteClass::A, "test_barrier", "run-1/barrier-1")
     }
 
     #[tokio::test]
@@ -2306,19 +2295,7 @@ mod tests {
             // Simulate insertion by directly inserting a placeholder entry.
             use tokio::sync::oneshot;
             let (tx, _rx) = oneshot::channel::<WriteResult>();
-            let op = WriteOperation {
-                class: WriteClass::B,
-                lane: WriteLane::CoalescedProjection,
-                operation_name: "test_saturation",
-                expected_rows: 1,
-                batchable: true,
-                barrier: false,
-                deadline: WriteClass::B.default_deadline(),
-                deadline_reason: None,
-                idempotency_key: key.clone(),
-                replay_policy: ReplayPolicy::LastWriterWins,
-                observed_at: None,
-            };
+            let op = write_fixture::operation(WriteClass::B, "test_saturation", key.clone());
             let work: WriteWork = Box::new(|_pool, _| Box::pin(async { Ok(1u32) }));
             buf.entries.insert(
                 key,
@@ -2391,17 +2368,8 @@ mod tests {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
         let writer = DbWriter::new(pool);
         let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_deadline_policy",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
             deadline: Duration::from_millis(20_000), // exceeds 5_000 ms policy
-            deadline_reason: None,
-            idempotency_key: "k".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
+            ..write_fixture::operation(WriteClass::A, "test_deadline_policy", "k")
         };
         let result = writer.submit(op, |_pool| async { Ok(0u32) }).await;
         assert!(
@@ -2481,17 +2449,8 @@ mod tests {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
         let writer = DbWriter::new(pool);
         let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_slow_write",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
             deadline: Duration::from_millis(50), // very short deadline
-            deadline_reason: None,
-            idempotency_key: "run-1/slow".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
+            ..write_fixture::operation(WriteClass::A, "test_slow_write", "run-1/slow")
         };
 
         let result = writer
@@ -2675,19 +2634,8 @@ mod tests {
         let writer = DbWriter::new(pool);
         writer.shutdown().await;
 
-        let op = WriteOperation {
-            class: WriteClass::B,
-            lane: WriteLane::CoalescedProjection,
-            operation_name: "test_coalesced",
-            expected_rows: 1,
-            batchable: true,
-            barrier: false,
-            deadline: WriteClass::B.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/surface-1/proj-1".to_string(),
-            replay_policy: ReplayPolicy::LastWriterWins,
-            observed_at: None,
-        };
+        let op =
+            write_fixture::operation(WriteClass::B, "test_coalesced", "run-1/surface-1/proj-1");
 
         let result = writer.submit(op, |_pool| async { Ok(0u32) }).await;
         assert!(

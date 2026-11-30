@@ -1,17 +1,9 @@
-use db::pool::create_pool;
 use db::repos::agent_work_continuations::{self, ContinuationAdmission, ContinuationClaimOutcome};
 use sqlx::Row;
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
-        .await
-        .expect("in-memory pool failed");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as test_pool;
 
 async fn seed_minimal_continuation(pool: &sqlx::SqlitePool, continuation_id: &str) {
     let now = "2026-05-22T00:00:00Z";

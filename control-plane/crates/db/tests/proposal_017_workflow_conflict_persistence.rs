@@ -2,7 +2,6 @@
 mod test_records;
 
 use chrono::{Duration, Utc};
-use db::pool::create_pool;
 use db::repos::{ideas, runs, stages, workflow_conflicts};
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{IdeaId, RunId, StageExecutionId};
@@ -15,16 +14,9 @@ use domain::workflow_conflict::{
     WorkflowTransitionCursorRecord,
 };
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
-        .await
-        .expect("in-memory pool failed");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as test_pool;
 
 async fn seed_run_and_stage(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId) {
     let now = Utc::now();

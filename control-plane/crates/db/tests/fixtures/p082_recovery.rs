@@ -1,18 +1,10 @@
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{command_journal, startup_repairs};
 use domain::{ids::RunId, recovery_matrix};
 
-pub(super) async fn setup_db() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
-        .await
-        .expect("in-memory pool failed");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "registered_pool.rs"]
+mod pool_fixture;
+pub(super) use pool_fixture::registered_pool as setup_db;
 
 /// Inserts a minimal idea + run row so stage_executions FKs are satisfied.
 pub(super) async fn insert_test_run(pool: &sqlx::SqlitePool, run_id: &str, ts: &str) {
@@ -286,4 +278,106 @@ pub(super) async fn record_readback_notes(
         Some(&notes.to_string()),
     )
     .await
+}
+
+/// A running execution whose first session generation has no recorded activity.
+pub(super) struct RunningSession<'a> {
+    pub(super) agent: &'a str,
+    pub(super) execution: &'a str,
+    pub(super) lineage: &'a str,
+    pub(super) generation: &'a str,
+    pub(super) invocation_owner: &'a str,
+    pub(super) binding: &'a str,
+    pub(super) provider: &'a str,
+    pub(super) model: &'a str,
+}
+
+impl RunningSession<'_> {
+    pub(super) async fn insert(&self, pool: &sqlx::SqlitePool, run: &str, started_at: &str) {
+        sqlx::query(
+            "INSERT INTO session_lineages
+                (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
+                 active_generation_id, created_at, closed_at)
+             VALUES (?1, ?2, ?3, ?1, 'run', NULL, ?4, ?5, NULL)",
+        )
+        .bind(self.lineage)
+        .bind(run)
+        .bind(self.agent)
+        .bind(self.generation)
+        .bind(started_at)
+        .execute(pool)
+        .await
+        .expect("insert session lineage");
+        sqlx::query(
+            "INSERT INTO session_generations
+                (id, lineage_id, generation, invocation_owner_key, provider_session_id,
+                 binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
+                 workspace_mode, runtime_provider, runtime_model, status, created_at, last_activity_at)
+             VALUES (?1, ?2, 1, ?3, NULL, ?4, NULL, '/', 'read_write', ?5, ?6, 'active', ?7, NULL)"
+        )
+        .bind(self.generation)
+        .bind(self.lineage)
+        .bind(self.invocation_owner)
+        .bind(self.binding)
+        .bind(self.provider)
+        .bind(self.model)
+        .bind(started_at)
+        .execute(pool)
+        .await
+        .expect("insert session generation");
+        sqlx::query(
+            "INSERT INTO agent_executions
+                (id, agent_id, provider, status, started_at, session_generation_id,
+                 session_lineage_id, owner_kind, owner_id)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, 'lead_conflict_mediation', ?1)",
+        )
+        .bind(self.execution)
+        .bind(self.agent)
+        .bind(self.provider)
+        .bind(started_at)
+        .bind(self.generation)
+        .bind(self.lineage)
+        .execute(pool)
+        .await
+        .expect("insert running agent execution");
+    }
+}
+
+pub(super) async fn insert_stage_snapshot(
+    pool: &sqlx::SqlitePool,
+    stage: &str,
+    run: &str,
+    status: &str,
+    started_at: &str,
+    snapshot: String,
+) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
+    sqlx::query(
+        r#"INSERT OR IGNORE INTO stage_executions
+           (id, run_id, stage_id, label, status, iteration, attempt_number,
+            started_at, owner_agent, provider, model, stage_type,
+            recovery_snapshot_json)
+           VALUES (?1, ?2, 'implement', 'impl', ?5, 1, 1,
+                   ?3, 'agent-1', 'provider-1', 'model-1', 'standard', ?4)"#,
+    )
+    .bind(stage)
+    .bind(run)
+    .bind(started_at)
+    .bind(snapshot)
+    .bind(status)
+    .execute(pool)
+    .await
+}
+
+pub(super) async fn set_cancellation_log(
+    pool: &sqlx::SqlitePool,
+    run: &str,
+    log: &str,
+    requested_at: &str,
+) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
+    sqlx::query("UPDATE runs SET cancellation_settlement_log = ?1, cancellation_requested_at = ?2 WHERE id = ?3")
+        .bind(log)
+        .bind(requested_at)
+        .bind(run)
+        .execute(pool)
+        .await
 }

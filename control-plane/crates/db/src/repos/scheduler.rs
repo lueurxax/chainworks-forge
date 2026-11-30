@@ -332,6 +332,30 @@ pub async fn list_queue_summaries_by_stage(
     rows.into_iter().map(parse_queue_summary_row).collect()
 }
 
+fn health_snapshot_insert(snapshot: &SchedulerHealthSnapshot) -> super::WriteQuery<'_> {
+    sqlx::query(
+        r#"INSERT INTO scheduler_health_snapshots
+           (id, queued_count, oldest_queued_age_ms, global_queue_depth, active_agent_executions,
+            db_writer_wait_p95_ms, command_latency_p95_ms_json, last_host_interruption_epoch_id,
+            sustained_backpressure_state, fire_consecutive_snapshots, clear_consecutive_snapshots,
+            stale_after_ms, updated_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"#,
+    )
+    .bind(&snapshot.id)
+    .bind(snapshot.queued_count)
+    .bind(snapshot.oldest_queued_age_ms)
+    .bind(snapshot.global_queue_depth)
+    .bind(snapshot.active_agent_executions)
+    .bind(snapshot.db_writer_wait_p95_ms)
+    .bind(&snapshot.command_latency_p95_ms_json)
+    .bind(&snapshot.last_host_interruption_epoch_id)
+    .bind(&snapshot.sustained_backpressure_state)
+    .bind(snapshot.fire_consecutive_snapshots)
+    .bind(snapshot.clear_consecutive_snapshots)
+    .bind(snapshot.stale_after_ms)
+    .bind(snapshot.updated_at.to_rfc3339())
+}
+
 pub async fn insert_health_snapshot(
     pool: &SqlitePool,
     snapshot: &SchedulerHealthSnapshot,
@@ -339,27 +363,7 @@ pub async fn insert_health_snapshot(
     crate::execute_repository_write!(
         pool,
         "scheduler.insert_health_snapshot",
-        sqlx::query(
-            r#"INSERT INTO scheduler_health_snapshots
-           (id, queued_count, oldest_queued_age_ms, global_queue_depth, active_agent_executions,
-            db_writer_wait_p95_ms, command_latency_p95_ms_json, last_host_interruption_epoch_id,
-            sustained_backpressure_state, fire_consecutive_snapshots, clear_consecutive_snapshots,
-            stale_after_ms, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"#,
-        )
-        .bind(&snapshot.id)
-        .bind(snapshot.queued_count)
-        .bind(snapshot.oldest_queued_age_ms)
-        .bind(snapshot.global_queue_depth)
-        .bind(snapshot.active_agent_executions)
-        .bind(snapshot.db_writer_wait_p95_ms)
-        .bind(&snapshot.command_latency_p95_ms_json)
-        .bind(&snapshot.last_host_interruption_epoch_id)
-        .bind(&snapshot.sustained_backpressure_state)
-        .bind(snapshot.fire_consecutive_snapshots)
-        .bind(snapshot.clear_consecutive_snapshots)
-        .bind(snapshot.stale_after_ms)
-        .bind(snapshot.updated_at.to_rfc3339())
+        health_snapshot_insert(snapshot)
     )
     .context("insert scheduler health snapshot")?;
     Ok(())
@@ -907,29 +911,7 @@ async fn insert_health_snapshot_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     snapshot: &SchedulerHealthSnapshot,
 ) -> Result<()> {
-    sqlx::query(
-        r#"INSERT INTO scheduler_health_snapshots
-           (id, queued_count, oldest_queued_age_ms, global_queue_depth, active_agent_executions,
-            db_writer_wait_p95_ms, command_latency_p95_ms_json, last_host_interruption_epoch_id,
-            sustained_backpressure_state, fire_consecutive_snapshots, clear_consecutive_snapshots,
-            stale_after_ms, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"#,
-    )
-    .bind(&snapshot.id)
-    .bind(snapshot.queued_count)
-    .bind(snapshot.oldest_queued_age_ms)
-    .bind(snapshot.global_queue_depth)
-    .bind(snapshot.active_agent_executions)
-    .bind(snapshot.db_writer_wait_p95_ms)
-    .bind(&snapshot.command_latency_p95_ms_json)
-    .bind(&snapshot.last_host_interruption_epoch_id)
-    .bind(&snapshot.sustained_backpressure_state)
-    .bind(snapshot.fire_consecutive_snapshots)
-    .bind(snapshot.clear_consecutive_snapshots)
-    .bind(snapshot.stale_after_ms)
-    .bind(snapshot.updated_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await?;
+    health_snapshot_insert(snapshot).execute(&mut **tx).await?;
     Ok(())
 }
 
