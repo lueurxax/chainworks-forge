@@ -17,7 +17,7 @@ If you are new to the repo, read these in order:
 
 - [ROADMAP.md](ROADMAP.md) — short active sequencing index
 - [roadmap/](roadmap) — dated roadmap updates and planning context
-- [roadmap/2026-05-06-main-roadmap-update.md](roadmap/2026-05-06-main-roadmap-update.md) — current sequencing update after the latest `main` stabilization work
+- [roadmap/2026-05-06-main-roadmap-update.md](roadmap/2026-05-06-main-roadmap-update.md) — historical May 2026 sequencing and June status note
 - [roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md](roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md) — bounded proposal sequence for deferred Agent Skills and eval hardening
 
 Earlier implementation plans remain available in Git. See
