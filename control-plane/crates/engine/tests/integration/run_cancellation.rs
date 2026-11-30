@@ -2,14 +2,9 @@
 async fn test_cancel_run_phase1_cancels_agent_executions_and_running_work_items() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     stages::insert(
         &pool,
         &make_stage(stage_exec_id, run_id, StageStatus::Running),
@@ -44,16 +39,15 @@ async fn test_cancel_run_phase1_cancels_agent_executions_and_running_work_items(
     .unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::CancelRun(domain::commands::CancelRunCmd {
-                run_id,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::CancelRun(domain::commands::CancelRunCmd {
+            run_id,
+            request_id: Some(uuid::Uuid::new_v4().to_string()),
+        }),
+    )
+    .await
+    .unwrap();
 
     let run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(run.status, RunStatus::Cancelling);
@@ -75,16 +69,10 @@ async fn test_cancel_run_phase1_cancels_agent_executions_and_running_work_items(
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();
     assert_eq!(items[0].status, db::work_item::WorkItemStatus::Cancelled);
 
-    let stage = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let stage = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(stage.status, StageStatus::Failed);
 
-    let approval_after = approvals::find_by_id(&pool, approval.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let approval_after = stored_approval(&pool, approval.id).await;
     assert_eq!(approval_after.decision, ApprovalDecision::Expired);
     assert_eq!(approval_after.comment.as_deref(), Some("run_cancelled"));
     assert!(approvals::list_pending(&pool).await.unwrap().is_empty());
@@ -94,15 +82,10 @@ async fn test_cancel_run_phase1_cancels_agent_executions_and_running_work_items(
 async fn test_cancel_run_marks_active_continuations_cancelling() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     let agent_execution_id = AgentExecutionId::new();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     stages::insert(
         &pool,
         &make_stage(stage_exec_id, run_id, StageStatus::Running),
@@ -140,16 +123,15 @@ async fn test_cancel_run_marks_active_continuations_cancelling() {
     }
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::CancelRun(domain::commands::CancelRunCmd {
-                run_id,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::CancelRun(domain::commands::CancelRunCmd {
+            run_id,
+            request_id: Some(uuid::Uuid::new_v4().to_string()),
+        }),
+    )
+    .await
+    .unwrap();
 
     let rows =
         sqlx::query("SELECT id, status, failure_reason FROM agent_work_continuations ORDER BY id")
@@ -175,14 +157,9 @@ async fn test_cancel_run_marks_active_continuations_cancelling() {
 async fn test_invoke_agent_uses_stage_execution_id_as_owner_execution_lineage() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
     stage.stage_id = "owner_branch_stage".into();
     stages::insert(&pool, &stage).await.unwrap();
@@ -223,14 +200,9 @@ async fn test_invoke_agent_uses_stage_execution_id_as_owner_execution_lineage() 
 async fn test_cancel_run_eventually_finalizes_to_cancelled() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     stages::insert(
         &pool,
         &make_stage(stage_exec_id, run_id, StageStatus::Running),
@@ -245,16 +217,15 @@ async fn test_cancel_run_eventually_finalizes_to_cancelled() {
     .unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::CancelRun(domain::commands::CancelRunCmd {
-                run_id,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::CancelRun(domain::commands::CancelRunCmd {
+            run_id,
+            request_id: Some(uuid::Uuid::new_v4().to_string()),
+        }),
+    )
+    .await
+    .unwrap();
 
     let mut settled = None;
     for _ in 0..20 {
@@ -282,9 +253,6 @@ async fn test_cancel_run_eventually_finalizes_to_cancelled() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_cancel_run_finalize_closes_live_session_via_runtime_manager() {
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
-
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
     let workspace = tmp.path().canonicalize().unwrap();
@@ -312,9 +280,7 @@ sys.exit(0)
 "#,
     );
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     runs::insert(
@@ -341,13 +307,7 @@ sys.exit(0)
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue.clone(),
@@ -416,16 +376,15 @@ sys.exit(0)
         work_queue.clone(),
         acp.clone(),
     ));
-    handler
-        .handle(
-            Command::CancelRun(domain::commands::CancelRunCmd {
-                run_id,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::CancelRun(domain::commands::CancelRunCmd {
+            run_id,
+            request_id: Some(uuid::Uuid::new_v4().to_string()),
+        }),
+    )
+    .await
+    .unwrap();
 
     let mut settled = None;
     for _ in 0..25 {
@@ -788,7 +747,6 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
     };
     use domain::mediation::OwnerKind;
     use engine::contracts::{CapturedOutput, DeclaredOutput};
-    use engine::executor::BackgroundExecutor;
     use workflow::plan::OutputSchema;
 
     let pool = test_pool().await;
@@ -977,13 +935,7 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
         companion_bytes: None,
     };
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue,
@@ -1184,7 +1136,6 @@ async fn assert_successful_import_respects_host_fence(host_fenced: bool) {
     };
     use domain::mediation::OwnerKind;
     use engine::contracts::{CapturedOutput, DeclaredOutput};
-    use engine::executor::BackgroundExecutor;
     use workflow::plan::OutputSchema;
 
     let pool = test_pool().await;
@@ -1312,13 +1263,7 @@ async fn assert_successful_import_respects_host_fence(host_fenced: bool) {
         companion_bytes: None,
     };
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue.clone(),
@@ -1395,10 +1340,8 @@ async fn assert_successful_import_respects_host_fence(host_fenced: bool) {
             ArtifactSourceClaimState::Active
         );
         assert_eq!(
-            agent_executions::find_by_id(&pool, agent_execution_id)
+            stored_agent_execution(&pool, agent_execution_id)
                 .await
-                .unwrap()
-                .unwrap()
                 .status,
             AgentStatus::Running
         );
@@ -1434,10 +1377,8 @@ async fn assert_successful_import_respects_host_fence(host_fenced: bool) {
     }
     imported.expect("import successful declared output through executor path");
     assert_eq!(
-        agent_executions::find_by_id(&pool, agent_execution_id)
+        stored_agent_execution(&pool, agent_execution_id)
             .await
-            .unwrap()
-            .unwrap()
             .status,
         AgentStatus::Completed,
         "accepted output and terminal execution must commit together before host can claim it"
@@ -1561,9 +1502,7 @@ async fn p082_retry_agent_execution_side_effect_rejection_increments_mutation_re
     let pool = test_pool().await;
     let now = Utc::now();
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id))
         .await
         .expect("insert idea");
@@ -1626,21 +1565,14 @@ async fn p082_retry_agent_execution_side_effect_rejection_increments_mutation_re
     let before =
         db::metrics::get_counter_with_label("p082_recovery_mutation_rejected_total", &label);
     let handler = make_command_handler(pool.clone());
-    let result = handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "release".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: Some(agent_execution_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await;
+    let result = fixture_command(
+        &handler,
+        Command::RetryStage(RetryStageCmd {
+            agent_execution_id: Some(agent_execution_id),
+            ..retry_stage_command(run_id, "release".into())
+        }),
+    )
+    .await;
     assert!(
         result.is_err(),
         "RetryAgentExecution must fail closed while unresolved side effects exist"

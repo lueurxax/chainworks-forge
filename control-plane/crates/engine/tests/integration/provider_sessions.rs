@@ -1,8 +1,6 @@
 #[tokio::test]
 async fn mcp_resolution_persistence_tests() {
     use acp::AcpRuntimeManager;
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -29,9 +27,7 @@ mcp:
         "fixture registry should resolve xcode to a broker intent"
     );
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -41,13 +37,7 @@ mcp:
     stage.stage_id = "mcp_stage".into();
     stages::insert(&pool, &stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue.clone(),
@@ -120,10 +110,7 @@ mcp:
         serde_json::json!(false)
     );
 
-    let settled = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let settled = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(settled.status, StageStatus::Failed);
     assert!(
         settled.evidence_packet_json.is_some(),
@@ -136,8 +123,6 @@ async fn xcode_broker_fail_closed_observation_is_persisted_from_acp_sink() {
     use acp::AcpRuntimeManager;
     use domain::events::DomainEvent;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservation};
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -155,9 +140,7 @@ mcp:
     let previous_registry = std::env::var("CHAINWORKS_CODEX_CONFIG_PATH").ok();
     std::env::set_var("CHAINWORKS_CODEX_CONFIG_PATH", &registry_path);
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -267,15 +250,10 @@ async fn test_reset_session_marks_generation_reset_and_next_policy_is_fresh_afte
     use engine::session::policy::{ensure_policy, SessionPolicyInput};
 
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     let now = Utc::now();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
     stage.stage_id = "reset_stage".into();
@@ -330,21 +308,17 @@ async fn test_reset_session_marks_generation_reset_and_next_policy_is_fresh_afte
     agent_executions::insert(&pool, &execution).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::ResetSession(ResetSessionCmd {
-                run_id,
-                stage_id: "reset_stage".into(),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::ResetSession(ResetSessionCmd {
+            run_id,
+            stage_id: "reset_stage".into(),
+        }),
+    )
+    .await
+    .unwrap();
 
-    let stage = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let stage = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(stage.status, StageStatus::Pending);
 
     let lineage_after = sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "worker")
@@ -405,11 +379,7 @@ async fn test_reset_session_marks_generation_reset_and_next_policy_is_fresh_afte
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_end_to_end_with_fixture_binary() {
-
     use db::repos::projections;
-    use domain::run::Run;
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -453,43 +423,16 @@ sys.exit(0)
     // Insert canonical domain entities.
     // workspace_root points at the tempdir so the executor sends it to the
     // fixture via session/new.params.cwd, and the transport scans it for artifacts.
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(
+    let (run_id, stage_exec_id) = seed_workspace_stage(
         &pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-e2e".into(),
-            workflow_title: "E2E Test Workflow".into(),
-            workspace_root: workspace_root.clone(),
-            artifact_root: workspace_root.clone(),
-            started_at: chrono::Utc::now(),
-            ..crate::test_records::run()
-        },
+        &workspace_root,
+        ("wf-e2e", "E2E Test Workflow"),
+        ("build_stage", "Build Stage"),
     )
-    .await
-    .unwrap();
-
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "build_stage".into();
-    stage.label = "Build Stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
+    .await;
 
     // Wire up BackgroundExecutor.
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor =
-        BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp, events);
+    let (work_queue, executor) = executor_and_queue(&pool, acp);
 
     // Enqueue a fully-populated InvokeAgent work item.
     work_queue
@@ -518,10 +461,7 @@ sys.exit(0)
     );
 
     // Stage must be settled as Completed.
-    let settled = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let settled = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
         settled.status,
         StageStatus::Completed,
@@ -575,16 +515,12 @@ sys.exit(0)
 #[tokio::test]
 async fn test_invoke_agent_startup_error_marks_agent_execution_failed() {
     use acp::AcpRuntimeManager;
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
     let workspace_root = tmp.path().to_string_lossy().into_owned();
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
@@ -597,13 +533,7 @@ async fn test_invoke_agent_startup_error_marks_agent_execution_failed() {
     stage.label = "Startup Stage".into();
     stages::insert(&pool, &stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue.clone(),
@@ -663,9 +593,6 @@ async fn test_invoke_agent_startup_error_marks_agent_execution_failed() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_reuses_live_session_generation_end_to_end() {
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
-
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("reuse.sqlite");
     let pool = file_backed_test_pool(&db_path).await;
@@ -700,9 +627,7 @@ sys.exit(0)
 "#,
     );
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_one_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_one_id) = new_stage_ids();
     let stage_two_id = StageExecutionId::new();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
@@ -731,13 +656,7 @@ sys.exit(0)
     stage_two.stage_id = "reuse_stage_2".into();
     stages::insert(&pool, &stage_two).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue.clone(),
@@ -854,7 +773,6 @@ async fn invoke_agent_repairs_missing_required_output_in_same_live_session() {
         LaunchResourceGuard,
     };
     use acp::AcpRuntimeManager;
-    use engine::executor::BackgroundExecutor;
 
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("contract-repair.sqlite");
@@ -924,9 +842,7 @@ sys.exit(0)
     }) as Arc<dyn acp::adapters::AcpAdapter>;
     let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![fixture_adapter]));
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.workspace_root = workspace_root.clone();
@@ -936,13 +852,7 @@ sys.exit(0)
     stage.stage_id = "contract_repair_stage".into();
     stages::insert(&pool, &stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue.clone(),
@@ -985,10 +895,7 @@ sys.exit(0)
 
     assert!(process_due_item(&executor).await.unwrap());
 
-    let settled = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let settled = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(settled.status, StageStatus::Completed);
     let output_json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&output_path).unwrap()).unwrap();
@@ -1044,8 +951,6 @@ sys.exit(0)
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_persists_budget_snapshot_and_next_policy_uses_it() {
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
     use engine::session::fingerprint::{
         binding_fingerprint, invocation_owner_key, BindingFingerprintInput, InvocationOwnerKeyInput,
     };
@@ -1098,9 +1003,7 @@ sys.exit(0)
 "#,
     );
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     runs::insert(
@@ -1125,13 +1028,7 @@ sys.exit(0)
     stage.stage_id = "budget_stage".into();
     stages::insert(&pool, &stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue.clone(),
@@ -1251,8 +1148,6 @@ sys.exit(0)
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_persists_runtime_cost_and_next_policy_invalidates_on_cost_budget() {
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
     use engine::session::fingerprint::{
         binding_fingerprint, invocation_owner_key, BindingFingerprintInput, InvocationOwnerKeyInput,
     };
@@ -1306,9 +1201,7 @@ sys.exit(0)
 "#,
     );
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     runs::insert(
@@ -1333,13 +1226,7 @@ sys.exit(0)
     stage.stage_id = "budget_cost_stage".into();
     stages::insert(&pool, &stage).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue.clone(),
@@ -1450,10 +1337,7 @@ async fn p082_r04_startup_repair_invalidates_duplicate_active_session_owner() {
     let run_id = RunId::new();
     let now = Utc::now();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
     for index in 1..=2 {
         let lineage_id = format!("p082-r04-engine-lineage-{index}");
@@ -1543,8 +1427,6 @@ async fn p082_r04_startup_repair_invalidates_duplicate_active_session_owner() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_missing_live_handle_falls_back_to_fresh_generation() {
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
     use engine::session::fingerprint::{binding_fingerprint, BindingFingerprintInput};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -1574,9 +1456,7 @@ sys.exit(0)
 "#,
     );
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     let now = Utc::now();
     let fingerprint = binding_fingerprint(&BindingFingerprintInput {
         agent_id: "reuse-agent",
@@ -1670,15 +1550,7 @@ sys.exit(0)
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor =
-        BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp, events);
+    let (work_queue, executor) = executor_and_queue(&pool, acp);
 
     work_queue
         .enqueue(
@@ -1738,11 +1610,6 @@ sys.exit(0)
 #[tokio::test]
 async fn test_invoke_agent_rehydrates_from_checkpointed_generation_and_persists_checkpoint_artifact(
 ) {
-
-    use domain::run::Run;
-    use engine::executor::BackgroundExecutor;
-    use engine::orchestrator::Orchestrator;
-
     let pool = test_pool().await;
     let tempdir = tempfile::tempdir().unwrap();
     let workspace_root = tempdir.path().display().to_string();
@@ -1777,9 +1644,7 @@ except Exception:
 sys.exit(0)
 "#,
     );
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     let now = Utc::now();
     let checkpoint_artifact_id = domain::ids::ArtifactId::new().to_string();
     let fingerprint = engine::session::fingerprint::binding_fingerprint(
@@ -1878,15 +1743,7 @@ sys.exit(0)
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let executor =
-        BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp, events);
+    let (work_queue, executor) = executor_and_queue(&pool, acp);
 
     work_queue
         .enqueue(

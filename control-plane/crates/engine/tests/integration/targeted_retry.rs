@@ -10,9 +10,7 @@ async fn test_retry_stage_creates_missing_run_meta_root_before_new_attempt() {
         "test fixture must start with a missing run meta-root"
     );
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
@@ -26,22 +24,12 @@ async fn test_retry_stage_creates_missing_run_meta_root_before_new_attempt() {
     stages::insert(&pool, &stage).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "flaky_stage".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(run_id, "flaky_stage".into())),
+    )
+    .await
+    .unwrap();
 
     for child in ["", "artifacts", "context", "state", "summaries"] {
         let path = if child.is_empty() {
@@ -61,14 +49,9 @@ async fn test_retry_stage_creates_missing_run_meta_root_before_new_attempt() {
 async fn test_retry_stage_legacy_discovery_override_validation_failure_leaves_no_journal() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
     let mut stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
     stage.stage_id = "retry_stage".into();
@@ -76,21 +59,14 @@ async fn test_retry_stage_legacy_discovery_override_validation_failure_leaves_no
     stages::insert(&pool, &stage).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    let error = match handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "retry_stage".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: Some(LegacyBroadDiscoveryPolicy::WorkflowOptIn),
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
+    let error = match fixture_command(
+        &handler,
+        Command::RetryStage(RetryStageCmd {
+            legacy_discovery_override_policy: Some(LegacyBroadDiscoveryPolicy::WorkflowOptIn),
+            ..retry_stage_command(run_id, "retry_stage".into())
+        }),
+    )
+    .await
     {
         Ok(_) => panic!("invalid legacy discovery override retry should fail before journaling"),
         Err(error) => error.to_string(),
@@ -123,14 +99,9 @@ async fn test_retry_stage_legacy_discovery_override_validation_failure_leaves_no
 async fn p082_retry_stage_rejects_stage_execution_uuid_stage_id_before_mutation() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_execution_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
     let mut stage = make_stage(stage_execution_id, run_id, StageStatus::Failed);
     stage.stage_id = "implementation".into();
@@ -138,21 +109,11 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_stage_id_before_mutation(
     stages::insert(&pool, &stage).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    let error = match handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: stage_execution_id.to_string(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
+    let error = match fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(run_id, stage_execution_id.to_string())),
+    )
+    .await
     {
         Ok(_) => panic!("stage_execution_uuid in stage_id must be rejected before mutation"),
         Err(error) => error.to_string(),
@@ -234,14 +195,9 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_stage_id_before_mutation(
 async fn p082_retry_stage_rejects_stage_execution_uuid_agent_execution_id_before_mutation() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_execution_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
     let mut stage = make_stage(stage_execution_id, run_id, StageStatus::Failed);
     stage.stage_id = "audit".into();
@@ -254,21 +210,14 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_agent_execution_id_before
     agent_executions::insert(&pool, &execution).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    let error = match handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "audit".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: Some(AgentExecutionId::from(stage_execution_id.inner())),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
+    let error = match fixture_command(
+        &handler,
+        Command::RetryStage(RetryStageCmd {
+            agent_execution_id: Some(AgentExecutionId::from(stage_execution_id.inner())),
+            ..retry_stage_command(run_id, "audit".into())
+        }),
+    )
+    .await
     {
         Ok(_) => {
             panic!("stage_execution_uuid in agent_execution_id must be rejected before mutation")
@@ -356,14 +305,9 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_agent_execution_id_before
 async fn test_override_legacy_discovery_policy_rolls_back_journal_on_duplicate_failure() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Pending);
     stage.stage_id = "retry_stage".into();
@@ -380,23 +324,17 @@ async fn test_override_legacy_discovery_policy_rolls_back_journal_on_duplicate_f
         legacy_discovery_override_reason: "legacy workflow fallback".into(),
     };
 
-    handler
-        .handle(
-            Command::OverrideLegacyDiscoveryPolicy(cmd.clone()),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
-    let duplicate = match handler
-        .handle(
-            Command::OverrideLegacyDiscoveryPolicy(cmd),
-            CallerContext::test_fixture(),
-        )
-        .await
-    {
-        Ok(_) => panic!("duplicate legacy discovery override should fail"),
-        Err(error) => error.to_string(),
-    };
+    fixture_command(
+        &handler,
+        Command::OverrideLegacyDiscoveryPolicy(cmd.clone()),
+    )
+    .await
+    .unwrap();
+    let duplicate =
+        match fixture_command(&handler, Command::OverrideLegacyDiscoveryPolicy(cmd)).await {
+            Ok(_) => panic!("duplicate legacy discovery override should fail"),
+            Err(error) => error.to_string(),
+        };
     assert!(
         duplicate.contains("already exists"),
         "unexpected duplicate override error: {duplicate}"
@@ -424,15 +362,10 @@ async fn test_override_legacy_discovery_policy_rolls_back_journal_on_duplicate_f
 async fn test_retry_stage_targets_latest_matching_attempt() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let first_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, first_stage_exec_id) = new_stage_ids();
     let latest_stage_exec_id = StageExecutionId::new();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Blocked))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Blocked).await;
 
     let mut first = make_stage(first_stage_exec_id, run_id, StageStatus::Failed);
     first.stage_id = "flaky_stage".into();
@@ -447,31 +380,15 @@ async fn test_retry_stage_targets_latest_matching_attempt() {
     stages::insert(&pool, &latest).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "flaky_stage".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(run_id, "flaky_stage".into())),
+    )
+    .await
+    .unwrap();
 
-    let first_after = stages::find_by_id(&pool, first_stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let latest_after = stages::find_by_id(&pool, latest_stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let first_after = stored_stage(&pool, first_stage_exec_id).await;
+    let latest_after = stored_stage(&pool, latest_stage_exec_id).await;
     assert_eq!(first_after.status, StageStatus::Failed);
     assert_eq!(latest_after.status, StageStatus::Skipped);
 
@@ -488,14 +405,9 @@ async fn test_retry_stage_targets_latest_matching_attempt() {
 async fn test_retry_stage_allows_completed_current_stage_when_run_is_blocked() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("blocked_stage".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "blocked_stage").await;
 
     let mut stage = make_stage(old_stage_exec_id, run_id, StageStatus::Completed);
     stage.stage_id = "blocked_stage".into();
@@ -503,27 +415,14 @@ async fn test_retry_stage_allows_completed_current_stage_when_run_is_blocked() {
     stages::insert(&pool, &stage).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "blocked_stage".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(run_id, "blocked_stage".into())),
+    )
+    .await
+    .unwrap();
 
-    let old = stages::find_by_id(&pool, old_stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let old = stored_stage(&pool, old_stage_exec_id).await;
     assert_eq!(old.status, StageStatus::Skipped);
 
     let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
@@ -538,15 +437,10 @@ async fn test_retry_stage_allows_completed_current_stage_when_run_is_blocked() {
 async fn test_retry_stage_supersedes_workflow_conflict_cursor() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
     let current_state_id = "blocked_stage";
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some(current_state_id.into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
 
     let mut stage = make_stage(old_stage_exec_id, run_id, StageStatus::Completed);
     stage.stage_id = current_state_id.into();
@@ -599,22 +493,12 @@ async fn test_retry_stage_supersedes_workflow_conflict_cursor() {
     .unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: current_state_id.into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(run_id, current_state_id.into())),
+    )
+    .await
+    .unwrap();
 
     let superseded = workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
         .await
@@ -644,14 +528,9 @@ async fn test_retry_stage_supersedes_workflow_conflict_cursor() {
 async fn test_retry_stage_with_agent_execution_id_schedules_single_invoke_attempt() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("review".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "review").await;
 
     let mut old_stage = make_stage(old_stage_exec_id, run_id, StageStatus::Completed);
     old_stage.stage_id = "review".into();
@@ -730,27 +609,17 @@ async fn test_retry_stage_with_agent_execution_id_schedules_single_invoke_attemp
     .unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "review".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: Some(failed_lead_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(RetryStageCmd {
+            agent_execution_id: Some(failed_lead_id),
+            ..retry_stage_command(run_id, "review".into())
+        }),
+    )
+    .await
+    .unwrap();
 
-    let old = stages::find_by_id(&pool, old_stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let old = stored_stage(&pool, old_stage_exec_id).await;
     assert_eq!(old.status, StageStatus::Skipped);
 
     let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
@@ -831,14 +700,16 @@ async fn test_retry_stage_on_blocked_implementation_review_targets_single_failed
 {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("state_9_implementation_reviewed".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(
+        &pool,
+        idea_id,
+        run_id,
+        RunStatus::Blocked,
+        "state_9_implementation_reviewed",
+    )
+    .await;
 
     let mut old_stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
     old_stage.stage_id = "state_9_implementation_reviewed".into();
@@ -915,27 +786,17 @@ async fn test_retry_stage_on_blocked_implementation_review_targets_single_failed
     .unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "state_9_implementation_reviewed".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(
+            run_id,
+            "state_9_implementation_reviewed".into(),
+        )),
+    )
+    .await
+    .unwrap();
 
-    let old = stages::find_by_id(&pool, old_stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let old = stored_stage(&pool, old_stage_exec_id).await;
     assert_eq!(old.status, StageStatus::Skipped);
 
     let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
@@ -1002,14 +863,16 @@ async fn test_retry_stage_on_blocked_implementation_review_targets_single_failed
 async fn test_retry_stage_on_blocked_review_stage_retries_only_failed_reviewer() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("state_9_implementation_reviewed".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(
+        &pool,
+        idea_id,
+        run_id,
+        RunStatus::Blocked,
+        "state_9_implementation_reviewed",
+    )
+    .await;
 
     let mut old_stage = make_stage(old_stage_exec_id, run_id, StageStatus::Blocked);
     old_stage.stage_id = "state_9_implementation_reviewed".into();
@@ -1080,22 +943,15 @@ async fn test_retry_stage_on_blocked_review_stage_retries_only_failed_reviewer()
     .unwrap();
 
     let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "state_9_implementation_reviewed".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(
+            run_id,
+            "state_9_implementation_reviewed".into(),
+        )),
+    )
+    .await
+    .unwrap();
 
     let retry_stage = stages::list_by_run(&pool, run_id)
         .await
@@ -1143,14 +999,9 @@ async fn test_retry_stage_with_dead_target_generation_keeps_targeted_retry() {
 
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("review".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "review").await;
 
     let mut old_stage = make_stage(old_stage_exec_id, run_id, StageStatus::Completed);
     old_stage.stage_id = "review".into();
@@ -1205,27 +1056,17 @@ async fn test_retry_stage_with_dead_target_generation_keeps_targeted_retry() {
         work_queue,
         Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
     ));
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "review".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: Some(failed_lead_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    fixture_command(
+        &handler,
+        Command::RetryStage(RetryStageCmd {
+            agent_execution_id: Some(failed_lead_id),
+            ..retry_stage_command(run_id, "review".into())
+        }),
+    )
+    .await
+    .unwrap();
 
-    let old = stages::find_by_id(&pool, old_stage_exec_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let old = stored_stage(&pool, old_stage_exec_id).await;
     assert_eq!(old.status, StageStatus::Skipped);
 
     let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
@@ -1276,9 +1117,7 @@ struct TargetedRetryCase {
 
 async fn replay_targeted_retry(mut case: TargetedRetryCase) -> serde_json::Value {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_execution_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
@@ -1370,14 +1209,9 @@ async fn replay_targeted_retry(mut case: TargetedRetryCase) -> serde_json::Value
     make_command_handler(pool.clone())
         .handle(
             Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: case.stage_id.into(),
                 consume_quota_budget_now: true,
                 agent_execution_id: Some(execution_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
+                ..retry_stage_command(run_id, case.stage_id.into())
             }),
             CallerContext::test_fixture(),
         )
@@ -1891,13 +1725,10 @@ async fn test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_b
 #[tokio::test]
 async fn test_advance_run_rebuilds_projection_after_blocking_run() {
     use acp::AcpRuntimeManager;
-    use engine::executor::BackgroundExecutor;
 
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_exec_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
@@ -1920,13 +1751,7 @@ async fn test_advance_run_rebuilds_projection_after_blocking_run() {
         .expect("initial run-state projection");
     assert_eq!(initial_projection.run_state_json["status"], "running");
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = BackgroundExecutor::new(
         pool.clone(),
         work_queue.clone(),
@@ -1970,10 +1795,7 @@ async fn test_retry_stage_rejects_active_latest_attempt() {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
     let mut failed = make_stage(StageExecutionId::new(), run_id, StageStatus::Failed);
     failed.stage_id = "flaky_stage".into();
@@ -1988,21 +1810,11 @@ async fn test_retry_stage_rejects_active_latest_attempt() {
     stages::insert(&pool, &running).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    let result = handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "flaky_stage".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await;
+    let result = fixture_command(
+        &handler,
+        Command::RetryStage(retry_stage_command(run_id, "flaky_stage".into())),
+    )
+    .await;
 
     assert!(
         result.is_err(),
@@ -2030,21 +1842,14 @@ async fn retry_stage_rejects_cancelled_run_even_when_stage_is_blocked() {
     stages::insert(&pool, &blocked).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    let result = handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "flaky_stage".into(),
-                consume_quota_budget_now: true,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await;
+    let result = fixture_command(
+        &handler,
+        Command::RetryStage(RetryStageCmd {
+            consume_quota_budget_now: true,
+            ..retry_stage_command(run_id, "flaky_stage".into())
+        }),
+    )
+    .await;
 
     let err = match result {
         Ok(_) => panic!("cancelled run retry must be rejected"),
@@ -2069,9 +1874,7 @@ async fn retry_stage_rejects_cancelled_run_even_when_stage_is_blocked() {
 async fn retry_stage_targeted_rejects_settled_cancelled_run_even_when_status_regressed() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
     let agent_id = AgentExecutionId::new();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
@@ -2092,21 +1895,15 @@ async fn retry_stage_targeted_rejects_settled_cancelled_run_even_when_status_reg
     agent_executions::insert(&pool, &agent).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    let result = handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "flaky_stage".into(),
-                consume_quota_budget_now: true,
-                agent_execution_id: Some(agent_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await;
+    let result = fixture_command(
+        &handler,
+        Command::RetryStage(RetryStageCmd {
+            consume_quota_budget_now: true,
+            agent_execution_id: Some(agent_id),
+            ..retry_stage_command(run_id, "flaky_stage".into())
+        }),
+    )
+    .await;
 
     let err = match result {
         Ok(_) => panic!("targeted retry must reject settled cancelled run"),
@@ -2144,15 +1941,14 @@ async fn retry_run_rejects_settled_cancelled_run_even_when_status_regressed() {
     runs::insert(&pool, &run).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    let result = handler
-        .handle(
-            Command::RetryRun(domain::commands::RetryRunCmd {
-                run_id,
-                request_id: uuid::Uuid::new_v4().to_string(),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await;
+    let result = fixture_command(
+        &handler,
+        Command::RetryRun(domain::commands::RetryRunCmd {
+            run_id,
+            request_id: uuid::Uuid::new_v4().to_string(),
+        }),
+    )
+    .await;
 
     let err = match result {
         Ok(_) => panic!("settled cancelled run retry must be rejected"),

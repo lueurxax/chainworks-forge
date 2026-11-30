@@ -36,16 +36,11 @@ fn make_workflow_conflict(
 async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let completed_stage_id = StageExecutionId::new();
+    let (idea_id, run_id, completed_stage_id) = new_stage_ids();
     let current_state_id = "state_8_implementation_continued";
     let transition_id = "state_8_implementation_continued__to__state_8_implementation_continued__0";
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some(current_state_id.into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
 
     let mut completed_stage = make_stage(completed_stage_id, run_id, StageStatus::Completed);
     completed_stage.stage_id = current_state_id.into();
@@ -171,16 +166,11 @@ async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
 async fn proposal_017_operator_conflict_resolution_instruction_creates_retry_binding() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let completed_stage_id = StageExecutionId::new();
+    let (idea_id, run_id, completed_stage_id) = new_stage_ids();
     let current_state_id = "state_8_implementation_continued";
     let transition_id = "state_8_implementation_continued__to__state_8_implementation_continued__0";
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some(current_state_id.into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
 
     let mut completed_stage = make_stage(completed_stage_id, run_id, StageStatus::Completed);
     completed_stage.stage_id = current_state_id.into();
@@ -282,16 +272,11 @@ async fn proposal_017_operator_conflict_resolution_instruction_creates_retry_bin
 async fn proposal_017_conflict_instruction_validation_rejects_before_state_mutation() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let completed_stage_id = StageExecutionId::new();
+    let (idea_id, run_id, completed_stage_id) = new_stage_ids();
     let current_state_id = "state_8_implementation_continued";
     let transition_id = "state_8_implementation_continued__to__state_8_implementation_continued__0";
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some(current_state_id.into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
 
     let mut completed_stage = make_stage(completed_stage_id, run_id, StageStatus::Completed);
     completed_stage.stage_id = current_state_id.into();
@@ -369,10 +354,7 @@ async fn proposal_017_conflict_instruction_requires_new_retry_stage() {
     let target_state_id = "complete";
     let transition_id = "review__to__complete__0";
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some(current_state_id.into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
 
     let mut running_target = make_stage(StageExecutionId::new(), run_id, StageStatus::Running);
     running_target.stage_id = target_state_id.into();
@@ -444,10 +426,7 @@ async fn proposal_017_operator_cannot_select_plain_not_matched_transition() {
     let current_state_id = "state_4_proposal_reviewed";
     let transition_id = "state_4_proposal_reviewed__to__state_6_implementation_approval__1";
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some(current_state_id.into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
 
     let candidate = CandidateTransitionEvaluation {
         transition_id: transition_id.into(),

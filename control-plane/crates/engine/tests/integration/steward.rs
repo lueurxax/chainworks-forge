@@ -408,7 +408,6 @@ async fn steward_executor_tests_work_item_runs_active_catalog_agents_through_acp
 
     use acp::adapters::claude::ClaudeAgentAdapter;
     use acp::AcpRuntimeManager;
-    use engine::executor::BackgroundExecutor;
 
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
@@ -510,13 +509,7 @@ agents:
     runtime_inputs.agent_catalog_json = catalog_json;
     runtime_inputs.agent_catalog_hash = catalog_hash;
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(
         script.to_string_lossy().into_owned(),
     )) as Arc<dyn acp::adapters::AcpAdapter>;
@@ -574,16 +567,15 @@ async fn steward_trigger_tests_manual_command_enqueues_shared_work_item() {
     let pool = test_pool().await;
     let handler = make_command_handler(pool.clone());
 
-    let result = handler
-        .handle(
-            Command::RunStewardAnalysis(RunStewardAnalysisCmd {
-                reason: "manual".into(),
-                artifact_base: Some("/tmp/steward-artifacts".into()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    let result = fixture_command(
+        &handler,
+        Command::RunStewardAnalysis(RunStewardAnalysisCmd {
+            reason: "manual".into(),
+            artifact_base: Some("/tmp/steward-artifacts".into()),
+        }),
+    )
+    .await
+    .unwrap();
 
     assert!(matches!(
         result.result,
@@ -609,48 +601,8 @@ async fn steward_trigger_tests_completed_run_consumes_config_change_pending_firs
     let temp = tempfile::tempdir().unwrap();
     let workflow_path = temp.path().join("workflow.yaml");
     let catalog_path = temp.path().join("catalog.yaml");
-    std::fs::write(
-        &workflow_path,
-        r#"
-workflow:
-  id: steward-trigger
-  family: steward_family
-  risk_class: standard
-  stack: rust
-initial_state: done
-states:
-  done:
-    label: Done
-    type: end
-    owner: lead
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        &catalog_path,
-        r#"
-backend_profiles:
-  lead_profile:
-    provider: claude
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields:
-      - resolution_mode
-      - requires_operator_confirmation
-      - recommended_action
-      - rationale_summary
-agents:
-  - id: lead
-    system_role: lead
-    backend_profile: lead_profile
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-"#,
-    )
-    .unwrap();
+    std::fs::write(&workflow_path, workflow_fixtures::STEWARD_WORKFLOW).unwrap();
+    std::fs::write(&catalog_path, workflow_fixtures::STEWARD_CATALOG).unwrap();
 
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.current_state = Some("done".into());
@@ -665,9 +617,7 @@ agents:
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
+    let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
     let item = work_items::claim_next(&pool)
@@ -698,52 +648,10 @@ async fn steward_trigger_tests_post_run_hook_honors_interval() {
     let temp = tempfile::tempdir().unwrap();
     let workflow_path = temp.path().join("workflow.yaml");
     let catalog_path = temp.path().join("catalog.yaml");
-    std::fs::write(
-        &workflow_path,
-        r#"
-workflow:
-  id: steward-trigger
-  family: steward_family
-  risk_class: standard
-  stack: rust
-initial_state: done
-states:
-  done:
-    label: Done
-    type: end
-    owner: lead
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        &catalog_path,
-        r#"
-backend_profiles:
-  lead_profile:
-    provider: claude
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields:
-      - resolution_mode
-      - requires_operator_confirmation
-      - recommended_action
-      - rationale_summary
-agents:
-  - id: lead
-    system_role: lead
-    backend_profile: lead_profile
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-"#,
-    )
-    .unwrap();
+    std::fs::write(&workflow_path, workflow_fixtures::STEWARD_WORKFLOW).unwrap();
+    std::fs::write(&catalog_path, workflow_fixtures::STEWARD_CATALOG).unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
+    let orchestrator = test_orchestrator(&pool);
 
     for idx in 0..2 {
         let run_id = RunId::new();

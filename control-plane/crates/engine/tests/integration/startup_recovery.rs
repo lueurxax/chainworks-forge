@@ -10,14 +10,9 @@
 async fn steward_drift_tests_startup_repair_clears_stuck_running_stage_and_marks_drift() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Running))
         .await
         .unwrap();
@@ -41,7 +36,7 @@ async fn steward_drift_tests_startup_repair_clears_stuck_running_stage_and_marks
         "at least one AdvanceRun must be re-enqueued"
     );
 
-    let repaired_stage = stages::find_by_id(&pool, stage_id).await.unwrap().unwrap();
+    let repaired_stage = stored_stage(&pool, stage_id).await;
     assert_eq!(
         repaired_stage.status,
         StageStatus::Blocked,
@@ -65,14 +60,9 @@ async fn steward_drift_tests_startup_repair_clears_stuck_running_stage_and_marks
 async fn startup_repair_kickstarts_empty_running_stage_without_blocking() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Running))
         .await
         .unwrap();
@@ -87,7 +77,7 @@ async fn startup_repair_kickstarts_empty_running_stage_without_blocking() {
     assert_eq!(summary.runs_repaired, 1);
     assert_eq!(summary.work_items_requeued, 1);
 
-    let repaired_stage = stages::find_by_id(&pool, stage_id).await.unwrap().unwrap();
+    let repaired_stage = stored_stage(&pool, stage_id).await;
     assert_eq!(
         repaired_stage.status,
         StageStatus::Running,
@@ -120,14 +110,9 @@ async fn startup_repair_kickstarts_empty_running_stage_without_blocking() {
 async fn startup_repair_kickstarts_terminal_running_stage_without_blocking() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Running))
         .await
         .unwrap();
@@ -145,7 +130,7 @@ async fn startup_repair_kickstarts_terminal_running_stage_without_blocking() {
     assert_eq!(summary.runs_repaired, 1);
     assert_eq!(summary.work_items_requeued, 1);
 
-    let repaired_stage = stages::find_by_id(&pool, stage_id).await.unwrap().unwrap();
+    let repaired_stage = stored_stage(&pool, stage_id).await;
     assert_eq!(
         repaired_stage.status,
         StageStatus::Running,
@@ -176,15 +161,10 @@ async fn startup_repair_kickstarts_terminal_running_stage_without_blocking() {
 async fn startup_repair_enqueues_blocked_stage_catchup_when_terminal_work_is_stranded() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
     let current_state_id = "state_review";
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some(current_state_id.into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
 
     let mut stage = make_stage(stage_id, run_id, StageStatus::Blocked);
     stage.stage_id = current_state_id.into();
@@ -247,14 +227,9 @@ async fn startup_repair_enqueues_blocked_stage_catchup_when_terminal_work_is_str
 async fn proposal_087_projection_cache_rebuilds_after_restart() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
         .await
         .unwrap();
@@ -414,14 +389,9 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
 async fn test_startup_repair_skips_clean_runs() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     // Stage is already Completed — nothing to repair.
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
         .await
@@ -443,7 +413,7 @@ async fn test_startup_repair_skips_clean_runs() {
         "one AdvanceRun must be re-enqueued for startup catchup"
     );
 
-    let unchanged_stage = stages::find_by_id(&pool, stage_id).await.unwrap().unwrap();
+    let unchanged_stage = stored_stage(&pool, stage_id).await;
     assert_eq!(
         unchanged_stage.status,
         StageStatus::Completed,
@@ -507,14 +477,9 @@ async fn proposal_017_startup_repair_requeues_abandoned_steward_analysis() {
 async fn proposal_017_startup_repair_respects_conflict_cursor_resume_policy() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("stage_test".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "stage_test").await;
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
         .await
         .unwrap();
@@ -572,14 +537,9 @@ async fn proposal_017_startup_repair_respects_conflict_cursor_resume_policy() {
 async fn proposal_017_startup_repair_cancels_stale_advance_for_conflict_cursor() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("stage_test".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "stage_test").await;
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
         .await
         .unwrap();
@@ -646,14 +606,9 @@ async fn proposal_017_startup_repair_cancels_stale_advance_for_conflict_cursor()
 async fn proposal_017_startup_repair_respects_terminal_failure_cursor() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("review".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "review").await;
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
         .await
         .unwrap();
@@ -716,14 +671,9 @@ async fn proposal_017_startup_repair_respects_terminal_failure_cursor() {
 async fn proposal_017_startup_repair_resumes_selected_transition_cursor() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.current_state = Some("review".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "review").await;
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
         .await
         .unwrap();
@@ -769,14 +719,9 @@ async fn proposal_017_startup_repair_resumes_selected_transition_cursor() {
 async fn proposal_017_startup_repair_requeues_abandoned_advance_without_blocking_cursor() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.current_state = Some("review".into());
-    runs::insert(&pool, &run).await.unwrap();
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "review").await;
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
         .await
         .unwrap();
@@ -828,14 +773,9 @@ async fn test_startup_repair_recommendation_includes_execution_session_provenanc
 
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_id) = new_stage_ids();
 
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .unwrap();
+    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Running))
         .await
         .unwrap();
@@ -877,9 +817,7 @@ async fn test_startup_repair_recommendation_includes_execution_session_provenanc
 async fn startup_repair_restores_cancelled_run_terminal_invariant() {
     let pool = test_pool().await;
 
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
+    let (idea_id, run_id, stage_execution_id) = new_stage_ids();
     let settled_at = Utc::now() - chrono::Duration::hours(1);
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
@@ -952,10 +890,7 @@ async fn startup_repair_restores_cancelled_run_terminal_invariant() {
 
     let repaired_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(repaired_run.status, RunStatus::Cancelled);
-    let repaired_stage = stages::find_by_id(&pool, stage_execution_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let repaired_stage = stored_stage(&pool, stage_execution_id).await;
     assert_eq!(repaired_stage.status, StageStatus::Skipped);
     assert_eq!(
         repaired_stage.settlement_kind,

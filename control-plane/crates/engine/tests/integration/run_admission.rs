@@ -106,25 +106,24 @@ async fn test_start_run_persists_delivery_configuration_json() {
         worktrees.path().display()
     ));
 
-    let commanded = handler
-        .handle(
-            Command::StartRun(StartRunCmd {
-                idea_id,
-                workflow_id: "wf-start".into(),
-                workflow_title: "Start Run".into(),
-                workspace_root: workspace.path().to_string_lossy().into_owned(),
-                artifact_root: "/tmp/art".into(),
-                workflow_yaml_path: test_workflow_yaml_path(),
-                agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
-                delivery_configuration_json: delivery_configuration_json.clone(),
-                review_routing_json: None,
-                rollout_contract_preflight_policy_json: None,
-                closeout_readiness_mode: None,
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    let commanded = fixture_command(
+        &handler,
+        Command::StartRun(StartRunCmd {
+            idea_id,
+            workflow_id: "wf-start".into(),
+            workflow_title: "Start Run".into(),
+            workspace_root: workspace.path().to_string_lossy().into_owned(),
+            artifact_root: "/tmp/art".into(),
+            workflow_yaml_path: test_workflow_yaml_path(),
+            agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
+            delivery_configuration_json: delivery_configuration_json.clone(),
+            review_routing_json: None,
+            rollout_contract_preflight_policy_json: None,
+            closeout_readiness_mode: None,
+        }),
+    )
+    .await
+    .unwrap();
 
     let run_id = match commanded.result {
         engine::command_handler::CommandResult::RunStarted { run_id } => run_id,
@@ -225,16 +224,11 @@ async fn p060_legacy_and_shadow_modes_dispatch_fixed_quartet_on_dynamic_workflow
         stage.label = "Proposal reviewed".into();
         stages::insert(&pool, &stage).await.unwrap();
 
-        let events = event_bus::new_bus(64);
-        let work_queue = WorkQueue::new(pool.clone());
-        let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
+        let orchestrator = test_orchestrator(&pool);
         orchestrator.advance_run(run_id).await.unwrap();
 
-        let invoke_items: Vec<_> = work_items::list_by_run(&pool, run_id)
+        let invoke_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::InvokeAgent)
             .await
-            .unwrap()
-            .into_iter()
-            .filter(|w| w.kind == db::work_item::WorkItemKind::InvokeAgent)
             .collect();
         let mut dispatched: Vec<String> = invoke_items
             .iter()
@@ -343,25 +337,24 @@ async fn delivery_preflight_success_persists_run_owned_result() {
     ));
 
     let handler = make_command_handler(pool.clone());
-    let commanded = handler
-        .handle(
-            Command::StartRun(StartRunCmd {
-                idea_id,
-                workflow_id: "wf-start".into(),
-                workflow_title: "Start Run".into(),
-                workspace_root: "/tmp/ws".into(),
-                artifact_root: "/tmp/art".into(),
-                workflow_yaml_path: test_workflow_yaml_path(),
-                agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
-                delivery_configuration_json,
-                review_routing_json: None,
-                rollout_contract_preflight_policy_json: None,
-                closeout_readiness_mode: None,
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    let commanded = fixture_command(
+        &handler,
+        Command::StartRun(StartRunCmd {
+            idea_id,
+            workflow_id: "wf-start".into(),
+            workflow_title: "Start Run".into(),
+            workspace_root: "/tmp/ws".into(),
+            artifact_root: "/tmp/art".into(),
+            workflow_yaml_path: test_workflow_yaml_path(),
+            agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
+            delivery_configuration_json,
+            review_routing_json: None,
+            rollout_contract_preflight_policy_json: None,
+            closeout_readiness_mode: None,
+        }),
+    )
+    .await
+    .unwrap();
 
     let run_id = match commanded.result {
         engine::command_handler::CommandResult::RunStarted { run_id } => run_id,
@@ -399,25 +392,24 @@ async fn delivery_preflight_failure_blocks_before_run_creation() {
     ));
 
     let handler = make_command_handler(pool.clone());
-    let commanded = handler
-        .handle(
-            Command::StartRun(StartRunCmd {
-                idea_id,
-                workflow_id: "wf-start".into(),
-                workflow_title: "Start Run".into(),
-                workspace_root: "/tmp/ws".into(),
-                artifact_root: "/tmp/art".into(),
-                workflow_yaml_path: test_workflow_yaml_path(),
-                agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
-                delivery_configuration_json,
-                review_routing_json: None,
-                rollout_contract_preflight_policy_json: None,
-                closeout_readiness_mode: None,
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    let commanded = fixture_command(
+        &handler,
+        Command::StartRun(StartRunCmd {
+            idea_id,
+            workflow_id: "wf-start".into(),
+            workflow_title: "Start Run".into(),
+            workspace_root: "/tmp/ws".into(),
+            artifact_root: "/tmp/art".into(),
+            workflow_yaml_path: test_workflow_yaml_path(),
+            agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
+            delivery_configuration_json,
+            review_routing_json: None,
+            rollout_contract_preflight_policy_json: None,
+            closeout_readiness_mode: None,
+        }),
+    )
+    .await
+    .unwrap();
 
     match commanded.result {
         engine::command_handler::CommandResult::StartRunBlockedByDeliveryPreflight(blocked) => {
@@ -440,25 +432,24 @@ async fn release_workflow_without_delivery_configuration_blocks_before_run_creat
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    let commanded = handler
-        .handle(
-            Command::StartRun(StartRunCmd {
-                idea_id,
-                workflow_id: "wf-start".into(),
-                workflow_title: "Start Run".into(),
-                workspace_root: "/tmp/ws".into(),
-                artifact_root: "/tmp/art".into(),
-                workflow_yaml_path: test_workflow_yaml_path(),
-                agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
-                delivery_configuration_json: None,
-                review_routing_json: None,
-                rollout_contract_preflight_policy_json: None,
-                closeout_readiness_mode: None,
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
+    let commanded = fixture_command(
+        &handler,
+        Command::StartRun(StartRunCmd {
+            idea_id,
+            workflow_id: "wf-start".into(),
+            workflow_title: "Start Run".into(),
+            workspace_root: "/tmp/ws".into(),
+            artifact_root: "/tmp/art".into(),
+            workflow_yaml_path: test_workflow_yaml_path(),
+            agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
+            delivery_configuration_json: None,
+            review_routing_json: None,
+            rollout_contract_preflight_policy_json: None,
+            closeout_readiness_mode: None,
+        }),
+    )
+    .await
+    .unwrap();
 
     match commanded.result {
         engine::command_handler::CommandResult::StartRunBlockedByDeliveryPreflight(blocked) => {
