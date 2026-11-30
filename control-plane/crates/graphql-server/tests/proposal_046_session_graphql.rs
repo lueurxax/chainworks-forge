@@ -1,3 +1,6 @@
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
 use std::sync::Arc;
 
 use async_graphql::{futures_util::StreamExt, Request};
@@ -154,32 +157,7 @@ async fn seed_run(pool: &sqlx::SqlitePool, run_id: &str) {
             workspace_root: "/tmp/ws".to_string(),
             artifact_root: "/tmp/artifacts".to_string(),
             started_at: fixed_time(0),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..test_records::run()
         },
     )
     .await
