@@ -156,3 +156,25 @@ An exact-clone scan across engine and DB on `c88e58b50` found 3,260 repeated pro
 
 The P080 and P082 canonical gates passed on their respective fixture changes. P082 passed again on the final tree, as did all 641 engine library tests, 28 backpressure cases and 12 release cases. The full DB crate passed 870 tests after its scenario refactor. The final DB library passed 448 of 448, and the previously racy metrics group passed 40 of 40 stress runs after failing all 40 on the baseline. Final engine integration passed 189 of 216 with four test threads, compared with 186 of 216 on the starting revision with eight. The same 27 remaining cases failed in both runs. The cancellation, token-budget and cost-budget scenarios now pass. Numerical line coverage, provider tokens, latency and cost were not measured.
 This round removed 10,050 physical lines. The overall reduction from 704,994 is 51,347 (7.28%). Reaching the 30% target of 493,495 requires another 160,152 lines.
+
+## November 30 follow-up outside engine and DB
+
+| Change | Revision | Physical lines | Net removed |
+| --- | --- | ---: | ---: |
+| Starting main | `d5a4f53e2` | 653,647 | — |
+| Archive completed implementation handoffs | `047e8d27c` | 651,701 | 1,946 |
+| Share GraphQL test setup | `e72e2e367` | 650,865 | 836 |
+| Share Swift GraphQL selections and synthesize model initializers | `4e4bda870` | 649,758 | 1,107 |
+| Use one portable implementation audit skill | `72c33bc9e` | 648,712 | 1,046 |
+| Share MCP fixtures and update report assertions to the public envelope | `5d5da3428` | 648,120 | 592 |
+| Share 19 MCP recovery readback scenarios' setup | `79ff5f971` | 647,862 | 258 |
+| Retire unreferenced Swift in-memory store, coordinator and placeholder | `41ef442bf` | 647,475 | 387 |
+| Share domain readback rules across GraphQL and MCP | `04e5f51ae` | 647,393 | 82 |
+| Reuse ACP Xcode bridge pool fixtures | `c5052abb9` | 646,979 | 414 |
+| Share Swift timeline, inventory and diagnostics fixtures, including this audit | this revision | 646,615 | 364 |
+
+The Swift client sends byte-identical text for all 17 GraphQL documents. Its local catalog and workflow validators serve the Definitions tab's file pickers. Twelve MCP report tests now reach their original field assertions through the documented `reports` member. The steward test claims the queued item once SQLite makes it eligible. The two versions of the Xcode MCP raw capture total 8,437 lines and differ on four lines. The archive, CLI and compile-time reader require the raw files and both digests. Seven historical documents are available at immutable Git links in the docs index. The standalone audit skill lives in `examples/skills`; exporting the `.agent` alias alone requires its target.
+
+Outside engine and DB on the starting revision, a scan found 11,614 repeated nonblank Rust lines, 839 Swift, 1,240 Markdown, 9,091 JSON/YAML and 517 shell/Python in matching runs of at least 12 lines. A match must contain at least four lines longer than eight characters. Extending the threshold to 24 lines yielded 3,788, 234, 769, 7,068 and 341 respectively. The counts include contractual fixtures and independent assertions, and exclude semantic duplicates written differently.
+
+The 19 P082 MCP scenarios retained 75 assertions. The ACP fixture proof expanded all 14 modified scenarios back to the original tokens, including 119 assertions. In three Swift suites, 98 test declarations, 431 checks and all fields of 106 timeline records were compared. The P031 inventory still emits the same 33 diagnostic lines as the starting revision. Line coverage percentage, provider tokens, cost and latency were not measured.

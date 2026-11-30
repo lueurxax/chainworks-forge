@@ -92,51 +92,28 @@ struct Proposal103LiveAgentTimelineTests {
 
     @Test("Inline escalation badge binds from P058 snapshot")
     func inlineEscalationBadgeBindsFromP058Snapshot() {
-        let stageCard = RunsWorkbenchPresentationModel.StageCard(
-            id: "state_impl",
-            ordinal: 1,
-            title: "Implementation",
-            ownerAgentTitle: "Code Writer",
-            status: "running",
-            statusText: "In Progress",
-            isCurrent: true,
-            attemptText: "Attempt 1",
-            startedLabel: "10:00"
-        )
+        let stageCard = runningStage(id: "state_impl", ownerAgentTitle: "Code Writer", attemptText: "Attempt 1")
 
-        let agent = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
+        let agent = runningAgent(
             id: "code_writer",
             title: "Code Writer",
             providerID: "claude_acp",
             modelID: "claude-3-7-sonnet",
             stageID: "state_impl",
-            stageLabel: "Implementation",
             taskLabel: "Write Code",
-            status: "running",
             sessionID: "sess-1",
             latestAt: Date(),
-            eventCount: 5,
-            selectionOrder: 1,
-            selectionUnavailableReason: nil
+            eventCount: 5
         )
 
-        let escalation = EscalationChainStateDTO(
-            id: "esc-1",
-            runId: "run-1",
+        let escalation = escalationChain(
             stageId: "state_impl",
             agentId: "code_writer",
             policyId: "code_writer_policy",
             policyHash: "sha256:test",
-            statusRaw: "active",
             currentTierId: "tier-retry",
-            currentTierKindRaw: "same_backend_retry",
             chainAttemptIndex: 1,
             triggerRaw: "contract_output_missing",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
             executionMetas: [
                 EscalationExecutionMetaDTO(
                     agentExecutionId: "code_writer",
@@ -168,19 +145,15 @@ struct Proposal103LiveAgentTimelineTests {
 
     @Test("Timeline composer handles parallel fan-out agents concurrently in one stage")
     func timelineComposerHandlesParallelFanOut() {
-        let stageCard = RunsWorkbenchPresentationModel.StageCard(
+        let stageCard = runningStage(
             id: "state_parallel_eval",
             ordinal: 2,
             title: "Parallel Evaluation",
             ownerAgentTitle: "Security Auditor",
-            status: "running",
-            statusText: "In Progress",
-            isCurrent: true,
-            attemptText: nil,
             startedLabel: "10:15"
         )
 
-        let agent1 = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
+        let agent1 = runningAgent(
             id: "security_auditor",
             title: "Security Auditor",
             providerID: "codex_acp",
@@ -188,15 +161,12 @@ struct Proposal103LiveAgentTimelineTests {
             stageID: "state_parallel_eval",
             stageLabel: "Parallel Evaluation",
             taskLabel: "Audit Security",
-            status: "running",
             sessionID: "sess-sec",
             latestAt: Date(),
-            eventCount: 3,
-            selectionOrder: 1,
-            selectionUnavailableReason: nil
+            eventCount: 3
         )
 
-        let agent2 = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
+        let agent2 = runningAgent(
             id: "quality_guardian",
             title: "Quality Guardian",
             providerID: "gemini_acp",
@@ -204,12 +174,10 @@ struct Proposal103LiveAgentTimelineTests {
             stageID: "state_parallel_eval",
             stageLabel: "Parallel Evaluation",
             taskLabel: "Check Quality",
-            status: "running",
             sessionID: "sess-qual",
             latestAt: Date(),
             eventCount: 4,
-            selectionOrder: 2,
-            selectionUnavailableReason: nil
+            selectionOrder: 2
         )
 
         let groups = P103TimelineComposer.composeStageGroups(
@@ -236,98 +204,66 @@ struct Proposal103LiveAgentTimelineTests {
         let agentID = "code_writer"
 
         // Attempt 1 starts
-        let start1 = P031RuntimeTimelineEventPresentation(
+        let eventLane = EventLane(runID: runID, stageID: stageID, agentID: agentID)
+        let start1 = eventLane.event(
             id: "ev-start-1",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "session_started",
+            kind: "session_started",
             title: "Session Started",
             detail: "Starting attempt 1",
-            surfaceLabel: "session_started",
-            sessionGenerationID: nil,
-            timestamp: Date(timeIntervalSince1970: 100)
+            at: Date(timeIntervalSince1970: 100)
         )
         buffer.record(start1, selectedRunID: runID, inspectionHold: &hold)
 
         // Attempt 1 sends chunks
-        let chunk1_1 = P031RuntimeTimelineEventPresentation(
+        let chunk1_1 = eventLane.event(
             id: "ev-chunk-1-1",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "provider_activity",
+            kind: "provider_activity",
             title: "Writing code",
             detail: "Chunk 1 of attempt 1",
-            surfaceLabel: "agent_message_chunk",
-            sessionGenerationID: nil,
-            timestamp: Date(timeIntervalSince1970: 101)
+            surface: "agent_message_chunk",
+            at: Date(timeIntervalSince1970: 101)
         )
         buffer.record(chunk1_1, selectedRunID: runID, inspectionHold: &hold)
 
-        let chunk1_2 = P031RuntimeTimelineEventPresentation(
+        let chunk1_2 = eventLane.event(
             id: "ev-chunk-1-2",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "provider_activity",
+            kind: "provider_activity",
             title: "Writing code",
             detail: " - more code",
-            surfaceLabel: "agent_message_chunk",
-            sessionGenerationID: nil,
-            timestamp: Date(timeIntervalSince1970: 102)
+            surface: "agent_message_chunk",
+            at: Date(timeIntervalSince1970: 102)
         )
         buffer.record(chunk1_2, selectedRunID: runID, inspectionHold: &hold)
 
         // Attempt 2 starts before attempt 1 terminal arrives (e.g. retry)
-        let start2 = P031RuntimeTimelineEventPresentation(
+        let start2 = eventLane.event(
             id: "ev-start-2",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "session_started",
+            kind: "session_started",
             title: "Session Started",
             detail: "Starting attempt 2",
-            surfaceLabel: "session_started",
-            sessionGenerationID: nil,
-            timestamp: Date(timeIntervalSince1970: 110)
+            at: Date(timeIntervalSince1970: 110)
         )
         buffer.record(start2, selectedRunID: runID, inspectionHold: &hold)
 
         // Attempt 2 sends chunk
-        let chunk2_1 = P031RuntimeTimelineEventPresentation(
+        let chunk2_1 = eventLane.event(
             id: "ev-chunk-2-1",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "provider_activity",
+            kind: "provider_activity",
             title: "Writing code",
             detail: "Chunk 1 of attempt 2",
-            surfaceLabel: "agent_message_chunk",
-            sessionGenerationID: nil,
-            timestamp: Date(timeIntervalSince1970: 111)
+            surface: "agent_message_chunk",
+            at: Date(timeIntervalSince1970: 111)
         )
         buffer.record(chunk2_1, selectedRunID: runID, inspectionHold: &hold)
 
         // Now late terminal arrives for Attempt 1
-        let term1 = P031RuntimeTimelineEventPresentation(
+        let term1 = eventLane.event(
             id: "ev-term-1",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "session_failed",
+            kind: "session_failed",
             title: "Session Failed",
             detail: "Attempt 1 failed",
-            surfaceLabel: "session_failed",
-            sessionGenerationID: nil,
-            timestamp: Date(timeIntervalSince1970: 112),
-            attemptIndex: 1
+            at: Date(timeIntervalSince1970: 112),
+            attempt: 1
         )
         buffer.record(term1, selectedRunID: runID, inspectionHold: &hold)
 
@@ -346,31 +282,16 @@ struct Proposal103LiveAgentTimelineTests {
         #expect(chunk2?.detail == "Chunk 1 of attempt 2")
 
         // Now verify presenter composer produces 2 distinct lanes:
-        let stageCard = RunsWorkbenchPresentationModel.StageCard(
-            id: stageID,
-            ordinal: 1,
-            title: "Implementation",
-            ownerAgentTitle: "Code Writer",
-            status: "running",
-            statusText: "In Progress",
-            isCurrent: true,
-            attemptText: "Attempt 2",
-            startedLabel: "10:00"
-        )
-        let agent = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
+        let stageCard = runningStage(id: stageID, ownerAgentTitle: "Code Writer", attemptText: "Attempt 2")
+        let agent = runningAgent(
             id: agentID,
             title: "Code Writer",
-            providerID: "codex",
             modelID: "o3-mini",
             stageID: stageID,
-            stageLabel: "Implementation",
             taskLabel: "Code Writer",
-            status: "running",
             sessionID: nil,
             latestAt: Date(timeIntervalSince1970: 115),
-            eventCount: 2,
-            selectionOrder: 1,
-            selectionUnavailableReason: nil
+            eventCount: 2
         )
         let timelineEntries = events.map { ev in
             RunsWorkbenchPresentationModel.TimelineEntry(
@@ -431,33 +352,24 @@ struct Proposal103LiveAgentTimelineTests {
         let agentID = "evaluator"
 
         // Ambiguous chunks arrive WITHOUT any prior session_started event
-        let chunk1 = P031RuntimeTimelineEventPresentation(
+        let eventLane = EventLane(runID: runID, stageID: stageID, agentID: agentID)
+        let chunk1 = eventLane.event(
             id: "ambiguous-1",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "provider_activity",
+            kind: "provider_activity",
             title: "Evaluating",
             detail: "Ambiguous chunk 1",
-            surfaceLabel: "agent_message_chunk",
-            sessionGenerationID: nil,
-            timestamp: Date(timeIntervalSince1970: 200)
+            surface: "agent_message_chunk",
+            at: Date(timeIntervalSince1970: 200)
         )
         buffer.record(chunk1, selectedRunID: runID, inspectionHold: &hold)
 
-        let chunk2 = P031RuntimeTimelineEventPresentation(
+        let chunk2 = eventLane.event(
             id: "ambiguous-2",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "provider_activity",
+            kind: "provider_activity",
             title: "Evaluating",
             detail: "Ambiguous chunk 2",
-            surfaceLabel: "agent_message_chunk",
-            sessionGenerationID: nil,
-            timestamp: Date(timeIntervalSince1970: 201)
+            surface: "agent_message_chunk",
+            at: Date(timeIntervalSince1970: 201)
         )
         buffer.record(chunk2, selectedRunID: runID, inspectionHold: &hold)
 
@@ -471,31 +383,17 @@ struct Proposal103LiveAgentTimelineTests {
         #expect(!buffer.events[1].isStreaming)
 
         // In composer, they are routed to an unattached lane
-        let stageCard = RunsWorkbenchPresentationModel.StageCard(
-            id: stageID,
-            ordinal: 1,
-            title: "Evaluation",
-            ownerAgentTitle: "Evaluator",
-            status: "running",
-            statusText: "In Progress",
-            isCurrent: true,
-            attemptText: nil,
-            startedLabel: "10:00"
-        )
-        let agent = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
+        let stageCard = runningStage(id: stageID, title: "Evaluation", ownerAgentTitle: "Evaluator")
+        let agent = runningAgent(
             id: agentID,
             title: "Evaluator",
-            providerID: "codex",
             modelID: "o3-mini",
             stageID: stageID,
             stageLabel: "Evaluation",
             taskLabel: "Evaluator",
-            status: "running",
             sessionID: nil,
             latestAt: Date(timeIntervalSince1970: 205),
-            eventCount: 0,
-            selectionOrder: 1,
-            selectionUnavailableReason: nil
+            eventCount: 0
         )
         let entries = buffer.events.map { ev in
             RunsWorkbenchPresentationModel.TimelineEntry(
@@ -534,66 +432,54 @@ struct Proposal103LiveAgentTimelineTests {
         let agentID = "agent-hold"
 
         // Start session
-        let start = P031RuntimeTimelineEventPresentation(
-            id: "hold-start",
+        let eventLane = EventLane(
             runID: runID,
             stageID: stageID,
             agentID: agentID,
             provider: "claude",
-            eventKind: "session_started",
+            generation: "gen-hold-1"
+        )
+        let start = eventLane.event(
+            id: "hold-start",
+            kind: "session_started",
             title: "Session Started",
             detail: "Start",
-            surfaceLabel: "session_started",
-            sessionGenerationID: "gen-hold-1",
-            timestamp: Date(timeIntervalSince1970: 300)
+            at: Date(timeIntervalSince1970: 300)
         )
         buffer.record(start, selectedRunID: runID, inspectionHold: &hold)
 
         // Chunk arrives
-        let chunk = P031RuntimeTimelineEventPresentation(
+        let chunk = eventLane.event(
             id: "hold-chunk-1",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "claude",
-            eventKind: "provider_activity",
+            kind: "provider_activity",
             title: "Assistant",
             detail: "Working on solution...",
-            surfaceLabel: "agent_message_chunk",
-            sessionGenerationID: "gen-hold-1",
-            timestamp: Date(timeIntervalSince1970: 301)
+            surface: "agent_message_chunk",
+            at: Date(timeIntervalSince1970: 301)
         )
         buffer.record(chunk, selectedRunID: runID, inspectionHold: &hold)
 
         // Operator inspects this chunk
-        hold.updateForInspected(entry: RunsWorkbenchPresentationModel.TimelineEntry(
+        hold.updateForInspected(entry: timelineEntry(
             id: "hold-chunk-1",
             kind: .text,
             title: "Assistant",
             detail: "Working on solution...",
             timestamp: Date(timeIntervalSince1970: 301),
-            displayTime: "10:00",
             stageID: stageID,
             surfaceLabel: "agent_message_chunk",
             agentID: agentID,
-            sessionID: "gen-hold-1",
-            isCollapsed: false
+            sessionID: "gen-hold-1"
         ))
         #expect(hold.inspectedEntryID == "hold-chunk-1")
 
         // Terminal event arrives and collapses chunks
-        let term = P031RuntimeTimelineEventPresentation(
+        let term = eventLane.event(
             id: "hold-term",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "claude",
-            eventKind: "session_completed",
+            kind: "session_completed",
             title: "Completed",
             detail: "Done",
-            surfaceLabel: "session_completed",
-            sessionGenerationID: "gen-hold-1",
-            timestamp: Date(timeIntervalSince1970: 305)
+            at: Date(timeIntervalSince1970: 305)
         )
         buffer.record(term, selectedRunID: runID, inspectionHold: &hold)
 
@@ -656,66 +542,45 @@ struct Proposal103LiveAgentTimelineTests {
         let sharedGenID = "gen-reused-by-engine"
 
         // Attempt 1 starts with shared generation ID
-        let start1 = P031RuntimeTimelineEventPresentation(
+        let eventLane = EventLane(runID: runID, stageID: stageID, agentID: agentID, generation: sharedGenID)
+        let start1 = eventLane.event(
             id: "ev-start-1",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "session_started",
+            kind: "session_started",
             title: "Session Started",
             detail: "Attempt 1",
-            surfaceLabel: "session_started",
-            sessionGenerationID: sharedGenID,
-            timestamp: Date(timeIntervalSince1970: 500)
+            at: Date(timeIntervalSince1970: 500)
         )
         buffer.record(start1, selectedRunID: runID, inspectionHold: &hold, durableStageAttempt: 1)
 
         // Attempt 1 chunk
-        let chunk1 = P031RuntimeTimelineEventPresentation(
+        let chunk1 = eventLane.event(
             id: "chunk-1",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "provider_activity",
+            kind: "provider_activity",
             title: "Writing code",
             detail: "Attempt 1 chunk",
-            surfaceLabel: "agent_message_chunk",
-            sessionGenerationID: sharedGenID,
-            timestamp: Date(timeIntervalSince1970: 501)
+            surface: "agent_message_chunk",
+            at: Date(timeIntervalSince1970: 501)
         )
         buffer.record(chunk1, selectedRunID: runID, inspectionHold: &hold, durableStageAttempt: 1)
 
         // Attempt 2 starts — ENGINE REUSES shared generation ID (ContinueReuse)
-        let start2 = P031RuntimeTimelineEventPresentation(
+        let start2 = eventLane.event(
             id: "ev-start-2",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "session_started",
+            kind: "session_started",
             title: "Session Started",
             detail: "Attempt 2 (reused session)",
-            surfaceLabel: "session_started",
-            sessionGenerationID: sharedGenID,
-            timestamp: Date(timeIntervalSince1970: 510)
+            at: Date(timeIntervalSince1970: 510)
         )
         buffer.record(start2, selectedRunID: runID, inspectionHold: &hold, durableStageAttempt: 2)
 
         // Attempt 2 chunk arrives with the SAME sharedGenID
-        let chunk2 = P031RuntimeTimelineEventPresentation(
+        let chunk2 = eventLane.event(
             id: "chunk-2",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "provider_activity",
+            kind: "provider_activity",
             title: "Writing code",
             detail: "Attempt 2 chunk",
-            surfaceLabel: "agent_message_chunk",
-            sessionGenerationID: sharedGenID,
-            timestamp: Date(timeIntervalSince1970: 511)
+            surface: "agent_message_chunk",
+            at: Date(timeIntervalSince1970: 511)
         )
         buffer.record(chunk2, selectedRunID: runID, inspectionHold: &hold, durableStageAttempt: 2)
 
@@ -724,19 +589,13 @@ struct Proposal103LiveAgentTimelineTests {
         #expect(buffer.events.contains(where: { $0.id == "chunk-2" && $0.attemptIndex == 2 }))
 
         // Now late terminal arrives for Attempt 1
-        let term1 = P031RuntimeTimelineEventPresentation(
+        let term1 = eventLane.event(
             id: "ev-term-1",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "session_failed",
+            kind: "session_failed",
             title: "Session Failed",
             detail: "Attempt 1 failed",
-            surfaceLabel: "session_failed",
-            sessionGenerationID: sharedGenID,
-            timestamp: Date(timeIntervalSince1970: 515),
-            attemptIndex: 1
+            at: Date(timeIntervalSince1970: 515),
+            attempt: 1
         )
         buffer.record(term1, selectedRunID: runID, inspectionHold: &hold, durableStageAttempt: 1)
 
@@ -749,31 +608,16 @@ struct Proposal103LiveAgentTimelineTests {
         #expect(remainingChunk2?.detail == "Attempt 2 chunk")
 
         // In composer, they partition into 2 distinct lanes
-        let stageCard = RunsWorkbenchPresentationModel.StageCard(
-            id: stageID,
-            ordinal: 1,
-            title: "Implementation",
-            ownerAgentTitle: "Code Writer",
-            status: "running",
-            statusText: "In Progress",
-            isCurrent: true,
-            attemptText: "Attempt 2",
-            startedLabel: "10:00"
-        )
-        let agent = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
+        let stageCard = runningStage(id: stageID, ownerAgentTitle: "Code Writer", attemptText: "Attempt 2")
+        let agent = runningAgent(
             id: agentID,
             title: "Code Writer",
-            providerID: "codex",
             modelID: "o3-mini",
             stageID: stageID,
-            stageLabel: "Implementation",
             taskLabel: "Write Code",
-            status: "running",
             sessionID: sharedGenID,
             latestAt: Date(timeIntervalSince1970: 520),
-            eventCount: 2,
-            selectionOrder: 1,
-            selectionUnavailableReason: nil
+            eventCount: 2
         )
         let entries = buffer.events.map { ev in
             RunsWorkbenchPresentationModel.TimelineEntry(
@@ -873,50 +717,43 @@ struct Proposal103LiveAgentTimelineTests {
         let agentID = "agent-hold-focus"
 
         // Add an inspected entry
-        let inspectedEntry = P031RuntimeTimelineEventPresentation(
-            id: "card-expanded-inspected",
+        let eventLane = EventLane(
             runID: runID,
             stageID: stageID,
             agentID: agentID,
             provider: "claude",
-            eventKind: "session_started",
+            generation: "gen-1"
+        )
+        let inspectedEntry = eventLane.event(
+            id: "card-expanded-inspected",
+            kind: "session_started",
             title: "Inspected Card",
             detail: "Detail",
-            surfaceLabel: "session_started",
-            sessionGenerationID: "gen-1",
-            timestamp: Date(timeIntervalSince1970: 600),
-            attemptIndex: 1
+            at: Date(timeIntervalSince1970: 600),
+            attempt: 1
         )
         buffer.record(inspectedEntry, selectedRunID: runID, inspectionHold: &hold, durableStageAttempt: 1)
-        hold.updateForInspected(entry: RunsWorkbenchPresentationModel.TimelineEntry(
+        hold.updateForInspected(entry: timelineEntry(
             id: "card-expanded-inspected",
             kind: .text,
             title: "Inspected Card",
             detail: "Detail",
             timestamp: Date(timeIntervalSince1970: 600),
-            displayTime: "10:00",
             stageID: stageID,
             surfaceLabel: "session_started",
             agentID: agentID,
             sessionID: "gen-1",
-            isCollapsed: false,
             attemptIndex: 1
         ))
 
         // Add a collapsed entry that has keyboard/VoiceOver focus
-        let focusedCollapsedEntry = P031RuntimeTimelineEventPresentation(
+        let focusedCollapsedEntry = eventLane.event(
             id: "card-collapsed-focused",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "claude",
-            eventKind: "provider_activity",
+            kind: "provider_activity",
             title: "Focused Collapsed Card",
             detail: "Detail",
-            surfaceLabel: "provider_activity",
-            sessionGenerationID: "gen-1",
-            timestamp: Date(timeIntervalSince1970: 601),
-            attemptIndex: 1
+            at: Date(timeIntervalSince1970: 601),
+            attempt: 1
         )
         buffer.record(focusedCollapsedEntry, selectedRunID: runID, inspectionHold: &hold, durableStageAttempt: 1)
         hold.updateForFocused(entryID: "card-collapsed-focused")
@@ -955,19 +792,14 @@ struct Proposal103LiveAgentTimelineTests {
 
     @Test("Inline escalation is lane-scoped and never falls back to unrelated active chains (P2-04)")
     func inlineEscalationIsLaneScopedAndNeverFallsBack() {
-        let stageCard = RunsWorkbenchPresentationModel.StageCard(
+        let stageCard = runningStage(
             id: "stage-eval",
-            ordinal: 1,
             title: "Evaluation",
             ownerAgentTitle: "Evaluator",
-            status: "running",
-            statusText: "In Progress",
-            isCurrent: true,
-            attemptText: "Attempt 1",
-            startedLabel: "10:00"
+            attemptText: "Attempt 1"
         )
 
-        let agent1 = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
+        let agent1 = runningAgent(
             id: "code_writer",
             title: "Code Writer",
             providerID: "claude",
@@ -975,48 +807,34 @@ struct Proposal103LiveAgentTimelineTests {
             stageID: "stage-eval",
             stageLabel: "Evaluation",
             taskLabel: "Write Code",
-            status: "running",
             sessionID: "sess-1",
             latestAt: Date(),
-            eventCount: 2,
-            selectionOrder: 1,
-            selectionUnavailableReason: nil
+            eventCount: 2
         )
 
-        let agent2 = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
+        let agent2 = runningAgent(
             id: "tester",
             title: "Test Runner",
-            providerID: "codex",
             modelID: "o3-mini",
             stageID: "stage-eval",
             stageLabel: "Evaluation",
             taskLabel: "Run Tests",
-            status: "running",
             sessionID: "sess-2",
             latestAt: Date(),
             eventCount: 3,
-            selectionOrder: 2,
-            selectionUnavailableReason: nil
+            selectionOrder: 2
         )
 
         // Escalation is active ONLY for tester
-        let escalation = EscalationChainStateDTO(
+        let escalation = escalationChain(
             id: "esc-tester",
             runId: "run-eval",
             stageId: "stage-eval",
             agentId: "tester",
             policyId: "tester_policy",
             policyHash: "sha256:test",
-            statusRaw: "active",
-            currentTierId: "tier-1",
-            currentTierKindRaw: "same_backend_retry",
             chainAttemptIndex: 1,
             triggerRaw: "assertion_failed",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
             executionMetas: [
                 EscalationExecutionMetaDTO(
                     agentExecutionId: "tester",
@@ -1054,16 +872,11 @@ struct Proposal103LiveAgentTimelineTests {
 
     @Test("Sequential attempts do not inherit each other's escalation status (P2-01)")
     func sequentialAttemptsDoNotInheritEscalationStatus() {
-        let stageCard = RunsWorkbenchPresentationModel.StageCard(
+        let stageCard = runningStage(
             id: "stage_build",
-            ordinal: 1,
             title: "Build",
             ownerAgentTitle: "Builder",
-            status: "running",
-            statusText: "In Progress",
-            isCurrent: true,
-            attemptText: "Attempt 2",
-            startedLabel: "10:00"
+            attemptText: "Attempt 2"
         )
 
         let agent = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
@@ -1083,26 +896,22 @@ struct Proposal103LiveAgentTimelineTests {
         )
 
         // Attempt 1 entry (superseded)
-        let entryAttempt1 = RunsWorkbenchPresentationModel.TimelineEntry(
+        let entryAttempt1 = timelineEntry(
             id: "e-att1",
-            kind: .sessionEvent,
             title: "Build Attempt 1 Output",
             detail: "Attempt 1 failed with compiler error",
             timestamp: Date().addingTimeInterval(-60),
-            displayTime: "10:00",
             stageID: "stage_build",
             surfaceLabel: "session_event",
             agentID: "builder",
             sessionID: "sess-builder-1",
-            isCollapsed: false,
             attemptIndex: 1,
             agentExecutionID: "builder-exec-1"
         )
 
         // Attempt 2 entry (live)
-        let entryAttempt2 = RunsWorkbenchPresentationModel.TimelineEntry(
+        let entryAttempt2 = timelineEntry(
             id: "e-att2",
-            kind: .sessionEvent,
             title: "Build Attempt 2 Output",
             detail: "Attempt 2 paused waiting for approval",
             timestamp: Date(),
@@ -1111,7 +920,6 @@ struct Proposal103LiveAgentTimelineTests {
             surfaceLabel: "session_event",
             agentID: "builder",
             sessionID: "sess-builder-2",
-            isCollapsed: false,
             attemptIndex: 2,
             agentExecutionID: "builder-exec-2"
         )
@@ -1187,43 +995,17 @@ struct Proposal103LiveAgentTimelineTests {
             triggerRaw: "output_validation_failed"
         )
 
-        let chainForward = EscalationChainStateDTO(
-            id: "esc-1",
-            runId: "run-1",
-            stageId: "stage-1",
-            agentId: "agent-1",
-            policyId: "policy-1",
-            policyHash: "hash-1",
-            statusRaw: "active",
+        let chainForward = escalationChain(
             currentTierId: "tier-lead",
             currentTierKindRaw: "lead_mediation",
-            chainAttemptIndex: 2,
             triggerRaw: "output_validation_failed",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
             executionMetas: [meta1, meta2]
         )
 
-        let chainReversed = EscalationChainStateDTO(
-            id: "esc-1",
-            runId: "run-1",
-            stageId: "stage-1",
-            agentId: "agent-1",
-            policyId: "policy-1",
-            policyHash: "hash-1",
-            statusRaw: "active",
+        let chainReversed = escalationChain(
             currentTierId: "tier-lead",
             currentTierKindRaw: "lead_mediation",
-            chainAttemptIndex: 2,
             triggerRaw: "output_validation_failed",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
             executionMetas: [meta2, meta1]
         )
 
@@ -1262,46 +1044,10 @@ struct Proposal103LiveAgentTimelineTests {
         )
 
         // Chain with nil executionMetas
-        let chainNilMetas = EscalationChainStateDTO(
-            id: "esc-1",
-            runId: "run-1",
-            stageId: "stage-1",
-            agentId: "agent-1",
-            policyId: "policy-1",
-            policyHash: "hash-1",
-            statusRaw: "active",
-            currentTierId: "tier-1",
-            currentTierKindRaw: "same_backend_retry",
-            chainAttemptIndex: 1,
-            triggerRaw: "failed",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
-            executionMetas: nil
-        )
+        let chainNilMetas = escalationChain(chainAttemptIndex: 1, triggerRaw: "failed")
 
         // Chain with empty executionMetas
-        let chainEmptyMetas = EscalationChainStateDTO(
-            id: "esc-1",
-            runId: "run-1",
-            stageId: "stage-1",
-            agentId: "agent-1",
-            policyId: "policy-1",
-            policyHash: "hash-1",
-            statusRaw: "active",
-            currentTierId: "tier-1",
-            currentTierKindRaw: "same_backend_retry",
-            chainAttemptIndex: 1,
-            triggerRaw: "failed",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
-            executionMetas: []
-        )
+        let chainEmptyMetas = escalationChain(chainAttemptIndex: 1, triggerRaw: "failed", executionMetas: [])
 
         let statusNil = P103TimelineComposer.resolveEscalation(laneKey: laneKey, agentID: "agent-1", chain: chainNilMetas)
         let statusEmpty = P103TimelineComposer.resolveEscalation(laneKey: laneKey, agentID: "agent-1", chain: chainEmptyMetas)
@@ -1343,23 +1089,9 @@ struct Proposal103LiveAgentTimelineTests {
             tierAttemptIndex: 2,
             triggerRaw: "rate_limit_exceeded"
         )
-        let chain1 = EscalationChainStateDTO(
-            id: "esc-1",
-            runId: "run-1",
-            stageId: "stage-1",
-            agentId: "agent-1",
-            policyId: "policy-1",
-            policyHash: "hash-1",
-            statusRaw: "active",
+        let chain1 = escalationChain(
             currentTierId: "tier-retry",
-            currentTierKindRaw: "same_backend_retry",
-            chainAttemptIndex: 2,
             triggerRaw: "rate_limit_exceeded",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
             executionMetas: [meta1]
         )
 
@@ -1515,43 +1247,19 @@ struct Proposal103LiveAgentTimelineTests {
             sessionGenerationID: nil
         )
 
-        let cancelledChain = EscalationChainStateDTO(
+        let cancelledChain = escalationChain(
             id: "esc-cancelled",
-            runId: "run-1",
-            stageId: "stage-1",
-            agentId: "agent-1",
-            policyId: "policy-1",
-            policyHash: "hash-1",
             statusRaw: "cancelled",
-            currentTierId: "tier-1",
             currentTierKindRaw: "lead_mediation",
-            chainAttemptIndex: 2,
             triggerRaw: "failed",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
             executionMetas: [meta]
         )
 
-        let exhaustedChain = EscalationChainStateDTO(
+        let exhaustedChain = escalationChain(
             id: "esc-exhausted",
-            runId: "run-1",
-            stageId: "stage-1",
-            agentId: "agent-1",
-            policyId: "policy-1",
-            policyHash: "hash-1",
             statusRaw: "exhausted",
-            currentTierId: "tier-1",
             currentTierKindRaw: "lead_mediation",
-            chainAttemptIndex: 2,
             triggerRaw: "failed",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
             executionMetas: [meta]
         )
 
@@ -1603,15 +1311,9 @@ struct Proposal103LiveAgentTimelineTests {
             stageExecutionID: "stage-1"
         )
 
-        let stageCard = RunsWorkbenchPresentationModel.StageCard(
+        let stageCard = runningStage(
             id: "stage-1",
-            ordinal: 1,
-            title: "Implementation",
             ownerAgentTitle: "Coder",
-            status: "running",
-            statusText: "In Progress",
-            isCurrent: true,
-            attemptText: nil,
             attemptNumber: 1,
             startedLabel: "10:00:00",
             durationLabel: "10s"
@@ -1656,15 +1358,9 @@ struct Proposal103LiveAgentTimelineTests {
             clientObservedAt: freshClientTime
         )
 
-        let stageCard = RunsWorkbenchPresentationModel.StageCard(
+        let stageCard = runningStage(
             id: "stage-1",
-            ordinal: 1,
-            title: "Implementation",
             ownerAgentTitle: "Coder",
-            status: "running",
-            statusText: "In Progress",
-            isCurrent: true,
-            attemptText: nil,
             attemptNumber: 1,
             startedLabel: "10:00:00",
             durationLabel: "10m"
@@ -1723,34 +1419,23 @@ struct Proposal103LiveAgentTimelineTests {
     func subscriptionConnectionStateDeduplication() async {
         var publishedStates: [TimelineObservationState] = []
 
+        let eventLane = EventLane(runID: "run-perf", stageID: "stage-1", agentID: "coder", generation: "gen-1")
         let events = [
-            P031RuntimeTimelineEventPresentation(
+            eventLane.event(
                 id: "ev-1",
-                runID: "run-perf",
-                stageID: "stage-1",
-                agentID: "coder",
-                provider: "codex",
-                eventKind: "agent_message_chunk",
+                kind: "agent_message_chunk",
                 title: "Chunk 1",
                 detail: "text",
-                surfaceLabel: "agent_message_chunk",
-                sessionGenerationID: "gen-1",
-                timestamp: Date(),
-                attemptIndex: 1
+                at: Date(),
+                attempt: 1
             ),
-            P031RuntimeTimelineEventPresentation(
+            eventLane.event(
                 id: "ev-2",
-                runID: "run-perf",
-                stageID: "stage-1",
-                agentID: "coder",
-                provider: "codex",
-                eventKind: "agent_message_chunk",
+                kind: "agent_message_chunk",
                 title: "Chunk 2",
                 detail: "text",
-                surfaceLabel: "agent_message_chunk",
-                sessionGenerationID: "gen-1",
-                timestamp: Date(),
-                attemptIndex: 1
+                at: Date(),
+                attempt: 1
             )
         ]
 
@@ -1864,17 +1549,7 @@ struct Proposal103LiveAgentTimelineTests {
     // MARK: - Audit R7 / ARCH-002: Predecessor Partition Does Not Suppress Active Lane
     @Test("Predecessor partition does not suppress newly active execution in same attempt (ARCH-002)")
     func predecessorPartitionDoesNotSuppressActiveLaneInSameAttempt() {
-        let stageCard = RunsWorkbenchPresentationModel.StageCard(
-            id: "stage-impl",
-            ordinal: 1,
-            title: "Implementation",
-            ownerAgentTitle: "Coder",
-            status: "running",
-            statusText: "In Progress",
-            isCurrent: true,
-            attemptText: "Attempt 1",
-            startedLabel: "10:00"
-        )
+        let stageCard = runningStage(id: "stage-impl", ownerAgentTitle: "Coder", attemptText: "Attempt 1")
 
         // Current active agent in attempt 1 with new execution ID
         let activeAgent = RunsWorkbenchPresentationModel.ActiveTimelineAgent(
@@ -1897,18 +1572,14 @@ struct Proposal103LiveAgentTimelineTests {
         )
 
         // Historical terminal entry from previous execution in same stage attempt 1
-        let predecessorEntry = RunsWorkbenchPresentationModel.TimelineEntry(
+        let predecessorEntry = timelineEntry(
             id: "term-old",
-            kind: .sessionEvent,
             title: "Session failed",
             detail: "Process crashed",
             timestamp: Date().addingTimeInterval(-30),
             displayTime: "09:59",
             stageID: "stage-impl",
             surfaceLabel: "session_failed",
-            agentID: "coder",
-            sessionID: "sess-1",
-            isCollapsed: false,
             attemptIndex: 1,
             agentExecutionID: "coder-exec-old",
             stageExecutionID: "stage-exec-1",
@@ -1958,19 +1629,13 @@ struct Proposal103LiveAgentTimelineTests {
         let agentID = "tester"
 
         // Seed attempt 2 via durableStageAttempt
-        let event1 = P031RuntimeTimelineEventPresentation(
+        let eventLane = EventLane(runID: runID, stageID: stageID, agentID: agentID)
+        let event1 = eventLane.event(
             id: "ev-1",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "session_started",
+            kind: "session_started",
             title: "Started",
             detail: "Starting",
-            surfaceLabel: "session_started",
-            sessionGenerationID: nil,
-            timestamp: Date(timeIntervalSince1970: 100),
-            attemptIndex: nil
+            at: Date(timeIntervalSince1970: 100)
         )
         buffer.record(event1, selectedRunID: runID, inspectionHold: &hold, durableStageAttempt: 2)
         #expect(buffer.events.first?.attemptIndex == 2)
@@ -1979,19 +1644,12 @@ struct Proposal103LiveAgentTimelineTests {
         buffer.invalidateUnprovenAttribution()
 
         // New in-flight chunk arrives without explicit attemptIndex and without durableStageAttempt argument
-        let inFlightChunk = P031RuntimeTimelineEventPresentation(
+        let inFlightChunk = eventLane.event(
             id: "ev-chunk-post-reconnect",
-            runID: runID,
-            stageID: stageID,
-            agentID: agentID,
-            provider: "codex",
-            eventKind: "agent_message_chunk",
+            kind: "agent_message_chunk",
             title: "Testing",
             detail: "Running tests",
-            surfaceLabel: "agent_message_chunk",
-            sessionGenerationID: nil,
-            timestamp: Date(timeIntervalSince1970: 200),
-            attemptIndex: nil
+            at: Date(timeIntervalSince1970: 200)
         )
         buffer.record(inFlightChunk, selectedRunID: runID, inspectionHold: &hold)
 
@@ -2004,22 +1662,16 @@ struct Proposal103LiveAgentTimelineTests {
     // MARK: - Audit R7 / REL-003: Orphan Stage Events in Unattached Group
     @Test("Orphan stage events are retained in explicit unattached group (REL-003)")
     func orphanStageEventsRetainedInUnattachedGroup() {
-        let normalStage = RunsWorkbenchPresentationModel.StageCard(
+        let normalStage = runningStage(
             id: "stage-normal",
-            ordinal: 1,
             title: "Normal Stage",
             ownerAgentTitle: "Agent A",
-            status: "running",
-            statusText: "In Progress",
-            isCurrent: true,
-            attemptText: nil,
             startedLabel: nil
         )
 
         // Entry with an orphan stageID not present in topology
-        let orphanEntry = RunsWorkbenchPresentationModel.TimelineEntry(
+        let orphanEntry = timelineEntry(
             id: "orphan-entry-1",
-            kind: .sessionEvent,
             title: "Orphan activity",
             detail: "Event from unknown stage",
             timestamp: Date(),
@@ -2027,9 +1679,7 @@ struct Proposal103LiveAgentTimelineTests {
             stageID: "stage-unlisted-orphan",
             surfaceLabel: "agent_message_chunk",
             agentID: "agent-orphan",
-            sessionID: nil,
-            isCollapsed: false,
-            attemptIndex: nil
+            sessionID: nil
         )
 
         let groups = P103TimelineComposer.composeStageGroups(
@@ -2066,23 +1716,14 @@ struct Proposal103LiveAgentTimelineTests {
         )
 
         // Truncated chain (executionMetasTruncated: true)
-        let truncatedChain = EscalationChainStateDTO(
+        let truncatedChain = escalationChain(
             id: "esc-trunc",
             runId: "run-esc",
             stageId: "stage-exec-1",
             agentId: "coder",
-            policyId: "policy-1",
             policyHash: "sha256:1",
-            statusRaw: "active",
             currentTierId: "tier-retry",
-            currentTierKindRaw: "same_backend_retry",
-            chainAttemptIndex: 2,
             triggerRaw: "contract_output_missing",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
             executionMetas: [meta],
             executionMetasTruncated: true
         )
@@ -2098,23 +1739,14 @@ struct Proposal103LiveAgentTimelineTests {
         #expect(!statusTruncated.isEscalating)
 
         // Non-truncated chain resolves normally
-        let completeChain = EscalationChainStateDTO(
+        let completeChain = escalationChain(
             id: "esc-complete",
             runId: "run-esc",
             stageId: "stage-exec-1",
             agentId: "coder",
-            policyId: "policy-1",
             policyHash: "sha256:1",
-            statusRaw: "active",
             currentTierId: "tier-retry",
-            currentTierKindRaw: "same_backend_retry",
-            chainAttemptIndex: 2,
             triggerRaw: "contract_output_missing",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
             executionMetas: [meta],
             executionMetasTruncated: false
         )
@@ -2297,21 +1929,14 @@ struct Proposal103LiveAgentTimelineTests {
         #expect(attribution.attemptNumber == nil)
 
         // In composer, unproven entries without full execution tuple are placed in unattributedEntries
-        let entryWithoutLineage = RunsWorkbenchPresentationModel.TimelineEntry(
+        let entryWithoutLineage = timelineEntry(
             id: "rte-unproven-1",
-            kind: .sessionEvent,
             title: "Working",
             detail: "Doing something",
             timestamp: Date(),
             displayTime: "10:00:00",
-            stageID: "stage-1",
             surfaceLabel: "agent_message_chunk",
-            agentID: "coder",
-            sessionID: "sess-cold",
-            isCollapsed: false,
-            attemptIndex: nil,
-            agentExecutionID: nil,
-            stageExecutionID: nil
+            sessionID: "sess-cold"
         )
 
         let groups = P103TimelineComposer.composeStageGroups(
@@ -2401,18 +2026,14 @@ struct Proposal103LiveAgentTimelineTests {
 
     @Test("Failed durable execution with technical session_completed displays as failed and does not mask outcome (API-001)")
     func durableStageFailureOverridesSessionCompleted() {
-        let entry = RunsWorkbenchPresentationModel.TimelineEntry(
+        let entry = timelineEntry(
             id: "rte-session-done",
-            kind: .sessionEvent,
             title: "Done",
             detail: "Process finished",
             timestamp: Date(),
             displayTime: "10:00:00",
-            stageID: "stage-1",
             surfaceLabel: "final_response",
-            agentID: "coder",
             sessionID: "sess-done",
-            isCollapsed: false,
             isTerminal: true,
             attemptIndex: 1,
             agentExecutionID: "exec-coder-1",
@@ -2450,98 +2071,52 @@ struct Proposal103LiveAgentTimelineTests {
 
     @Test("Artifact matching requires matching attempt and rejects unattributed entries (UI-001)")
     func artifactMatchingRequiresMatchingAttemptAndRejectsUnattributed() {
-        let entryAttempt1 = RunsWorkbenchPresentationModel.TimelineEntry(
+        let entryAttempt1 = timelineEntry(
             id: "entry-att-1",
-            kind: .sessionEvent,
             title: "Step",
             detail: "Detail",
             timestamp: Date(),
             displayTime: "10:00:00",
-            stageID: "stage-1",
             surfaceLabel: "step",
-            agentID: "coder",
-            sessionID: "sess-1",
-            isCollapsed: false,
             attemptIndex: 1,
             agentExecutionID: "exec-1",
             stageExecutionID: "stage-exec-1"
         )
 
-        let entryUnattributed = RunsWorkbenchPresentationModel.TimelineEntry(
+        let entryUnattributed = timelineEntry(
             id: "entry-unatt",
-            kind: .sessionEvent,
             title: "Step",
             detail: "Detail",
             timestamp: Date(),
             displayTime: "10:00:00",
-            stageID: "stage-1",
-            surfaceLabel: "step",
-            agentID: "coder",
-            sessionID: "sess-1",
-            isCollapsed: false,
-            attemptIndex: nil,
-            agentExecutionID: nil,
-            stageExecutionID: nil
+            surfaceLabel: "step"
         )
 
-        let artifact1 = P031ArtifactViewerPresentation(
+        let artifact1 = timelineArtifact(
             artifactID: "art-1",
             stageID: "stage-1",
             stageExecutionID: "stage-exec-1",
-            stageLabel: "Implementation",
-            iteration: 1,
             attemptNumber: 1,
-            agentID: "coder",
             contractID: "contract-1",
-            format: "diff",
-            title: "Patch 1",
-            subtitle: "diff",
-            renderMode: .plainText,
-            payloadState: .available,
-            preparedPreview: nil,
-            unavailableReason: nil,
-            freshnessState: .live,
-            accessibilityLabel: "Patch 1"
+            title: "Patch 1"
         )
 
-        let artifact2 = P031ArtifactViewerPresentation(
+        let artifact2 = timelineArtifact(
             artifactID: "art-2",
             stageID: "stage-1",
             stageExecutionID: "stage-exec-2",
-            stageLabel: "Implementation",
-            iteration: 1,
             attemptNumber: 2,
-            agentID: "coder",
             contractID: "contract-2",
-            format: "diff",
-            title: "Patch 2",
-            subtitle: "diff",
-            renderMode: .plainText,
-            payloadState: .available,
-            preparedPreview: nil,
-            unavailableReason: nil,
-            freshnessState: .live,
-            accessibilityLabel: "Patch 2"
+            title: "Patch 2"
         )
 
-        let artifactMissingAttempt = P031ArtifactViewerPresentation(
+        let artifactMissingAttempt = timelineArtifact(
             artifactID: "art-missing",
             stageID: "stage-1",
             stageExecutionID: nil,
-            stageLabel: "Implementation",
-            iteration: 1,
             attemptNumber: nil,
-            agentID: "coder",
             contractID: "contract-m",
-            format: "diff",
-            title: "Patch M",
-            subtitle: "diff",
-            renderMode: .plainText,
-            payloadState: .available,
-            preparedPreview: nil,
-            unavailableReason: nil,
-            freshnessState: .live,
-            accessibilityLabel: "Patch M"
+            title: "Patch M"
         )
 
         let allArtifacts = [artifact1, artifact2, artifactMissingAttempt]
@@ -2585,23 +2160,11 @@ struct Proposal103LiveAgentTimelineTests {
             tierAttemptIndex: 1,
             triggerRaw: "timeout"
         )
-        let chain = EscalationChainStateDTO(
+        let chain = escalationChain(
             id: "esc-chain-1",
-            runId: "run-1",
-            stageId: "stage-1",
             agentId: "coder",
-            policyId: "policy-1",
-            policyHash: "hash-1",
-            statusRaw: "active",
-            currentTierId: "tier-1",
-            currentTierKindRaw: "same_backend_retry",
             chainAttemptIndex: 1,
             triggerRaw: "timeout",
-            pauseReasonRaw: nil,
-            operatorActionHint: nil,
-            runbookAnchor: nil,
-            createdAt: "2026-09-20T10:00:00Z",
-            updatedAt: "2026-09-20T10:01:00Z",
             executionMetas: [meta]
         )
 
@@ -2784,10 +2347,14 @@ struct Proposal103LiveAgentTimelineTests {
             timestamp: baseDate.addingTimeInterval(11), isStreaming: true, isTerminal: false
         )
         buffer.record(chunk2, selectedRunID: "run-1", inspectionHold: &hold, durableStageAttempt: 2)
-        hold.updateForInspected(entry: RunsWorkbenchPresentationModel.TimelineEntry(
-            id: "chunk-2", kind: .sessionEvent, title: "Working", detail: "Generating code...",
-            timestamp: baseDate.addingTimeInterval(11), displayTime: "11s", stageID: "stage-1",
-            surfaceLabel: "agent_message_chunk", agentID: "coder", sessionID: "gen-2", isCollapsed: false
+        hold.updateForInspected(entry: timelineEntry(
+            id: "chunk-2",
+            title: "Working",
+            detail: "Generating code...",
+            timestamp: baseDate.addingTimeInterval(11),
+            displayTime: "11s",
+            surfaceLabel: "agent_message_chunk",
+            sessionID: "gen-2"
         ))
 
         // Legitimate wire terminal for the post-reconnect attempt (has no explicit attemptIndex)
@@ -2808,80 +2375,53 @@ struct Proposal103LiveAgentTimelineTests {
 
     @Test("Strict artifact provenance matching rejects ambiguous and missing provenance (API-003)")
     func strictArtifactProvenanceMatchingRejectsMissingProvenance() {
-        let coderEntry = RunsWorkbenchPresentationModel.TimelineEntry(
+        let coderEntry = timelineEntry(
             id: "entry-coder",
-            kind: .sessionEvent,
             title: "Code generated",
             detail: "Done",
             timestamp: Date(),
-            displayTime: "10:00",
             stageID: "stage-impl",
             surfaceLabel: "final_response",
-            agentID: "coder",
-            sessionID: "sess-1",
-            isCollapsed: false,
             attemptIndex: 1,
             agentExecutionID: "exec-coder-1",
             stageExecutionID: "stage-impl-1"
         )
 
-        let reviewerEntry = RunsWorkbenchPresentationModel.TimelineEntry(
+        let reviewerEntry = timelineEntry(
             id: "entry-reviewer",
-            kind: .sessionEvent,
             title: "Review completed",
             detail: "Done",
             timestamp: Date(),
-            displayTime: "10:00",
             stageID: "stage-impl",
             surfaceLabel: "final_response",
             agentID: "reviewer",
             sessionID: "sess-2",
-            isCollapsed: false,
             attemptIndex: 1,
             agentExecutionID: "exec-reviewer-1",
             stageExecutionID: "stage-impl-1"
         )
 
-        let coderArtifact = P031ArtifactViewerPresentation(
+        let coderArtifact = timelineArtifact(
             artifactID: "art-1",
             stageID: "stage-impl",
             stageExecutionID: "stage-impl-1",
-            stageLabel: "Implementation",
-            iteration: 1,
             attemptNumber: 1,
-            agentID: "coder",
             sourceAgentExecutionID: "exec-coder-1",
             contractID: "contract-impl",
-            format: "diff",
-            title: "Patch",
-            subtitle: "diff",
-            renderMode: .plainText,
-            payloadState: .available,
-            preparedPreview: nil,
-            unavailableReason: nil,
-            freshnessState: .live,
-            accessibilityLabel: "Patch"
+            title: "Patch"
         )
 
-        let reviewerArtifact = P031ArtifactViewerPresentation(
+        let reviewerArtifact = timelineArtifact(
             artifactID: "art-2",
             stageID: "stage-impl",
             stageExecutionID: "stage-impl-1",
-            stageLabel: "Implementation",
-            iteration: 1,
             attemptNumber: 1,
             agentID: "reviewer",
             sourceAgentExecutionID: "exec-reviewer-1",
             contractID: "contract-review",
             format: "markdown",
             title: "Review Notes",
-            subtitle: "md",
-            renderMode: .plainText,
-            payloadState: .available,
-            preparedPreview: nil,
-            unavailableReason: nil,
-            freshnessState: .live,
-            accessibilityLabel: "Review Notes"
+            subtitle: "md"
         )
 
         // Exact matches succeed
@@ -2893,25 +2433,13 @@ struct Proposal103LiveAgentTimelineTests {
         #expect(P103TimelineComposer.matchesArtifact(entry: reviewerEntry, artifact: coderArtifact) == false)
 
         // Missing provenance fails closed (no wildcards)
-        let missingSourceArtifact = P031ArtifactViewerPresentation(
+        let missingSourceArtifact = timelineArtifact(
             artifactID: "art-missing",
             stageID: "stage-impl",
             stageExecutionID: "stage-impl-1",
-            stageLabel: "Implementation",
-            iteration: 1,
             attemptNumber: 1,
-            agentID: "coder",
-            sourceAgentExecutionID: nil,
             contractID: "contract-impl",
-            format: "diff",
-            title: "Patch",
-            subtitle: "diff",
-            renderMode: .plainText,
-            payloadState: .available,
-            preparedPreview: nil,
-            unavailableReason: nil,
-            freshnessState: .live,
-            accessibilityLabel: "Patch"
+            title: "Patch"
         )
         #expect(P103TimelineComposer.matchesArtifact(entry: coderEntry, artifact: missingSourceArtifact) == false)
     }
@@ -2966,18 +2494,36 @@ struct Proposal103LiveAgentTimelineTests {
             attemptIndex: 1
         )
 
-        let entry1 = RunsWorkbenchPresentationModel.TimelineEntry(
-            id: "e1", kind: .sessionEvent, title: "Unit tests passed", detail: "All green",
-            timestamp: Date(), displayTime: "10:01", stageID: "stage-eval", surfaceLabel: "final_response",
-            agentID: "unit_tester", sessionID: "sess-unit", isCollapsed: false, isTerminal: true,
-            attemptIndex: 1, agentExecutionID: "exec-unit-1", stageExecutionID: "stage-eval-1"
+        let entry1 = timelineEntry(
+            id: "e1",
+            title: "Unit tests passed",
+            detail: "All green",
+            timestamp: Date(),
+            displayTime: "10:01",
+            stageID: "stage-eval",
+            surfaceLabel: "final_response",
+            agentID: "unit_tester",
+            sessionID: "sess-unit",
+            isTerminal: true,
+            attemptIndex: 1,
+            agentExecutionID: "exec-unit-1",
+            stageExecutionID: "stage-eval-1"
         )
 
-        let entry2 = RunsWorkbenchPresentationModel.TimelineEntry(
-            id: "e2", kind: .sessionEvent, title: "Linter failed", detail: "Syntax error",
-            timestamp: Date(), displayTime: "10:01", stageID: "stage-eval", surfaceLabel: "final_response",
-            agentID: "lint_checker", sessionID: "sess-lint", isCollapsed: false, isTerminal: true,
-            attemptIndex: 1, agentExecutionID: "exec-lint-1", stageExecutionID: "stage-eval-1"
+        let entry2 = timelineEntry(
+            id: "e2",
+            title: "Linter failed",
+            detail: "Syntax error",
+            timestamp: Date(),
+            displayTime: "10:01",
+            stageID: "stage-eval",
+            surfaceLabel: "final_response",
+            agentID: "lint_checker",
+            sessionID: "sess-lint",
+            isTerminal: true,
+            attemptIndex: 1,
+            agentExecutionID: "exec-lint-1",
+            stageExecutionID: "stage-eval-1"
         )
 
         let stageExecs = [
@@ -3006,21 +2552,29 @@ struct Proposal103LiveAgentTimelineTests {
 
     @Test("Fallback lane max attempt evaluates durableStageAttempt for supersession (ARCH-001)")
     func fallbackLaneMaxAttemptEvaluatesDurableStageAttempt() {
-        let oldEntry = RunsWorkbenchPresentationModel.TimelineEntry(
-            id: "old-1", kind: .sessionEvent, title: "Old attempt", detail: "Done",
-            timestamp: Date(timeIntervalSince1970: 1000), displayTime: "10:00",
-            stageID: "stage-1", surfaceLabel: "final_response", agentID: "coder",
-            sessionID: "sess-old", isCollapsed: false, isTerminal: true, attemptIndex: 1,
-            agentExecutionID: "exec-1", stageExecutionID: "s-1"
+        let oldEntry = timelineEntry(
+            id: "old-1",
+            title: "Old attempt",
+            detail: "Done",
+            timestamp: Date(timeIntervalSince1970: 1000),
+            surfaceLabel: "final_response",
+            sessionID: "sess-old",
+            isTerminal: true,
+            attemptIndex: 1,
+            agentExecutionID: "exec-1",
+            stageExecutionID: "s-1"
         )
 
         // Durable stage attempt is now 2, but there are no current active descriptors or attempt-2 entries yet
         let groups = P103TimelineComposer.composeStageGroups(
             stages: [
-                RunsWorkbenchPresentationModel.StageCard(
-                    id: "stage-1", ordinal: 1, title: "Stage 1", ownerAgentTitle: "Coder",
-                    status: "running", statusText: "Running", isCurrent: true,
-                    attemptNumber: 2
+                runningStage(
+                    id: "stage-1",
+                    title: "Stage 1",
+                    ownerAgentTitle: "Coder",
+                    statusText: "Running",
+                    attemptNumber: 2,
+                    startedLabel: nil
                 )
             ],
             activeAgents: [],

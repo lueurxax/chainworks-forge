@@ -208,33 +208,22 @@ private func graphqlCasedTerminalPayloadJSON(status: String, errorCode: String?)
 
 // MARK: - Immediate fetcher stubs
 
-private struct ImmediateDisabledFetcher: TempArtifactInventoryFetching {
-    func fetchInventory(runID: String) async -> Result<TempArtifactInventoryResponse, Error> {
-        let data = disabledPayloadJSON.data(using: .utf8)!
-        let r = try! JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        return .success(r)
-    }
-}
+private struct SnapshotFetcher: TempArtifactInventoryFetching {
+    let payload: String
 
-private struct ImmediateCompleteFetcher: TempArtifactInventoryFetching {
     func fetchInventory(runID: String) async -> Result<TempArtifactInventoryResponse, Error> {
-        let data = completeRowPayloadJSON.data(using: .utf8)!
-        let r = try! JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        return .success(r)
+        let response = try! JSONDecoder().decode(TempArtifactInventoryResponse.self, from: Data(payload.utf8))
+        return .success(response)
     }
 }
 
 private struct OperatorVisibleCapabilityDisabledRefreshFetcher: TempArtifactInventoryFetching {
     func fetchInventory(runID: String) async -> Result<TempArtifactInventoryResponse, Error> {
-        let data = disabledPayloadJSON.data(using: .utf8)!
-        let response = try! JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        return .success(response)
+        await SnapshotFetcher(payload: disabledPayloadJSON).fetchInventory(runID: runID)
     }
 
     func fetchInventoryCapability(runID: String) async -> Result<TempArtifactInventoryResponse, Error> {
-        let data = completeRowPayloadJSON.data(using: .utf8)!
-        let response = try! JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        return .success(response)
+        await SnapshotFetcher(payload: completeRowPayloadJSON).fetchInventory(runID: runID)
     }
 }
 
@@ -287,6 +276,13 @@ private final class SequencedFetcher: TempArtifactInventoryFetching {
 @Suite("P089TempArtifactInventory", .serialized, .tags(.fast))
 struct P089TempArtifactInventoryTests {
 
+    private func makeInventoryModel(
+        _ fetcher: any TempArtifactInventoryFetching,
+        announcer: (any TempArtifactAccessibilityAnnouncing)? = nil
+    ) -> TempArtifactInventoryViewModel {
+        TempArtifactInventoryViewModel(fetcher: fetcher, announcer: announcer ?? NullAnnouncer())
+    }
+
     // MARK: - Visibility store
 
     @Test("Visibility store defaults to false when key is absent")
@@ -331,20 +327,14 @@ struct P089TempArtifactInventoryTests {
 
     @Test("Backend visibility fails closed until capability mode is known")
     func backendVisibilityFailsClosedBeforeCapabilityReadback() {
-        let viewModel = TempArtifactInventoryViewModel(
-            fetcher: ImmediateCompleteFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let viewModel = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
         #expect(viewModel.backendVisibilityMode == nil)
         #expect(viewModel.isBackendAuthorizedForVisibleSurface == false)
     }
 
     @Test("operator_visible capability authorizes the surface without accepting scan rows")
     func operatorVisibleCapabilityAuthorizesSurface() async {
-        let viewModel = TempArtifactInventoryViewModel(
-            fetcher: ImmediateCompleteFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let viewModel = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
         viewModel.resolveBackendVisibility(runID: "run-1")
         await Task.yield()
         await Task.yield()
@@ -356,10 +346,7 @@ struct P089TempArtifactInventoryTests {
 
     @Test("disabled capability keeps the surface hidden")
     func disabledCapabilityKeepsSurfaceHidden() async {
-        let viewModel = TempArtifactInventoryViewModel(
-            fetcher: ImmediateDisabledFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let viewModel = makeInventoryModel(SnapshotFetcher(payload: disabledPayloadJSON))
         viewModel.resolveBackendVisibility(runID: "run-1")
         await Task.yield()
         await Task.yield()
@@ -369,10 +356,7 @@ struct P089TempArtifactInventoryTests {
 
     @Test("Accepted refresh mode revokes stale operator-visible capability")
     func acceptedRefreshModeRevokesStaleCapability() async {
-        let viewModel = TempArtifactInventoryViewModel(
-            fetcher: OperatorVisibleCapabilityDisabledRefreshFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let viewModel = makeInventoryModel(OperatorVisibleCapabilityDisabledRefreshFetcher())
 
         viewModel.resolveBackendVisibility(runID: "run-1")
         for _ in 0..<20 where viewModel.backendVisibilityMode == nil {
@@ -472,7 +456,7 @@ struct P089TempArtifactInventoryTests {
         }
 
         let fetcher = SequencedFetcher(results: [.success(response)])
-        let viewModel = TempArtifactInventoryViewModel(fetcher: fetcher, announcer: NullAnnouncer())
+        let viewModel = makeInventoryModel(fetcher)
         viewModel.beginRefresh(runID: "test-run")
         await Task.yield()
         await Task.yield()
@@ -630,10 +614,7 @@ struct P089TempArtifactInventoryTests {
     @MainActor
     @Test("View model initial state is firstLoad")
     func viewModelInitialStateIsFirstLoad() {
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateDisabledFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: disabledPayloadJSON))
         #expect(vm.viewState == .firstLoad)
         #expect(vm.acceptedGenerationID == nil)
         #expect(vm.inFlightGenerationID == nil)
@@ -645,10 +626,7 @@ struct P089TempArtifactInventoryTests {
     @MainActor
     @Test("beginRefresh transitions to loading state")
     func beginRefreshTransitionsToLoading() {
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateDisabledFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: disabledPayloadJSON))
         vm.beginRefresh(runID: "run-1")
         #expect(vm.viewState == .loadingWithoutPrior)
         #expect(vm.inFlightGenerationID != nil)
@@ -658,10 +636,7 @@ struct P089TempArtifactInventoryTests {
     @MainActor
     @Test("cancelRefresh clears inFlightGenerationID after task acknowledgement")
     func cancelRefreshClearsInFlight() async {
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateDisabledFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: disabledPayloadJSON))
         vm.beginRefresh(runID: "run-1")
         vm.cancelRefresh()
         for _ in 0..<20 where vm.inFlightGenerationID != nil {
@@ -674,10 +649,7 @@ struct P089TempArtifactInventoryTests {
     @Test("Explicit cancellation waits for acknowledgement and renders cancelled terminal state")
     func explicitCancellationRendersTerminalState() async {
         let announcer = SpyAnnouncer()
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: CancellationAcknowledgingFetcher(),
-            announcer: announcer
-        )
+        let vm = makeInventoryModel(CancellationAcknowledgingFetcher(), announcer: announcer)
         vm.setSceneActivity(isVisible: true, isFocused: true)
         vm.beginRefresh(runID: "run-1")
         await Task.yield()
@@ -698,10 +670,7 @@ struct P089TempArtifactInventoryTests {
     func selectRowEnablesCopyCommand() throws {
         let data = try #require(completeRowPayloadJSON.data(using: .utf8))
         let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateCompleteFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
         let row = response.rows[0]
         vm.selectRow(row)
         #expect(vm.focusedCopyCommandEnabled == true)
@@ -713,10 +682,7 @@ struct P089TempArtifactInventoryTests {
     func deselectRowDisablesCopyCommand() throws {
         let data = try #require(completeRowPayloadJSON.data(using: .utf8))
         let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateCompleteFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
         vm.selectRow(response.rows[0])
         vm.selectRow(nil)
         #expect(vm.focusedCopyCommandEnabled == false)
@@ -726,10 +692,7 @@ struct P089TempArtifactInventoryTests {
     @MainActor
     @Test("onSceneClose cancels refresh and clears state")
     func onSceneCloseClearsState() {
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateDisabledFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: disabledPayloadJSON))
         vm.beginRefresh(runID: "run-1")
         vm.onSceneClose()
         #expect(vm.inFlightGenerationID == nil)
@@ -742,10 +705,7 @@ struct P089TempArtifactInventoryTests {
     func onFocusTransferDisablesCopyCommand() throws {
         let data = try #require(completeRowPayloadJSON.data(using: .utf8))
         let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateCompleteFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
         vm.selectRow(response.rows[0])
         vm.onFocusTransfer()
         #expect(vm.focusedCopyCommandEnabled == false)
@@ -755,10 +715,7 @@ struct P089TempArtifactInventoryTests {
     @Test("Focus transfer clears an in-flight refresh without a cancellation banner")
     func focusTransferClearsInFlightRefresh() async {
         let announcer = SpyAnnouncer()
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: CancellationAcknowledgingFetcher(),
-            announcer: announcer
-        )
+        let vm = makeInventoryModel(CancellationAcknowledgingFetcher(), announcer: announcer)
         vm.setSceneActivity(isVisible: true, isFocused: true)
         vm.beginRefresh(runID: "run-1")
         #expect(vm.inFlightGenerationID != nil)
@@ -777,10 +734,7 @@ struct P089TempArtifactInventoryTests {
     func beginRefreshPreservesSelectedRowIdentity() throws {
         let data = try #require(completeRowPayloadJSON.data(using: .utf8))
         let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateCompleteFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
         vm.selectRow(response.rows[0])
         #expect(vm.selectedRowIdentity != nil)
         #expect(vm.focusedCopyCommandEnabled == true)
@@ -796,10 +750,7 @@ struct P089TempArtifactInventoryTests {
     func cancelRefreshPreservesSelectedRowIdentity() throws {
         let data = try #require(completeRowPayloadJSON.data(using: .utf8))
         let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateCompleteFetcher(),
-            announcer: NullAnnouncer()
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
         vm.selectRow(response.rows[0])
         vm.beginRefresh(runID: "run-1")
         vm.cancelRefresh()
@@ -816,10 +767,7 @@ struct P089TempArtifactInventoryTests {
             .success(response),
             .failure(P089TestFetchError.failed),
         ])
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: fetcher,
-            announcer: NullAnnouncer()
-        )
+        let vm = makeInventoryModel(fetcher)
 
         vm.beginRefresh(runID: "run-1")
         await Task.yield()
@@ -885,10 +833,7 @@ struct P089TempArtifactInventoryTests {
     @Test("Complete payload announces item count, not a generic success message")
     func completeAnnouncementIncludesItemCount() async throws {
         let announcer = SpyAnnouncer()
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateCompleteFetcher(),
-            announcer: announcer
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON), announcer: announcer)
         vm.setSceneActivity(isVisible: true, isFocused: true)
         vm.beginRefresh(runID: "run-1")
         await Task.yield()
@@ -903,10 +848,7 @@ struct P089TempArtifactInventoryTests {
         // complete" regardless of status, so a disabled backend told VoiceOver
         // users a scan had succeeded.
         let announcer = SpyAnnouncer()
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateDisabledFetcher(),
-            announcer: announcer
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: disabledPayloadJSON), announcer: announcer)
         vm.setSceneActivity(isVisible: true, isFocused: true)
         vm.beginRefresh(runID: "run-1")
         await Task.yield()
@@ -922,7 +864,7 @@ struct P089TempArtifactInventoryTests {
         // VoiceOver users.
         let announcer = SpyAnnouncer()
         let fetcher = SequencedFetcher(results: [.failure(P089TestFetchError.failed)])
-        let vm = TempArtifactInventoryViewModel(fetcher: fetcher, announcer: announcer)
+        let vm = makeInventoryModel(fetcher, announcer: announcer)
         vm.setSceneActivity(isVisible: true, isFocused: true)
         vm.beginRefresh(runID: "run-1")
         await Task.yield()
@@ -934,10 +876,7 @@ struct P089TempArtifactInventoryTests {
     @Test("Terminal announcement is suppressed when the scene cannot announce")
     func announcementSuppressedWhenSceneCannotAnnounce() async {
         let announcer = SpyAnnouncer()
-        let vm = TempArtifactInventoryViewModel(
-            fetcher: ImmediateCompleteFetcher(),
-            announcer: announcer
-        )
+        let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON), announcer: announcer)
         // No setSceneActivity call: sceneCanAnnounce defaults to false.
         vm.beginRefresh(runID: "run-1")
         await Task.yield()
