@@ -1,4 +1,111 @@
 use super::*;
+use domain::validation::{OutputValidationResult, ValidationFailureClass, ValidationStatus};
+
+// boundary-no-op: Test fixtures supply provider responses and prior validation outcomes
+// independently of the executor behavior being tested.
+fn captured_output(declared: DeclaredOutput, machine_bytes: Option<Vec<u8>>) -> CapturedOutput {
+    CapturedOutput {
+        declared,
+        machine_bytes,
+        companion_bytes: None,
+    }
+}
+
+fn provider_envelope(name: impl Into<String>, content: Vec<u8>) -> acp::DiscoveredArtifact {
+    acp::DiscoveredArtifact {
+        name: name.into(),
+        content,
+        source_path: None,
+        source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+    }
+}
+
+fn chainworks_output(name: impl Into<String>, content: Vec<u8>) -> acp::DiscoveredArtifact {
+    acp::DiscoveredArtifact {
+        source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
+        ..provider_envelope(name, content)
+    }
+}
+
+fn workspace_specs(declared: &[DeclaredOutput], workspace: &Path) -> Vec<ExpectedOutputSpec> {
+    build_expected_output_specs(declared, workspace.to_str().unwrap(), None, None, false)
+}
+
+fn run_root_specs(declared: &[DeclaredOutput], root: &Path) -> Vec<ExpectedOutputSpec> {
+    let path = root.to_str().unwrap();
+    build_expected_output_specs(declared, path, None, Some(path), false)
+}
+
+impl DeclaredOutputDiscoverySettlement {
+    fn captured(&self, declared: &[DeclaredOutput]) -> Vec<CapturedOutput> {
+        build_captured_outputs_from_discovery_decisions(
+            declared,
+            &self.decisions,
+            &self.accepted_payloads,
+        )
+    }
+}
+
+fn passed_output(
+    name: &str,
+    contract: Option<&str>,
+    raw_payload_size: usize,
+) -> OutputValidationResult {
+    OutputValidationResult {
+        output_name: name.to_owned(),
+        contract_id: contract.map(str::to_owned),
+        status: ValidationStatus::Passed,
+        missing_fields: Vec::new(),
+        validation_error: None,
+        raw_payload_size,
+    }
+}
+
+fn failed_output(
+    name: &str,
+    contract: &str,
+    raw_size: usize,
+    error: &str,
+    missing_fields: &[&str],
+) -> OutputValidationResult {
+    OutputValidationResult {
+        status: ValidationStatus::Failed,
+        missing_fields: missing_fields
+            .iter()
+            .map(|field| (*field).to_owned())
+            .collect(),
+        validation_error: Some(error.to_owned()),
+        ..passed_output(name, Some(contract), raw_size)
+    }
+}
+
+fn validation_summary(
+    output_results: Vec<OutputValidationResult>,
+    raw_output_exists: bool,
+    failure: Option<(ValidationFailureClass, &str)>,
+) -> TaskValidationSummary {
+    let (failure_class, failure_summary) = failure
+        .map(|(class, message)| (class, message.to_owned()))
+        .unzip();
+    TaskValidationSummary {
+        output_results,
+        contract_metadata: vec![],
+        raw_output_exists,
+        failure_class,
+        failure_summary,
+    }
+}
+
+fn no_output_produced() -> TaskValidationSummary {
+    validation_summary(
+        vec![],
+        false,
+        Some((
+            ValidationFailureClass::NoOutputProduced,
+            "required output was not produced",
+        )),
+    )
+}
 
 #[tokio::test]
 async fn proposal_065_operator_retry_instruction_reaches_prompt_and_delivery_readback() {
@@ -423,6 +530,55 @@ fn json_output_schema(contract_id: &str, required_fields: &[&str]) -> workflow::
     }
 }
 
+fn implementation_progress_output() -> DeclaredOutput {
+    declared_output(
+        "implementation_progress",
+        "/workspace/.chainworks/implementation/progress.json",
+        Some(json_output_schema(
+            "implementation_progress",
+            &[
+                "status",
+                "current_phase",
+                "completed_items",
+                "deferred_items",
+                "notes",
+            ],
+        )),
+    )
+}
+
+fn implementation_assessment_output(extra_required_fields: &[&str]) -> DeclaredOutput {
+    let mut fields = extra_required_fields.to_vec();
+    fields.extend([
+        "implementation_complete",
+        "verification_green",
+        "remaining_code_tasks",
+        "handoff_tasks",
+        "known_risks",
+        "tests_run",
+        "docs_impacted",
+    ]);
+    declared_output(
+        "implementation_self_assessment",
+        "/workspace/.chainworks/implementation/self-assessment.json",
+        Some(json_output_schema(
+            "implementation_self_assessment_v2",
+            &fields,
+        )),
+    )
+}
+
+fn absent_output(spec: &ExpectedOutputSpec) -> PrePromptExpectedOutputMetadata {
+    PrePromptExpectedOutputMetadata::absent(spec, &test_pre_prompt_context())
+}
+
+fn output_before_prompt(spec: &ExpectedOutputSpec) -> PrePromptExpectedOutputMetadata {
+    StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
+        spec,
+        &test_pre_prompt_context(),
+    )
+}
+
 fn test_pre_prompt_context() -> PrePromptExpectedOutputContext {
     PrePromptExpectedOutputContext {
         agent_execution_id: "agent-exec-1".into(),
@@ -436,20 +592,15 @@ fn test_pre_prompt_context() -> PrePromptExpectedOutputContext {
 
 #[test]
 fn command_failed_control_plane_manifest_marks_evidence_incomplete() {
-    let mut summary = TaskValidationSummary {
-        output_results: vec![domain::validation::OutputValidationResult {
-            output_name: "changed_files_manifest".to_string(),
-            contract_id: Some("changed_files_manifest".to_string()),
-            status: domain::validation::ValidationStatus::Passed,
-            missing_fields: Vec::new(),
-            validation_error: None,
-            raw_payload_size: 128,
-        }],
-        contract_metadata: Vec::new(),
-        raw_output_exists: true,
-        failure_class: None,
-        failure_summary: None,
-    };
+    let mut summary = validation_summary(
+        vec![passed_output(
+            "changed_files_manifest",
+            Some("changed_files_manifest"),
+            128,
+        )],
+        true,
+        None,
+    );
 
     enforce_changed_files_manifest_evidence_status(
         &mut summary,
@@ -1641,20 +1792,7 @@ fn runtime_invocation_contract_spells_out_docs_noop_outputs() {
 
 #[test]
 fn runtime_invocation_contract_includes_contract_complete_skeletons() {
-    let declared_outputs = vec![declared_output(
-        "implementation_progress",
-        "/workspace/.chainworks/implementation/progress.json",
-        Some(json_output_schema(
-            "implementation_progress",
-            &[
-                "status",
-                "current_phase",
-                "completed_items",
-                "deferred_items",
-                "notes",
-            ],
-        )),
-    )];
+    let declared_outputs = vec![implementation_progress_output()];
 
     let prompt = prompt_with_runtime_invocation_contract(
         "Implement".to_string(),
@@ -1686,22 +1824,20 @@ fn output_contract_repair_prompt_names_missing_outputs_and_exact_envelopes() {
         "/workspace/.chainworks/review/implementation-summary.json",
         None,
     )];
-    let validation = TaskValidationSummary {
-        output_results: vec![domain::validation::OutputValidationResult {
-            output_name: "implementation_review_summary".to_string(),
-            contract_id: Some("implementation_review_summary_v1".to_string()),
-            status: domain::validation::ValidationStatus::Failed,
-            missing_fields: vec!["status".to_string()],
-            validation_error: Some("required output was not produced".to_string()),
-            raw_payload_size: 0,
-        }],
-        contract_metadata: vec![],
-        raw_output_exists: false,
-        failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-        failure_summary: Some(
-            "implementation_review_summary: required output was not produced".to_string(),
-        ),
-    };
+    let validation = validation_summary(
+        vec![failed_output(
+            "implementation_review_summary",
+            "implementation_review_summary_v1",
+            0,
+            "required output was not produced",
+            &["status"],
+        )],
+        false,
+        Some((
+            ValidationFailureClass::NoOutputProduced,
+            "implementation_review_summary: required output was not produced",
+        )),
+    );
 
     let prompt = output_contract_repair_prompt(
         &validation,
@@ -1779,22 +1915,20 @@ fn malformed_chainworks_output_rewrites_validation_for_repairable_failed_output(
         )),
     )];
     let malformed = r#"{"CHAINWORKS_OUTPUT":{"/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
-    let mut validation = TaskValidationSummary {
-        output_results: vec![domain::validation::OutputValidationResult {
-            output_name: "proposal_review_summary".to_string(),
-            contract_id: Some("proposal_review_v1".to_string()),
-            status: domain::validation::ValidationStatus::Failed,
-            missing_fields: Vec::new(),
-            validation_error: Some("required output was not produced".to_string()),
-            raw_payload_size: 0,
-        }],
-        contract_metadata: vec![],
-        raw_output_exists: false,
-        failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-        failure_summary: Some(
-            "proposal_review_summary: required output was not produced".to_string(),
-        ),
-    };
+    let mut validation = validation_summary(
+        vec![failed_output(
+            "proposal_review_summary",
+            "proposal_review_v1",
+            0,
+            "required output was not produced",
+            &[],
+        )],
+        false,
+        Some((
+            ValidationFailureClass::NoOutputProduced,
+            "proposal_review_summary: required output was not produced",
+        )),
+    );
     let capture = acp::AcpCompletionTextCaptureMetadata {
         capture_status: acp::AcpCompletionCaptureStatus::Captured,
         capture_source: Some(acp::AcpCompletionCaptureSource::TerminalFinalResponse),
@@ -1839,37 +1973,8 @@ fn malformed_chainworks_output_rewrites_validation_for_repairable_failed_output(
 #[test]
 fn output_contract_repair_prompt_uses_contract_complete_skeletons() {
     let declared_outputs = vec![
-        declared_output(
-            "implementation_progress",
-            "/workspace/.chainworks/implementation/progress.json",
-            Some(json_output_schema(
-                "implementation_progress",
-                &[
-                    "status",
-                    "current_phase",
-                    "completed_items",
-                    "deferred_items",
-                    "notes",
-                ],
-            )),
-        ),
-        declared_output(
-            "implementation_self_assessment",
-            "/workspace/.chainworks/implementation/self-assessment.json",
-            Some(json_output_schema(
-                "implementation_self_assessment_v2",
-                &[
-                    "status",
-                    "implementation_complete",
-                    "verification_green",
-                    "remaining_code_tasks",
-                    "handoff_tasks",
-                    "known_risks",
-                    "tests_run",
-                    "docs_impacted",
-                ],
-            )),
-        ),
+        implementation_progress_output(),
+        implementation_assessment_output(&["status"]),
         declared_output(
             "tests_result",
             "/workspace/.chainworks/implementation/tests-result.json",
@@ -1879,8 +1984,8 @@ fn output_contract_repair_prompt_uses_contract_complete_skeletons() {
             )),
         ),
     ];
-    let validation = TaskValidationSummary {
-        output_results: declared_outputs
+    let validation = validation_summary(
+        declared_outputs
             .iter()
             .map(|output| domain::validation::OutputValidationResult {
                 output_name: output.output_name.clone(),
@@ -1898,11 +2003,12 @@ fn output_contract_repair_prompt_uses_contract_complete_skeletons() {
                 raw_payload_size: 8,
             })
             .collect(),
-        contract_metadata: vec![],
-        raw_output_exists: true,
-        failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-        failure_summary: Some("missing required fields".to_string()),
-    };
+        true,
+        Some((
+            ValidationFailureClass::OutputContractMismatch,
+            "missing required fields",
+        )),
+    );
 
     let prompt = output_contract_repair_prompt(
         &validation,
@@ -1931,39 +2037,11 @@ fn output_contract_repair_prompt_uses_contract_complete_skeletons() {
 #[test]
 fn code_writer_completion_repair_prompt_prefers_output_name_keys() {
     let declared_outputs = vec![
-        declared_output(
-            "implementation_progress",
-            "/workspace/.chainworks/implementation/progress.json",
-            Some(json_output_schema(
-                "implementation_progress",
-                &[
-                    "status",
-                    "current_phase",
-                    "completed_items",
-                    "deferred_items",
-                    "notes",
-                ],
-            )),
-        ),
-        declared_output(
-            "implementation_self_assessment",
-            "/workspace/.chainworks/implementation/self-assessment.json",
-            Some(json_output_schema(
-                "implementation_self_assessment_v2",
-                &[
-                    "implementation_complete",
-                    "verification_green",
-                    "remaining_code_tasks",
-                    "handoff_tasks",
-                    "known_risks",
-                    "tests_run",
-                    "docs_impacted",
-                ],
-            )),
-        ),
+        implementation_progress_output(),
+        implementation_assessment_output(&[]),
     ];
-    let validation = TaskValidationSummary {
-        output_results: declared_outputs
+    let validation = validation_summary(
+        declared_outputs
             .iter()
             .map(|output| domain::validation::OutputValidationResult {
                 output_name: output.output_name.clone(),
@@ -1977,11 +2055,12 @@ fn code_writer_completion_repair_prompt_prefers_output_name_keys() {
                 raw_payload_size: 0,
             })
             .collect(),
-        contract_metadata: vec![],
-        raw_output_exists: true,
-        failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-        failure_summary: Some("required output was not produced".to_string()),
-    };
+        true,
+        Some((
+            ValidationFailureClass::NoOutputProduced,
+            "required output was not produced",
+        )),
+    );
 
     let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
 
@@ -2011,32 +2090,23 @@ fn code_writer_completion_repair_prompt_examples_only_failed_outputs() {
             )),
         ),
     ];
-    let validation = TaskValidationSummary {
-        output_results: vec![
-            domain::validation::OutputValidationResult {
-                output_name: "proposal_current".to_string(),
-                contract_id: Some("proposal_current_v1".to_string()),
-                status: domain::validation::ValidationStatus::Passed,
-                missing_fields: vec![],
-                validation_error: None,
-                raw_payload_size: 130_000,
-            },
-            domain::validation::OutputValidationResult {
-                output_name: "proposal_feedback_coverage".to_string(),
-                contract_id: Some("proposal_feedback_coverage_v1".to_string()),
-                status: domain::validation::ValidationStatus::Failed,
-                missing_fields: vec!["covered_feedback".to_string()],
-                validation_error: Some("required output was not produced".to_string()),
-                raw_payload_size: 0,
-            },
+    let validation = validation_summary(
+        vec![
+            passed_output("proposal_current", Some("proposal_current_v1"), 130_000),
+            failed_output(
+                "proposal_feedback_coverage",
+                "proposal_feedback_coverage_v1",
+                0,
+                "required output was not produced",
+                &["covered_feedback"],
+            ),
         ],
-        contract_metadata: vec![],
-        raw_output_exists: true,
-        failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-        failure_summary: Some(
-            "proposal_feedback_coverage: required output was not produced".to_string(),
-        ),
-    };
+        true,
+        Some((
+            ValidationFailureClass::NoOutputProduced,
+            "proposal_feedback_coverage: required output was not produced",
+        )),
+    );
 
     let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
 
@@ -2049,59 +2119,28 @@ fn code_writer_completion_repair_prompt_examples_only_failed_outputs() {
 #[test]
 fn code_writer_completion_repair_prompt_omits_outputs_that_already_passed() {
     let declared_outputs = vec![
-        declared_output(
-            "implementation_progress",
-            "/workspace/.chainworks/implementation/progress.json",
-            Some(json_output_schema(
-                "implementation_progress",
-                &[
-                    "status",
-                    "current_phase",
-                    "completed_items",
-                    "deferred_items",
-                    "notes",
-                ],
-            )),
-        ),
-        declared_output(
-            "implementation_self_assessment",
-            "/workspace/.chainworks/implementation/self-assessment.json",
-            Some(json_output_schema(
-                "implementation_self_assessment_v2",
-                &[
-                    "implementation_complete",
-                    "verification_green",
-                    "remaining_code_tasks",
-                    "handoff_tasks",
-                    "known_risks",
-                    "tests_run",
-                    "docs_impacted",
-                ],
-            )),
-        ),
+        implementation_progress_output(),
+        implementation_assessment_output(&[]),
         declared_output(
             "tests_result",
             "/workspace/.chainworks/implementation/tests.json",
             Some(json_output_schema("tests_result", &["status", "summary"])),
         ),
     ];
-    let validation = TaskValidationSummary {
-        output_results: vec![domain::validation::OutputValidationResult {
-            output_name: "implementation_self_assessment".to_string(),
-            contract_id: Some("implementation_self_assessment_v2".to_string()),
-            status: domain::validation::ValidationStatus::Failed,
-            missing_fields: vec![],
-            validation_error: Some(
-                "/handoff_tasks/1/owner_class: unknown handoff owner_class: manual_code"
-                    .to_string(),
-            ),
-            raw_payload_size: 128,
-        }],
-        contract_metadata: vec![],
-        raw_output_exists: true,
-        failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-        failure_summary: Some("implementation_self_assessment rejected".to_string()),
-    };
+    let validation = validation_summary(
+        vec![failed_output(
+            "implementation_self_assessment",
+            "implementation_self_assessment_v2",
+            128,
+            "/handoff_tasks/1/owner_class: unknown handoff owner_class: manual_code",
+            &[],
+        )],
+        true,
+        Some((
+            ValidationFailureClass::OutputContractMismatch,
+            "implementation_self_assessment rejected",
+        )),
+    );
 
     let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
 
@@ -2115,38 +2154,21 @@ fn code_writer_completion_repair_prompt_omits_outputs_that_already_passed() {
 
 #[test]
 fn code_writer_completion_repair_prompt_lists_allowed_handoff_owner_classes() {
-    let declared_outputs = vec![declared_output(
-        "implementation_self_assessment",
-        "/workspace/.chainworks/implementation/self-assessment.json",
-        Some(json_output_schema(
+    let declared_outputs = vec![implementation_assessment_output(&[])];
+    let validation = validation_summary(
+        vec![failed_output(
+            "implementation_self_assessment",
             "implementation_self_assessment_v2",
-            &[
-                "implementation_complete",
-                "verification_green",
-                "remaining_code_tasks",
-                "handoff_tasks",
-                "known_risks",
-                "tests_run",
-                "docs_impacted",
-            ],
+            128,
+            "invalid handoff owner_class: code_writer is not allowed",
+            &[],
+        )],
+        true,
+        Some((
+            ValidationFailureClass::OutputContractMismatch,
+            "invalid handoff owner_class",
         )),
-    )];
-    let validation = TaskValidationSummary {
-        output_results: vec![domain::validation::OutputValidationResult {
-            output_name: "implementation_self_assessment".to_string(),
-            contract_id: Some("implementation_self_assessment_v2".to_string()),
-            status: domain::validation::ValidationStatus::Failed,
-            missing_fields: vec![],
-            validation_error: Some(
-                "invalid handoff owner_class: code_writer is not allowed".to_string(),
-            ),
-            raw_payload_size: 128,
-        }],
-        contract_metadata: vec![],
-        raw_output_exists: true,
-        failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-        failure_summary: Some("invalid handoff owner_class".to_string()),
-    };
+    );
 
     let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
 
@@ -2164,37 +2186,8 @@ fn code_writer_completion_repair_prompt_lists_allowed_handoff_owner_classes() {
 #[test]
 fn proposal_090_repair_validation_merges_repaired_outputs_with_original_passes() {
     let declared_outputs = vec![
-        declared_output(
-            "implementation_progress",
-            "/workspace/.chainworks/implementation/progress.json",
-            Some(json_output_schema(
-                "implementation_progress",
-                &[
-                    "status",
-                    "current_phase",
-                    "completed_items",
-                    "deferred_items",
-                    "notes",
-                ],
-            )),
-        ),
-        declared_output(
-            "implementation_self_assessment",
-            "/workspace/.chainworks/implementation/self-assessment.json",
-            Some(json_output_schema(
-                "implementation_self_assessment_v2",
-                &[
-                    "status",
-                    "implementation_complete",
-                    "verification_green",
-                    "remaining_code_tasks",
-                    "handoff_tasks",
-                    "known_risks",
-                    "tests_run",
-                    "docs_impacted",
-                ],
-            )),
-        ),
+        implementation_progress_output(),
+        implementation_assessment_output(&["status"]),
         declared_output(
             "tests_result",
             "/workspace/.chainworks/implementation/tests.json",
@@ -2206,44 +2199,20 @@ fn proposal_090_repair_validation_merges_repaired_outputs_with_original_passes()
     ];
 
     let original = vec![
-            CapturedOutput {
-                declared: declared_outputs[0].clone(),
-                machine_bytes: Some(
+            captured_output(declared_outputs[0].clone(), Some(
                     br#"{"status":"complete","current_phase":"implementation","completed_items":[],"deferred_items":[],"notes":""}"#
                         .to_vec(),
-                ),
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared_outputs[1].clone(),
-                machine_bytes: None,
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared_outputs[2].clone(),
-                machine_bytes: Some(br#"{"status":"green","summary":""}"#.to_vec()),
-                companion_bytes: None,
-            },
+                )),
+            captured_output(declared_outputs[1].clone(), None),
+            captured_output(declared_outputs[2].clone(), Some(br#"{"status":"green","summary":""}"#.to_vec())),
         ];
     let repair = vec![
-            CapturedOutput {
-                declared: declared_outputs[0].clone(),
-                machine_bytes: None,
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared_outputs[1].clone(),
-                machine_bytes: Some(
+            captured_output(declared_outputs[0].clone(), None),
+            captured_output(declared_outputs[1].clone(), Some(
                     br#"{"status":"complete","implementation_complete":true,"verification_green":true,"remaining_code_tasks":[],"handoff_tasks":[{"owner_class":"ops","target_stage":"pre_push","blocking_review":false,"summary":"clean up","evidence":"validation failure repaired through completion repair"}],"known_risks":[],"tests_run":["./scripts/test-gate.sh proposal-058"],"docs_impacted":[]}"#
                         .to_vec(),
-                ),
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared_outputs[2].clone(),
-                machine_bytes: None,
-                companion_bytes: None,
-            },
+                )),
+            captured_output(declared_outputs[2].clone(), None),
         ];
 
     let merged = merge_repair_captured_outputs(&original, &repair);
@@ -2434,19 +2403,18 @@ fn proposal_writer_conflict_resolution_requires_machine_acknowledgement() {
         None,
     );
 
-    let stale_summary = CapturedOutput {
-        declared: declared.clone(),
-        machine_bytes: Some(br#"{"proposal_revision_id":"P041-r10"}"#.to_vec()),
-        companion_bytes: None,
-    };
+    let stale_summary = captured_output(
+        declared.clone(),
+        Some(br#"{"proposal_revision_id":"P041-r10"}"#.to_vec()),
+    );
     assert!(
         !proposal_writer_conflict_resolution_is_acknowledged(&[stale_summary], &required),
         "a formally valid but stale proposal summary must not satisfy the conflict resolution gate"
     );
 
-    let acknowledged_summary = CapturedOutput {
+    let acknowledged_summary = captured_output(
         declared,
-        machine_bytes: Some(
+        Some(
             serde_json::json!({
                 "proposal_revision_id": "P041-r11",
                 "workflow_conflict_resolution": {
@@ -2464,8 +2432,7 @@ fn proposal_writer_conflict_resolution_requires_machine_acknowledgement() {
             .to_string()
             .into_bytes(),
         ),
-        companion_bytes: None,
-    };
+    );
     assert!(proposal_writer_conflict_resolution_is_acknowledged(
         &[acknowledged_summary],
         &required
@@ -2496,9 +2463,9 @@ fn proposal_writer_backlog_alignment_rejects_stale_blocker_ids() {
         )
     };
     let captured = vec![
-        CapturedOutput {
-            declared: declared("proposal_revision_summary"),
-            machine_bytes: Some(
+        captured_output(
+            declared("proposal_revision_summary"),
+            Some(
                 serde_json::json!({
                     "proposal_revision_id": "p086-v19",
                     "source_review_pass_id": "pass-2",
@@ -2510,11 +2477,10 @@ fn proposal_writer_backlog_alignment_rejects_stale_blocker_ids() {
                 .to_string()
                 .into_bytes(),
             ),
-            companion_bytes: None,
-        },
-        CapturedOutput {
-            declared: declared("proposal_current"),
-            machine_bytes: Some(
+        ),
+        captured_output(
+            declared("proposal_current"),
+            Some(
                 serde_json::json!({
                     "reviewer_feedback_resolution": {
                         "addressed_blockers": [
@@ -2526,8 +2492,7 @@ fn proposal_writer_backlog_alignment_rejects_stale_blocker_ids() {
                 .to_string()
                 .into_bytes(),
             ),
-            companion_bytes: None,
-        },
+        ),
     ];
 
     let issues = proposal_writer_backlog_alignment_issues_from_outputs(&captured, &backlog);
@@ -2556,13 +2521,13 @@ fn proposal_writer_backlog_alignment_rejects_out_of_pass_coverage_ids() {
         .as_bytes(),
     )
     .expect("backlog context");
-    let captured = vec![CapturedOutput {
-        declared: declared_output(
+    let captured = vec![captured_output(
+        declared_output(
             "proposal_feedback_coverage",
             "/workspace/.chainworks/feedback-coverage.json",
             None,
         ),
-        machine_bytes: Some(
+        Some(
             serde_json::json!({
                 "proposal_revision_id": "p086-v19",
                 "source_review_pass_id": "pass-6",
@@ -2577,8 +2542,7 @@ fn proposal_writer_backlog_alignment_rejects_out_of_pass_coverage_ids() {
             .to_string()
             .into_bytes(),
         ),
-        companion_bytes: None,
-    }];
+    )];
 
     let issues = proposal_writer_backlog_alignment_issues_from_outputs(&captured, &backlog);
 
@@ -2619,9 +2583,9 @@ fn proposal_writer_backlog_alignment_accepts_current_backlog_ids() {
         )
     };
     let captured = vec![
-        CapturedOutput {
-            declared: declared("proposal_feedback_coverage"),
-            machine_bytes: Some(
+        captured_output(
+            declared("proposal_feedback_coverage"),
+            Some(
                 serde_json::json!({
                     "proposal_revision_id": "p086-v19",
                     "source_review_pass_id": "pass-9",
@@ -2636,11 +2600,10 @@ fn proposal_writer_backlog_alignment_accepts_current_backlog_ids() {
                 .to_string()
                 .into_bytes(),
             ),
-            companion_bytes: None,
-        },
-        CapturedOutput {
-            declared: declared("proposal_revision_summary"),
-            machine_bytes: Some(
+        ),
+        captured_output(
+            declared("proposal_revision_summary"),
+            Some(
                 serde_json::json!({
                     "proposal_revision_id": "p086-v19",
                     "source_review_pass_id": "pass-9",
@@ -2652,11 +2615,10 @@ fn proposal_writer_backlog_alignment_accepts_current_backlog_ids() {
                 .to_string()
                 .into_bytes(),
             ),
-            companion_bytes: None,
-        },
-        CapturedOutput {
-            declared: declared("proposal_current"),
-            machine_bytes: Some(
+        ),
+        captured_output(
+            declared("proposal_current"),
+            Some(
                 serde_json::json!({
                     "reviewer_feedback_resolution": {
                         "addressed_blockers": [
@@ -2668,8 +2630,7 @@ fn proposal_writer_backlog_alignment_accepts_current_backlog_ids() {
                 .to_string()
                 .into_bytes(),
             ),
-            companion_bytes: None,
-        },
+        ),
     ];
 
     assert!(proposal_writer_backlog_alignment_issues_from_outputs(&captured, &backlog).is_empty());
@@ -2678,8 +2639,8 @@ fn proposal_writer_backlog_alignment_accepts_current_backlog_ids() {
 #[test]
 fn proposal_current_freeze_readiness_rejects_invalid_json() {
     let temp = tempfile::tempdir().unwrap();
-    let captured = vec![CapturedOutput {
-        declared: declared_output(
+    let captured = vec![captured_output(
+        declared_output(
             "proposal_current",
             temp.path()
                 .join(".chainworks/proposals/current/proposal.json")
@@ -2687,9 +2648,8 @@ fn proposal_current_freeze_readiness_rejects_invalid_json() {
                 .into_owned(),
             None,
         ),
-        machine_bytes: Some(br#"{"proposal_id":"087"},"rollout":{}"#.to_vec()),
-        companion_bytes: None,
-    }];
+        Some(br#"{"proposal_id":"087"},"rollout":{}"#.to_vec()),
+    )];
 
     let issue =
         proposal_current_freeze_readiness_issue(&captured, temp.path().to_string_lossy().as_ref())
@@ -2704,8 +2664,8 @@ fn proposal_current_freeze_readiness_rejects_invalid_json() {
 #[test]
 fn proposal_current_freeze_readiness_rejects_missing_rollout_contract() {
     let temp = tempfile::tempdir().unwrap();
-    let captured = vec![CapturedOutput {
-        declared: declared_output(
+    let captured = vec![captured_output(
+        declared_output(
             "proposal_current",
             temp.path()
                 .join(".chainworks/proposals/current/proposal.json")
@@ -2713,7 +2673,7 @@ fn proposal_current_freeze_readiness_rejects_missing_rollout_contract() {
                 .into_owned(),
             None,
         ),
-        machine_bytes: Some(
+        Some(
             serde_json::json!({
                 "schema_version": "proposal_document_v1",
                 "proposal_id": "087",
@@ -2722,8 +2682,7 @@ fn proposal_current_freeze_readiness_rejects_missing_rollout_contract() {
             .to_string()
             .into_bytes(),
         ),
-        companion_bytes: None,
-    }];
+    )];
 
     let issue =
         proposal_current_freeze_readiness_issue(&captured, temp.path().to_string_lossy().as_ref())
@@ -3068,20 +3027,15 @@ fn proposal_057_degraded_policy_allows_only_valid_declared_contract_outputs() {
         failure_kinds: vec!["provider_quota".into()],
         max_settlement: "valid_outputs_from_failed_execution".into(),
     };
-    let validation = TaskValidationSummary {
-        output_results: vec![domain::validation::OutputValidationResult {
-            output_name: "prepush_review_v1".into(),
-            contract_id: Some("prepush_review_v1".into()),
-            status: domain::validation::ValidationStatus::Passed,
-            missing_fields: vec![],
-            validation_error: None,
-            raw_payload_size: 32,
-        }],
-        contract_metadata: vec![],
-        raw_output_exists: true,
-        failure_class: None,
-        failure_summary: None,
-    };
+    let validation = validation_summary(
+        vec![passed_output(
+            "prepush_review_v1",
+            Some("prepush_review_v1"),
+            32,
+        )],
+        true,
+        None,
+    );
 
     assert!(degraded_policy_allows_valid_failed_outputs(
         &policy,
@@ -3126,13 +3080,7 @@ fn provider_quota_observation_overrides_no_output_validation_failure() {
     let retry_after = chrono::DateTime::parse_from_rfc3339("2026-04-26T19:45:06Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let validation = TaskValidationSummary {
-        output_results: vec![],
-        contract_metadata: vec![],
-        raw_output_exists: false,
-        failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-        failure_summary: Some("required output was not produced".into()),
-    };
+    let validation = no_output_produced();
 
     let facts = runtime_facts_for_execution_result(
         domain::ids::AgentExecutionId::new(),
@@ -3163,13 +3111,7 @@ fn provider_quota_observation_overrides_no_output_validation_failure() {
 
 #[test]
 fn provider_quota_runtime_receipt_overrides_no_output_validation_failure() {
-    let validation = TaskValidationSummary {
-        output_results: vec![],
-        contract_metadata: vec![],
-        raw_output_exists: false,
-        failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-        failure_summary: Some("required output was not produced".into()),
-    };
+    let validation = no_output_produced();
     let mut receipt = sample_runtime_receipt(
         acp::AcpRuntimeReceiptCounters {
             total_messages: 2,
@@ -3222,13 +3164,7 @@ fn provider_quota_runtime_receipt_preserves_explicit_claude_reset_time() {
     let expected_retry_after = chrono::DateTime::parse_from_rfc3339("2026-08-30T10:10:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let validation = TaskValidationSummary {
-        output_results: vec![],
-        contract_metadata: vec![],
-        raw_output_exists: false,
-        failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-        failure_summary: Some("required output was not produced".into()),
-    };
+    let validation = no_output_produced();
     let mut receipt = sample_runtime_receipt(
         acp::AcpRuntimeReceiptCounters {
             total_messages: 2,
@@ -3266,20 +3202,20 @@ fn provider_quota_runtime_receipt_preserves_explicit_claude_reset_time() {
 
 #[test]
 fn chainworks_output_present_but_unextracted_is_malformed_output_not_no_output() {
-    let mut validation = TaskValidationSummary {
-        output_results: vec![domain::validation::OutputValidationResult {
-            output_name: "proposal_review_ui".into(),
-            contract_id: Some("proposal_review_v1".into()),
-            status: domain::validation::ValidationStatus::Failed,
-            missing_fields: vec![],
-            validation_error: Some("required output was not produced".into()),
-            raw_payload_size: 0,
-        }],
-        contract_metadata: vec![],
-        raw_output_exists: false,
-        failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-        failure_summary: Some("proposal_review_ui: required output was not produced".into()),
-    };
+    let mut validation = validation_summary(
+        vec![failed_output(
+            "proposal_review_ui",
+            "proposal_review_v1",
+            0,
+            "required output was not produced",
+            &[],
+        )],
+        false,
+        Some((
+            ValidationFailureClass::NoOutputProduced,
+            "proposal_review_ui: required output was not produced",
+        )),
+    );
     let capture = acp::AcpCompletionTextCaptureMetadata {
         capture_status: acp::AcpCompletionCaptureStatus::Captured,
         capture_source: Some(acp::AcpCompletionCaptureSource::StreamedUpdateTail),
@@ -3686,13 +3622,7 @@ fn acp_initialize_runtime_facts_keep_redacted_error_chain_detail() {
 
 #[test]
 fn acp_initialize_no_output_failure_is_not_missing_required_outputs() {
-    let validation = TaskValidationSummary {
-        output_results: vec![],
-        contract_metadata: vec![],
-        raw_output_exists: false,
-        failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-        failure_summary: Some("required output was not produced".into()),
-    };
+    let validation = no_output_produced();
     let classification = classify_observation(
         crate::failure_classifier::RuntimeFailureObservation::AcpInitializeHandshakeFailed,
     );
@@ -3761,13 +3691,7 @@ fn acp_provider_session_identity_conflict_skips_output_contract_repair() {
         Some("session_identity_conflict")
     );
 
-    let validation = TaskValidationSummary {
-        output_results: vec![],
-        contract_metadata: vec![],
-        raw_output_exists: false,
-        failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-        failure_summary: Some("required output was not produced".into()),
-    };
+    let validation = no_output_produced();
     let facts = runtime_facts_for_execution_result(
         domain::ids::AgentExecutionId::new(),
         AgentStatus::Failed,
@@ -4170,47 +4094,33 @@ fn proposal_090_completion_boundary_subtype_distinguishes_partial_and_narrative_
             None,
         ),
     ];
-    let specs =
-        build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
+    let specs = workspace_specs(&declared, tmp.path());
     let discovered = vec![
-        acp::DiscoveredArtifact {
-            name: "implementation_progress".to_string(),
-            content: b"new progress".to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        },
-        acp::DiscoveredArtifact {
-            name: "implementation_self_assessment".to_string(),
-            content: b"{ malformed".to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        },
+        chainworks_output("implementation_progress", b"new progress".to_vec()),
+        chainworks_output("implementation_self_assessment", b"{ malformed".to_vec()),
     ];
     let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-    let validation = TaskValidationSummary {
-        output_results: vec![
-            domain::validation::OutputValidationResult {
-                output_name: "implementation_progress".into(),
-                contract_id: Some("implementation_progress".into()),
-                status: domain::validation::ValidationStatus::Passed,
-                missing_fields: vec![],
-                validation_error: None,
-                raw_payload_size: 12,
-            },
-            domain::validation::OutputValidationResult {
-                output_name: "implementation_self_assessment".into(),
-                contract_id: Some("implementation_self_assessment_v2".into()),
-                status: domain::validation::ValidationStatus::Failed,
-                missing_fields: vec![],
-                validation_error: Some("malformed_json".into()),
-                raw_payload_size: 11,
-            },
+    let validation = validation_summary(
+        vec![
+            passed_output(
+                "implementation_progress",
+                Some("implementation_progress"),
+                12,
+            ),
+            failed_output(
+                "implementation_self_assessment",
+                "implementation_self_assessment_v2",
+                11,
+                "malformed_json",
+                &[],
+            ),
         ],
-        contract_metadata: vec![],
-        raw_output_exists: true,
-        failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-        failure_summary: Some("self assessment malformed".into()),
-    };
+        true,
+        Some((
+            ValidationFailureClass::OutputContractMismatch,
+            "self assessment malformed",
+        )),
+    );
     let captured = acp::AcpCompletionTextCaptureMetadata {
         capture_status: acp::AcpCompletionCaptureStatus::Captured,
         captured_text: Some("CHAINWORKS_OUTPUT".into()),
@@ -4615,20 +4525,15 @@ fn proposal_088_blocks_ineligible_attempt_after_failed_generic_repair() {
 
 #[test]
 fn proposal_058_close_after_valid_output_records_nonblocking_runtime_fact() {
-    let validation = TaskValidationSummary {
-        output_results: vec![domain::validation::OutputValidationResult {
-            output_name: "prepush_review_v1".into(),
-            contract_id: Some("prepush_review_v1".into()),
-            status: domain::validation::ValidationStatus::Passed,
-            missing_fields: vec![],
-            validation_error: None,
-            raw_payload_size: 32,
-        }],
-        contract_metadata: vec![],
-        raw_output_exists: true,
-        failure_class: None,
-        failure_summary: None,
-    };
+    let validation = validation_summary(
+        vec![passed_output(
+            "prepush_review_v1",
+            Some("prepush_review_v1"),
+            32,
+        )],
+        true,
+        None,
+    );
     let close_diagnostic = acp::AcpCloseDiagnostic {
         transport_error_code: Some("EPIPE".into()),
         provider_exit_status: Some(141),
@@ -4707,19 +4612,11 @@ fn p039_report_writer_materializes_only_accepted_output_with_canonical_lineage()
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("run-report.json");
     let declared = declared_output("run_report", path.to_string_lossy().into_owned(), None);
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: "run_report".into(),
-        content: br#"{"summary":"actual report","continued_as_run_id":"forged"}"#.to_vec(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-    }];
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        None,
-        false,
-    );
+    let discovered = vec![provider_envelope(
+        "run_report",
+        br#"{"summary":"actual report","continued_as_run_id":"forged"}"#.to_vec(),
+    )];
+    let specs = workspace_specs(&[declared.clone()], tmp.path());
     let mut settlement = settle_agent_outputs_from_discovery_decisions(
         &[declared.clone()],
         &specs,
@@ -4743,11 +4640,7 @@ fn p039_report_writer_materializes_only_accepted_output_with_canonical_lineage()
         settlement.decisions[0].accepted_bytes_sha256.as_deref(),
         Some(sha256_digest(bytes).as_str())
     );
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &[declared.clone()],
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(&[declared.clone()]);
     let validation = validate_task_outputs(&captured);
     materialize_validated_discovery_decisions(
         &[declared],
@@ -4788,26 +4681,10 @@ fn materialize_declared_outputs_writes_machine_and_companion_payloads() {
         companion_path: Some(companion_path.to_string_lossy().into_owned()),
     };
     let discovered = vec![
-        acp::DiscoveredArtifact {
-            name: "proposal_review".to_string(),
-            content: br#"{"status":"green"}"#.to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        },
-        acp::DiscoveredArtifact {
-            name: "proposal_review_raw".to_string(),
-            content: b"# Review\n".to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        },
+        provider_envelope("proposal_review", br#"{"status":"green"}"#.to_vec()),
+        provider_envelope("proposal_review_raw", b"# Review\n".to_vec()),
     ];
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        None,
-        false,
-    );
+    let specs = workspace_specs(&[declared.clone()], tmp.path());
     let settlement = settle_agent_outputs_from_discovery_decisions(
         &[declared.clone()],
         &specs,
@@ -4815,11 +4692,7 @@ fn materialize_declared_outputs_writes_machine_and_companion_payloads() {
         &[],
     )
     .expect("accepted envelope-derived outputs should be materialized to canonical paths");
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &[declared.clone()],
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(&[declared.clone()]);
     let validation = validate_task_outputs(&captured);
     materialize_validated_discovery_decisions(&[declared], &settlement, &validation, None)
         .expect("validated envelope-derived outputs should materialize to canonical paths");
@@ -4853,47 +4726,33 @@ fn proposal_090_repair_materializes_valid_outputs_without_overwriting_malformed_
             None,
         ),
     ];
-    let specs =
-        build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
+    let specs = workspace_specs(&declared, tmp.path());
     let discovered = vec![
-        acp::DiscoveredArtifact {
-            name: "implementation_progress".to_string(),
-            content: b"new progress".to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        },
-        acp::DiscoveredArtifact {
-            name: "implementation_self_assessment".to_string(),
-            content: b"{ malformed".to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        },
+        chainworks_output("implementation_progress", b"new progress".to_vec()),
+        chainworks_output("implementation_self_assessment", b"{ malformed".to_vec()),
     ];
     let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-    let validation = TaskValidationSummary {
-        output_results: vec![
-            domain::validation::OutputValidationResult {
-                output_name: "implementation_progress".into(),
-                contract_id: Some("implementation_progress".into()),
-                status: domain::validation::ValidationStatus::Passed,
-                missing_fields: vec![],
-                validation_error: None,
-                raw_payload_size: 12,
-            },
-            domain::validation::OutputValidationResult {
-                output_name: "implementation_self_assessment".into(),
-                contract_id: Some("implementation_self_assessment_v2".into()),
-                status: domain::validation::ValidationStatus::Failed,
-                missing_fields: vec![],
-                validation_error: Some("malformed_json".into()),
-                raw_payload_size: 11,
-            },
+    let validation = validation_summary(
+        vec![
+            passed_output(
+                "implementation_progress",
+                Some("implementation_progress"),
+                12,
+            ),
+            failed_output(
+                "implementation_self_assessment",
+                "implementation_self_assessment_v2",
+                11,
+                "malformed_json",
+                &[],
+            ),
         ],
-        contract_metadata: vec![],
-        raw_output_exists: true,
-        failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-        failure_summary: Some("self assessment malformed".into()),
-    };
+        true,
+        Some((
+            ValidationFailureClass::OutputContractMismatch,
+            "self assessment malformed",
+        )),
+    );
 
     let staged = stage_p090_repair_materialization(
         tmp.path().to_str().unwrap(),
@@ -5125,19 +4984,11 @@ fn materialize_declared_outputs_accepts_target_path_keys_from_json_envelope() {
         machine_path.to_string_lossy().into_owned(),
         None,
     );
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: machine_path.to_string_lossy().into_owned(),
-        content: br#"{"seemingly_complete":true}"#.to_vec(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-    }];
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        None,
-        false,
-    );
+    let discovered = vec![provider_envelope(
+        machine_path.to_string_lossy().into_owned(),
+        br#"{"seemingly_complete":true}"#.to_vec(),
+    )];
+    let specs = workspace_specs(&[declared.clone()], tmp.path());
     let settlement = settle_agent_outputs_from_discovery_decisions(
         &[declared.clone()],
         &specs,
@@ -5145,11 +4996,7 @@ fn materialize_declared_outputs_accepts_target_path_keys_from_json_envelope() {
         &[],
     )
     .expect("accepted path-keyed JSON envelope outputs should materialize to canonical paths");
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &[declared.clone()],
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(&[declared.clone()]);
     let validation = validate_task_outputs(&captured);
     materialize_validated_discovery_decisions(&[declared], &settlement, &validation, None)
         .expect("validated path-keyed JSON envelope outputs should materialize");
@@ -5176,18 +5023,8 @@ fn direct_file_ref_manifest_accepts_changed_canonical_file_output() {
             &["status", "summary"],
         )),
     );
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        Some(tmp.path().to_str().unwrap()),
-        false,
-    );
-    let metadata_context = test_pre_prompt_context();
-    let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-        &specs[0],
-        &metadata_context,
-    )];
+    let specs = run_root_specs(&[declared.clone()], tmp.path());
+    let pre_prompt_metadata = vec![absent_output(&specs[0])];
     let manifest = serde_json::json!({
         "mode": "direct_file",
         "output_name": "proposal_current",
@@ -5195,20 +5032,14 @@ fn direct_file_ref_manifest_accepts_changed_canonical_file_output() {
         "digest": digest,
         "size_bytes": output_bytes.len()
     });
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: "proposal_current".to_string(),
-        content: serde_json::to_vec(&manifest).unwrap(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-    }];
+    let discovered = vec![chainworks_output(
+        "proposal_current",
+        serde_json::to_vec(&manifest).unwrap(),
+    )];
 
     let settlement =
         build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &[declared],
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(&[declared]);
     let validation = validate_task_outputs(&captured);
 
     assert_eq!(
@@ -5258,18 +5089,8 @@ fn direct_file_ref_manifest_with_placeholder_digest_uses_fresh_canonical_file() 
             ],
         )),
     );
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        Some(tmp.path().to_str().unwrap()),
-        false,
-    );
-    let metadata_context = test_pre_prompt_context();
-    let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-        &specs[0],
-        &metadata_context,
-    )];
+    let specs = run_root_specs(&[declared.clone()], tmp.path());
+    let pre_prompt_metadata = vec![absent_output(&specs[0])];
     let manifest = serde_json::json!({
         "mode": "direct_file",
         "output_name": "proposal_review_macos",
@@ -5277,20 +5098,14 @@ fn direct_file_ref_manifest_with_placeholder_digest_uses_fresh_canonical_file() 
         "digest": "sha256:pending",
         "size_bytes": 0
     });
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: "proposal_review_macos".to_string(),
-        content: serde_json::to_vec(&manifest).unwrap(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-    }];
+    let discovered = vec![chainworks_output(
+        "proposal_review_macos",
+        serde_json::to_vec(&manifest).unwrap(),
+    )];
 
     let settlement =
         build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &[declared],
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(&[declared]);
     let validation = validate_task_outputs(&captured);
 
     assert_eq!(
@@ -5324,20 +5139,8 @@ fn invalid_direct_file_manifest_does_not_fallback_or_overwrite_canonical_file() 
             &["agent_id", "role"],
         )),
     );
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        Some(tmp.path().to_str().unwrap()),
-        false,
-    );
-    let metadata_context = test_pre_prompt_context();
-    let pre_prompt_metadata = vec![
-        StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
-            &specs[0],
-            &metadata_context,
-        ),
-    ];
+    let specs = run_root_specs(&[declared.clone()], tmp.path());
+    let pre_prompt_metadata = vec![output_before_prompt(&specs[0])];
     let manifest = serde_json::json!({
         "mode": "direct_file",
         "output_name": "proposal_review_macos",
@@ -5345,12 +5148,10 @@ fn invalid_direct_file_manifest_does_not_fallback_or_overwrite_canonical_file() 
         "digest": "sha256:pending",
         "size_bytes": 0
     });
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: "proposal_review_macos".to_string(),
-        content: serde_json::to_vec(&manifest).unwrap(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-    }];
+    let discovered = vec![chainworks_output(
+        "proposal_review_macos",
+        serde_json::to_vec(&manifest).unwrap(),
+    )];
 
     let settlement = settle_agent_outputs_from_discovery_decisions(
         &[declared.clone()],
@@ -5386,38 +5187,22 @@ fn direct_file_ref_manifest_accepts_compact_path_digest_size_shape() {
             &["status", "summary"],
         )),
     );
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        Some(tmp.path().to_str().unwrap()),
-        false,
-    );
-    let metadata_context = test_pre_prompt_context();
-    let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-        &specs[0],
-        &metadata_context,
-    )];
+    let specs = run_root_specs(&[declared.clone()], tmp.path());
+    let pre_prompt_metadata = vec![absent_output(&specs[0])];
     let manifest = serde_json::json!({
         "output_name": "proposal_current",
         "path": output_path.to_string_lossy(),
         "digest": sha256_digest(output_bytes),
         "size_bytes": output_bytes.len()
     });
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: "proposal_current".to_string(),
-        content: serde_json::to_vec(&manifest).unwrap(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-    }];
+    let discovered = vec![chainworks_output(
+        "proposal_current",
+        serde_json::to_vec(&manifest).unwrap(),
+    )];
 
     let settlement =
         build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &[declared],
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(&[declared]);
     let validation = validate_task_outputs(&captured);
 
     assert_eq!(
@@ -5447,18 +5232,8 @@ fn path_keyed_direct_file_ref_settles_canonical_file_for_claude_repair_shape() {
             &["status", "summary"],
         )),
     );
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        Some(tmp.path().to_str().unwrap()),
-        false,
-    );
-    let metadata_context = test_pre_prompt_context();
-    let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-        &specs[0],
-        &metadata_context,
-    )];
+    let specs = run_root_specs(&[declared.clone()], tmp.path());
+    let pre_prompt_metadata = vec![absent_output(&specs[0])];
     let manifest = serde_json::json!({
         "mode": "direct_file",
         "output_name": "implementation_progress",
@@ -5466,20 +5241,14 @@ fn path_keyed_direct_file_ref_settles_canonical_file_for_claude_repair_shape() {
         "digest": digest,
         "size_bytes": output_bytes.len()
     });
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: output_path.to_string_lossy().into_owned(),
-        content: serde_json::to_vec(&manifest).unwrap(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-    }];
+    let discovered = vec![chainworks_output(
+        output_path.to_string_lossy().into_owned(),
+        serde_json::to_vec(&manifest).unwrap(),
+    )];
 
     let settlement =
         build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &[declared.clone()],
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(&[declared.clone()]);
     let validation = validate_task_outputs(&captured);
     let receipt_id = "agent-exec-1:code_writer_completion_receipt_v1";
     let rows = p090_output_settlement_rows(
@@ -5532,18 +5301,8 @@ fn direct_file_ref_with_synthetic_digest_uses_valid_canonical_file() {
         output_path.to_string_lossy().into_owned(),
         Some(json_output_schema("tests_result", &["status", "summary"])),
     );
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        Some(tmp.path().to_str().unwrap()),
-        false,
-    );
-    let metadata_context = test_pre_prompt_context();
-    let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-        &specs[0],
-        &metadata_context,
-    )];
+    let specs = run_root_specs(&[declared.clone()], tmp.path());
+    let pre_prompt_metadata = vec![absent_output(&specs[0])];
     let manifest = serde_json::json!({
         "mode": "direct_file",
         "output_name": "tests_result",
@@ -5551,20 +5310,14 @@ fn direct_file_ref_with_synthetic_digest_uses_valid_canonical_file() {
         "digest": "sha256:tests-written",
         "size_bytes": 1024
     });
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: output_path.to_string_lossy().into_owned(),
-        content: serde_json::to_vec(&manifest).unwrap(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-    }];
+    let discovered = vec![chainworks_output(
+        output_path.to_string_lossy().into_owned(),
+        serde_json::to_vec(&manifest).unwrap(),
+    )];
 
     let settlement =
         build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &[declared.clone()],
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(&[declared.clone()]);
     let validation = validate_task_outputs(&captured);
     let rows = p090_output_settlement_rows(
         "agent-exec-1:code_writer_completion_receipt_v1",
@@ -5606,22 +5359,12 @@ fn control_plane_generated_output_ignores_conflicting_provider_manifest() {
         output_path.to_string_lossy().into_owned(),
         Some(json_output_schema("changed_files_manifest", &["files"])),
     );
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        Some(tmp.path().to_str().unwrap()),
-        false,
-    );
+    let specs = run_root_specs(&[declared.clone()], tmp.path());
     assert_eq!(
         specs[0].source_generation_owner,
         SourceGenerationOwner::ControlPlane
     );
-    let metadata_context = test_pre_prompt_context();
-    let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-        &specs[0],
-        &metadata_context,
-    )];
+    let pre_prompt_metadata = vec![absent_output(&specs[0])];
     let manifest = serde_json::json!({
         "mode": "direct_file",
         "output_name": "changed_files_manifest",
@@ -5629,20 +5372,14 @@ fn control_plane_generated_output_ignores_conflicting_provider_manifest() {
         "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
         "size_bytes": output_bytes.len() + 1
     });
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: output_path.to_string_lossy().into_owned(),
-        content: serde_json::to_vec(&manifest).unwrap(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-    }];
+    let discovered = vec![chainworks_output(
+        output_path.to_string_lossy().into_owned(),
+        serde_json::to_vec(&manifest).unwrap(),
+    )];
 
     let settlement =
         build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &[declared.clone()],
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(&[declared.clone()]);
     let validation = validate_task_outputs(&captured);
 
     assert_eq!(
@@ -5670,29 +5407,13 @@ fn directory_output_settlement_accepts_files_written_inside_directory() {
     let articles_dir = tmp.path().join("articles");
     let target_path = format!("{}/", articles_dir.to_string_lossy());
     let declared = declared_output("system_articles", target_path.clone(), None);
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        None,
-        false,
-    );
-    let metadata_context = test_pre_prompt_context();
-    let pre_prompt_metadata = vec![
-        StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
-            &specs[0],
-            &metadata_context,
-        ),
-    ];
+    let specs = workspace_specs(&[declared.clone()], tmp.path());
+    let pre_prompt_metadata = vec![output_before_prompt(&specs[0])];
     std::fs::create_dir_all(&articles_dir).unwrap();
     std::fs::write(articles_dir.join("overview.md"), b"# Overview").unwrap();
 
     let settlement = build_declared_output_discovery_settlement(&specs, &[], &pre_prompt_metadata);
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &[declared.clone()],
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(&[declared.clone()]);
     let validation = validate_task_outputs(&captured);
 
     assert_eq!(
@@ -5726,19 +5447,11 @@ fn proposal_053_settlement_boundary_records_idempotency_key() {
         machine_path.to_string_lossy().into_owned(),
         None,
     );
-    let specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        None,
-        false,
-    );
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: "proposal_review".to_string(),
-        content: br#"{"status":"green"}"#.to_vec(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-    }];
+    let specs = workspace_specs(&[declared.clone()], tmp.path());
+    let discovered = vec![provider_envelope(
+        "proposal_review",
+        br#"{"status":"green"}"#.to_vec(),
+    )];
     let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata {
         output_name: "proposal_review".to_string(),
         target_path: machine_path.to_string_lossy().into_owned(),
@@ -5779,11 +5492,7 @@ fn proposal_053_settlement_boundary_records_idempotency_key() {
         !machine_path.exists(),
         "discovery settlement must not publish output before validation"
     );
-    let captured = build_captured_outputs_from_discovery_decisions(
-        std::slice::from_ref(&declared),
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(std::slice::from_ref(&declared));
     let validation = validate_task_outputs(&captured);
     assert!(validation.failure_class.is_none());
     materialize_validated_discovery_decisions(
@@ -5809,28 +5518,16 @@ fn proposal_053_oversized_provider_payload_does_not_validate_stale_target_path()
         machine_path.to_string_lossy().into_owned(),
         None,
     );
-    let mut specs = build_expected_output_specs(
-        &[declared.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        None,
-        false,
-    );
+    let mut specs = workspace_specs(&[declared.clone()], tmp.path());
     specs[0].max_bytes = 8;
     specs[0].aggregate_acceptance_cap_bytes = 64;
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: "proposal_review".to_string(),
-        content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-    }];
+    let discovered = vec![provider_envelope(
+        "proposal_review",
+        br#"{"summary":"new","status":"green"}"#.to_vec(),
+    )];
 
     let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &[declared],
-        &settlement.decisions,
-        &settlement.accepted_payloads,
-    );
+    let captured = settlement.captured(&[declared]);
     let validation = validate_task_outputs(&captured);
 
     assert_eq!(
@@ -5857,16 +5554,13 @@ fn proposal_053_oversized_chainworks_output_uses_specific_rejection_reason() {
         machine_path.to_string_lossy().into_owned(),
         None,
     );
-    let mut specs =
-        build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
+    let mut specs = workspace_specs(&[declared], tmp.path());
     specs[0].max_bytes = 8;
     specs[0].aggregate_acceptance_cap_bytes = 64;
-    let discovered = vec![acp::DiscoveredArtifact {
-        name: "proposal_review".to_string(),
-        content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-        source_path: None,
-        source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-    }];
+    let discovered = vec![chainworks_output(
+        "proposal_review",
+        br#"{"summary":"new","status":"green"}"#.to_vec(),
+    )];
 
     let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
 
@@ -5889,25 +5583,14 @@ fn proposal_053_aggregate_cap_rejects_later_declared_outputs() {
         declared_output("first", first_path.to_string_lossy().into_owned(), None),
         declared_output("second", second_path.to_string_lossy().into_owned(), None),
     ];
-    let mut specs =
-        build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
+    let mut specs = workspace_specs(&declared, tmp.path());
     for spec in &mut specs {
         spec.max_bytes = 64;
         spec.aggregate_acceptance_cap_bytes = 10;
     }
     let discovered = vec![
-        acp::DiscoveredArtifact {
-            name: "first".to_string(),
-            content: b"12345".to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        },
-        acp::DiscoveredArtifact {
-            name: "second".to_string(),
-            content: b"123456".to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        },
+        provider_envelope("first", b"12345".to_vec()),
+        provider_envelope("second", b"123456".to_vec()),
     ];
 
     let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
@@ -5946,15 +5629,8 @@ fn proposal_053_allow_unchanged_existing_accepts_declared_reuse_policy() {
         companion_output_name: None,
         companion_path: None,
     };
-    let specs =
-        build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
-    let metadata_context = test_pre_prompt_context();
-    let pre_prompt_metadata = vec![
-        StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
-            &specs[0],
-            &metadata_context,
-        ),
-    ];
+    let specs = workspace_specs(&[declared], tmp.path());
+    let pre_prompt_metadata = vec![output_before_prompt(&specs[0])];
 
     let settlement = build_declared_output_discovery_settlement(&specs, &[], &pre_prompt_metadata);
 
@@ -5985,15 +5661,8 @@ fn proposal_053_must_produce_does_not_accept_unchanged_existing_output() {
         machine_path.to_string_lossy().into_owned(),
         None,
     );
-    let specs =
-        build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
-    let metadata_context = test_pre_prompt_context();
-    let pre_prompt_metadata = vec![
-        StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
-            &specs[0],
-            &metadata_context,
-        ),
-    ];
+    let specs = workspace_specs(&[declared], tmp.path());
+    let pre_prompt_metadata = vec![output_before_prompt(&specs[0])];
 
     let settlement = build_declared_output_discovery_settlement(&specs, &[], &pre_prompt_metadata);
 
@@ -6026,8 +5695,7 @@ fn proposal_053_exact_path_rejects_unauthorized_root() {
         machine_path.to_string_lossy().into_owned(),
         None,
     );
-    let mut specs =
-        build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
+    let mut specs = workspace_specs(&[declared], tmp.path());
     specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
         root_class: OutputRootClass::Worktree,
         root_path: allowed_root.to_string_lossy().into_owned(),
@@ -6069,8 +5737,7 @@ fn proposal_053_exact_path_rejects_symlink_escape() {
         symlink_path.to_string_lossy().into_owned(),
         None,
     );
-    let mut specs =
-        build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
+    let mut specs = workspace_specs(&[declared], tmp.path());
     specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
         root_class: OutputRootClass::Worktree,
         root_path: allowed_root.to_string_lossy().into_owned(),
@@ -6317,8 +5984,7 @@ fn p079_transcript_recovery_without_chainworks_output_returns_unavailable() {
     let tmp = tempfile::tempdir().unwrap();
     let output_path = tmp.path().join("report.json");
     let output = declared_output("report", output_path.to_string_lossy().into_owned(), None);
-    let specs =
-        build_expected_output_specs(&[output], tmp.path().to_str().unwrap(), None, None, false);
+    let specs = workspace_specs(&[output], tmp.path());
     let result = p079_attempt_transcript_recovery(Some("{\"report\": \"content\"}"), &specs, &[]);
     assert!(matches!(
         result.evidence.result,
@@ -6339,13 +6005,7 @@ fn p079_transcript_recovery_accepts_attributed_envelope_without_enablement_flag(
     let tmp = tempfile::tempdir().unwrap();
     let output_path = tmp.path().join("report.json");
     let output = declared_output("report", output_path.to_string_lossy().into_owned(), None);
-    let specs = build_expected_output_specs(
-        &[output.clone()],
-        tmp.path().to_str().unwrap(),
-        None,
-        None,
-        false,
-    );
+    let specs = workspace_specs(&[output.clone()], tmp.path());
     let transcript = r#"final: <<<CHAINWORKS_OUTPUT:report>>>{"status":"green","summary":"ok"}<<<END_CHAINWORKS_OUTPUT>>>"#;
 
     let result = p079_attempt_transcript_recovery(Some(transcript), &specs, &[]);
@@ -6362,8 +6022,7 @@ fn p079_transcript_recovery_without_transport_attribution_fails_closed() {
     let tmp = tempfile::tempdir().unwrap();
     let output_path = tmp.path().join("report.json");
     let output = declared_output("report", output_path.to_string_lossy().into_owned(), None);
-    let specs =
-        build_expected_output_specs(&[output], tmp.path().to_str().unwrap(), None, None, false);
+    let specs = workspace_specs(&[output], tmp.path());
     let transcript = r#"final: {"CHAINWORKS_OUTPUT":{"report":{"status":"green","summary":"ok"}}}"#;
 
     let result = p079_attempt_transcript_recovery(Some(transcript), &specs, &[]);
@@ -6384,8 +6043,7 @@ fn p079_transcript_recovery_accepts_transport_attributed_provider_envelope() {
     let tmp = tempfile::tempdir().unwrap();
     let output_path = tmp.path().join("report.json");
     let output = declared_output("report", output_path.to_string_lossy().into_owned(), None);
-    let specs =
-        build_expected_output_specs(&[output], tmp.path().to_str().unwrap(), None, None, false);
+    let specs = workspace_specs(&[output], tmp.path());
     let transcript = r#"final: <<<CHAINWORKS_OUTPUT:report>>>{"status":"green","summary":"ok"}<<<END_CHAINWORKS_OUTPUT>>>"#;
 
     let result = p079_attempt_transcript_recovery(Some(transcript), &specs, &[]);
@@ -7527,20 +7185,7 @@ fn sec_p079_settlement_001_materialize_bails_on_accepted_decision_with_no_payloa
         accepted_aggregate_bytes: 0,
         aggregate_cap_hit: false,
     };
-    let validation = TaskValidationSummary {
-        output_results: vec![domain::validation::OutputValidationResult {
-            output_name: "out".to_string(),
-            contract_id: None,
-            status: domain::validation::ValidationStatus::Passed,
-            missing_fields: vec![],
-            validation_error: None,
-            raw_payload_size: 0,
-        }],
-        contract_metadata: vec![],
-        raw_output_exists: true,
-        failure_class: None,
-        failure_summary: None,
-    };
+    let validation = validation_summary(vec![passed_output("out", None, 0)], true, None);
     let result =
         materialize_validated_discovery_decisions(&[declared], &settlement, &validation, None);
     assert!(
@@ -7587,20 +7232,7 @@ fn sec_p079_settlement_001_materialize_bails_on_accepted_decision_with_missing_b
         accepted_aggregate_bytes: 0,
         aggregate_cap_hit: false,
     };
-    let validation = TaskValidationSummary {
-        output_results: vec![domain::validation::OutputValidationResult {
-            output_name: "out".to_string(),
-            contract_id: None,
-            status: domain::validation::ValidationStatus::Passed,
-            missing_fields: vec![],
-            validation_error: None,
-            raw_payload_size: 0,
-        }],
-        contract_metadata: vec![],
-        raw_output_exists: true,
-        failure_class: None,
-        failure_summary: None,
-    };
+    let validation = validation_summary(vec![passed_output("out", None, 0)], true, None);
     let result =
         materialize_validated_discovery_decisions(&[declared], &settlement, &validation, None);
     assert!(result.is_err(), "must bail when payload bytes are absent");
