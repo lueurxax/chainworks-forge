@@ -23,11 +23,7 @@ async fn p091_startup_orphan_repair_enforce_settles_retry_with_recovered_authori
     stages::insert(&pool, &orphan).await.unwrap();
     stages::insert(&pool, &sibling).await.unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(8),
-    );
+    let recovery = test_recovery_service(&pool, 8);
     recovery.run_startup_repair().await.unwrap();
 
     let row = sqlx::query(
@@ -410,11 +406,7 @@ async fn p091_startup_orphan_repair_preserves_legitimate_waits() {
     .await
     .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(8),
-    );
+    let recovery = test_recovery_service(&pool, 8);
     recovery.run_startup_repair().await.unwrap();
 
     for stage_id in [
@@ -468,11 +460,7 @@ async fn p091_startup_orphan_repair_terminalizes_stale_active_authority() {
     )
     .await;
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(8),
-    );
+    let recovery = test_recovery_service(&pool, 8);
     recovery.run_startup_repair().await.unwrap();
 
     let stage = stored_stage(&pool, orphan_stage_id).await;
@@ -540,11 +528,7 @@ async fn p091_startup_recovery_requeues_abandoned_targeted_advance_by_authority(
     .await
     .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(8),
-    );
+    let recovery = test_recovery_service(&pool, 8);
     recovery.run_startup_repair().await.unwrap();
 
     let item = stored_work_item(&pool, "advance-targeted-running").await;
@@ -582,12 +566,7 @@ async fn auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invok
     .execute(&pool)
     .await
     .unwrap();
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(retry_exec_id, Utc::now());
-    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
-    facts.valid_required_outputs = true;
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
+    seed_valid_output_facts(&pool, retry_exec_id, Utc::now()).await;
 
     work_items::enqueue(
         &pool,
@@ -623,11 +602,7 @@ async fn auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invok
     .await
     .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(8),
-    );
+    let recovery = test_recovery_service(&pool, 8);
     recovery.run_startup_repair().await.unwrap();
 
     let authority = retry_stage_execution_authorities::find_active_by_target(&pool, stage_id)
@@ -673,6 +648,11 @@ async fn auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invok
 
 #[tokio::test]
 async fn startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_authority() {
+    check_stale_authority_recovery(false).await;
+    check_stale_authority_recovery(true).await;
+}
+
+async fn check_stale_authority_recovery(has_source_claim: bool) {
     let pool = test_pool().await;
     let (idea_id, run_id, stage_id) = new_stage_ids();
     let agent_execution_id = AgentExecutionId::new();
@@ -714,13 +694,6 @@ async fn startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_auth
     .execute(&pool)
     .await
     .unwrap();
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
-    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
-    facts.valid_required_outputs = true;
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
-
     work_items::enqueue(
         &pool,
         &db::work_item::WorkItem {
@@ -749,14 +722,28 @@ async fn startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_auth
     .await
     .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(8),
-    );
+    if has_source_claim {
+        seed_completed_retry_output(
+            &pool,
+            run_id,
+            stage_id,
+            agent_execution_id,
+            &normal_work_item_id,
+            now,
+        )
+        .await;
+    } else {
+        seed_valid_output_facts(&pool, agent_execution_id, now).await;
+    }
+
+    let recovery = test_recovery_service(&pool, 8);
     recovery.run_startup_repair().await.unwrap();
 
     let item = stored_work_item(&pool, &normal_work_item_id).await;
+    if !has_source_claim {
+        assert_eq!(item.status, WorkItemStatus::Pending);
+        return;
+    }
     assert_eq!(item.status, db::work_item::WorkItemStatus::Completed);
     let authority = retry_stage_execution_authorities::find_by_id(&pool, &authority_id)
         .await
@@ -839,11 +826,7 @@ async fn terminal_targeted_advance_recovery_terminalizes_authority_and_clears_fa
     .await
     .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(8),
-    );
+    let recovery = test_recovery_service(&pool, 8);
     recovery.run_startup_repair().await.unwrap();
 
     let authority = retry_stage_execution_authorities::find_by_id(&pool, &authority_id)
@@ -1351,6 +1334,19 @@ async fn p091_runtime_advance_matrix_returns_typed_target_authority_outcomes() {
         .contains("advance_run_authority_target_mismatch"));
 }
 
+async fn seed_valid_output_facts(
+    pool: &sqlx::SqlitePool,
+    execution_id: AgentExecutionId,
+    now: chrono::DateTime<Utc>,
+) {
+    let mut facts = AgentExecutionRuntimeFacts::defaults_for(execution_id, now);
+    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
+    facts.valid_required_outputs = true;
+    agent_execution_runtime_facts::upsert(pool, &facts)
+        .await
+        .unwrap();
+}
+
 async fn seed_completed_retry_output(
     pool: &sqlx::SqlitePool,
     run_id: RunId,
@@ -1365,12 +1361,7 @@ async fn seed_completed_retry_output(
     };
     use domain::mediation::OwnerKind;
 
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
-    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
-    facts.valid_required_outputs = true;
-    agent_execution_runtime_facts::upsert(pool, &facts)
-        .await
-        .unwrap();
+    seed_valid_output_facts(pool, agent_execution_id, now).await;
     artifact_contracts::insert_source_generation_claim(
         pool,
         ArtifactSourceGenerationClaim {
@@ -1632,8 +1623,7 @@ async fn seed_p092_stranded_retry_payload_case(
     .await
     .unwrap();
 
-    seed_completed_retry_output(pool, run_id, target_id, agent_execution_id, &invoke_id, now)
-        .await;
+    seed_completed_retry_output(pool, run_id, target_id, agent_execution_id, &invoke_id, now).await;
     (run_id, target_id, stale_id, invoke_id)
 }
 
@@ -1645,11 +1635,7 @@ async fn p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeu
     let pool = test_pool().await;
     let (run_id, _target_id, _stale_id, invoke_id) =
         seed_p092_stranded_retry_payload_case(&pool).await;
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(64),
-    );
+    let recovery = test_recovery_service(&pool, 64);
 
     recovery.run_startup_repair().await.unwrap();
 
@@ -1775,11 +1761,7 @@ async fn p092_startup_enforce_completes_stranded_retry_and_enqueues_targeted_adv
     let pool = test_pool().await;
     let (run_id, target_id, _stale_id, invoke_id) =
         seed_p092_stranded_retry_payload_case(&pool).await;
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(64),
-    );
+    let recovery = test_recovery_service(&pool, 64);
 
     recovery.run_startup_repair().await.unwrap();
 
@@ -1824,11 +1806,7 @@ async fn p092_live_helper_promotes_existing_diagnostic_row_idempotently() {
     let pool = test_pool().await;
     let (run_id, target_id, _stale_id, invoke_id) =
         seed_p092_stranded_retry_payload_case(&pool).await;
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(64),
-    );
+    let recovery = test_recovery_service(&pool, 64);
 
     recovery
         .run_p092_retry_payload_recovery_for_active_runs()
@@ -1876,11 +1854,7 @@ async fn p092_live_helper_honors_configured_batch_limit() {
         seed_p092_stranded_retry_payload_case(&pool).await;
     let (_second_run_id, _second_target_id, _second_stale_id, second_invoke_id) =
         seed_p092_stranded_retry_payload_case(&pool).await;
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(64),
-    );
+    let recovery = test_recovery_service(&pool, 64);
 
     let repaired = recovery
         .run_p092_retry_payload_recovery_for_active_runs()
@@ -1915,11 +1889,7 @@ async fn p092_live_helper_emits_source_provenance_reason_for_source_only_repair(
         .execute(&pool)
         .await
         .unwrap();
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(64),
-    );
+    let recovery = test_recovery_service(&pool, 64);
 
     recovery
         .run_p092_retry_payload_recovery_for_active_runs()
@@ -1965,11 +1935,7 @@ async fn p092_live_helper_emits_valid_recovery_reason_for_clean_stranded_retry()
         .execute(&pool)
         .await
         .unwrap();
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(64),
-    );
+    let recovery = test_recovery_service(&pool, 64);
 
     recovery
         .run_p092_retry_payload_recovery_for_active_runs()
@@ -1994,11 +1960,7 @@ async fn p092_live_helper_disabled_records_excluded_counter() {
     let pool = test_pool().await;
     let (run_id, _target_id, _stale_id, invoke_id) =
         seed_p092_stranded_retry_payload_case(&pool).await;
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(64),
-    );
+    let recovery = test_recovery_service(&pool, 64);
 
     let repaired = recovery
         .run_p092_retry_payload_recovery_for_active_runs()

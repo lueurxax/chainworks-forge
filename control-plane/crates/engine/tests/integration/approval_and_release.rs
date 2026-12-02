@@ -350,14 +350,10 @@ async fn test_approve_manual_gate_with_post_approval_tasks_sets_running() {
 
     // Build a run with real workflow + catalog paths so the command handler
     // can compile the plan and detect post_approval_tasks.
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let examples_dir = format!("{}/../../../examples", manifest_dir);
-    let wf_path = format!("{examples_dir}/workflows/full-mvp-live.yaml");
-    let cat_path = format!("{examples_dir}/agents/agents.yaml");
 
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workflow_yaml_path = Some(wf_path);
-    run.agent_catalog_yaml_path = Some(cat_path);
+    run.workflow_yaml_path = Some(release_workflow_path());
+    run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
     runs::insert(&pool, &run).await.unwrap();
 
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
@@ -370,16 +366,7 @@ async fn test_approve_manual_gate_with_post_approval_tasks_sets_running() {
     approvals::insert(&pool, &approval).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
-    fixture_command(
-        &handler,
-        Command::ApproveStage(ApproveStageCmd {
-            run_id,
-            stage_id: "state_11_manual_release".into(),
-            comment: Some("Ship it".into()),
-        }),
-    )
-    .await
-    .unwrap();
+    approve_manual_release(&handler, run_id).await;
 
     // Stage must be Running (not Completed) because post_approval_tasks exist.
     let updated = stored_stage(&pool, stage_exec_id).await;
@@ -401,14 +388,9 @@ async fn test_approve_simple_manual_gate_settles_completed() {
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let examples_dir = format!("{}/../../../examples", manifest_dir);
-    let wf_path = format!("{examples_dir}/workflows/full-mvp-live.yaml");
-    let cat_path = format!("{examples_dir}/agents/agents.yaml");
-
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workflow_yaml_path = Some(wf_path);
-    run.agent_catalog_yaml_path = Some(cat_path);
+    run.workflow_yaml_path = Some(release_workflow_path());
+    run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
     runs::insert(&pool, &run).await.unwrap();
 
     seed_pending_approval(
@@ -479,16 +461,7 @@ async fn test_post_approval_tasks_enqueued_after_approval() {
 
     // Approve via CommandHandler — this transitions the stage to Running.
     let handler = make_command_handler(pool.clone());
-    fixture_command(
-        &handler,
-        Command::ApproveStage(ApproveStageCmd {
-            run_id,
-            stage_id: "state_11_manual_release".into(),
-            comment: Some("Ship it".into()),
-        }),
-    )
-    .await
-    .unwrap();
+    approve_manual_release(&handler, run_id).await;
 
     // Now call advance_run — the orchestrator should detect the post-approval
     // context and enqueue InvokeAgent work items for the post-approval tasks.
@@ -513,7 +486,7 @@ async fn test_post_approval_tasks_enqueued_after_approval() {
     // phase 0 should be enqueued first.
     let has_commit_push = invoke_items
         .iter()
-        .any(|w| w.payload_json.contains("commit_and_push"));
+        .any(|w| invokes_release_task(w, "commit_and_push"));
     assert!(
         has_commit_push,
         "at least one InvokeAgent must target the commit_and_push post-approval task"
@@ -590,27 +563,69 @@ async fn test_end_state_with_tasks_does_not_short_circuit() {
 // simple-gate non-regression
 // ---------------------------------------------------------------------------
 
-/// Proves strict runtime phase ordering for post-approval tasks on state_11.
-/// After approval and advance_run, only phase 0 (commit_and_push) must be
-/// enqueued; phase 1 (build_and_distribute) must NOT appear until phase 0
-/// completes.
-#[tokio::test]
-async fn test_n_phase_sequence_ordering() {
+fn release_workflow_path() -> String {
+    format!(
+        "{}/../../../examples/workflows/full-mvp-live.yaml",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+async fn approve_manual_release(handler: &CommandHandler, run_id: RunId) {
+    fixture_command(
+        handler,
+        Command::ApproveStage(ApproveStageCmd {
+            run_id,
+            stage_id: "state_11_manual_release".into(),
+            comment: Some("Ship it".into()),
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+fn release_artifact(
+    run_id: RunId,
+    (stage, agent): (&str, &str),
+    (name, contract): (&str, &str),
+    path: &std::path::Path,
+    created_at: chrono::DateTime<Utc>,
+) -> Artifact {
+    Artifact {
+        id: ArtifactId::new(),
+        run_id,
+        stage_id: stage.into(),
+        agent_id: agent.into(),
+        name: name.into(),
+        contract_id: contract.into(),
+        format: ArtifactFormat::Json,
+        file_path: path.to_string_lossy().into_owned(),
+        checksum_sha256: None,
+        size_bytes: None,
+        provider: "claude".into(),
+        model: None,
+        created_at,
+        is_pinned: false,
+        report_kind: None,
+        report_version: None,
+        agent_execution_id: None,
+    }
+}
+
+fn invokes_release_task(item: &db::work_item::WorkItem, task_name: &str) -> bool {
+    item.kind == WorkItemKind::InvokeAgent
+        && serde_json::from_str::<serde_json::Value>(&item.payload_json).unwrap()["task_name"]
+            == task_name
+}
+
+async fn advance_approved_release() -> (sqlx::SqlitePool, RunId, StageExecutionId, Orchestrator) {
     let pool = test_pool().await;
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let wf_path = format!(
-        "{}/../../../examples/workflows/full-mvp-live.yaml",
-        manifest_dir
-    );
-    let cat_path = format!("{}/../../../examples/agents/agents.yaml", manifest_dir);
-
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workflow_yaml_path = Some(wf_path);
-    run.agent_catalog_yaml_path = Some(cat_path);
+    run.workflow_yaml_path = Some(release_workflow_path());
+    run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
     run.current_state = Some("state_11_manual_release".into());
     runs::insert(&pool, &run).await.unwrap();
 
@@ -624,18 +639,21 @@ async fn test_n_phase_sequence_ordering() {
     .await;
 
     let handler = make_command_handler(pool.clone());
-    fixture_command(
-        &handler,
-        Command::ApproveStage(ApproveStageCmd {
-            run_id,
-            stage_id: "state_11_manual_release".into(),
-            comment: Some("Ship it".into()),
-        }),
-    )
-    .await
-    .unwrap();
+    approve_manual_release(&handler, run_id).await;
 
     let orchestrator = test_orchestrator(&pool);
+    orchestrator.advance_run(run_id).await.unwrap();
+    (pool, run_id, stage_exec_id, orchestrator)
+}
+
+/// Proves strict runtime phase ordering for post-approval tasks on state_11.
+/// After approval and advance_run, only phase 0 (commit_and_push) must be
+/// enqueued; phase 1 (build_and_distribute) must NOT appear until phase 0
+/// completes.
+#[tokio::test]
+async fn test_n_phase_sequence_ordering() {
+    let (pool, run_id, _, orchestrator) = advance_approved_release().await;
+    // A duplicate advance while phase zero is pending must leave a single scheduled task.
     orchestrator.advance_run(run_id).await.unwrap();
 
     // Only phase 0 tasks should be enqueued — phase 1 waits.
@@ -663,7 +681,7 @@ async fn test_n_phase_sequence_ordering() {
         "first enqueued task must be task_index 0 (phase 0)"
     );
     assert!(
-        invoke_items[0].payload_json.contains("commit_and_push"),
+        invokes_release_task(invoke_items[0], "commit_and_push"),
         "first enqueued task must be commit_and_push (phase 0)"
     );
 
@@ -671,64 +689,21 @@ async fn test_n_phase_sequence_ordering() {
     assert!(
         !invoke_items
             .iter()
-            .any(|w| w.payload_json.contains("build_and_distribute")),
+            .any(|w| invokes_release_task(w, "build_and_distribute")),
         "phase 1 task (build_and_distribute) must NOT be enqueued before phase 0 completes"
     );
 }
 
 #[tokio::test]
 async fn test_n_phase_does_not_advance_after_failed_agent_execution() {
-    let pool = test_pool().await;
-    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let wf_path = format!(
-        "{}/../../../examples/workflows/full-mvp-live.yaml",
-        manifest_dir
-    );
-    let cat_path = format!("{}/../../../examples/agents/agents.yaml", manifest_dir);
-
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workflow_yaml_path = Some(wf_path);
-    run.agent_catalog_yaml_path = Some(cat_path);
-    run.current_state = Some("state_11_manual_release".into());
-    runs::insert(&pool, &run).await.unwrap();
-
-    seed_pending_approval(
-        &pool,
-        run_id,
-        stage_exec_id,
-        "state_11_manual_release",
-        Some("manual_gate"),
-    )
-    .await;
-
-    let handler = make_command_handler(pool.clone());
-    fixture_command(
-        &handler,
-        Command::ApproveStage(ApproveStageCmd {
-            run_id,
-            stage_id: "state_11_manual_release".into(),
-            comment: Some("Ship it".into()),
-        }),
-    )
-    .await
-    .unwrap();
-
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap();
+    let (pool, run_id, stage_exec_id, orchestrator) = advance_approved_release().await;
 
     let work_items = db::repos::work_items::list_by_run(&pool, run_id)
         .await
         .unwrap();
     let phase0_item = work_items
         .iter()
-        .find(|w| {
-            w.kind == db::work_item::WorkItemKind::InvokeAgent
-                && w.payload_json.contains("commit_and_push_to_github")
-        })
+        .find(|w| invokes_release_task(w, "commit_and_push"))
         .expect("phase 0 InvokeAgent must be enqueued");
 
     let mut failed_exec = make_agent_execution(stage_exec_id, AgentStatus::Failed);
@@ -747,7 +722,7 @@ async fn test_n_phase_does_not_advance_after_failed_agent_execution() {
     assert!(
         !items_after
             .iter()
-            .any(|w| w.payload_json.contains("build_and_distribute")),
+            .any(|w| invokes_release_task(w, "build_and_distribute")),
         "phase 1 must not be enqueued after phase 0 agent execution failed"
     );
 
@@ -766,57 +741,14 @@ async fn test_n_phase_does_not_advance_after_failed_agent_execution() {
 
 #[tokio::test]
 async fn test_n_phase_fan_in_ignores_historical_failed_attempt_after_valid_claimed_retry() {
-    let pool = test_pool().await;
-    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let wf_path = format!(
-        "{}/../../../examples/workflows/full-mvp-live.yaml",
-        manifest_dir
-    );
-    let cat_path = format!("{}/../../../examples/agents/agents.yaml", manifest_dir);
-
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workflow_yaml_path = Some(wf_path);
-    run.agent_catalog_yaml_path = Some(cat_path);
-    run.current_state = Some("state_11_manual_release".into());
-    runs::insert(&pool, &run).await.unwrap();
-
-    seed_pending_approval(
-        &pool,
-        run_id,
-        stage_exec_id,
-        "state_11_manual_release",
-        Some("manual_gate"),
-    )
-    .await;
-
-    let handler = make_command_handler(pool.clone());
-    fixture_command(
-        &handler,
-        Command::ApproveStage(ApproveStageCmd {
-            run_id,
-            stage_id: "state_11_manual_release".into(),
-            comment: Some("Ship it".into()),
-        }),
-    )
-    .await
-    .unwrap();
-
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap();
+    let (pool, run_id, stage_exec_id, orchestrator) = advance_approved_release().await;
 
     let work_items = db::repos::work_items::list_by_run(&pool, run_id)
         .await
         .unwrap();
     let phase0_item = work_items
         .iter()
-        .find(|w| {
-            w.kind == db::work_item::WorkItemKind::InvokeAgent
-                && w.payload_json.contains("commit_and_push_to_github")
-        })
+        .find(|w| invokes_release_task(w, "commit_and_push"))
         .expect("phase 0 InvokeAgent must be enqueued");
 
     let mut historical_failed_exec = make_agent_execution(stage_exec_id, AgentStatus::Failed);
@@ -863,7 +795,7 @@ async fn test_n_phase_fan_in_ignores_historical_failed_attempt_after_valid_claim
     assert!(
         items_after
             .iter()
-            .any(|w| w.payload_json.contains("build_and_distribute")),
+            .any(|w| invokes_release_task(w, "build_and_distribute")),
         "phase 1 must be enqueued after the latest claimed execution completed with valid outputs"
     );
 
@@ -1050,15 +982,9 @@ async fn test_post_approval_retry_requires_fresh_approval() {
 
     // Use real workflow + catalog so advance_run can compile the plan and
     // detect state_6_implementation_approval as a manual_gate with post_approval_tasks.
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let wf_path = format!(
-        "{}/../../../examples/workflows/full-mvp-live.yaml",
-        manifest_dir
-    );
-    let cat_path = format!("{}/../../../examples/agents/agents.yaml", manifest_dir);
     let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.workflow_yaml_path = Some(wf_path);
-    run.agent_catalog_yaml_path = Some(cat_path);
+    run.workflow_yaml_path = Some(release_workflow_path());
+    run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
     run.current_state = Some("state_6_implementation_approval".into());
     runs::insert(&pool, &run).await.unwrap();
 
@@ -1191,16 +1117,9 @@ async fn test_simple_manual_gate_no_regression() {
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let wf_path = format!(
-        "{}/../../../examples/workflows/full-mvp-live.yaml",
-        manifest_dir
-    );
-    let cat_path = format!("{}/../../../examples/agents/agents.yaml", manifest_dir);
-
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workflow_yaml_path = Some(wf_path);
-    run.agent_catalog_yaml_path = Some(cat_path);
+    run.workflow_yaml_path = Some(release_workflow_path());
+    run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
     runs::insert(&pool, &run).await.unwrap();
 
     seed_pending_approval(
@@ -1276,13 +1195,6 @@ async fn test_state_11_to_state_12_happy_path() {
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let wf_path = format!(
-        "{}/../../../examples/workflows/full-mvp-live.yaml",
-        manifest_dir
-    );
-    let cat_path = format!("{}/../../../examples/agents/agents.yaml", manifest_dir);
-
     // Seed run: at state_11, running, with worktree_root so the release safety
     // guard (which now inspects post_approval_tasks) is satisfied.
     let worktree_root = tmp.path().join("worktree").to_string_lossy().into_owned();
@@ -1298,8 +1210,8 @@ async fn test_state_11_to_state_12_happy_path() {
         artifact_root: artifact_root.clone(),
         started_at: Utc::now(),
         current_state: Some("state_11_manual_release".into()),
-        workflow_yaml_path: Some(wf_path),
-        agent_catalog_yaml_path: Some(cat_path),
+        workflow_yaml_path: Some(release_workflow_path()),
+        agent_catalog_yaml_path: Some(test_agent_catalog_yaml_path()),
         worktree_root: Some(worktree_root.clone()),
         base_branch: Some("main".into()),
         ..crate::test_records::run()
@@ -1318,16 +1230,7 @@ async fn test_state_11_to_state_12_happy_path() {
 
     // ── Step 1: approve state_11 -> stage transitions to Running ──────────
     let handler = make_command_handler(pool.clone());
-    fixture_command(
-        &handler,
-        Command::ApproveStage(ApproveStageCmd {
-            run_id,
-            stage_id: "state_11_manual_release".into(),
-            comment: Some("Ship it".into()),
-        }),
-    )
-    .await
-    .unwrap();
+    approve_manual_release(&handler, run_id).await;
 
     let s11_after_approval = stored_stage(&pool, stage_11_id).await;
     assert_eq!(
@@ -1356,7 +1259,7 @@ async fn test_state_11_to_state_12_happy_path() {
         invoke_items_p0.len()
     );
     assert!(
-        invoke_items_p0[0].payload_json.contains("commit_and_push"),
+        invokes_release_task(invoke_items_p0[0], "commit_and_push"),
         "phase 0 must be commit_and_push, payload: {}",
         invoke_items_p0[0].payload_json
     );
@@ -1376,25 +1279,13 @@ async fn test_state_11_to_state_12_happy_path() {
 
     // Also insert the artifact row so report/projection surfaces see it.
     let now = Utc::now();
-    let git_push_artifact = Artifact {
-        id: ArtifactId::new(),
+    let git_push_artifact = release_artifact(
         run_id,
-        stage_id: "state_11_manual_release".into(),
-        agent_id: "commit_and_push_to_github".into(),
-        name: "git_push_receipt".into(),
-        contract_id: "git_push_receipt_v1".into(),
-        format: ArtifactFormat::Json,
-        file_path: git_push_receipt_path.to_string_lossy().into_owned(),
-        checksum_sha256: None,
-        size_bytes: None,
-        provider: "claude".into(),
-        model: None,
-        created_at: now,
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
-    };
+        ("state_11_manual_release", "commit_and_push_to_github"),
+        ("git_push_receipt", "git_push_receipt_v1"),
+        &git_push_receipt_path,
+        now,
+    );
     db::repos::artifacts::insert(&pool, &git_push_artifact)
         .await
         .unwrap();
@@ -1422,7 +1313,7 @@ async fn test_state_11_to_state_12_happy_path() {
     );
     let phase1_item = invoke_items_p1
         .iter()
-        .find(|w| w.payload_json.contains("build_and_distribute"))
+        .find(|w| invokes_release_task(w, "build_and_distribute"))
         .expect("phase 1 InvokeAgent for build_and_distribute must exist");
     let phase1_enqueued_at = phase1_item.created_at;
 
@@ -1443,48 +1334,24 @@ async fn test_state_11_to_state_12_happy_path() {
     let cur_path = release_dir.join("connect-upload.json");
     std::fs::write(&cur_path, r#"{"connect":"ok"}"#).unwrap();
 
-    let rbm_artifact = Artifact {
-        id: ArtifactId::new(),
+    let rbm_artifact = release_artifact(
         run_id,
-        stage_id: "state_11_manual_release".into(),
-        agent_id: "build_archive_and_push_connect".into(),
-        name: "release_bundle_manifest".into(),
-        contract_id: "release_bundle_manifest_v1".into(),
-        format: ArtifactFormat::Json,
-        file_path: rbm_path.to_string_lossy().into_owned(),
-        checksum_sha256: None,
-        size_bytes: None,
-        provider: "claude".into(),
-        model: None,
-        created_at: Utc::now(),
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
-    };
+        ("state_11_manual_release", "build_archive_and_push_connect"),
+        ("release_bundle_manifest", "release_bundle_manifest_v1"),
+        &rbm_path,
+        Utc::now(),
+    );
     db::repos::artifacts::insert(&pool, &rbm_artifact)
         .await
         .unwrap();
 
-    let cur_artifact = Artifact {
-        id: ArtifactId::new(),
+    let cur_artifact = release_artifact(
         run_id,
-        stage_id: "state_11_manual_release".into(),
-        agent_id: "build_archive_and_push_connect".into(),
-        name: "connect_upload_receipt".into(),
-        contract_id: "connect_upload_receipt_v1".into(),
-        format: ArtifactFormat::Json,
-        file_path: cur_path.to_string_lossy().into_owned(),
-        checksum_sha256: None,
-        size_bytes: None,
-        provider: "claude".into(),
-        model: None,
-        created_at: Utc::now(),
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
-    };
+        ("state_11_manual_release", "build_archive_and_push_connect"),
+        ("connect_upload_receipt", "connect_upload_receipt_v1"),
+        &cur_path,
+        Utc::now(),
+    );
     db::repos::artifacts::insert(&pool, &cur_artifact)
         .await
         .unwrap();
@@ -1571,25 +1438,13 @@ async fn test_state_11_to_state_12_happy_path() {
         ("run_report", run_report_path.clone(), "run_report_v1"),
         ("run_state", run_state_path.clone(), "run_state_v1"),
     ] {
-        let art = Artifact {
-            id: ArtifactId::new(),
+        let art = release_artifact(
             run_id,
-            stage_id: "state_12_workflow_complete".into(),
-            agent_id: "lead_orchestrator".into(),
-            name: name.into(),
-            contract_id: contract.into(),
-            format: ArtifactFormat::Json,
-            file_path: path.to_string_lossy().into_owned(),
-            checksum_sha256: None,
-            size_bytes: None,
-            provider: "claude".into(),
-            model: None,
-            created_at: now,
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
+            ("state_12_workflow_complete", "lead_orchestrator"),
+            (name, contract),
+            &path,
+            now,
+        );
         db::repos::artifacts::insert(&pool, &art).await.unwrap();
     }
 

@@ -1,4 +1,4 @@
-// boundary-no-op: These fixtures exercise the original lease, ownership and escalation paths.
+// boundary-no-op: P058 and P061 submit the same retry commands through their shared claim fixture.
 use chrono::{Duration, Utc};
 use db::pool::create_pool;
 use db::repos::{
@@ -11,17 +11,15 @@ use domain::artifact_contracts::{
     ActiveArtifactGenerationInput, ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey,
     SourceGenerationImportDecision,
 };
-use domain::commands::{CallerContext, Command, RetryStageCmd};
+use domain::commands::CallerContext;
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{AgentExecutionId, ArtifactId, IdeaId, RunId, StageExecutionId};
 use domain::mediation::OwnerKind;
 use domain::run::{Run, RunStatus};
 use domain::stage::{StageExecution, StageStatus};
-use engine::command_handler::CommandHandler;
 use engine::event_bus;
 use engine::executor::BackgroundExecutor;
 use engine::orchestrator::Orchestrator;
-use engine::recovery::RecoveryService;
 use engine::work_queue::WorkQueue;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -40,31 +38,15 @@ async fn setup_pool(path: &str) -> sqlx::SqlitePool {
     pool
 }
 
-fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
-    Run {
-        id: run_id,
-        idea_id,
-        status: RunStatus::Running,
-        workflow_id: "wf".into(),
-        workflow_title: "Workflow".into(),
-        workspace_root: "/tmp/workspace".into(),
-        artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
-        current_state: Some("implementation".into()),
-        ..crate::test_records::run()
-    }
-}
+#[path = "fixtures/invoke_claim.rs"]
+mod invoke_claim;
+use invoke_claim::{
+    command_handler, make_run, recovery_service, retry_command, test_agent_catalog_yaml_path,
+};
 
 fn test_workflow_yaml_path() -> String {
     format!(
         "{}/../../../examples/workflows/full-mvp-live.yaml",
-        env!("CARGO_MANIFEST_DIR")
-    )
-}
-
-fn test_agent_catalog_yaml_path() -> String {
-    format!(
-        "{}/../../../examples/agents/agents.yaml",
         env!("CARGO_MANIFEST_DIR")
     )
 }
@@ -133,6 +115,17 @@ async fn seed_claim_stage(
         .unwrap();
     insert_first_running_stage(pool, run_id, stage_execution_id, stage_id, label).await;
     (run_id, stage_execution_id)
+}
+
+async fn claim_stage(
+    title: &str,
+    body: &str,
+    stage: &str,
+    label: &str,
+) -> (sqlx::SqlitePool, RunId, StageExecutionId) {
+    let pool = setup_memory_pool().await;
+    let (run, id) = seed_claim_stage(&pool, title, body, stage, label).await;
+    (pool, run, id)
 }
 
 fn failed_stage(
@@ -273,17 +266,83 @@ async fn enqueue_pending_invoke(
     .unwrap();
 }
 
+fn writer_task(stage_execution_id: StageExecutionId) -> serde_json::Value {
+    serde_json::json!({
+        "stage_id": "implementation",
+        "stage_execution_id": stage_execution_id.to_string(),
+        "agent_id": "code_writer",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt": "write code",
+        "task_name": "code",
+        "task_inputs": ["input"],
+        "task_outputs": ["output"],
+        "declared_outputs": [],
+        "requested_mcp_server_ids": [],
+        "session_reuse_scope": "same_agent_family_within_run",
+        "session_family_id": "code_writer",
+        "worktree_write_enabled": false
+    })
+}
+
+fn docs_task(stage_execution_id: StageExecutionId) -> serde_json::Value {
+    serde_json::json!({
+        "stage_id": "docs",
+        "stage_execution_id": stage_execution_id.to_string(),
+        "agent_id": "docs_guardian",
+        "provider": "gemini",
+        "model": "gemini-3.6-flash",
+        "prompt": "check docs",
+        "task_name": "docs",
+        "task_inputs": [],
+        "task_outputs": [],
+        "declared_outputs": [],
+        "requested_mcp_server_ids": [],
+        "session_reuse_scope": null,
+        "session_family_id": null,
+        "worktree_write_enabled": false
+    })
+}
+
+fn implementation_task(stage_execution_id: StageExecutionId) -> serde_json::Value {
+    serde_json::json!({
+        "stage_id": "impl_state",
+        "stage_execution_id": stage_execution_id.to_string(),
+        "agent_id": "impl_agent",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt": "implement",
+        "task_name": "impl",
+        "task_inputs": [],
+        "task_outputs": [],
+        "declared_outputs": [],
+        "requested_mcp_server_ids": [],
+        "session_reuse_scope": "same_agent_family_within_run",
+        "session_family_id": "impl_agent",
+        "worktree_write_enabled": false
+    })
+}
+
+fn sessionless_writer(stage_execution_id: StageExecutionId) -> serde_json::Value {
+    serde_json::json!({
+        "stage_id": "implementation",
+        "stage_execution_id": stage_execution_id.to_string(),
+        "agent_id": "code_writer",
+        "provider": "claude",
+        "model": "sonnet"
+    })
+}
+
+async fn claim(pool: &sqlx::SqlitePool) -> Option<engine::executor::ClaimedInvokeAgentStart> {
+    engine::executor::claim_next_invoke_agent_with_start(pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn proposal_058_claim_start_precreates_execution_and_active_artifact_claim() {
-    let pool = setup_memory_pool().await;
-    let (run_id, stage_execution_id) = seed_claim_stage(
-        &pool,
-        "P058",
-        "claim/start",
-        "implementation",
-        "Implementation",
-    )
-    .await;
+    let (pool, run_id, stage_execution_id) =
+        claim_stage("P058", "claim/start", "implementation", "Implementation").await;
 
     let now = Utc::now();
     enqueue_pending_invoke(
@@ -292,28 +351,12 @@ async fn proposal_058_claim_start_precreates_execution_and_active_artifact_claim
         run_id,
         "implementation",
         now,
-        serde_json::json!({
-            "stage_id": "implementation",
-            "stage_execution_id": stage_execution_id.to_string(),
-            "agent_id": "code_writer",
-            "provider": "claude",
-            "model": "sonnet",
-            "prompt": "write code",
-            "task_name": "code",
-            "task_inputs": ["input"],
-            "task_outputs": ["output"],
-            "declared_outputs": [],
-            "requested_mcp_server_ids": [],
-            "session_reuse_scope": "same_agent_family_within_run",
-            "session_family_id": "code_writer",
-            "worktree_write_enabled": false
-        }),
+        writer_task(stage_execution_id),
     )
     .await;
 
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool)
+    let claimed = claim(&pool)
         .await
-        .unwrap()
         .expect("claim/start should claim InvokeAgent");
 
     assert_eq!(claimed.source_work_item_id, "invoke-work-item-1");
@@ -434,9 +477,7 @@ async fn proposal_058_claim_start_precreates_execution_and_active_artifact_claim
 
 #[tokio::test]
 async fn proposal_058_claim_start_without_session_scope_does_not_fabricate_generation() {
-    let pool = setup_memory_pool().await;
-    let (run_id, stage_execution_id) = seed_claim_stage(
-        &pool,
+    let (pool, run_id, stage_execution_id) = claim_stage(
         "P058 no session scope",
         "claim/start without reuse",
         "docs",
@@ -451,28 +492,12 @@ async fn proposal_058_claim_start_without_session_scope_does_not_fabricate_gener
         run_id,
         "docs",
         now,
-        serde_json::json!({
-            "stage_id": "docs",
-            "stage_execution_id": stage_execution_id.to_string(),
-            "agent_id": "docs_guardian",
-            "provider": "gemini",
-            "model": "gemini-3.6-flash",
-            "prompt": "check docs",
-            "task_name": "docs",
-            "task_inputs": [],
-            "task_outputs": [],
-            "declared_outputs": [],
-            "requested_mcp_server_ids": [],
-            "session_reuse_scope": null,
-            "session_family_id": null,
-            "worktree_write_enabled": false
-        }),
+        docs_task(stage_execution_id),
     )
     .await;
 
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool)
+    let claimed = claim(&pool)
         .await
-        .unwrap()
         .expect("claim/start should claim non-session InvokeAgent");
     assert!(claimed.session_generation_id.is_none());
 
@@ -522,9 +547,7 @@ async fn proposal_058_claim_start_without_session_scope_does_not_fabricate_gener
 
 #[tokio::test]
 async fn proposal_058_reclaimed_null_scope_payload_clears_legacy_fake_generation() {
-    let pool = setup_memory_pool().await;
-    let (run_id, stage_execution_id) = seed_claim_stage(
-        &pool,
+    let (pool, run_id, stage_execution_id) = claim_stage(
         "P058 legacy no session scope",
         "claim/start legacy fake generation",
         "docs",
@@ -585,36 +608,23 @@ async fn proposal_058_reclaimed_null_scope_payload_clears_legacy_fake_generation
         run_id,
         "docs",
         now,
-        serde_json::json!({
-            "stage_id": "docs",
-            "stage_execution_id": stage_execution_id.to_string(),
-            "agent_id": "docs_guardian",
-            "provider": "gemini",
-            "model": "gemini-3.6-flash",
-            "prompt": "check docs",
-            "task_name": "docs",
-            "task_inputs": [],
-            "task_outputs": [],
-            "declared_outputs": [],
-            "requested_mcp_server_ids": [],
-            "session_reuse_scope": null,
-            "session_family_id": null,
-            "worktree_write_enabled": false,
-            "p058_claimed": {
+        {
+            let mut payload = docs_task(stage_execution_id);
+            payload["p058_claimed"] = serde_json::json!({
                 "agent_execution_id": agent_execution_id.to_string(),
                 "artifact_claim_key": claim_key,
                 "session_generation_id": "fake-generation",
                 "session_policy_decision": {
                     "generation": { "id": "fake-generation" }
                 }
-            }
-        }),
+            });
+            payload
+        },
     )
     .await;
 
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool)
+    let claimed = claim(&pool)
         .await
-        .unwrap()
         .expect("legacy preclaim should be reclaimed");
     assert!(claimed.session_generation_id.is_none());
 
@@ -649,9 +659,7 @@ async fn proposal_058_reclaimed_null_scope_payload_clears_legacy_fake_generation
 
 #[tokio::test]
 async fn proposal_058_startup_recovery_requeues_preclaimed_invoke_with_fresh_execution() {
-    let pool = setup_memory_pool().await;
-    let (run_id, stage_execution_id) = seed_claim_stage(
-        &pool,
+    let (pool, run_id, stage_execution_id) = claim_stage(
         "P058 recovery",
         "claim/start crash",
         "implementation",
@@ -666,35 +674,15 @@ async fn proposal_058_startup_recovery_requeues_preclaimed_invoke_with_fresh_exe
         run_id,
         "implementation",
         now,
-        serde_json::json!({
-            "stage_id": "implementation",
-            "stage_execution_id": stage_execution_id.to_string(),
-            "agent_id": "code_writer",
-            "provider": "claude",
-            "model": "sonnet",
-            "prompt": "write code",
-            "task_name": "code",
-            "task_inputs": ["input"],
-            "task_outputs": ["output"],
-            "declared_outputs": [],
-            "requested_mcp_server_ids": [],
-            "session_reuse_scope": "same_agent_family_within_run",
-            "session_family_id": "code_writer",
-            "worktree_write_enabled": false
-        }),
+        writer_task(stage_execution_id),
     )
     .await;
 
-    let claimed_before_crash = engine::executor::claim_next_invoke_agent_with_start(&pool)
+    let claimed_before_crash = claim(&pool)
         .await
-        .unwrap()
         .expect("claim/start should preclaim execution before crash");
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-    );
+    let recovery = recovery_service(&pool);
     let summary = recovery.run_startup_repair().await.unwrap();
     assert_eq!(summary.work_items_requeued, 1);
 
@@ -745,9 +733,8 @@ async fn proposal_058_startup_recovery_requeues_preclaimed_invoke_with_fresh_exe
         Some("invoke-work-item-recovery")
     );
 
-    let claimed_after_recovery = engine::executor::claim_next_invoke_agent_with_start(&pool)
+    let claimed_after_recovery = claim(&pool)
         .await
-        .unwrap()
         .expect("recovery should start a fresh InvokeAgent execution");
     assert_ne!(
         claimed_after_recovery.agent_execution_id, claimed_before_crash.agent_execution_id,
@@ -767,9 +754,7 @@ async fn proposal_058_startup_recovery_requeues_preclaimed_invoke_with_fresh_exe
 
 #[tokio::test]
 async fn proposal_058_xcode_mcp_invoke_claim_respects_configured_xcode_capacity() {
-    let pool = setup_memory_pool().await;
-    let (run_id, stage_execution_id) = seed_claim_stage(
-        &pool,
+    let (pool, run_id, stage_execution_id) = claim_stage(
         "P058 Xcode single flight",
         "startup retry modal guard",
         "implementation",
@@ -779,40 +764,31 @@ async fn proposal_058_xcode_mcp_invoke_claim_respects_configured_xcode_capacity(
 
     let now = Utc::now();
     for item_id in ["xcode-invoke-1", "xcode-invoke-2", "xcode-invoke-3"] {
-        work_items::enqueue(
+        enqueue_pending_invoke(
             &pool,
-            &WorkItem {
-                id: item_id.into(),
-                kind: WorkItemKind::InvokeAgent,
-                payload_json: serde_json::json!({
-                    "stage_id": "implementation",
-                    "stage_execution_id": stage_execution_id.to_string(),
-                    "agent_id": item_id,
-                    "provider": "claude",
-                    "model": "sonnet",
-                    "prompt": "use Xcode MCP",
-                    "task_name": item_id,
-                    "task_inputs": ["input"],
-                    "task_outputs": ["output"],
-                    "declared_outputs": [],
-                    "requested_mcp_server_ids": ["xcode"],
-                    "xcode_broker_required": true,
-                    "session_reuse_scope": "same_agent_family_within_run",
-                    "session_family_id": item_id,
-                    "worktree_write_enabled": false
-                })
-                .to_string(),
-                status: WorkItemStatus::Pending,
-                run_id: Some(run_id),
-                stage_id: Some("implementation".into()),
-                created_at: now,
-                scheduled_at: now - Duration::seconds(2),
-                attempt_count: 0,
-                last_error: None,
-            },
+            item_id,
+            run_id,
+            "implementation",
+            now,
+            serde_json::json!({
+                "stage_id": "implementation",
+                "stage_execution_id": stage_execution_id.to_string(),
+                "agent_id": item_id,
+                "provider": "claude",
+                "model": "sonnet",
+                "prompt": "use Xcode MCP",
+                "task_name": item_id,
+                "task_inputs": ["input"],
+                "task_outputs": ["output"],
+                "declared_outputs": [],
+                "requested_mcp_server_ids": ["xcode"],
+                "xcode_broker_required": true,
+                "session_reuse_scope": "same_agent_family_within_run",
+                "session_family_id": item_id,
+                "worktree_write_enabled": false
+            }),
         )
-        .await
-        .unwrap();
+        .await;
     }
 
     let capacity = engine::executor::InvokeAgentCapacityConfig {
@@ -848,9 +824,7 @@ async fn proposal_058_xcode_mcp_invoke_claim_respects_configured_xcode_capacity(
 
 #[tokio::test]
 async fn proposal_058_startup_repair_settles_terminal_preclaimed_invoke_execution() {
-    let pool = setup_memory_pool().await;
-    let (run_id, stage_execution_id) = seed_claim_stage(
-        &pool,
+    let (pool, run_id, stage_execution_id) = claim_stage(
         "P058 terminal settlement",
         "terminal InvokeAgent work item settles its preclaimed execution",
         "implementation",
@@ -878,9 +852,8 @@ async fn proposal_058_startup_repair_settles_terminal_preclaimed_invoke_executio
     )
     .await;
 
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool)
+    let claimed = claim(&pool)
         .await
-        .unwrap()
         .expect("claim/start should preclaim execution");
     work_items::fail(
         &pool,
@@ -890,11 +863,7 @@ async fn proposal_058_startup_repair_settles_terminal_preclaimed_invoke_executio
     .await
     .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-    );
+    let recovery = recovery_service(&pool);
     let summary = recovery.run_startup_repair().await.unwrap();
     assert_eq!(summary.agent_executions_settled, 1);
 
@@ -930,19 +899,11 @@ async fn proposal_058_sessionless_invoke_agent_fails_closed_before_execution_cre
         run_id,
         "implementation",
         now,
-        serde_json::json!({
-            "stage_id": "implementation",
-            "stage_execution_id": stage_execution_id.to_string(),
-            "agent_id": "code_writer",
-            "provider": "claude",
-            "model": "sonnet"
-        }),
+        sessionless_writer(stage_execution_id),
     )
     .await;
 
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool)
-        .await
-        .unwrap();
+    let claimed = claim(&pool).await;
     assert!(claimed.is_none());
 
     let failed = work_items::list_by_status(&pool, WorkItemStatus::Failed)
@@ -972,9 +933,7 @@ async fn proposal_058_sessionless_invoke_agent_fails_closed_before_execution_cre
 
 #[tokio::test]
 async fn proposal_058_explicit_null_session_reuse_scope_claims_as_no_reuse() {
-    let pool = setup_memory_pool().await;
-    let (run_id, stage_execution_id) = seed_claim_stage(
-        &pool,
+    let (pool, run_id, stage_execution_id) = claim_stage(
         "P058 null reuse",
         "explicit null session reuse scope",
         "implementation",
@@ -1002,9 +961,8 @@ async fn proposal_058_explicit_null_session_reuse_scope_claims_as_no_reuse() {
     )
     .await;
 
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool)
+    let claimed = claim(&pool)
         .await
-        .unwrap()
         .expect("explicit null session_reuse_scope should mean no reuse, not legacy missing");
 
     assert_eq!(claimed.source_work_item_id, "explicit-null-reuse-invoke");
@@ -1024,9 +982,7 @@ async fn proposal_058_explicit_null_session_reuse_scope_claims_as_no_reuse() {
 
 #[tokio::test]
 async fn proposal_058_declared_output_claim_gets_durable_generation_without_reuse_scope() {
-    let pool = setup_memory_pool().await;
-    let (run_id, stage_execution_id) = seed_claim_stage(
-        &pool,
+    let (pool, run_id, stage_execution_id) = claim_stage(
         "P058 declared output lineage",
         "declared outputs need repair-capable session identity",
         "state_9_implementation_reviewed",
@@ -1041,33 +997,30 @@ async fn proposal_058_declared_output_claim_gets_durable_generation_without_reus
         run_id,
         "state_9_implementation_reviewed",
         now,
-        serde_json::json!({
-            "stage_id": "state_9_implementation_reviewed",
-            "stage_execution_id": stage_execution_id.to_string(),
-            "agent_id": "security_checker",
-            "provider": "claude",
-            "model": "sonnet",
-            "prompt": "check security",
-            "task_name": "check_implementation_security",
-            "task_inputs": ["approved_proposal", "changed_files_manifest"],
-            "task_outputs": ["security_report"],
-            "declared_outputs": [
+        {
+            let mut payload = docs_task(stage_execution_id);
+            payload["stage_id"] = serde_json::json!("state_9_implementation_reviewed");
+            payload["agent_id"] = serde_json::json!("security_checker");
+            payload["provider"] = serde_json::json!("claude");
+            payload["model"] = serde_json::json!("sonnet");
+            payload["prompt"] = serde_json::json!("check security");
+            payload["task_name"] = serde_json::json!("check_implementation_security");
+            payload["task_inputs"] =
+                serde_json::json!(["approved_proposal", "changed_files_manifest"]);
+            payload["task_outputs"] = serde_json::json!(["security_report"]);
+            payload["declared_outputs"] = serde_json::json!([
                 {
                     "output_name": "security_report",
                     "target_path": "/tmp/workspace/.chainworks/runs/run/security/report.json"
                 }
-            ],
-            "requested_mcp_server_ids": [],
-            "session_reuse_scope": null,
-            "session_family_id": null,
-            "worktree_write_enabled": false
-        }),
+            ]);
+            payload
+        },
     )
     .await;
 
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool)
+    let claimed = claim(&pool)
         .await
-        .unwrap()
         .expect("declared-output invocation should be claimed");
     let claimed_generation = claimed
         .session_generation_id
@@ -1129,13 +1082,7 @@ async fn proposal_058_production_executor_fails_sessionless_invoke_before_proces
         run_id,
         "implementation",
         now,
-        serde_json::json!({
-            "stage_id": "implementation",
-            "stage_execution_id": stage_execution_id.to_string(),
-            "agent_id": "code_writer",
-            "provider": "claude",
-            "model": "sonnet"
-        }),
+        sessionless_writer(stage_execution_id),
     )
     .await;
 
@@ -1346,23 +1293,10 @@ async fn proposal_058_retry_stage_supersedes_old_claim_before_retry_work_is_clai
     .await
     .unwrap();
 
-    let handler = CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    );
+    let handler = command_handler(&pool);
     let commanded = handler
         .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "implementation".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
+            retry_command(run_id, "implementation", false, None),
             CallerContext::test_fixture(),
         )
         .await
@@ -1484,23 +1418,10 @@ async fn proposal_078_retry_release_stage_requires_effect_reconciliation_before_
     .await
     .unwrap();
 
-    let handler = CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    );
+    let handler = command_handler(&pool);
     let result = handler
         .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "commit_and_push_to_github".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
+            retry_command(run_id, "commit_and_push_to_github", false, None),
             CallerContext::test_fixture(),
         )
         .await;
@@ -1581,23 +1502,10 @@ async fn proposal_078_retry_manual_release_gate_checks_post_approval_release_tas
     .await
     .unwrap();
 
-    let handler = CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    );
+    let handler = command_handler(&pool);
     let result = handler
         .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "state_11_manual_release".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
+            retry_command(run_id, "state_11_manual_release", false, None),
             CallerContext::test_fixture(),
         )
         .await;
@@ -1660,23 +1568,15 @@ async fn proposal_078_targeted_release_retry_records_failed_journal_entry() {
         .insert_failed_execution(&pool, old_stage_execution_id, old_agent_execution_id)
         .await;
 
-    let handler = CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    );
+    let handler = command_handler(&pool);
     let result = handler
         .handle(
-            Command::RetryStage(RetryStageCmd {
+            retry_command(
                 run_id,
-                stage_id: "state_11_manual_release".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: Some(old_agent_execution_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
+                "state_11_manual_release",
+                false,
+                Some(old_agent_execution_id),
+            ),
             CallerContext::test_fixture(),
         )
         .await;
@@ -1738,23 +1638,10 @@ async fn proposal_058_retry_stage_requires_explicit_quota_budget_before_reset() 
     .await
     .unwrap();
 
-    let handler = CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    );
+    let handler = command_handler(&pool);
     let blocked = match handler
         .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "implementation".into(),
-                consume_quota_budget_now: false,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
+            retry_command(run_id, "implementation", false, None),
             CallerContext::test_fixture(),
         )
         .await
@@ -1775,16 +1662,7 @@ async fn proposal_058_retry_stage_requires_explicit_quota_budget_before_reset() 
 
     let commanded = handler
         .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "implementation".into(),
-                consume_quota_budget_now: true,
-                agent_execution_id: None,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
+            retry_command(run_id, "implementation", true, None),
             CallerContext::test_fixture(),
         )
         .await
@@ -1940,10 +1818,7 @@ async fn p058_high_001_claim_uses_payload_backend_profile_for_escalation() {
     )
     .await;
 
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool)
-        .await
-        .unwrap()
-        .expect("HIGH-001: claim should succeed");
+    let claimed = claim(&pool).await.expect("HIGH-001: claim should succeed");
 
     let executions = agent_executions::find_by_stage(&pool, stage_execution_id)
         .await
@@ -2156,9 +2031,8 @@ async fn p058_claim_uses_quota_free_escalation_backend_before_provider_quota_wai
     )
     .await;
 
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool)
+    let claimed = claim(&pool)
         .await
-        .unwrap()
         .expect("quota-aware escalation should choose a free fallback backend before waiting");
 
     let execution = agent_executions::find_by_id(&pool, claimed.agent_execution_id)
@@ -2224,44 +2098,17 @@ async fn p058_claim_writes_execution_metadata_row() {
     insert_first_running_stage(&pool, run_id, stage_execution_id, "impl_state", "Impl").await;
 
     let now = Utc::now();
-    work_items::enqueue(
+    enqueue_pending_invoke(
         &pool,
-        &db::work_item::WorkItem {
-            id: "meta-test-work-item".into(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "stage_id": "impl_state",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "agent_id": "impl_agent",
-                "provider": "claude",
-                "model": "sonnet",
-                "prompt": "implement",
-                "task_name": "impl",
-                "task_inputs": [],
-                "task_outputs": [],
-                "declared_outputs": [],
-                "requested_mcp_server_ids": [],
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "impl_agent",
-                "worktree_write_enabled": false
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Pending,
-            run_id: Some(run_id),
-            stage_id: Some("impl_state".into()),
-            created_at: now,
-            scheduled_at: now - Duration::seconds(2),
-            attempt_count: 0,
-            last_error: None,
-        },
+        "meta-test-work-item",
+        run_id,
+        "impl_state",
+        now,
+        implementation_task(stage_execution_id),
     )
-    .await
-    .unwrap();
+    .await;
 
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool)
-        .await
-        .unwrap()
-        .expect("claim should succeed");
+    let claimed = claim(&pool).await.expect("claim should succeed");
 
     let executions = agent_executions::find_by_stage(&pool, stage_execution_id)
         .await
@@ -2330,43 +2177,18 @@ async fn p058_startup_recovery_force_detaches_running_escalation_execution() {
     insert_first_running_stage(&pool, run_id, stage_execution_id, "impl_state", "Impl").await;
 
     let now = Utc::now();
-    work_items::enqueue(
+    enqueue_pending_invoke(
         &pool,
-        &db::work_item::WorkItem {
-            id: "shutdown-drain-work-item".into(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "stage_id": "impl_state",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "agent_id": "impl_agent",
-                "provider": "claude",
-                "model": "sonnet",
-                "prompt": "implement",
-                "task_name": "impl",
-                "task_inputs": [],
-                "task_outputs": [],
-                "declared_outputs": [],
-                "requested_mcp_server_ids": [],
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "impl_agent",
-                "worktree_write_enabled": false
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Pending,
-            run_id: Some(run_id),
-            stage_id: Some("impl_state".into()),
-            created_at: now,
-            scheduled_at: now - Duration::seconds(2),
-            attempt_count: 0,
-            last_error: None,
-        },
+        "shutdown-drain-work-item",
+        run_id,
+        "impl_state",
+        now,
+        implementation_task(stage_execution_id),
     )
-    .await
-    .unwrap();
+    .await;
 
-    let claimed = engine::executor::claim_next_invoke_agent_with_start(&pool)
+    let claimed = claim(&pool)
         .await
-        .unwrap()
         .expect("claim should leave a running provider session");
     let execution_before = agent_executions::find_by_id(&pool, claimed.agent_execution_id)
         .await
@@ -2393,11 +2215,7 @@ async fn p058_startup_recovery_force_detaches_running_escalation_execution() {
     .unwrap();
     assert_eq!(recoverable_count, 1);
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-    );
+    let recovery = recovery_service(&pool);
     let _summary = recovery.run_startup_repair().await.unwrap();
     let pending_invokes = work_items::list_by_status(&pool, WorkItemStatus::Pending)
         .await
@@ -2507,39 +2325,30 @@ async fn proposal_058_claim_start_concurrent_claimers_leave_exactly_one_agent_ex
     .await;
 
     let now = Utc::now();
-    work_items::enqueue(
+    enqueue_pending_invoke(
         &pool,
-        &db::work_item::WorkItem {
-            id: "invoke-atomic-cas-1".into(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "stage_id": "implementation",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "agent_id": "code_writer",
-                "provider": "claude",
-                "model": "sonnet",
-                "prompt": "write code",
-                "task_name": "code",
-                "task_inputs": [],
-                "task_outputs": [],
-                "declared_outputs": [],
-                "requested_mcp_server_ids": [],
-                "session_reuse_scope": "none",
-                "session_family_id": "code_writer",
-                "worktree_write_enabled": false
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Pending,
-            run_id: Some(run_id),
-            stage_id: Some("implementation".into()),
-            created_at: now,
-            scheduled_at: now - Duration::seconds(2),
-            attempt_count: 0,
-            last_error: None,
-        },
+        "invoke-atomic-cas-1",
+        run_id,
+        "implementation",
+        now,
+        serde_json::json!({
+            "stage_id": "implementation",
+            "stage_execution_id": stage_execution_id.to_string(),
+            "agent_id": "code_writer",
+            "provider": "claude",
+            "model": "sonnet",
+            "prompt": "write code",
+            "task_name": "code",
+            "task_inputs": [],
+            "task_outputs": [],
+            "declared_outputs": [],
+            "requested_mcp_server_ids": [],
+            "session_reuse_scope": "none",
+            "session_family_id": "code_writer",
+            "worktree_write_enabled": false
+        }),
     )
-    .await
-    .unwrap();
+    .await;
 
     // Race two concurrent claimers. SQLite IMMEDIATE transactions serialize them, so exactly
     // one CAS wins and the other returns Ok(None) without writing any rows.
