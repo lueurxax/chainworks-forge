@@ -31,3 +31,5 @@ tokio = { version = "1", features = ["full", "test-util"] }
 tempfile = "3"
 uuid = { workspace = true }
 acp = { path = "../acp" }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "2", features = ["full", "visit"] }

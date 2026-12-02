@@ -45,3 +45,6 @@ pub mod xcode_effect_journal;
 #[cfg(test)]
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+
+#[cfg(test)]
+mod test_workflow;
