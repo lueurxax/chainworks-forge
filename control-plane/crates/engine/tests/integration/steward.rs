@@ -562,6 +562,20 @@ agents:
     );
 }
 
+// The scheduler's indexed cutoff delays claims of freshly queued work.
+async fn claim_steward_item(pool: &sqlx::SqlitePool) -> db::work_item::WorkItem {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(item) = work_items::claim_next(pool).await.unwrap() {
+                return item;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("steward work should become claimable")
+}
+
 #[tokio::test]
 async fn steward_trigger_tests_manual_command_enqueues_shared_work_item() {
     let pool = test_pool().await;
@@ -581,10 +595,7 @@ async fn steward_trigger_tests_manual_command_enqueues_shared_work_item() {
         result.result,
         engine::command_handler::CommandResult::StewardAnalysisQueued
     ));
-    let item = work_items::claim_next(&pool)
-        .await
-        .unwrap()
-        .expect("manual trigger should enqueue a work item");
+    let item = claim_steward_item(&pool).await;
     assert_eq!(item.kind, db::work_item::WorkItemKind::StewardAnalysis);
     let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
     assert_eq!(payload["reason"], "manual");
@@ -620,10 +631,7 @@ async fn steward_trigger_tests_completed_run_consumes_config_change_pending_firs
     let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
 
-    let item = work_items::claim_next(&pool)
-        .await
-        .unwrap()
-        .expect("completed run should enqueue steward analysis");
+    let item = claim_steward_item(&pool).await;
     assert_eq!(item.kind, db::work_item::WorkItemKind::StewardAnalysis);
     let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
     assert_eq!(payload["reason"], "config_change");
@@ -678,17 +686,7 @@ async fn steward_trigger_tests_post_run_hook_honors_interval() {
                 }
             }
         } else {
-            // The scheduler's indexed cutoff delays claims of freshly queued work.
-            let item = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    if let Some(item) = work_items::claim_next(&pool).await.unwrap() {
-                        break item;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-            })
-            .await
-            .expect("second completed run should enqueue steward analysis");
+            let item = claim_steward_item(&pool).await;
             assert_eq!(item.kind, db::work_item::WorkItemKind::StewardAnalysis);
             let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
             assert_eq!(payload["reason"], "post_run_hook");

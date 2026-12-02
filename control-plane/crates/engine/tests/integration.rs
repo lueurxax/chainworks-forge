@@ -410,13 +410,17 @@ fn freeze_review_transitions(run: &mut Run, release: &str, refine: &str) {
             .expect("implementation review exit exists");
         exit["when"] = predicate.into();
     }
-    let json = serde_json::to_string(&workflow).unwrap();
-    run.workflow_snapshot_hash = Some(sha256_hex(&json));
-    run.workflow_snapshot_json = Some(json);
-    run.catalog_snapshot_hash = Some(plan.catalog_snapshot_hash);
-    run.catalog_snapshot_json = Some(plan.catalog_snapshot_json);
+    set_frozen_inputs(run, workflow.to_string(), plan.catalog_snapshot_json);
     run.workflow_yaml_path = Some(workflow_path);
     run.agent_catalog_yaml_path = Some(catalog_path);
+}
+
+// boundary-no-op: these fixtures persist the JSON and its digests as a complete snapshot.
+fn set_frozen_inputs(run: &mut Run, workflow: String, catalog: String) {
+    run.workflow_snapshot_hash = Some(sha256_hex(&workflow));
+    run.catalog_snapshot_hash = Some(sha256_hex(&catalog));
+    run.workflow_snapshot_json = Some(workflow);
+    run.catalog_snapshot_json = Some(catalog);
 }
 
 fn sha256_hex(content: &str) -> String {

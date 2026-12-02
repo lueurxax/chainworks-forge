@@ -1152,10 +1152,7 @@ async fn replay_targeted_retry(mut case: TargetedRetryCase) -> serde_json::Value
     });
     let workflow_json = workflow_snapshot.to_string();
     let catalog_json = case.catalog_snapshot.to_string();
-    run.workflow_snapshot_hash = Some(sha256_hex(&workflow_json));
-    run.catalog_snapshot_hash = Some(sha256_hex(&catalog_json));
-    run.workflow_snapshot_json = Some(workflow_json);
-    run.catalog_snapshot_json = Some(catalog_json);
+    set_frozen_inputs(&mut run, workflow_json, catalog_json);
     runs::insert(&pool, &run).await.unwrap();
 
     let mut stage = make_stage(stage_execution_id, run_id, StageStatus::Failed);
