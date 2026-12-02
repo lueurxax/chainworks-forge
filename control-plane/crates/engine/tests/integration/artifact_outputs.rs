@@ -736,26 +736,11 @@ async fn blocked_implementation_assessment_routes_back_to_refinement() {
     run.workspace_root = workspace_root;
     run.artifact_root = artifact_root.to_string_lossy().into_owned();
     run.current_state = Some("state_9_implementation_reviewed".into());
-    run.workflow_yaml_path = Some(test_workflow_yaml_path());
-    run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
-    let frozen_plan = workflow::compiler::compile(
-        run.workflow_yaml_path.as_deref().unwrap(),
-        run.agent_catalog_yaml_path.as_deref().unwrap(),
-    )
-    .unwrap();
-    run.workflow_snapshot_json = Some(
-        frozen_plan
-            .workflow_snapshot_json
-            .replace(
-                r#""when":"implementation_review_summary.status == vars.implementation_review_target_status""#,
-                r#""when":"implementation_review_summary.status == vars.implementation_review_target_status or implementation_review_summary.status == 'release_evidence_blocked'""#,
-            )
-            .replace(
-                r#""when":"implementation_review_summary.status != vars.implementation_review_target_status""#,
-                r#""when":"implementation_review_summary.status != vars.implementation_review_target_status and implementation_review_summary.status != 'release_evidence_blocked'""#,
-            ),
+    freeze_review_transitions(
+        &mut run,
+        "implementation_review_summary.status == vars.implementation_review_target_status or implementation_review_summary.status == 'release_evidence_blocked'",
+        "implementation_review_summary.status != vars.implementation_review_target_status and implementation_review_summary.status != 'release_evidence_blocked'",
     );
-    run.catalog_snapshot_json = Some(frozen_plan.catalog_snapshot_json);
     runs::insert(&pool, &run).await.unwrap();
 
     let self_assessment_path = implementation_dir.join("self-assessment.json");

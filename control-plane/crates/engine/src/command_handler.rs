@@ -1548,10 +1548,62 @@ struct LifecycleCommand<'a> {
     intent_hash: &'a str,
 }
 
-struct EnforcementReplay {
-    mode: String,
-    journal_id: String,
-    request_id: String,
+/// Replay diagnostics are part of each operator-facing command's historical contract.
+enum ReplayDiagnostics<'a> {
+    Enforcement(&'static str),
+    Shutdown(&'a str),
+    MarkProcessAbsent,
+    Journal(&'static str),
+}
+
+impl ReplayDiagnostics<'_> {
+    fn log_name(&self) -> &str {
+        match self {
+            Self::Enforcement(name) | Self::Journal(name) => name,
+            Self::Shutdown(_) => "P083 ShutdownProviderSession",
+            Self::MarkProcessAbsent => "P083 MarkProviderSessionProcessAbsent",
+        }
+    }
+}
+
+// boundary-no-op: replay uses the original command's recorded fields and public error wording.
+struct RecordedOutcome<'a> {
+    value: serde_json::Value,
+    request_id: &'a str,
+    prefix: &'static str,
+    source_field: &'static str,
+    source_value: &'a str,
+}
+
+impl RecordedOutcome<'_> {
+    fn required<T>(&self, field: &str, value: Option<T>) -> Result<T> {
+        value.ok_or_else(|| {
+            anyhow!(
+                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} missing {field}",
+                self.prefix,
+                self.source_field,
+                self.source_value
+            )
+        })
+    }
+
+    fn journal_id(&self) -> Result<String> {
+        self.required("journal_id", self.value["journal_id"].as_str())
+            .map(str::to_owned)
+    }
+
+    fn cancellation_epoch(&self) -> Result<i64> {
+        self.required(
+            "cancellation_epoch",
+            self.value["cancellation_epoch"].as_i64(),
+        )
+    }
+
+    fn mode(&self, key: &str, legacy_key: &str) -> Result<String> {
+        let value = self.value.get(key).or_else(|| self.value.get(legacy_key));
+        self.required(key, value.and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+    }
 }
 
 impl LifecycleCommand<'_> {
@@ -1664,13 +1716,13 @@ impl LifecycleCommand<'_> {
         result
     }
 
-    async fn replay_enforcement(
+    /// Resolve a retry using the durable request lease first, then its per-principal intent.
+    /// An alias must be recorded before decoding even when the stored outcome is corrupt.
+    async fn replay_lease(
         &self,
         pool: &SqlitePool,
-        log_name: &str,
-        mode_key: &str,
-        legacy_mode_key: &str,
-    ) -> Result<Option<EnforcementReplay>> {
+        in_flight_label: &str,
+    ) -> Result<Option<command_idempotency::CommandIdempotencyLease>> {
         if let Some(existing) =
             command_idempotency::find_active_by_request(pool, self.principal_id, self.request_id)
                 .await?
@@ -1683,15 +1735,7 @@ impl LifecycleCommand<'_> {
                 );
             }
             if existing.lease_state == "committed" {
-                tracing::info!(request_id = %self.request_id, "{log_name}: replaying committed lease");
-                return self
-                    .decode_enforcement_replay(
-                        existing.outcome_json.as_deref(),
-                        None,
-                        mode_key,
-                        legacy_mode_key,
-                    )
-                    .map(Some);
+                return Ok(Some(existing));
             }
             if existing.lease_state == "pending" {
                 let expires_at = DateTime::parse_from_rfc3339(&existing.expires_at)
@@ -1701,7 +1745,7 @@ impl LifecycleCommand<'_> {
                     let retry_after = (expires_at - Utc::now()).num_seconds().max(1);
                     anyhow::bail!(
                         "IDEMPOTENCY_IN_FLIGHT: {} already in progress for request_id {}, retry_after_seconds={}",
-                        self.in_flight_label,
+                        in_flight_label,
                         self.request_id,
                         retry_after
                     );
@@ -1727,97 +1771,97 @@ impl LifecycleCommand<'_> {
                     &canonical.request_id,
                 )
                 .await?;
-                let replay = self.decode_enforcement_replay(
-                    canonical.outcome_json.as_deref(),
-                    Some(&canonical.request_id),
-                    mode_key,
-                    legacy_mode_key,
-                )?;
-                tracing::info!(
-                    request_id = %self.request_id,
-                    canonical_request_id = %canonical.request_id,
-                    "{log_name}: alias replay for same-intent committed lease"
-                );
-                return Ok(Some(replay));
+                return Ok(Some(canonical));
             }
         }
         Ok(None)
     }
 
-    fn decode_enforcement_replay(
+    async fn replay(
         &self,
-        outcome_json: Option<&str>,
-        canonical_request_id: Option<&str>,
-        mode_key: &str,
-        legacy_mode_key: &str,
-    ) -> Result<EnforcementReplay> {
-        let (lease_kind, source_field, source_value) = match canonical_request_id {
-            Some(_) => ("canonical", "intent_hash", self.intent_hash),
-            None => ("committed", "request_id", self.request_id),
+        pool: &SqlitePool,
+        diagnostics: ReplayDiagnostics<'_>,
+        project: impl FnOnce(&RecordedOutcome<'_>) -> Result<CommandResult>,
+    ) -> Result<Option<CommandResult>> {
+        // Shutdown distinguishes replay contention from contention during lease acquisition.
+        let in_flight_label = match diagnostics {
+            ReplayDiagnostics::Shutdown(_) => "shutdown",
+            _ => self.in_flight_label,
         };
-        let outcome_json = outcome_json.ok_or_else(|| {
-            if let Some(canonical_request_id) = canonical_request_id {
-                tracing::error!(
-                    request_id = %self.request_id,
-                    canonical_request_id = %canonical_request_id,
-                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {} lease missing outcome_json",
-                    self.name
-                );
-            } else {
-                tracing::error!(
-                    request_id = %self.request_id,
-                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {} lease missing outcome_json",
+        let Some(lease) = self.replay_lease(pool, in_flight_label).await? else {
+            return Ok(None);
+        };
+        let via_alias = lease.request_id != self.request_id;
+        let log_name = diagnostics.log_name();
+        if !via_alias {
+            match diagnostics {
+                ReplayDiagnostics::Shutdown(provider_session_id) => tracing::info!(
+                    %provider_session_id, request_id = %self.request_id, "{log_name}: replaying committed lease"
+                ),
+                ReplayDiagnostics::MarkProcessAbsent => {}
+                _ => {
+                    tracing::info!(request_id = %self.request_id, "{log_name}: replaying committed lease")
+                }
+            }
+        }
+        let (lease_kind, prefix, source_field, source_value) = if via_alias {
+            ("canonical", "canonical ", "intent_hash", self.intent_hash)
+        } else {
+            ("committed", "", "request_id", self.request_id)
+        };
+        let error_context = match diagnostics {
+            ReplayDiagnostics::MarkProcessAbsent => "mark_process_absent",
+            _ => self.name,
+        };
+        let raw = lease.outcome_json.as_deref().ok_or_else(|| {
+            if let ReplayDiagnostics::Journal(_) = diagnostics {
+                return anyhow!(
+                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {} lease for {source_field} {source_value} missing outcome_json",
                     self.name
                 );
             }
-            anyhow!(
-                "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} lease for {source_field} {source_value} missing outcome_json"
-            )
-        })?;
-        let outcome_prefix = canonical_request_id.map_or("", |_| "canonical ");
-        let outcome: serde_json::Value = serde_json::from_str(outcome_json).map_err(|error| {
-            if let Some(canonical_request_id) = canonical_request_id {
+            if via_alias {
                 tracing::error!(
-                    request_id = %self.request_id,
-                    canonical_request_id = %canonical_request_id,
-                    error = %error,
-                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {} outcome_json unparsable",
-                    self.name
+                    request_id = %self.request_id, canonical_request_id = %lease.request_id,
+                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {error_context} lease missing outcome_json"
                 );
             } else {
-                tracing::error!(
-                    request_id = %self.request_id,
-                    error = %error,
-                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {} outcome_json unparsable",
-                    self.name
+                tracing::error!(request_id = %self.request_id,
+                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {error_context} lease missing outcome_json"
                 );
             }
-            anyhow!(
-                "IDEMPOTENCY_REPLAY_CORRUPT: {outcome_prefix}outcome_json for {source_field} {source_value} is not valid JSON"
-            )
+            anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} lease for {source_field} {source_value} missing outcome_json")
         })?;
-        let missing_field = |field| {
-            anyhow!(
-                "IDEMPOTENCY_REPLAY_CORRUPT: {outcome_prefix}outcome_json for {source_field} {source_value} missing {field}"
-            )
-        };
-        // Older outcomes used a different key. If the current key exists, validate it as-is.
-        let mode = outcome
-            .get(mode_key)
-            .or_else(|| outcome.get(legacy_mode_key))
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| missing_field(mode_key))?
-            .to_string();
-        let journal_id = outcome
-            .get("journal_id")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| missing_field("journal_id"))?
-            .to_string();
-        Ok(EnforcementReplay {
-            mode,
-            journal_id,
-            request_id: canonical_request_id.unwrap_or(self.request_id).to_string(),
-        })
+        let value = serde_json::from_str(raw).map_err(|error| {
+            if let ReplayDiagnostics::Journal(_) = diagnostics {
+                return anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {prefix}outcome_json for {source_field} {source_value} is not valid JSON: {error}");
+            }
+            if via_alias {
+                tracing::error!(
+                    request_id = %self.request_id, canonical_request_id = %lease.request_id, %error,
+                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {error_context} outcome_json unparsable"
+                );
+            } else {
+                tracing::error!(request_id = %self.request_id, %error,
+                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {error_context} outcome_json unparsable"
+                );
+            }
+            anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {prefix}outcome_json for {source_field} {source_value} is not valid JSON")
+        })?;
+        let result = project(&RecordedOutcome {
+            value,
+            request_id: &lease.request_id,
+            prefix,
+            source_field,
+            source_value,
+        })?;
+        if via_alias {
+            tracing::info!(
+                request_id = %self.request_id, canonical_request_id = %lease.request_id,
+                "{log_name}: alias replay for same-intent committed lease"
+            );
+        }
+        Ok(Some(result))
     }
 }
 
@@ -8144,191 +8188,47 @@ impl CommandHandler {
             ),
         ]);
 
-        // Fast-path replay check (read-only, before opening transaction).
-        if let Some(existing) =
-            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
-                .await?
-        {
-            // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
-            if existing.command != "provider_session.shutdown"
-                || existing.intent_hash != intent_hash
-            {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
-            if existing.lease_state == "committed" {
-                tracing::info!(
-                    provider_session_id = %c.provider_session_id,
-                    request_id = %c.request_id,
-                    "P083 ShutdownProviderSession: replaying committed lease"
-                );
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed provider_session.shutdown lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        error = %e,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed provider_session.shutdown outcome_json unparsable"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
-                        c.request_id
-                    )
-                })?;
-                let cancellation_epoch = v
-                    .get("cancellation_epoch")
-                    .and_then(|e| e.as_i64())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing cancellation_epoch",
-                        c.request_id
-                    ))?;
-                let replayed_journal_id = v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
-                // SEC-HIGH-003: preserve held identity state on replay.
-                let held = v.get("held").and_then(|h| h.as_bool()).unwrap_or(false);
-                if held {
-                    let operator_next_step_code = v
-                        .get("operator_next_step_code")
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("manual_process_identity_check")
-                        .to_string();
-                    return Ok(CommandResult::ProviderSessionShutdownHeld {
-                        provider_session_id: c.provider_session_id.clone(),
-                        journal_id: replayed_journal_id,
-                        idempotency_request_id: c.request_id.clone(),
-                        cancellation_epoch,
-                        operator_next_step_code,
-                    });
-                }
-                return Ok(CommandResult::ProviderSessionShutdownRecorded {
-                    provider_session_id: c.provider_session_id.clone(),
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: c.request_id.clone(),
-                    cancellation_epoch,
-                    dispatched_count: 0, // Replay: original dispatch already occurred
-                });
-            } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: shutdown already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
-                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
-            }
-        }
-
-        // Same-intent alias replay: check if a different request_id already committed this intent.
-        // Per command_idempotency_contract_v1: same-intent new-request_id replays committed outcome.
-        if let Some(canonical) = command_idempotency::find_committed_by_intent(
-            &self.pool,
+        let lifecycle = LifecycleCommand {
+            name: "provider_session.shutdown",
+            write_context: "command.ShutdownProviderSession",
+            in_flight_label: "shutdown request",
             principal_id,
-            "provider_session.shutdown",
-            &intent_hash,
-        )
-        .await?
-        {
-            if canonical.request_id != c.request_id {
-                command_idempotency::insert_alias(
-                    &self.pool,
-                    principal_id,
-                    "provider_session.shutdown",
-                    &intent_hash,
-                    &c.request_id,
-                    &canonical.request_id,
-                )
-                .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        canonical_request_id = %canonical.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical provider_session.shutdown lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value =
-                    serde_json::from_str(outcome).map_err(|e| {
-                        tracing::error!(
-                            request_id = %c.request_id,
-                            canonical_request_id = %canonical.request_id,
-                            error = %e,
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical provider_session.shutdown outcome_json unparsable"
-                        );
-                        anyhow::anyhow!(
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
-                            intent_hash
-                        )
-                    })?;
-                let cancellation_epoch = outcome_v
-                    .get("cancellation_epoch")
-                    .and_then(|e| e.as_i64())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing cancellation_epoch",
-                        intent_hash
-                    ))?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
-                tracing::info!(
-                    request_id = %c.request_id,
-                    canonical_request_id = %canonical.request_id,
-                    "P083 ShutdownProviderSession: alias replay for same-intent committed lease"
-                );
-                // SEC-HIGH-003: preserve held identity state on alias replay.
-                let held = outcome_v
-                    .get("held")
-                    .and_then(|h| h.as_bool())
-                    .unwrap_or(false);
-                if held {
-                    let operator_next_step_code = outcome_v
-                        .get("operator_next_step_code")
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("manual_process_identity_check")
-                        .to_string();
-                    return Ok(CommandResult::ProviderSessionShutdownHeld {
+            request_id: &c.request_id,
+            intent_hash: &intent_hash,
+        };
+        if let Some(result) = lifecycle
+            .replay(
+                &self.pool,
+                ReplayDiagnostics::Shutdown(&c.provider_session_id),
+                |replay| {
+                    let cancellation_epoch = replay.cancellation_epoch()?;
+                    let journal_id = replay.journal_id()?;
+                    let idempotency_request_id = replay.request_id.to_owned();
+                    if replay.value["held"].as_bool().unwrap_or(false) {
+                        let operator_next_step_code = replay.value["operator_next_step_code"]
+                            .as_str()
+                            .unwrap_or("manual_process_identity_check")
+                            .to_owned();
+                        return Ok(CommandResult::ProviderSessionShutdownHeld {
+                            provider_session_id: c.provider_session_id.clone(),
+                            journal_id,
+                            idempotency_request_id,
+                            cancellation_epoch,
+                            operator_next_step_code,
+                        });
+                    }
+                    Ok(CommandResult::ProviderSessionShutdownRecorded {
                         provider_session_id: c.provider_session_id.clone(),
-                        journal_id: replayed_journal_id,
-                        idempotency_request_id: canonical.request_id,
+                        journal_id,
+                        idempotency_request_id,
                         cancellation_epoch,
-                        operator_next_step_code,
-                    });
-                }
-                return Ok(CommandResult::ProviderSessionShutdownRecorded {
-                    provider_session_id: c.provider_session_id.clone(),
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: canonical.request_id,
-                    cancellation_epoch,
-                    dispatched_count: 0, // Alias replay: original dispatch already occurred
-                });
-            }
+                        dispatched_count: 0,
+                    })
+                },
+            )
+            .await?
+        {
+            return Ok(result);
         }
 
         // SEC-M-001: verify provider_session_id exists and capture the session for provider label.
@@ -8396,14 +8296,6 @@ impl CommandHandler {
         // CLOCK_MONOTONIC per provider_cancellation_intent_contract_v1.
         let cancellation_epoch = now.timestamp_millis();
         let monotonic_ms = monotonic_clock_ms();
-        let lifecycle = LifecycleCommand {
-            name: "provider_session.shutdown",
-            write_context: "command.ShutdownProviderSession",
-            in_flight_label: "shutdown request",
-            principal_id,
-            request_id: &c.request_id,
-            intent_hash: &intent_hash,
-        };
         let (mut tx, p083_active_gen) = lifecycle.begin(self, journal, now).await?;
 
         let baseline_sample_id: Option<String> = sqlx::query_scalar(
@@ -8766,20 +8658,21 @@ impl CommandHandler {
             request_id: &c.request_id,
             intent_hash: &intent_hash,
         };
-        if let Some(replayed) = lifecycle
-            .replay_enforcement(
+        if let Some(result) = lifecycle
+            .replay(
                 &self.pool,
-                "P083 RollbackExecution",
-                "target_enforcement_mode",
-                "rollback_mode",
+                ReplayDiagnostics::Enforcement("P083 RollbackExecution"),
+                |replay| {
+                    Ok(CommandResult::P083RollbackExecutionScheduled {
+                        rollback_mode: replay.mode("target_enforcement_mode", "rollback_mode")?,
+                        journal_id: replay.journal_id()?,
+                        idempotency_request_id: replay.request_id.to_owned(),
+                    })
+                },
             )
             .await?
         {
-            return Ok(CommandResult::P083RollbackExecutionScheduled {
-                rollback_mode: replayed.mode,
-                journal_id: replayed.journal_id,
-                idempotency_request_id: replayed.request_id,
-            });
+            return Ok(result);
         }
 
         // Per command_idempotency_contract_v1 transaction_rule: acquisition, side-effect writes,
@@ -8921,20 +8814,21 @@ impl CommandHandler {
             request_id: &c.request_id,
             intent_hash: &intent_hash,
         };
-        if let Some(replayed) = lifecycle
-            .replay_enforcement(
+        if let Some(result) = lifecycle
+            .replay(
                 &self.pool,
-                "P083 SetEnforcementMode",
-                "target_mode",
-                "enforcement_mode",
+                ReplayDiagnostics::Enforcement("P083 SetEnforcementMode"),
+                |replay| {
+                    Ok(CommandResult::P083EnforcementModeSet {
+                        enforcement_mode: replay.mode("target_mode", "enforcement_mode")?,
+                        journal_id: replay.journal_id()?,
+                        idempotency_request_id: replay.request_id.to_owned(),
+                    })
+                },
             )
             .await?
         {
-            return Ok(CommandResult::P083EnforcementModeSet {
-                enforcement_mode: replayed.mode,
-                journal_id: replayed.journal_id,
-                idempotency_request_id: replayed.request_id,
-            });
+            return Ok(result);
         }
 
         // Per command_idempotency_contract_v1 transaction_rule: acquisition, side-effect writes,
@@ -9080,112 +8974,6 @@ impl CommandHandler {
             ("run_id", serde_json::Value::String(c.run_id.to_string())),
         ]);
 
-        if let Some(existing) =
-            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
-                .await?
-        {
-            if existing.command != "runs.retry" || existing.intent_hash != intent_hash {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
-            if existing.lease_state == "committed" {
-                tracing::info!(request_id = %c.request_id, "RetryRun: replaying committed lease");
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed runs.retry lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON: {}",
-                        c.request_id, e
-                    )
-                })?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
-                return Ok(CommandResult::RunRetried {
-                    run_id: c.run_id,
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: c.request_id,
-                });
-            } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: retry already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
-                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
-            }
-        }
-
-        // Same-intent alias replay: another request_id already committed this run retry.
-        if let Some(canonical) = command_idempotency::find_committed_by_intent(
-            &self.pool,
-            principal_id,
-            "runs.retry",
-            &intent_hash,
-        )
-        .await?
-        {
-            if canonical.request_id != c.request_id {
-                command_idempotency::insert_alias(
-                    &self.pool,
-                    principal_id,
-                    "runs.retry",
-                    &intent_hash,
-                    &c.request_id,
-                    &canonical.request_id,
-                )
-                .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical runs.retry lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON: {}",
-                        intent_hash, e
-                    )
-                })?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
-                tracing::info!(
-                    request_id = %c.request_id,
-                    canonical_request_id = %canonical.request_id,
-                    "RetryRun: alias replay for same-intent committed lease"
-                );
-                return Ok(CommandResult::RunRetried {
-                    run_id: c.run_id,
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: canonical.request_id,
-                });
-            }
-        }
-
-        let now = Utc::now();
-        let tx_started = Instant::now();
         let lifecycle = LifecycleCommand {
             name: "runs.retry",
             write_context: "command.RetryRun",
@@ -9194,6 +8982,25 @@ impl CommandHandler {
             request_id: &c.request_id,
             intent_hash: &intent_hash,
         };
+        if let Some(result) = lifecycle
+            .replay(
+                &self.pool,
+                ReplayDiagnostics::Journal("RetryRun"),
+                |replay| {
+                    Ok(CommandResult::RunRetried {
+                        run_id: c.run_id,
+                        journal_id: replay.journal_id()?,
+                        idempotency_request_id: replay.request_id.to_owned(),
+                    })
+                },
+            )
+            .await?
+        {
+            return Ok(result);
+        }
+
+        let now = Utc::now();
+        let tx_started = Instant::now();
         let (mut tx, active_gen) = lifecycle.begin(self, journal, now).await?;
 
         let run = match runs::find_by_id_tx(&mut tx, c.run_id).await? {
@@ -9343,112 +9150,6 @@ impl CommandHandler {
             ),
         ]);
 
-        if let Some(existing) =
-            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
-                .await?
-        {
-            if existing.command != "side_effects.force_reconcile"
-                || existing.intent_hash != intent_hash
-            {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
-            if existing.lease_state == "committed" {
-                tracing::info!(request_id = %c.request_id, "ForceReconcileSideEffect: replaying committed lease");
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed side_effects.force_reconcile lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON: {}",
-                        c.request_id, e
-                    )
-                })?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
-                return Ok(CommandResult::SideEffectForceReconciled {
-                    effect_id: c.effect_id,
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: c.request_id,
-                });
-            } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: force_reconcile already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
-            }
-        }
-
-        if let Some(canonical) = command_idempotency::find_committed_by_intent(
-            &self.pool,
-            principal_id,
-            "side_effects.force_reconcile",
-            &intent_hash,
-        )
-        .await?
-        {
-            if canonical.request_id != c.request_id {
-                command_idempotency::insert_alias(
-                    &self.pool,
-                    principal_id,
-                    "side_effects.force_reconcile",
-                    &intent_hash,
-                    &c.request_id,
-                    &canonical.request_id,
-                )
-                .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical side_effects.force_reconcile lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON: {}",
-                        intent_hash, e
-                    )
-                })?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
-                tracing::info!(
-                    request_id = %c.request_id,
-                    canonical_request_id = %canonical.request_id,
-                    "ForceReconcileSideEffect: alias replay for same-intent committed lease"
-                );
-                return Ok(CommandResult::SideEffectForceReconciled {
-                    effect_id: c.effect_id,
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: canonical.request_id,
-                });
-            }
-        }
-
-        let now = Utc::now();
-        let tx_started = Instant::now();
         let lifecycle = LifecycleCommand {
             name: "side_effects.force_reconcile",
             write_context: "command.ForceReconcileSideEffect",
@@ -9457,6 +9158,25 @@ impl CommandHandler {
             request_id: &c.request_id,
             intent_hash: &intent_hash,
         };
+        if let Some(result) = lifecycle
+            .replay(
+                &self.pool,
+                ReplayDiagnostics::Journal("ForceReconcileSideEffect"),
+                |replay| {
+                    Ok(CommandResult::SideEffectForceReconciled {
+                        effect_id: c.effect_id.clone(),
+                        journal_id: replay.journal_id()?,
+                        idempotency_request_id: replay.request_id.to_owned(),
+                    })
+                },
+            )
+            .await?
+        {
+            return Ok(result);
+        }
+
+        let now = Utc::now();
+        let tx_started = Instant::now();
         let (mut tx, active_gen) = lifecycle.begin(self, journal, now).await?;
 
         let effect_id = domain::side_effect::SideEffectId::from_str(&c.effect_id);
@@ -9642,152 +9362,6 @@ impl CommandHandler {
         let now = Utc::now();
         let tx_started = Instant::now();
 
-        // Fast-path replay check (read-only, before opening transaction).
-        // Per command_idempotency_contract_v1: active-by-request check first to
-        // catch mismatch, pending TTL, and same-request committed replay.
-        if let Some(existing) =
-            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
-                .await?
-        {
-            // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
-            if existing.command != "provider_session.mark_process_absent"
-                || existing.intent_hash != intent_hash
-            {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
-            if existing.lease_state == "committed" {
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed mark_process_absent lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        error = %e,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed mark_process_absent outcome_json unparsable"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
-                        c.request_id
-                    )
-                })?;
-                let cancellation_epoch = v
-                    .get("cancellation_epoch")
-                    .and_then(|e| e.as_i64())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing cancellation_epoch",
-                        c.request_id
-                    ))?;
-                let replayed_journal_id = v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
-                return Ok(CommandResult::ProviderSessionMarkedAbsent {
-                    provider_session_id: c.provider_session_id.clone(),
-                    cancellation_epoch,
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: c.request_id.clone(),
-                });
-            } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: mark_process_absent already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
-                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
-            }
-        }
-
-        // Same-intent alias replay: check if a different request_id already committed this intent.
-        if let Some(canonical) = command_idempotency::find_committed_by_intent(
-            &self.pool,
-            principal_id,
-            "provider_session.mark_process_absent",
-            &intent_hash,
-        )
-        .await?
-        {
-            if canonical.request_id != c.request_id {
-                command_idempotency::insert_alias(
-                    &self.pool,
-                    principal_id,
-                    "provider_session.mark_process_absent",
-                    &intent_hash,
-                    &c.request_id,
-                    &canonical.request_id,
-                )
-                .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        canonical_request_id = %canonical.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical mark_process_absent lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value =
-                    serde_json::from_str(outcome).map_err(|e| {
-                        tracing::error!(
-                            request_id = %c.request_id,
-                            canonical_request_id = %canonical.request_id,
-                            error = %e,
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical mark_process_absent outcome_json unparsable"
-                        );
-                        anyhow::anyhow!(
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
-                            intent_hash
-                        )
-                    })?;
-                let cancellation_epoch = outcome_v
-                    .get("cancellation_epoch")
-                    .and_then(|e| e.as_i64())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing cancellation_epoch",
-                        intent_hash
-                    ))?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
-                tracing::info!(
-                    request_id = %c.request_id,
-                    canonical_request_id = %canonical.request_id,
-                    "P083 MarkProviderSessionProcessAbsent: alias replay for same-intent committed lease"
-                );
-                return Ok(CommandResult::ProviderSessionMarkedAbsent {
-                    provider_session_id: c.provider_session_id.clone(),
-                    cancellation_epoch,
-                    journal_id: replayed_journal_id,
-                    idempotency_request_id: canonical.request_id,
-                });
-            }
-        }
-
         let lifecycle = LifecycleCommand {
             name: "provider_session.mark_process_absent",
             write_context: "command.MarkProviderSessionProcessAbsent",
@@ -9796,6 +9370,20 @@ impl CommandHandler {
             request_id: &c.request_id,
             intent_hash: &intent_hash,
         };
+        if let Some(result) = lifecycle
+            .replay(&self.pool, ReplayDiagnostics::MarkProcessAbsent, |replay| {
+                Ok(CommandResult::ProviderSessionMarkedAbsent {
+                    provider_session_id: c.provider_session_id.clone(),
+                    cancellation_epoch: replay.cancellation_epoch()?,
+                    journal_id: replay.journal_id()?,
+                    idempotency_request_id: replay.request_id.to_owned(),
+                })
+            })
+            .await?
+        {
+            return Ok(result);
+        }
+
         let (mut tx, active_gen) = lifecycle.begin(self, journal, now).await?;
 
         // Atomically: set process_fate=absent_verified and re-open the held intent.
