@@ -882,6 +882,90 @@ mod tests {
         .unwrap();
     }
 
+    fn proposal_lineage(
+        id: &str,
+        active_generation: Option<&str>,
+        now: chrono::DateTime<Utc>,
+    ) -> SessionLineage {
+        SessionLineage {
+            id: id.into(),
+            run_id: "00000000-0000-0000-0000-000000000001".into(),
+            agent_id: "proposal_writer".into(),
+            lineage_id: "proposal-loop".into(),
+            session_reuse_scope: "same_agent_family_within_run".into(),
+            session_family_id: Some("proposal-loop".into()),
+            active_generation_id: active_generation.map(str::to_owned),
+            created_at: now,
+            closed_at: None,
+        }
+    }
+
+    fn active_generation(
+        id: &str,
+        lineage_id: &str,
+        now: chrono::DateTime<Utc>,
+    ) -> SessionGeneration {
+        SessionGeneration {
+            id: id.into(),
+            lineage_id: lineage_id.into(),
+            generation: 1,
+            invocation_owner_key: "owner".into(),
+            provider_session_id: Some("provider-session".into()),
+            binding_fingerprint: "fingerprint".into(),
+            rehydrated_from_checkpoint_artifact_id: None,
+            working_directory: "/tmp/ws".into(),
+            workspace_mode: "read_only".into(),
+            runtime_provider: "claude".into(),
+            runtime_model: "sonnet".into(),
+            status: SessionGenerationStatus::Active,
+            turn_count: 1,
+            estimated_input_tokens: 0,
+            latest_cached_input_tokens: None,
+            latest_output_tokens: None,
+            latest_model_context_window: None,
+            cumulative_prompt_tokens: 0,
+            cumulative_cost_cents: 0,
+            created_at: now,
+            last_activity_at: None,
+            ended_at: None,
+            end_reason: None,
+        }
+    }
+
+    async fn insert_failed_execution(
+        pool: &sqlx::SqlitePool,
+        lineage: &SessionLineage,
+        generation_id: &str,
+        now: chrono::DateTime<Utc>,
+    ) -> AgentExecutionId {
+        let agent_execution_id = AgentExecutionId::new();
+        agent_executions::insert(
+            pool,
+            &AgentExecution {
+                id: agent_execution_id,
+                agent_id: "proposal_writer".into(),
+                provider: "claude".into(),
+                model: Some("sonnet".into()),
+                started_at: now,
+                completed_at: Some(now),
+                status: AgentStatus::Failed,
+                owner_execution_lineage_id: Some("owner".into()),
+                session_lineage_id: Some(lineage.id.clone()),
+                session_generation_id: Some(generation_id.to_owned()),
+                invocation_owner_key: Some("owner".into()),
+                session_reuse_scope: Some("same_agent_family_within_run".into()),
+                session_family_id: Some("proposal-loop".into()),
+                session_reuse_disposition: Some("reused".into()),
+                owner_kind: Some("lead_conflict_mediation".into()),
+                owner_id: Some("mediation-owner".into()),
+                ..crate::test_records::agent_execution()
+            },
+        )
+        .await
+        .unwrap();
+        agent_execution_id
+    }
+
     fn base_input() -> SessionPolicyInput {
         SessionPolicyInput {
             run_id: "00000000-0000-0000-0000-000000000001".into(),
@@ -911,48 +995,11 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage = SessionLineage {
-            id: "lineage-1".into(),
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
-            agent_id: "proposal_writer".into(),
-            lineage_id: "proposal-loop".into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("proposal-loop".into()),
-            active_generation_id: Some("generation-1".into()),
-            created_at: now,
-            closed_at: None,
-        };
+        let lineage = proposal_lineage("lineage-1", Some("generation-1"), now);
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
-        sessions::insert_generation(
-            &pool,
-            &SessionGeneration {
-                id: "generation-1".into(),
-                lineage_id: "lineage-1".into(),
-                generation: 1,
-                invocation_owner_key: "owner".into(),
-                provider_session_id: Some("provider-session".into()),
-                binding_fingerprint: "fingerprint".into(),
-                rehydrated_from_checkpoint_artifact_id: None,
-                working_directory: "/tmp/ws".into(),
-                workspace_mode: "read_only".into(),
-                runtime_provider: "claude".into(),
-                runtime_model: "sonnet".into(),
-                status: SessionGenerationStatus::Active,
-                turn_count: 1,
-                estimated_input_tokens: 0,
-                latest_cached_input_tokens: None,
-                latest_output_tokens: None,
-                latest_model_context_window: None,
-                cumulative_prompt_tokens: 0,
-                cumulative_cost_cents: 0,
-                created_at: now,
-                last_activity_at: None,
-                ended_at: None,
-                end_reason: None,
-            },
-        )
-        .await
-        .unwrap();
+        sessions::insert_generation(&pool, &active_generation("generation-1", "lineage-1", now))
+            .await
+            .unwrap();
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
         assert_eq!(decision.disposition, SessionReuseDisposition::Reused);
@@ -965,44 +1012,16 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage = SessionLineage {
-            id: "lineage-reset".into(),
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
-            agent_id: "proposal_writer".into(),
-            lineage_id: "proposal-loop".into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("proposal-loop".into()),
-            active_generation_id: None,
-            created_at: now,
-            closed_at: None,
-        };
+        let lineage = proposal_lineage("lineage-reset", None, now);
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
         sessions::insert_generation(
             &pool,
             &SessionGeneration {
-                id: "generation-reset".into(),
-                lineage_id: lineage.id.clone(),
-                generation: 1,
-                invocation_owner_key: "owner".into(),
-                provider_session_id: Some("provider-session".into()),
-                binding_fingerprint: "fingerprint".into(),
-                rehydrated_from_checkpoint_artifact_id: None,
-                working_directory: "/tmp/ws".into(),
-                workspace_mode: "read_only".into(),
-                runtime_provider: "claude".into(),
-                runtime_model: "sonnet".into(),
                 status: SessionGenerationStatus::Reset,
                 turn_count: 2,
-                estimated_input_tokens: 0,
-                latest_cached_input_tokens: None,
-                latest_output_tokens: None,
-                latest_model_context_window: None,
-                cumulative_prompt_tokens: 0,
-                cumulative_cost_cents: 0,
-                created_at: now,
-                last_activity_at: None,
                 ended_at: Some(now),
                 end_reason: Some("operator_reset".into()),
+                ..active_generation("generation-reset", &lineage.id, now)
             },
         )
         .await
@@ -1022,43 +1041,17 @@ mod tests {
         seed_run(&pool).await;
         let now = chrono::Utc::now();
         let lineage = SessionLineage {
-            id: "lineage-owner".into(),
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
-            agent_id: "proposal_writer".into(),
             lineage_id: "proposal_writer".into(),
             session_reuse_scope: "same_invocation_owner".into(),
             session_family_id: None,
-            active_generation_id: Some("generation-owner".into()),
-            created_at: now,
-            closed_at: None,
+            ..proposal_lineage("lineage-owner", Some("generation-owner"), now)
         };
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
         sessions::insert_generation(
             &pool,
             &SessionGeneration {
-                id: "generation-owner".into(),
-                lineage_id: lineage.id.clone(),
-                generation: 1,
                 invocation_owner_key: "different-owner".into(),
-                provider_session_id: Some("provider-session".into()),
-                binding_fingerprint: "fingerprint".into(),
-                rehydrated_from_checkpoint_artifact_id: None,
-                working_directory: "/tmp/ws".into(),
-                workspace_mode: "read_only".into(),
-                runtime_provider: "claude".into(),
-                runtime_model: "sonnet".into(),
-                status: SessionGenerationStatus::Active,
-                turn_count: 1,
-                estimated_input_tokens: 0,
-                latest_cached_input_tokens: None,
-                latest_output_tokens: None,
-                latest_model_context_window: None,
-                cumulative_prompt_tokens: 0,
-                cumulative_cost_cents: 0,
-                created_at: now,
-                last_activity_at: None,
-                ended_at: None,
-                end_reason: None,
+                ..active_generation("generation-owner", &lineage.id, now)
             },
         )
         .await
@@ -1086,44 +1079,13 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage = SessionLineage {
-            id: "lineage-binding".into(),
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
-            agent_id: "proposal_writer".into(),
-            lineage_id: "proposal-loop".into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("proposal-loop".into()),
-            active_generation_id: Some("generation-binding".into()),
-            created_at: now,
-            closed_at: None,
-        };
+        let lineage = proposal_lineage("lineage-binding", Some("generation-binding"), now);
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
         sessions::insert_generation(
             &pool,
             &SessionGeneration {
-                id: "generation-binding".into(),
-                lineage_id: lineage.id.clone(),
-                generation: 1,
-                invocation_owner_key: "owner".into(),
-                provider_session_id: Some("provider-session".into()),
                 binding_fingerprint: "old-fingerprint".into(),
-                rehydrated_from_checkpoint_artifact_id: None,
-                working_directory: "/tmp/ws".into(),
-                workspace_mode: "read_only".into(),
-                runtime_provider: "claude".into(),
-                runtime_model: "sonnet".into(),
-                status: SessionGenerationStatus::Active,
-                turn_count: 1,
-                estimated_input_tokens: 0,
-                latest_cached_input_tokens: None,
-                latest_output_tokens: None,
-                latest_model_context_window: None,
-                cumulative_prompt_tokens: 0,
-                cumulative_cost_cents: 0,
-                created_at: now,
-                last_activity_at: None,
-                ended_at: None,
-                end_reason: None,
+                ..active_generation("generation-binding", &lineage.id, now)
             },
         )
         .await
@@ -1157,45 +1119,21 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage = SessionLineage {
-            id: "lineage-duplicate-active".into(),
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
-            agent_id: "proposal_writer".into(),
-            lineage_id: "proposal-loop".into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("proposal-loop".into()),
-            active_generation_id: Some("generation-survivor".into()),
-            created_at: now,
-            closed_at: None,
-        };
+        let lineage =
+            proposal_lineage("lineage-duplicate-active", Some("generation-survivor"), now);
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
         for (id, generation) in [("generation-duplicate", 1), ("generation-survivor", 2)] {
             sessions::insert_generation(
                 &pool,
                 &SessionGeneration {
-                    id: id.into(),
-                    lineage_id: lineage.id.clone(),
                     generation,
-                    invocation_owner_key: "owner".into(),
                     provider_session_id: Some(format!("provider-{generation}")),
-                    binding_fingerprint: "fingerprint".into(),
-                    rehydrated_from_checkpoint_artifact_id: None,
-                    working_directory: "/tmp/ws".into(),
-                    workspace_mode: "read_only".into(),
-                    runtime_provider: "claude".into(),
-                    runtime_model: "sonnet".into(),
-                    status: SessionGenerationStatus::Active,
                     turn_count: generation,
-                    estimated_input_tokens: 0,
-                    latest_cached_input_tokens: None,
-                    latest_output_tokens: None,
-                    latest_model_context_window: None,
-                    cumulative_prompt_tokens: 0,
-                    cumulative_cost_cents: 0,
-                    created_at: now + chrono::Duration::seconds(generation),
-                    last_activity_at: None,
-                    ended_at: None,
-                    end_reason: None,
+                    ..active_generation(
+                        id,
+                        &lineage.id,
+                        now + chrono::Duration::seconds(generation),
+                    )
                 },
             )
             .await
@@ -1240,44 +1178,13 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage = SessionLineage {
-            id: "lineage-family".into(),
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
-            agent_id: "proposal_writer".into(),
-            lineage_id: "proposal-loop".into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("proposal-loop".into()),
-            active_generation_id: Some("generation-family".into()),
-            created_at: now,
-            closed_at: None,
-        };
+        let lineage = proposal_lineage("lineage-family", Some("generation-family"), now);
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
         sessions::insert_generation(
             &pool,
             &SessionGeneration {
-                id: "generation-family".into(),
-                lineage_id: lineage.id.clone(),
-                generation: 1,
                 invocation_owner_key: "different-owner".into(),
-                provider_session_id: Some("provider-session".into()),
-                binding_fingerprint: "fingerprint".into(),
-                rehydrated_from_checkpoint_artifact_id: None,
-                working_directory: "/tmp/ws".into(),
-                workspace_mode: "read_only".into(),
-                runtime_provider: "claude".into(),
-                runtime_model: "sonnet".into(),
-                status: SessionGenerationStatus::Active,
-                turn_count: 1,
-                estimated_input_tokens: 0,
-                latest_cached_input_tokens: None,
-                latest_output_tokens: None,
-                latest_model_context_window: None,
-                cumulative_prompt_tokens: 0,
-                cumulative_cost_cents: 0,
-                created_at: now,
-                last_activity_at: None,
-                ended_at: None,
-                end_reason: None,
+                ..active_generation("generation-family", &lineage.id, now)
             },
         )
         .await
@@ -1293,74 +1200,24 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage = SessionLineage {
-            id: "lineage-missing-outputs".into(),
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
-            agent_id: "proposal_writer".into(),
-            lineage_id: "proposal-loop".into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("proposal-loop".into()),
-            active_generation_id: Some("generation-missing-outputs".into()),
-            created_at: now,
-            closed_at: None,
-        };
+        let lineage = proposal_lineage(
+            "lineage-missing-outputs",
+            Some("generation-missing-outputs"),
+            now,
+        );
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
         sessions::insert_generation(
             &pool,
             &SessionGeneration {
-                id: "generation-missing-outputs".into(),
-                lineage_id: lineage.id.clone(),
-                generation: 1,
-                invocation_owner_key: "owner".into(),
-                provider_session_id: Some("provider-session".into()),
-                binding_fingerprint: "fingerprint".into(),
-                rehydrated_from_checkpoint_artifact_id: None,
-                working_directory: "/tmp/ws".into(),
-                workspace_mode: "read_only".into(),
-                runtime_provider: "claude".into(),
-                runtime_model: "sonnet".into(),
-                status: SessionGenerationStatus::Active,
                 turn_count: 2,
-                estimated_input_tokens: 0,
-                latest_cached_input_tokens: None,
-                latest_output_tokens: None,
-                latest_model_context_window: None,
-                cumulative_prompt_tokens: 0,
-                cumulative_cost_cents: 0,
-                created_at: now,
-                last_activity_at: None,
-                ended_at: None,
-                end_reason: None,
+                ..active_generation("generation-missing-outputs", &lineage.id, now)
             },
         )
         .await
         .unwrap();
 
-        let agent_execution_id = AgentExecutionId::new();
-        agent_executions::insert(
-            &pool,
-            &AgentExecution {
-                id: agent_execution_id,
-                agent_id: "proposal_writer".into(),
-                provider: "claude".into(),
-                model: Some("sonnet".into()),
-                started_at: now,
-                completed_at: Some(now),
-                status: AgentStatus::Failed,
-                owner_execution_lineage_id: Some("owner".into()),
-                session_lineage_id: Some(lineage.id.clone()),
-                session_generation_id: Some("generation-missing-outputs".into()),
-                invocation_owner_key: Some("owner".into()),
-                session_reuse_scope: Some("same_agent_family_within_run".into()),
-                session_family_id: Some("proposal-loop".into()),
-                session_reuse_disposition: Some("reused".into()),
-                owner_kind: Some("lead_conflict_mediation".into()),
-                owner_id: Some("mediation-owner".into()),
-                ..crate::test_records::agent_execution()
-            },
-        )
-        .await
-        .unwrap();
+        let agent_execution_id =
+            insert_failed_execution(&pool, &lineage, "generation-missing-outputs", now).await;
         let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
         facts.failure_kind = Some(AgentFailureKind::MissingRequiredOutputs);
         facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
@@ -1420,74 +1277,24 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage = SessionLineage {
-            id: "lineage-long-context-credits".into(),
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
-            agent_id: "proposal_writer".into(),
-            lineage_id: "proposal-loop".into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("proposal-loop".into()),
-            active_generation_id: Some("generation-long-context-credits".into()),
-            created_at: now,
-            closed_at: None,
-        };
+        let lineage = proposal_lineage(
+            "lineage-long-context-credits",
+            Some("generation-long-context-credits"),
+            now,
+        );
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
         sessions::insert_generation(
             &pool,
             &SessionGeneration {
-                id: "generation-long-context-credits".into(),
-                lineage_id: lineage.id.clone(),
-                generation: 1,
-                invocation_owner_key: "owner".into(),
-                provider_session_id: Some("provider-session".into()),
-                binding_fingerprint: "fingerprint".into(),
-                rehydrated_from_checkpoint_artifact_id: None,
-                working_directory: "/tmp/ws".into(),
-                workspace_mode: "read_only".into(),
-                runtime_provider: "claude".into(),
-                runtime_model: "sonnet".into(),
-                status: SessionGenerationStatus::Active,
                 turn_count: 2,
-                estimated_input_tokens: 0,
-                latest_cached_input_tokens: None,
-                latest_output_tokens: None,
-                latest_model_context_window: None,
-                cumulative_prompt_tokens: 0,
-                cumulative_cost_cents: 0,
-                created_at: now,
-                last_activity_at: None,
-                ended_at: None,
-                end_reason: None,
+                ..active_generation("generation-long-context-credits", &lineage.id, now)
             },
         )
         .await
         .unwrap();
 
-        let agent_execution_id = AgentExecutionId::new();
-        agent_executions::insert(
-            &pool,
-            &AgentExecution {
-                id: agent_execution_id,
-                agent_id: "proposal_writer".into(),
-                provider: "claude".into(),
-                model: Some("sonnet".into()),
-                started_at: now,
-                completed_at: Some(now),
-                status: AgentStatus::Failed,
-                owner_execution_lineage_id: Some("owner".into()),
-                session_lineage_id: Some(lineage.id.clone()),
-                session_generation_id: Some("generation-long-context-credits".into()),
-                invocation_owner_key: Some("owner".into()),
-                session_reuse_scope: Some("same_agent_family_within_run".into()),
-                session_family_id: Some("proposal-loop".into()),
-                session_reuse_disposition: Some("reused".into()),
-                owner_kind: Some("lead_conflict_mediation".into()),
-                owner_id: Some("mediation-owner".into()),
-                ..crate::test_records::agent_execution()
-            },
-        )
-        .await
-        .unwrap();
+        let agent_execution_id =
+            insert_failed_execution(&pool, &lineage, "generation-long-context-credits", now).await;
         let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
         facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
         facts.failure_kind_raw_debug = Some("claude_long_context_credits_required".to_string());
@@ -1525,17 +1332,7 @@ mod tests {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
-        let lineage = SessionLineage {
-            id: "lineage-broken".into(),
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
-            agent_id: "proposal_writer".into(),
-            lineage_id: "proposal-loop".into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("proposal-loop".into()),
-            active_generation_id: Some("missing-generation".into()),
-            created_at: now,
-            closed_at: None,
-        };
+        let lineage = proposal_lineage("lineage-broken", Some("missing-generation"), now);
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
@@ -1552,46 +1349,18 @@ mod tests {
         seed_run(&pool).await;
         let now = chrono::Utc::now();
         let checkpoint_artifact_id = domain::ids::ArtifactId::new().to_string();
-        let lineage = SessionLineage {
-            id: "lineage-checkpoint".into(),
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
-            agent_id: "proposal_writer".into(),
-            lineage_id: "proposal-loop".into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("proposal-loop".into()),
-            active_generation_id: None,
-            created_at: now,
-            closed_at: None,
-        };
+        let lineage = proposal_lineage("lineage-checkpoint", None, now);
         sessions::insert_lineage(&pool, &lineage).await.unwrap();
         sessions::insert_generation(
             &pool,
             &SessionGeneration {
-                id: "generation-checkpoint".into(),
-                lineage_id: lineage.id.clone(),
-                generation: 1,
-                invocation_owner_key: "owner".into(),
-                provider_session_id: Some("provider-session".into()),
-                binding_fingerprint: "fingerprint".into(),
-                rehydrated_from_checkpoint_artifact_id: None,
-                working_directory: "/tmp/ws".into(),
-                workspace_mode: "read_only".into(),
-                runtime_provider: "claude".into(),
-                runtime_model: "sonnet".into(),
                 status: SessionGenerationStatus::Closed,
                 turn_count: 20,
-                estimated_input_tokens: 0,
-                latest_cached_input_tokens: None,
-                latest_output_tokens: None,
-                latest_model_context_window: None,
-                cumulative_prompt_tokens: 0,
-                cumulative_cost_cents: 0,
-                created_at: now,
-                last_activity_at: None,
                 ended_at: Some(now),
                 end_reason: Some(format!(
                     "budget_compaction_checkpoint:{checkpoint_artifact_id}"
                 )),
+                ..active_generation("generation-checkpoint", &lineage.id, now)
             },
         )
         .await

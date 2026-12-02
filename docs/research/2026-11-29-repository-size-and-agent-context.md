@@ -178,3 +178,28 @@ The Swift client sends byte-identical text for all 17 GraphQL documents. Its loc
 Outside engine and DB on the starting revision, a scan found 11,614 repeated nonblank Rust lines, 839 Swift, 1,240 Markdown, 9,091 JSON/YAML and 517 shell/Python in matching runs of at least 12 lines. A match must contain at least four lines longer than eight characters. Extending the threshold to 24 lines yielded 3,788, 234, 769, 7,068 and 341 respectively. The counts include contractual fixtures and independent assertions, and exclude semantic duplicates written differently.
 
 The 19 P082 MCP scenarios retained 75 assertions. The ACP fixture proof expanded all 14 modified scenarios back to the original tokens, including 119 assertions. In three Swift suites, 98 test declarations, 431 checks and all fields of 106 timeline records were compared. The P031 inventory still emits the same 33 diagnostic lines as the starting revision. Line coverage percentage, provider tokens, cost and latency were not measured.
+
+## Engine, DB and reference architecture, November 30 to December 2
+
+| Published step | Revision | Physical lines | Net removed |
+| --- | --- | ---: | ---: |
+| Starting main | `9ef75093f` | 646,615 | — |
+| Replace the obsolete Swift execution and storage references with links to the implemented owners | `1fec50379` | 645,035 | 1,580 |
+| Consolidate the gate index and archive the superseded May roadmap | `2df2681c9` | 643,987 | 1,048 |
+| Share integration scenario setup, commands, readback and YAML | `82b524342` | 642,797 | 1,190 |
+| Share DB query shapes, write bindings, row decoding and fixture records | `20509fc48` | 641,729 | 1,068 |
+| Share engine continuation and replay handling, session fixtures and verified retry setup, including this report | this revision | 640,638 | 1,091 |
+
+The seven rewritten references occupied 113,675 UTF-8 bytes before the change and 55,884 after it. Their historical descriptions are linked at an immutable revision. The link check covered incoming fragments as well as outgoing paths. The Swift fast gate passed 170 tests. The consolidated gate index retained 158 literal expectations from the gate scripts. The P083 evidence check still resolves 120 paths.
+
+The engine integration refactor kept 216 test names, 1,118 assertion and panic sites, six byte-identical YAML inputs and the original sequence of command and database operations. On both the starting and refactored trees, 189 cases passed and the same 27 failed with matching normalized diagnostics. A subsequent fixture correction restores the complete frozen snapshot and hashes for two legacy review branches. Successful retry fixtures now record the execution, its valid outputs and their owning work-item claim. The final integration run passed 194 of 216. The 22 remaining cases also failed on the starting revision. The daemon library passed all 136 tests serially after one parallel test encountered a busy SQLite snapshot.
+
+Nine DB projections now share column lists, four writes share binds across eight existing call paths, and five direct row decoders derive their field mapping. Transaction ownership, write registration, error handling and metrics stay with each caller. Checks compared 35 expanded SELECTs, 60 bindings, 68 expanded fixture structures, 21 SQLite rows and 364 row-decoding cases covering nulls and type errors. The full DB crate passed 870 tests across its library and integration targets.
+
+The continuation worker shares identity, evidence envelopes and reservation order across live reuse and session resurrection. Comparison covered 47 receipt fields, seven envelopes and 71 ordered operations. Six idempotent commands share the path for replaying a journaled outcome. Across 198 real SQLite scenarios the public results and recorded effects matched the old implementation, including the distinct shutdown conflict messages. Positive lease wait times were normalized because the clock was live.
+
+LLVM coverage was collected with the same 641 engine and 448 DB library tests on both revisions. For engine production code, 24,008 of 59,494 lines (40.35%) became 24,008 of 58,775 (40.85%). For DB, 13,024 of 38,350 (33.96%) became 12,970 of 37,870 (34.25%). All 12,943 previously executed DB lines that map directly between revisions still ran. The 54-line net drop in covered DB lines comes from consolidated scheduler and output-repair code. The additional eight journal tests and seven daemon continuation tests passed on each revision. The daemon suite executed all six new continuation helpers.
+
+In the final tree, cloc measured 166,189 physical lines in engine, 101,007 in DB and 86,030 in documentation. A scan across 483 Rust files found 73 engine/DB function names that occur only once in Rust source, spanning about 1,153 lines. They include test entry points and public or schema-related APIs. At the intermediate DB step, exact whole-file duplicates across the measured tree accounted for 887 lines when counted once per redundant copy. The P039 cross-file scan covered 16,092 nonblank engine/DB lines and found at most 104 lines in matching blocks of eight or more in a single file pair. These scans measure specific kinds of duplication and do not bound the savings possible from a new architecture.
+
+Moving the P086 worker alone would lower the size of `executor.rs` while keeping repository cloc essentially flat. Eight of its functions, 2,168 cloc code lines, are located using the canonical gate or five archived file/symbol references. Their present location preserves those consumers. The original repository target is 493,495 lines. The cumulative reduction is 64,356 (9.13%). Another 147,143 lines would meet the target.

@@ -1287,26 +1287,11 @@ async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_
     run.workspace_root = workspace_root;
     run.artifact_root = artifact_root.to_string_lossy().into_owned();
     run.current_state = Some("state_9_implementation_reviewed".into());
-    run.workflow_yaml_path = Some(test_workflow_yaml_path());
-    run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
-    let frozen_plan = workflow::compiler::compile(
-        run.workflow_yaml_path.as_deref().unwrap(),
-        run.agent_catalog_yaml_path.as_deref().unwrap(),
-    )
-    .unwrap();
-    run.workflow_snapshot_json = Some(
-        frozen_plan
-            .workflow_snapshot_json
-            .replace(
-                r#""when":"implementation_review_summary.status == vars.implementation_review_target_status""#,
-                r#""when":"implementation_self_assessment_v2.blocking_remaining_code_tasks == 0""#,
-            )
-            .replace(
-                r#""when":"implementation_review_summary.status != vars.implementation_review_target_status""#,
-                r#""when":"implementation_self_assessment_v2.blocking_remaining_code_tasks > 0""#,
-            ),
+    freeze_review_transitions(
+        &mut run,
+        "implementation_self_assessment_v2.blocking_remaining_code_tasks == 0",
+        "implementation_self_assessment_v2.blocking_remaining_code_tasks > 0",
     );
-    run.catalog_snapshot_json = Some(frozen_plan.catalog_snapshot_json);
     runs::insert(&pool, &run).await.unwrap();
 
     let mut completed_review_stage =

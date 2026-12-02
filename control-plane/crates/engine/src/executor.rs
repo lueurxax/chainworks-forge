@@ -2354,6 +2354,106 @@ fn p086_continuation_response_hash(
     format!("{:x}", Sha256::digest(payload.to_string().as_bytes()))
 }
 
+#[derive(Clone, Copy)]
+struct ContinuationEvidence<'a> {
+    run: &'a domain::run::Run,
+    stage_id: &'a str,
+    provider: &'a str,
+    model: Option<&'a str>,
+    continuation: &'a domain::continuation::ContinuationRecord,
+    worktree_root: Option<&'a str>,
+}
+
+impl<'a> ContinuationEvidence<'a> {
+    fn for_run(
+        run: &'a domain::run::Run,
+        continuation: &'a domain::continuation::ContinuationRecord,
+        ctx: &'a db::repos::agent_work_continuations::ContinuationExecutionContext,
+        worktree_root: Option<&'a str>,
+    ) -> Self {
+        Self {
+            run,
+            stage_id: ctx
+                .stage_id
+                .as_deref()
+                .unwrap_or(&continuation.stage_execution_id),
+            provider: ctx.runtime_provider.as_deref().unwrap_or("unknown"),
+            model: ctx.runtime_model.as_deref(),
+            continuation,
+            worktree_root,
+        }
+    }
+
+    fn envelope(
+        &self,
+        kind: &str,
+        schema: &str,
+        created_at: &str,
+        payload: serde_json::Value,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "schema_version": schema,
+            "artifact_kind": kind,
+            "run_id": self.continuation.run_id,
+            "stage_execution_id": self.continuation.stage_execution_id,
+            "agent_execution_id": self.continuation.agent_execution_id,
+            "continuation_id": self.continuation.id,
+            "created_at": created_at,
+            "redaction_tier": "partial",
+            "retention_policy": "retain_with_run",
+            "payload": payload
+        })
+    }
+}
+
+struct ContinuationWorkerLease<'a> {
+    pool: &'a SqlitePool,
+    continuation_id: &'a str,
+    record: &'a domain::continuation::ContinuationRecord,
+    worker_pid: i64,
+    daemon_generation_id: &'a str,
+}
+
+impl ContinuationWorkerLease<'_> {
+    async fn heartbeat(&self) -> anyhow::Result<u64> {
+        db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
+            self.pool,
+            self.continuation_id,
+            self.worker_pid,
+            self.daemon_generation_id,
+        )
+        .await
+    }
+
+    async fn record_effect(&self, kind: &str, sequence: i64) -> anyhow::Result<u64> {
+        db::repos::agent_work_continuations::insert_side_effect_ledger_row(
+            self.pool,
+            self.continuation_id,
+            &self.record.idempotency_key,
+            kind,
+            sequence,
+            "committed",
+            Some(&self.record.request_fingerprint_sha256),
+            None,
+        )
+        .await
+    }
+
+    async fn reserve_provider_send(&self) -> anyhow::Result<u64> {
+        self.record_effect("runtime_lease", 1).await?;
+        self.record_effect("worktree_lease", 2).await?;
+        db::repos::agent_work_continuations::update_continuation_status(
+            self.pool,
+            self.continuation_id,
+            "running",
+            None,
+        )
+        .await?;
+        self.heartbeat().await?;
+        self.record_effect("provider_send", 3).await
+    }
+}
+
 struct P086ResurrectionLaunchObserver {
     pool: SqlitePool,
     continuation_id: String,
@@ -5288,34 +5388,15 @@ impl BackgroundExecutor {
         reconciled
     }
 
-    /// P086 Phase 2: Execute a single continuation row to completion.
-    ///
-    /// State machine: accepted → queued → starting → running → prompt_sent →
-    ///   observing → worktree_observed → finalizing → succeeded | no_progress | failed.
-    ///
-    /// If the live ACP session is absent the row settles to no_progress immediately
-    /// without any provider I/O, preserving the no-duplicate-send invariant.
     async fn persist_p086_continuation_json_artifact(
         &self,
-        run: &domain::run::Run,
-        stage_id: &str,
-        agent_id: &str,
-        provider: &str,
-        model: Option<String>,
-        agent_execution_id: &str,
-        continuation_id: &str,
+        evidence: ContinuationEvidence<'_>,
         name: &str,
         contract_id: &str,
         value: &serde_json::Value,
     ) -> anyhow::Result<(String, String)> {
         self.persist_p086_continuation_json_artifact_with_id(
-            run,
-            stage_id,
-            agent_id,
-            provider,
-            model,
-            agent_execution_id,
-            continuation_id,
+            evidence,
             name,
             contract_id,
             value,
@@ -5324,16 +5405,9 @@ impl BackgroundExecutor {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn persist_p086_continuation_json_artifact_with_id(
         &self,
-        run: &domain::run::Run,
-        stage_id: &str,
-        agent_id: &str,
-        provider: &str,
-        model: Option<String>,
-        agent_execution_id: &str,
-        continuation_id: &str,
+        evidence: ContinuationEvidence<'_>,
         name: &str,
         contract_id: &str,
         value: &serde_json::Value,
@@ -5341,9 +5415,9 @@ impl BackgroundExecutor {
     ) -> anyhow::Result<(String, String)> {
         let bytes = serde_json::to_vec_pretty(value)?;
         let checksum = sha256_digest(&bytes);
-        let path = Path::new(&run.artifact_root)
+        let path = Path::new(&evidence.run.artifact_root)
             .join("continuations")
-            .join(continuation_id)
+            .join(&evidence.continuation.id)
             .join(format!("{name}-{artifact_id}.json"));
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(|| {
@@ -5358,28 +5432,28 @@ impl BackgroundExecutor {
 
         let artifact = Artifact {
             id: artifact_id,
-            run_id: run.id,
-            stage_id: stage_id.to_string(),
-            agent_id: agent_id.to_string(),
+            run_id: evidence.run.id,
+            stage_id: evidence.stage_id.to_string(),
+            agent_id: "code_writer".to_string(),
             name: name.to_string(),
             contract_id: contract_id.to_string(),
             format: ArtifactFormat::Json,
             file_path: path.to_string_lossy().into_owned(),
             checksum_sha256: Some(checksum),
             size_bytes: Some(bytes.len() as i64),
-            provider: provider.to_string(),
-            model,
+            provider: evidence.provider.to_string(),
+            model: evidence.model.map(str::to_owned),
             created_at: chrono::Utc::now(),
             is_pinned: false,
             report_kind: Some("p086_continuation".to_string()),
             report_version: Some(1),
-            agent_execution_id: Some(agent_execution_id.to_string()),
+            agent_execution_id: Some(evidence.continuation.agent_execution_id.clone()),
         };
         artifacts::insert(&self.pool, &artifact).await?;
         let _ = self
             .events
             .send(domain::events::DomainEvent::ArtifactCreated {
-                run_id: run.id,
+                run_id: evidence.run.id,
                 artifact_id: artifact.id,
             });
         Ok((
@@ -5575,16 +5649,32 @@ impl BackgroundExecutor {
         terms.iter().all(|term| evidence.contains(term))
     }
 
+    async fn record_p086_metric(
+        &self,
+        continuation: &domain::continuation::ContinuationRecord,
+        name: &str,
+        labels: serde_json::Value,
+        value: i64,
+    ) -> anyhow::Result<String> {
+        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
+            &self.pool,
+            Some(&continuation.run_id),
+            Some(&continuation.stage_execution_id),
+            Some(&continuation.agent_execution_id),
+            Some(&continuation.id),
+            name,
+            labels,
+            value,
+        )
+        .await
+    }
+
     async fn fail_close_p086_resurrection_attach_receipt_persistence(
         &self,
-        run: &domain::run::Run,
-        stage_id: &str,
-        provider: &str,
-        model: Option<String>,
-        continuation: &domain::continuation::ContinuationRecord,
+        evidence: ContinuationEvidence<'_>,
         session_generation_id: &str,
-        worktree_root: Option<&str>,
     ) -> anyhow::Result<()> {
+        let continuation = evidence.continuation;
         let _ = self.acp.close_session(session_generation_id).await;
         db::repos::agent_work_continuations::update_resurrection_phase(
             &self.pool,
@@ -5593,12 +5683,8 @@ impl BackgroundExecutor {
             None,
         )
         .await?;
-        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-            &self.pool,
-            Some(&continuation.run_id),
-            Some(&continuation.stage_execution_id),
-            Some(&continuation.agent_execution_id),
-            Some(&continuation.id),
+        self.record_p086_metric(
+            continuation,
             "provider_session_resurrection_attach_failure_total",
             serde_json::json!({
                 "mode": continuation.mode,
@@ -5617,15 +5703,10 @@ impl BackgroundExecutor {
         .await?;
         if let Err(error) = self
             .settle_p086_continuation_with_materialized_artifacts(
-                run,
-                stage_id,
-                provider,
-                model,
-                continuation,
+                evidence,
                 "failed",
                 Some("attach_receipt_persist_failed"),
                 None,
-                worktree_root,
                 None,
             )
             .await
@@ -5641,14 +5722,11 @@ impl BackgroundExecutor {
 
     async fn persist_p086_canonical_request_artifact(
         &self,
-        run: &domain::run::Run,
-        stage_id: &str,
-        provider: &str,
-        model: Option<String>,
-        continuation: &domain::continuation::ContinuationRecord,
+        evidence: ContinuationEvidence<'_>,
         session_generation_id: &str,
         worktree_root: &str,
     ) -> anyhow::Result<String> {
+        let continuation = evidence.continuation;
         let request_context = Self::p086_continuation_request_context(continuation);
         let caller_principal_id = request_context
             .get("caller_principal_id")
@@ -5707,30 +5785,18 @@ impl BackgroundExecutor {
                 .get("provider_session_id")
                 .and_then(serde_json::Value::as_str),
             "worktree_root": worktree_root,
-            "runtime_profile_id": provider,
+            "runtime_profile_id": evidence.provider,
             "continuation_policy_version": "p086_phase2_worker_v1"
         });
-        let artifact_json = serde_json::json!({
-            "schema_version": "continuation_canonical_request_v1",
-            "artifact_kind": "continuation_canonical_request",
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": chrono::Utc::now().to_rfc3339(),
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": payload
-        });
+        let artifact_json = evidence.envelope(
+            "continuation_canonical_request",
+            "continuation_canonical_request_v1",
+            &chrono::Utc::now().to_rfc3339(),
+            payload,
+        );
         let (artifact_id, _) = self
             .persist_p086_continuation_json_artifact(
-                run,
-                stage_id,
-                "code_writer",
-                provider,
-                model.clone(),
-                &continuation.agent_execution_id,
-                &continuation.id,
+                evidence,
                 "continuation_canonical_request",
                 "continuation_canonical_request_v1",
                 &artifact_json,
@@ -5747,17 +5813,14 @@ impl BackgroundExecutor {
 
     async fn settle_p086_continuation_with_materialized_artifacts(
         &self,
-        run: &domain::run::Run,
-        stage_id: &str,
-        provider: &str,
-        model: Option<String>,
-        continuation: &domain::continuation::ContinuationRecord,
+        evidence: ContinuationEvidence<'_>,
         terminal_status: &str,
         failure_reason: Option<&str>,
         provider_result: Option<&acp::ExecutionResult>,
-        worktree_root: Option<&str>,
         output_only_source_baseline: Option<&serde_json::Value>,
     ) -> anyhow::Result<()> {
+        let continuation = evidence.continuation;
+        let worktree_root = evidence.worktree_root;
         let transcript_text_raw = provider_result
             .and_then(|result| result.transcript_text.as_deref())
             .unwrap_or_default();
@@ -5848,44 +5911,22 @@ impl BackgroundExecutor {
         );
         let tests_or_gates = Self::p086_extract_test_gate_lines(transcript_text);
 
-        let worktree_readback_json = serde_json::json!({
-            "schema_version": "worktree_continuation_readback_v1",
-            "artifact_kind": "worktree_continuation_readback",
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": created_at,
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": worktree_readback
-        });
+        let worktree_readback_json = evidence.envelope(
+            "worktree_continuation_readback",
+            "worktree_continuation_readback_v1",
+            &created_at,
+            worktree_readback.clone(),
+        );
         let (worktree_readback_artifact_id, _) = self
             .persist_p086_continuation_json_artifact(
-                run,
-                stage_id,
-                "code_writer",
-                provider,
-                model.clone(),
-                &continuation.agent_execution_id,
-                &continuation.id,
+                evidence,
                 "worktree_continuation_readback",
                 "worktree_continuation_readback_v1",
                 &worktree_readback_json,
             )
             .await?;
 
-        let evidence_bundle_json = serde_json::json!({
-            "schema_version": "agent_continuation_evidence_bundle_v1",
-            "artifact_kind": "agent_continuation_evidence_bundle",
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": created_at,
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": {
+        let evidence_bundle_json = evidence.envelope("agent_continuation_evidence_bundle", "agent_continuation_evidence_bundle_v1", &created_at, serde_json::json!({
                 "terminal_status": effective_terminal_status,
                 "failure_reason": effective_failure_reason,
                 "provider_status": provider_result.map(|result| result.status.to_string()),
@@ -5903,17 +5944,10 @@ impl BackgroundExecutor {
                 "transcript_bytes": transcript_text.as_bytes().len(),
                 "transcript_sha256": if transcript_text.is_empty() { None } else { Some(sha256_digest(transcript_text.as_bytes())) },
                 "worktree_readback_artifact_id": worktree_readback_artifact_id
-            }
-        });
+            }));
         let (evidence_bundle_artifact_id, _) = self
             .persist_p086_continuation_json_artifact(
-                run,
-                stage_id,
-                "code_writer",
-                provider,
-                model.clone(),
-                &continuation.agent_execution_id,
-                &continuation.id,
+                evidence,
                 "agent_continuation_evidence_bundle",
                 "agent_continuation_evidence_bundle_v1",
                 &evidence_bundle_json,
@@ -5937,27 +5971,15 @@ impl BackgroundExecutor {
             "transcript_sha256": if transcript_text.is_empty() { None } else { Some(sha256_digest(transcript_text.as_bytes())) }
         });
 
-        let response_json = serde_json::json!({
-            "schema_version": "continuation_response_snapshot_v1",
-            "artifact_kind": "continuation_response_snapshot",
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": chrono::Utc::now().to_rfc3339(),
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": response_payload
-        });
+        let response_json = evidence.envelope(
+            "continuation_response_snapshot",
+            "continuation_response_snapshot_v1",
+            &chrono::Utc::now().to_rfc3339(),
+            response_payload,
+        );
         let (response_artifact_id, _) = self
             .persist_p086_continuation_json_artifact_with_id(
-                run,
-                stage_id,
-                "code_writer",
-                provider,
-                model.clone(),
-                &continuation.agent_execution_id,
-                &continuation.id,
+                evidence,
                 "continuation_response_snapshot",
                 "continuation_response_snapshot_v1",
                 &response_json,
@@ -6001,44 +6023,22 @@ impl BackgroundExecutor {
                     }),
                 )
             };
-        let result_json = serde_json::json!({
-            "schema_version": result_contract,
-            "artifact_kind": result_kind,
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": created_at,
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": result_payload
-        });
+        let result_json =
+            evidence.envelope(result_kind, result_contract, &created_at, result_payload);
         let (result_artifact_id, _) = self
             .persist_p086_continuation_json_artifact(
-                run,
-                stage_id,
-                "code_writer",
-                provider,
-                model.clone(),
-                &continuation.agent_execution_id,
-                &continuation.id,
+                evidence,
                 result_name,
                 result_contract,
                 &result_json,
             )
             .await?;
 
-        let continuation_report_json = serde_json::json!({
-            "schema_version": "agent_continuation_report_v1",
-            "artifact_kind": "agent_continuation_report",
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": chrono::Utc::now().to_rfc3339(),
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": {
+        let continuation_report_json = evidence.envelope(
+            "agent_continuation_report",
+            "agent_continuation_report_v1",
+            &chrono::Utc::now().to_rfc3339(),
+            serde_json::json!({
                 "status": effective_terminal_status,
                 "failure_reason": effective_failure_reason,
                 "mode": continuation.mode,
@@ -6052,17 +6052,11 @@ impl BackgroundExecutor {
                 "changed_source_files_count": output_only_changed_source_files.len(),
                 "output_only_source_edit_violation": output_only_source_edit_violation,
                 "response_fingerprint_sha256": response_fingerprint
-            }
-        });
+            }),
+        );
         let (continuation_report_artifact_id, _) = self
             .persist_p086_continuation_json_artifact(
-                run,
-                stage_id,
-                "code_writer",
-                provider,
-                model.clone(),
-                &continuation.agent_execution_id,
-                &continuation.id,
+                evidence,
                 "agent_continuation_report",
                 "agent_continuation_report_v1",
                 &continuation_report_json,
@@ -6149,17 +6143,18 @@ impl BackgroundExecutor {
             Some(&continuation_report_artifact_id),
         )
         .await?;
-        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-            &self.pool,
-            Some(&continuation.run_id),
-            Some(&continuation.stage_execution_id),
-            Some(&continuation.agent_execution_id),
-            Some(&continuation.id),
+        let recorded_status = if release_reason == "cancelled" {
+            "cancelled"
+        } else {
+            effective_terminal_status
+        };
+        self.record_p086_metric(
+            continuation,
             "continuation_settlement_total",
             serde_json::json!({
                 "mode": continuation.mode,
                 "trigger_kind": continuation.trigger_kind,
-                "terminal_status": if release_reason == "cancelled" { "cancelled" } else { effective_terminal_status },
+                "terminal_status": recorded_status,
                 "failure_reason": effective_failure_reason.unwrap_or("none")
             }),
             1,
@@ -6169,12 +6164,8 @@ impl BackgroundExecutor {
             .map(|result| result.reused_existing_session)
             .unwrap_or(false)
         {
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&continuation.run_id),
-                Some(&continuation.stage_execution_id),
-                Some(&continuation.agent_execution_id),
-                Some(&continuation.id),
+            self.record_p086_metric(
+                continuation,
                 "continuation_fresh_session_avoided_total",
                 serde_json::json!({
                     "mode": continuation.mode,
@@ -6185,12 +6176,8 @@ impl BackgroundExecutor {
             )
             .await?;
         }
-        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-            &self.pool,
-            Some(&continuation.run_id),
-            Some(&continuation.stage_execution_id),
-            Some(&continuation.agent_execution_id),
-            Some(&continuation.id),
+        self.record_p086_metric(
+            continuation,
             "continuation_changed_files_total",
             serde_json::json!({
                 "mode": continuation.mode,
@@ -6200,12 +6187,8 @@ impl BackgroundExecutor {
             changed_files.len() as i64,
         )
         .await?;
-        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-            &self.pool,
-            Some(&continuation.run_id),
-            Some(&continuation.stage_execution_id),
-            Some(&continuation.agent_execution_id),
-            Some(&continuation.id),
+        self.record_p086_metric(
+            continuation,
             "continuation_tests_or_gates_total",
             serde_json::json!({
                 "mode": continuation.mode,
@@ -6217,12 +6200,8 @@ impl BackgroundExecutor {
         .await?;
         let tests_passed_count = Self::p086_tests_passed_count(&tests_or_gates);
         if tests_passed_count > 0 {
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&continuation.run_id),
-                Some(&continuation.stage_execution_id),
-                Some(&continuation.agent_execution_id),
-                Some(&continuation.id),
+            self.record_p086_metric(
+                continuation,
                 "continuation_tests_passed_total",
                 serde_json::json!({
                     "mode": continuation.mode,
@@ -6236,12 +6215,8 @@ impl BackgroundExecutor {
         if terminal_status == "succeeded"
             && (!changed_files.is_empty() || tests_passed_count > 0 || !tests_or_gates.is_empty())
         {
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&continuation.run_id),
-                Some(&continuation.stage_execution_id),
-                Some(&continuation.agent_execution_id),
-                Some(&continuation.id),
+            self.record_p086_metric(
+                continuation,
                 "continuation_useful_progress_total",
                 serde_json::json!({
                     "mode": continuation.mode,
@@ -6255,12 +6230,8 @@ impl BackgroundExecutor {
         if let Some(validation_outcome) =
             Self::p086_followup_validation_outcome(terminal_status, &tests_or_gates)
         {
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&continuation.run_id),
-                Some(&continuation.stage_execution_id),
-                Some(&continuation.agent_execution_id),
-                Some(&continuation.id),
+            self.record_p086_metric(
+                continuation,
                 "continuation_followup_validation_total",
                 serde_json::json!({
                     "mode": continuation.mode,
@@ -6283,12 +6254,8 @@ impl BackgroundExecutor {
                 Self::p086_continuation_duration_seconds(&continuation.created_at, &created_at)
             {
                 let saved_seconds = (estimate_seconds - actual_seconds).max(0);
-                db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                    &self.pool,
-                    Some(&continuation.run_id),
-                    Some(&continuation.stage_execution_id),
-                    Some(&continuation.agent_execution_id),
-                    Some(&continuation.id),
+                self.record_p086_metric(
+                    continuation,
                     "continuation_time_saved_seconds",
                     serde_json::json!({
                         "mode": continuation.mode,
@@ -6301,83 +6268,35 @@ impl BackgroundExecutor {
             }
         }
         if let Some(result) = provider_result {
-            if let Some(input_tokens) = result.usage.as_ref().and_then(|usage| usage.input_tokens) {
-                db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                    &self.pool,
-                    Some(&continuation.run_id),
-                    Some(&continuation.stage_execution_id),
-                    Some(&continuation.agent_execution_id),
-                    Some(&continuation.id),
-                    "continuation_provider_session_budget_input_tokens_total",
-                    serde_json::json!({
-                        "mode": continuation.mode,
-                        "trigger_kind": continuation.trigger_kind,
-                        "budget_dimension": "input_tokens"
-                    }),
-                    input_tokens,
-                )
-                .await?;
-            }
-            if let Some(output_tokens) = result.usage.as_ref().and_then(|usage| usage.output_tokens)
-            {
-                db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                    &self.pool,
-                    Some(&continuation.run_id),
-                    Some(&continuation.stage_execution_id),
-                    Some(&continuation.agent_execution_id),
-                    Some(&continuation.id),
-                    "continuation_provider_session_budget_output_tokens_total",
-                    serde_json::json!({
-                        "mode": continuation.mode,
-                        "trigger_kind": continuation.trigger_kind,
-                        "budget_dimension": "output_tokens"
-                    }),
-                    output_tokens,
-                )
-                .await?;
-            }
-            if let Some(cached_input_tokens) = result
-                .usage
-                .as_ref()
-                .and_then(|usage| usage.cached_input_tokens)
-            {
-                db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                    &self.pool,
-                    Some(&continuation.run_id),
-                    Some(&continuation.stage_execution_id),
-                    Some(&continuation.agent_execution_id),
-                    Some(&continuation.id),
-                    "continuation_provider_session_budget_cached_input_tokens_total",
-                    serde_json::json!({
-                        "mode": continuation.mode,
-                        "trigger_kind": continuation.trigger_kind,
-                        "budget_dimension": "cached_input_tokens"
-                    }),
-                    cached_input_tokens,
-                )
-                .await?;
-            }
-            if let Some(cost_cents) = result
-                .usage
-                .as_ref()
-                .and_then(|usage| usage.cost_cents)
-                .or(result.cost_cents)
-            {
-                db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                    &self.pool,
-                    Some(&continuation.run_id),
-                    Some(&continuation.stage_execution_id),
-                    Some(&continuation.agent_execution_id),
-                    Some(&continuation.id),
-                    "continuation_provider_session_budget_cost_cents_total",
-                    serde_json::json!({
-                        "mode": continuation.mode,
-                        "trigger_kind": continuation.trigger_kind,
-                        "budget_dimension": "cost_cents"
-                    }),
-                    cost_cents,
-                )
-                .await?;
+            let usage = result.usage.as_ref();
+            let dimensions = [
+                ("input_tokens", usage.and_then(|usage| usage.input_tokens)),
+                ("output_tokens", usage.and_then(|usage| usage.output_tokens)),
+                (
+                    "cached_input_tokens",
+                    usage.and_then(|usage| usage.cached_input_tokens),
+                ),
+                (
+                    "cost_cents",
+                    usage
+                        .and_then(|usage| usage.cost_cents)
+                        .or(result.cost_cents),
+                ),
+            ];
+            for (dimension, value) in dimensions {
+                if let Some(value) = value {
+                    self.record_p086_metric(
+                        continuation,
+                        &format!("continuation_provider_session_budget_{dimension}_total"),
+                        serde_json::json!({
+                            "mode": continuation.mode,
+                            "trigger_kind": continuation.trigger_kind,
+                            "budget_dimension": dimension
+                        }),
+                        value,
+                    )
+                    .await?;
+                }
             }
         }
         let _ = db::repos::agent_work_continuations::release_supervised_worker(
@@ -6392,21 +6311,18 @@ impl BackgroundExecutor {
 
     async fn settle_p086_cancelled_after_provider_return(
         &self,
-        run: &domain::run::Run,
-        stage_id: &str,
-        provider: &str,
-        model: Option<String>,
-        continuation: &domain::continuation::ContinuationRecord,
+        evidence: ContinuationEvidence<'_>,
         provider_result: Option<&acp::ExecutionResult>,
-        worktree_root: Option<&str>,
     ) -> anyhow::Result<bool> {
-        let latest =
-            match db::repos::agent_work_continuations::find_by_id(&self.pool, &continuation.id)
-                .await?
-            {
-                Some(row) => row,
-                None => return Ok(false),
-            };
+        let latest = match db::repos::agent_work_continuations::find_by_id(
+            &self.pool,
+            &evidence.continuation.id,
+        )
+        .await?
+        {
+            Some(row) => row,
+            None => return Ok(false),
+        };
         if latest.status != "cancelling" {
             return Ok(false);
         }
@@ -6433,15 +6349,13 @@ impl BackgroundExecutor {
         .await?;
 
         self.settle_p086_continuation_with_materialized_artifacts(
-            run,
-            stage_id,
-            provider,
-            model,
-            &latest,
+            ContinuationEvidence {
+                continuation: &latest,
+                ..evidence
+            },
             "cancelled",
             Some("cancelled_after_provider_send"),
             provider_result,
-            worktree_root,
             None,
         )
         .await?;
@@ -6952,30 +6866,23 @@ impl BackgroundExecutor {
                 continuation.run_id
             )
         })?;
-        let stage_id = ctx
-            .stage_id
-            .unwrap_or_else(|| continuation.stage_execution_id.clone());
-        let provider = ctx
-            .runtime_provider
-            .unwrap_or_else(|| "unknown".to_string());
-        let model = ctx.runtime_model;
         let failure_reason = continuation
             .failure_reason
             .as_deref()
             .or(Some("terminal_artifact_repair"));
 
         self.settle_p086_continuation_with_materialized_artifacts(
-            &run,
-            &stage_id,
-            &provider,
-            model,
-            continuation,
+            ContinuationEvidence::for_run(
+                &run,
+                continuation,
+                &ctx,
+                ctx.worktree_root
+                    .as_deref()
+                    .or(ctx.workspace_root.as_deref()),
+            ),
             &continuation.status,
             failure_reason,
             None,
-            ctx.worktree_root
-                .as_deref()
-                .or(ctx.workspace_root.as_deref()),
             None,
         )
         .await
@@ -7000,17 +6907,10 @@ impl BackgroundExecutor {
         let run = runs::find_by_id(&self.pool, run_id).await?.ok_or_else(|| {
             anyhow::anyhow!("P086 reconciliation run not found: {}", continuation.run_id)
         })?;
-        let stage_id = ctx
-            .stage_id
-            .clone()
-            .unwrap_or_else(|| continuation.stage_execution_id.clone());
-        let provider = ctx
-            .runtime_provider
-            .clone()
-            .unwrap_or_else(|| "unknown".to_string());
-        let model = ctx.runtime_model.clone();
-        let worktree_root_owned = ctx.worktree_root.clone().or(ctx.workspace_root.clone());
-        let worktree_root = worktree_root_owned.as_deref();
+        let worktree_root = ctx
+            .worktree_root
+            .as_deref()
+            .or(ctx.workspace_root.as_deref());
         let readback = Self::p086_worktree_readback(worktree_root);
         let post_continuation_change = Self::p086_worktree_has_post_continuation_change(
             &readback,
@@ -7027,12 +6927,8 @@ impl BackgroundExecutor {
         let (transcript_evidence_status, transcript_absence_reason, transcript_bytes) = self
             .p086_reconciliation_transcript_evidence(continuation)
             .await?;
-        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-            &self.pool,
-            Some(&continuation.run_id),
-            Some(&continuation.stage_execution_id),
-            Some(&continuation.agent_execution_id),
-            Some(&continuation.id),
+        self.record_p086_metric(
+            continuation,
             "continuation_reconciliation_transcript_evidence_total",
             serde_json::json!({
                 "evidence_source": transcript_evidence_status.clone(),
@@ -7065,26 +6961,29 @@ impl BackgroundExecutor {
             "P086 reconciliation read transcript evidence before terminal settlement"
         );
         self.settle_p086_continuation_with_materialized_artifacts(
-            &run,
-            &stage_id,
-            &provider,
-            model,
-            continuation,
+            ContinuationEvidence::for_run(&run, continuation, &ctx, worktree_root),
             terminal_status,
             terminal_reason,
             None,
-            worktree_root,
             None,
         )
         .await
     }
 
+    /// P086 Phase 2: Execute a single continuation row to completion.
+    ///
+    /// State machine: accepted → queued → starting → running → prompt_sent →
+    ///   observing → worktree_observed → finalizing → succeeded | no_progress | failed.
+    ///
+    /// If the live ACP session is absent the row settles to no_progress immediately
+    /// without any provider I/O, preserving the no-duplicate-send invariant.
     async fn run_continuation_worker(&self, continuation_id: &str) -> anyhow::Result<()> {
         use db::repos::agent_work_continuations::{
             claim_for_continuation_worker, find_by_id, find_continuation_execution_context,
             insert_side_effect_ledger_row, update_continuation_session, update_continuation_status,
             update_resurrection_phase, ContinuationClaimOutcome,
         };
+        use serde_json::json;
 
         // 1. Load the continuation row.
         let Some(cont) = find_by_id(&self.pool, continuation_id).await? else {
@@ -7144,22 +7043,27 @@ impl BackgroundExecutor {
         let run = runs::find_by_id(&self.pool, run_id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("P086 continuation run not found: {}", cont.run_id))?;
-        let stage_id = ctx
-            .stage_id
-            .clone()
-            .unwrap_or_else(|| cont.stage_execution_id.clone());
-        let provider = ctx
-            .runtime_provider
-            .clone()
-            .unwrap_or_else(|| "unknown".to_string());
-        let model = ctx.runtime_model.clone();
         let workspace_root = ctx
             .workspace_root
             .clone()
             .unwrap_or_else(|| ".".to_string());
         let worktree_root = ctx.worktree_root.clone();
+        let evidence = ContinuationEvidence::for_run(
+            &run,
+            &cont,
+            &ctx,
+            Some(worktree_root.as_deref().unwrap_or(&workspace_root)),
+        );
+        let provider = evidence.provider;
         let daemon_generation_id = format!("daemon-{}", std::process::id());
         let worker_pid = std::process::id() as i64;
+        let lease = ContinuationWorkerLease {
+            pool: &self.pool,
+            continuation_id,
+            record: &cont,
+            worker_pid,
+            daemon_generation_id: &daemon_generation_id,
+        };
         info!(
             run_id = %cont.run_id,
             stage_execution_id = %cont.stage_execution_id,
@@ -7216,15 +7120,10 @@ impl BackgroundExecutor {
                 .await?;
             } else {
                 self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model,
-                    &cont,
+                    evidence,
                     "cancelled",
                     Some("cancelled_before_provider_send"),
                     None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     None,
                 )
                 .await?;
@@ -7247,15 +7146,10 @@ impl BackgroundExecutor {
                     redact_runtime_message(&error.to_string()),
                 );
                 self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model,
-                    &cont,
+                    evidence,
                     "failed",
                     Some(&reason),
                     None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     None,
                 )
                 .await?;
@@ -7294,15 +7188,10 @@ impl BackgroundExecutor {
                     "ProcessContinuation: no session_generation_id; settling no_progress"
                 );
                 self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model,
-                    &cont,
+                    evidence,
                     "no_progress",
                     Some("no_session_generation_id"),
                     None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     None,
                 )
                 .await?;
@@ -7377,13 +7266,7 @@ impl BackgroundExecutor {
             ctx.provider_session_id.as_deref(),
         )
         .await?;
-        db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
-            &self.pool,
-            continuation_id,
-            worker_pid,
-            &daemon_generation_id,
-        )
-        .await?;
+        lease.heartbeat().await?;
 
         enum RequestMode {
             ResurrectionAttach,
@@ -7408,8 +7291,8 @@ impl BackgroundExecutor {
                     ),
                     attempt_number: 1,
                     agent_id: "code_writer".to_string(),
-                    provider: provider.clone(),
-                    model: model.clone(),
+                    provider: provider.to_owned(),
+                    model: evidence.model.map(str::to_owned),
                     effort: None,
                     workspace_root: workspace_root.clone(),
                     prompt,
@@ -7456,15 +7339,10 @@ impl BackgroundExecutor {
                 )
                 .await?;
                 self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model,
-                    &cont,
+                    evidence,
                     "failed",
                     Some("provider_session_id_required"),
                     None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     None,
                 )
                 .await?;
@@ -7542,12 +7420,8 @@ impl BackgroundExecutor {
                         Some("attach_timeout"),
                     )
                     .await?;
-                    db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                        &self.pool,
-                        Some(&cont.run_id),
-                        Some(&cont.stage_execution_id),
-                        Some(&cont.agent_execution_id),
-                        Some(&cont.id),
+                    self.record_p086_metric(
+                        &cont,
                         "provider_session_resurrection_attach_failure_total",
                         serde_json::json!({
                             "mode": cont.mode,
@@ -7558,15 +7432,10 @@ impl BackgroundExecutor {
                     )
                     .await?;
                     self.settle_p086_continuation_with_materialized_artifacts(
-                        &run,
-                        &stage_id,
-                        &provider,
-                        model,
-                        &cont,
+                        evidence,
                         "failed",
                         Some(failure_class),
                         None,
-                        worktree_root.as_deref().or(Some(workspace_root.as_str())),
                         None,
                     )
                     .await?;
@@ -7580,12 +7449,8 @@ impl BackgroundExecutor {
                 None,
             )
             .await?;
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&cont.run_id),
-                Some(&cont.stage_execution_id),
-                Some(&cont.agent_execution_id),
-                Some(&cont.id),
+            self.record_p086_metric(
+                &cont,
                 "provider_session_resurrection_attach_success_total",
                 serde_json::json!({
                     "mode": cont.mode,
@@ -7612,17 +7477,7 @@ impl BackgroundExecutor {
                 .await?;
             }
 
-            insert_side_effect_ledger_row(
-                &self.pool,
-                continuation_id,
-                &cont.idempotency_key,
-                "provider_session_attach",
-                0,
-                "committed",
-                Some(&cont.request_fingerprint_sha256),
-                None,
-            )
-            .await?;
+            lease.record_effect("provider_session_attach", 0).await?;
 
             let attach_completed_at = chrono::Utc::now().to_rfc3339();
             let prompt_turn_marker_id =
@@ -7630,182 +7485,110 @@ impl BackgroundExecutor {
             let target_agent_execution_id = cont.agent_execution_id.clone();
             let target_stage_execution_id = cont.stage_execution_id.clone();
             let request_fingerprint_sha256 = cont.request_fingerprint_sha256.clone();
-            let mut raw_receipt = serde_json::Map::new();
-            raw_receipt.insert("schema_version".into(), serde_json::Value::from(2));
-            raw_receipt.insert(
-                "continuation_id".into(),
-                serde_json::Value::String(cont.id.clone()),
-            );
-            raw_receipt.insert(
-                "agent_execution_id".into(),
-                serde_json::Value::String(cont.agent_execution_id.clone()),
-            );
-            raw_receipt.insert(
-                "run_id".into(),
-                serde_json::Value::String(cont.run_id.clone()),
-            );
-            raw_receipt.insert(
-                "requested_provider_session_id".into(),
-                serde_json::Value::String(attach_result.requested_provider_session_id.clone()),
-            );
-            raw_receipt.insert(
-                "actual_provider_session_id".into(),
-                serde_json::Value::String(attach_result.actual_provider_session_id.clone()),
-            );
-            raw_receipt.insert(
-                "identity_proof_source".into(),
-                serde_json::Value::String(attach_result.identity_proof_source.clone()),
-            );
-            raw_receipt.insert(
-                "identity_proof_observed_at".into(),
-                serde_json::Value::String(attach_result.identity_proof_observed_at.clone()),
-            );
-            raw_receipt.insert("identity_proof_artifact_id".into(), serde_json::Value::Null);
-            raw_receipt.insert(
-                "adapter_id".into(),
-                serde_json::Value::String(attach_result.adapter_id.clone()),
-            );
-            raw_receipt.insert(
-                "adapter_capability_version".into(),
-                serde_json::Value::String(attach_result.adapter_capability_version.clone()),
-            );
-            raw_receipt.insert(
-                "attach_request_id".into(),
-                serde_json::Value::String(cont.idempotency_key.clone()),
-            );
-            raw_receipt.insert(
-                "managed_child_pid".into(),
-                serde_json::to_value(attach_result.managed_child_pid)?,
-            );
-            raw_receipt.insert(
-                "managed_process_group_id".into(),
-                serde_json::to_value(attach_result.managed_process_group_id)?,
-            );
-            raw_receipt.insert(
-                "managed_child_start_time".into(),
-                serde_json::Value::String(attach_completed_at.clone()),
-            );
-            raw_receipt.insert(
-                "adapter_runtime_home_realpath".into(),
-                serde_json::Value::Null,
-            );
-            raw_receipt.insert(
-                "adapter_runtime_home_dev_ino".into(),
-                serde_json::Value::Null,
-            );
-            raw_receipt.insert(
-                "process_started_at".into(),
-                serde_json::Value::String(attach_started_at.clone()),
-            );
-            raw_receipt.insert(
-                "attach_started_at".into(),
-                serde_json::Value::String(attach_started_at.clone()),
-            );
-            raw_receipt.insert(
-                "attach_completed_at".into(),
-                serde_json::Value::String(attach_completed_at.clone()),
-            );
-            raw_receipt.insert("prompt_sent_at".into(), serde_json::Value::Null);
-            raw_receipt.insert(
-                "resurrection_phase".into(),
-                serde_json::Value::String("attached_unprompted".into()),
-            );
-            raw_receipt.insert(
-                "orphan_reap_required".into(),
-                serde_json::Value::Bool(false),
-            );
-            raw_receipt.insert("orphan_reap_verified".into(), serde_json::Value::Bool(true));
-            raw_receipt.insert(
-                "output_only".into(),
-                serde_json::Value::Bool(output_only_recovery),
-            );
-            raw_receipt.insert(
-                "source_edit_allowance".into(),
-                serde_json::Value::Bool(!output_only_recovery),
-            );
-            raw_receipt.insert(
-                "changed_source_files_count".into(),
-                serde_json::Value::from(0),
-            );
-            raw_receipt.insert(
-                "changed_source_files".into(),
-                serde_json::Value::Array(Vec::new()),
-            );
-            raw_receipt.insert(
-                "output_only_source_proof".into(),
-                serde_json::json!({
-                    "proof_source": if output_only_source_baseline.is_some() {
-                        "source_snapshot_pre_post"
-                    } else {
-                        "git_status_short_final"
-                    },
-                    "baseline_source_entry_count": output_only_source_baseline
-                        .as_ref()
-                        .and_then(|baseline| baseline.get("entry_count"))
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(0),
-                    "baseline_source_sha256": output_only_source_baseline
-                        .as_ref()
-                        .and_then(|baseline| baseline.get("snapshot_sha256"))
-                        .and_then(serde_json::Value::as_str),
-                    "baseline_changed_files_count": 0,
-                    "baseline_sha256": output_only_source_baseline
-                        .as_ref()
-                        .map(|baseline| sha256_digest(baseline.to_string().as_bytes()))
-                }),
-            );
-            raw_receipt.insert("failure_class".into(), serde_json::Value::Null);
-            raw_receipt.insert("resurrection_deadline_at".into(), serde_json::Value::Null);
-            raw_receipt.insert(
-                "resurrection_last_heartbeat_at".into(),
-                serde_json::Value::String(attach_completed_at.clone()),
-            );
-            raw_receipt.insert("resurrection_timeout_class".into(), serde_json::Value::Null);
-            raw_receipt.insert("timeout_settled_at".into(), serde_json::Value::Null);
-            raw_receipt.insert(
-                "target_agent_execution_id".into(),
-                serde_json::Value::String(target_agent_execution_id),
-            );
-            raw_receipt.insert(
-                "target_stage_execution_id".into(),
-                serde_json::Value::String(target_stage_execution_id),
-            );
-            raw_receipt.insert(
-                "request_fingerprint_sha256".into(),
-                serde_json::Value::String(request_fingerprint_sha256),
-            );
-            raw_receipt.insert(
-                "prompt_turn_marker_id".into(),
-                serde_json::Value::String(prompt_turn_marker_id),
-            );
-            raw_receipt.insert("provider_request_id".into(), serde_json::Value::Null);
-            raw_receipt.insert("provider_turn_id".into(), serde_json::Value::Null);
-            raw_receipt.insert(
-                "session_store_transcript_path".into(),
-                serde_json::Value::Null,
-            );
-            raw_receipt.insert(
-                "session_store_transcript_digest".into(),
-                serde_json::Value::Null,
-            );
-            raw_receipt.insert(
-                "session_store_recovery_result".into(),
-                serde_json::Value::String("not_attempted".into()),
-            );
-            raw_receipt.insert("session_store_read_at".into(), serde_json::Value::Null);
-            raw_receipt.insert(
-                "session_store_ownership_source".into(),
-                serde_json::Value::Null,
-            );
-            raw_receipt.insert(
-                "session_store_latest_turn_id".into(),
-                serde_json::Value::Null,
-            );
-            raw_receipt.insert(
-                "session_store_latest_tool_activity_at".into(),
-                serde_json::Value::Null,
-            );
-            let raw_receipt_json = serde_json::Value::Object(raw_receipt);
+            let raw_receipt_json = serde_json::Value::from_iter([
+                ("schema_version", json!(2)),
+                ("continuation_id", json!(cont.id)),
+                ("agent_execution_id", json!(cont.agent_execution_id)),
+                ("run_id", json!(cont.run_id)),
+                (
+                    "requested_provider_session_id",
+                    json!(attach_result.requested_provider_session_id),
+                ),
+                (
+                    "actual_provider_session_id",
+                    json!(attach_result.actual_provider_session_id),
+                ),
+                (
+                    "identity_proof_source",
+                    json!(attach_result.identity_proof_source),
+                ),
+                (
+                    "identity_proof_observed_at",
+                    json!(attach_result.identity_proof_observed_at),
+                ),
+                ("identity_proof_artifact_id", serde_json::Value::Null),
+                ("adapter_id", json!(attach_result.adapter_id)),
+                (
+                    "adapter_capability_version",
+                    json!(attach_result.adapter_capability_version),
+                ),
+                ("attach_request_id", json!(cont.idempotency_key)),
+                (
+                    "managed_child_pid",
+                    serde_json::to_value(attach_result.managed_child_pid)?,
+                ),
+                (
+                    "managed_process_group_id",
+                    serde_json::to_value(attach_result.managed_process_group_id)?,
+                ),
+                ("managed_child_start_time", json!(attach_completed_at)),
+                ("adapter_runtime_home_realpath", serde_json::Value::Null),
+                ("adapter_runtime_home_dev_ino", serde_json::Value::Null),
+                ("process_started_at", json!(attach_started_at)),
+                ("attach_started_at", json!(attach_started_at)),
+                ("attach_completed_at", json!(attach_completed_at)),
+                ("prompt_sent_at", serde_json::Value::Null),
+                ("resurrection_phase", json!("attached_unprompted")),
+                ("orphan_reap_required", json!(false)),
+                ("orphan_reap_verified", json!(true)),
+                ("output_only", json!(output_only_recovery)),
+                ("source_edit_allowance", json!(!output_only_recovery)),
+                ("changed_source_files_count", json!(0)),
+                ("changed_source_files", json!([])),
+                (
+                    "output_only_source_proof",
+                    json!({
+                        "proof_source": if output_only_source_baseline.is_some() {
+                            "source_snapshot_pre_post"
+                        } else {
+                            "git_status_short_final"
+                        },
+                        "baseline_source_entry_count": output_only_source_baseline
+                            .as_ref()
+                            .and_then(|baseline| baseline.get("entry_count"))
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                        "baseline_source_sha256": output_only_source_baseline
+                            .as_ref()
+                            .and_then(|baseline| baseline.get("snapshot_sha256"))
+                            .and_then(serde_json::Value::as_str),
+                        "baseline_changed_files_count": 0,
+                        "baseline_sha256": output_only_source_baseline
+                            .as_ref()
+                            .map(|baseline| sha256_digest(baseline.to_string().as_bytes()))
+                    }),
+                ),
+                ("failure_class", serde_json::Value::Null),
+                ("resurrection_deadline_at", serde_json::Value::Null),
+                ("resurrection_last_heartbeat_at", json!(attach_completed_at)),
+                ("resurrection_timeout_class", serde_json::Value::Null),
+                ("timeout_settled_at", serde_json::Value::Null),
+                (
+                    "target_agent_execution_id",
+                    json!(target_agent_execution_id),
+                ),
+                (
+                    "target_stage_execution_id",
+                    json!(target_stage_execution_id),
+                ),
+                (
+                    "request_fingerprint_sha256",
+                    json!(request_fingerprint_sha256),
+                ),
+                ("prompt_turn_marker_id", json!(prompt_turn_marker_id)),
+                ("provider_request_id", serde_json::Value::Null),
+                ("provider_turn_id", serde_json::Value::Null),
+                ("session_store_transcript_path", serde_json::Value::Null),
+                ("session_store_transcript_digest", serde_json::Value::Null),
+                ("session_store_recovery_result", json!("not_attempted")),
+                ("session_store_read_at", serde_json::Value::Null),
+                ("session_store_ownership_source", serde_json::Value::Null),
+                ("session_store_latest_turn_id", serde_json::Value::Null),
+                (
+                    "session_store_latest_tool_activity_at",
+                    serde_json::Value::Null,
+                ),
+            ]);
             let mut current_receipt_json = raw_receipt_json.clone();
             if let Err(error) = db::repos::p086_resurrection_raw_receipts::upsert(
                 &self.pool,
@@ -7821,13 +7604,8 @@ impl BackgroundExecutor {
                     "P086 provider-session resurrection raw attach receipt persistence failed; closing attached session"
                 );
                 self.fail_close_p086_resurrection_attach_receipt_persistence(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model.clone(),
-                    &cont,
+                    evidence,
                     &session_generation_id,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                 )
                 .await?;
                 return Ok(());
@@ -7837,13 +7615,7 @@ impl BackgroundExecutor {
                 Self::p086_redacted_resurrection_attach_receipt(&current_receipt_json);
             let (attach_receipt_artifact_id, attach_receipt_sha256) = match self
                 .persist_p086_continuation_json_artifact(
-                    &run,
-                    &stage_id,
-                    "code_writer",
-                    &provider,
-                    model.clone(),
-                    &cont.agent_execution_id,
-                    &cont.id,
+                    evidence,
                     "provider_session_attach_receipt",
                     "provider_session_attach_receipt_v2",
                     &redacted_receipt_json,
@@ -7858,13 +7630,8 @@ impl BackgroundExecutor {
                         "P086 provider-session resurrection redacted attach receipt persistence failed; closing attached session"
                     );
                     self.fail_close_p086_resurrection_attach_receipt_persistence(
-                        &run,
-                        &stage_id,
-                        &provider,
-                        model.clone(),
-                        &cont,
+                        evidence,
                         &session_generation_id,
-                        worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     )
                     .await?;
                     return Ok(());
@@ -7901,63 +7668,17 @@ impl BackgroundExecutor {
                 )
                 .await?;
                 self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model,
-                    &cont,
+                    evidence,
                     "failed",
                     Some("approval_required"),
                     None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     None,
                 )
                 .await?;
                 return Ok(());
             }
 
-            insert_side_effect_ledger_row(
-                &self.pool,
-                continuation_id,
-                &cont.idempotency_key,
-                "runtime_lease",
-                1,
-                "committed",
-                Some(&cont.request_fingerprint_sha256),
-                None,
-            )
-            .await?;
-            insert_side_effect_ledger_row(
-                &self.pool,
-                continuation_id,
-                &cont.idempotency_key,
-                "worktree_lease",
-                2,
-                "committed",
-                Some(&cont.request_fingerprint_sha256),
-                None,
-            )
-            .await?;
-            update_continuation_status(&self.pool, continuation_id, "running", None).await?;
-            db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
-                &self.pool,
-                continuation_id,
-                worker_pid,
-                &daemon_generation_id,
-            )
-            .await?;
-
-            let inserted = insert_side_effect_ledger_row(
-                &self.pool,
-                continuation_id,
-                &cont.idempotency_key,
-                "provider_send",
-                3,
-                "committed",
-                Some(&cont.request_fingerprint_sha256),
-                None,
-            )
-            .await?;
+            let inserted = lease.reserve_provider_send().await?;
             if inserted == 0 {
                 let _ = self.acp.close_session(&session_generation_id).await;
                 update_resurrection_phase(
@@ -7978,11 +7699,7 @@ impl BackgroundExecutor {
             }
 
             self.persist_p086_canonical_request_artifact(
-                &run,
-                &stage_id,
-                &provider,
-                model.clone(),
-                &cont,
+                evidence,
                 &session_generation_id,
                 canonical_worktree_root,
             )
@@ -8009,12 +7726,8 @@ impl BackgroundExecutor {
                 &prompt_sent_at,
             )
             .await?;
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&cont.run_id),
-                Some(&cont.stage_execution_id),
-                Some(&cont.agent_execution_id),
-                Some(&cont.id),
+            self.record_p086_metric(
+                &cont,
                 "provider_session_resurrection_prompt_sent_total",
                 serde_json::json!({
                     "mode": cont.mode,
@@ -8023,13 +7736,7 @@ impl BackgroundExecutor {
                 1,
             )
             .await?;
-            db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
-                &self.pool,
-                continuation_id,
-                worker_pid,
-                &daemon_generation_id,
-            )
-            .await?;
+            lease.heartbeat().await?;
 
             let exec_result = self
                 .acp
@@ -8065,36 +7772,17 @@ impl BackgroundExecutor {
                     if let Some(recovery) = result.provider_session_store_recovery.as_ref() {
                         current_receipt_json["session_store_recovery_result"] =
                             serde_json::Value::String(recovery.result.clone());
-                        current_receipt_json["session_store_transcript_path"] = recovery
-                            .transcript_path
-                            .as_ref()
-                            .map(|value| serde_json::Value::String(value.clone()))
-                            .unwrap_or(serde_json::Value::Null);
-                        current_receipt_json["session_store_transcript_digest"] = recovery
-                            .transcript_digest
-                            .as_ref()
-                            .map(|value| serde_json::Value::String(value.clone()))
-                            .unwrap_or(serde_json::Value::Null);
-                        current_receipt_json["session_store_read_at"] = recovery
-                            .read_at
-                            .as_ref()
-                            .map(|value| serde_json::Value::String(value.clone()))
-                            .unwrap_or(serde_json::Value::Null);
-                        current_receipt_json["session_store_ownership_source"] = recovery
-                            .ownership_source
-                            .as_ref()
-                            .map(|value| serde_json::Value::String(value.clone()))
-                            .unwrap_or(serde_json::Value::Null);
-                        current_receipt_json["session_store_latest_turn_id"] = recovery
-                            .latest_turn_id
-                            .as_ref()
-                            .map(|value| serde_json::Value::String(value.clone()))
-                            .unwrap_or(serde_json::Value::Null);
-                        current_receipt_json["session_store_latest_tool_activity_at"] = recovery
-                            .latest_tool_activity_at
-                            .as_ref()
-                            .map(|value| serde_json::Value::String(value.clone()))
-                            .unwrap_or(serde_json::Value::Null);
+                        current_receipt_json["session_store_transcript_path"] =
+                            json!(recovery.transcript_path);
+                        current_receipt_json["session_store_transcript_digest"] =
+                            json!(recovery.transcript_digest);
+                        current_receipt_json["session_store_read_at"] = json!(recovery.read_at);
+                        current_receipt_json["session_store_ownership_source"] =
+                            json!(recovery.ownership_source);
+                        current_receipt_json["session_store_latest_turn_id"] =
+                            json!(recovery.latest_turn_id);
+                        current_receipt_json["session_store_latest_tool_activity_at"] =
+                            json!(recovery.latest_tool_activity_at);
                         self.refresh_p086_resurrection_attach_receipt(
                             continuation_id,
                             Some(&attach_receipt_artifact_id),
@@ -8124,15 +7812,10 @@ impl BackgroundExecutor {
                             "P086 provider-session resurrection terminal response missing prompt correlation proof"
                         );
                         self.settle_p086_continuation_with_materialized_artifacts(
-                            &run,
-                            &stage_id,
-                            &provider,
-                            model.clone(),
-                            &cont,
+                            evidence,
                             "failed",
                             Some("terminal_response_uncorrelated"),
                             None,
-                            worktree_root.as_deref().or(Some(workspace_root.as_str())),
                             output_only_source_baseline.as_ref(),
                         )
                         .await?;
@@ -8175,15 +7858,10 @@ impl BackgroundExecutor {
                         ("no_progress", Some("provider_incomplete"))
                     };
                     self.settle_p086_continuation_with_materialized_artifacts(
-                        &run,
-                        &stage_id,
-                        &provider,
-                        model.clone(),
-                        &cont,
+                        evidence,
                         final_status,
                         failure_reason,
                         Some(&result),
-                        worktree_root.as_deref().or(Some(workspace_root.as_str())),
                         output_only_source_baseline.as_ref(),
                     )
                     .await?;
@@ -8224,15 +7902,10 @@ impl BackgroundExecutor {
                             ("provider_error", "provider_rejected")
                         };
                     self.settle_p086_continuation_with_materialized_artifacts(
-                        &run,
-                        &stage_id,
-                        &provider,
-                        model,
-                        &cont,
+                        evidence,
                         "failed",
                         Some(failure_reason),
                         None,
-                        worktree_root.as_deref().or(Some(workspace_root.as_str())),
                         output_only_source_baseline.as_ref(),
                     )
                     .await?;
@@ -8275,15 +7948,10 @@ impl BackgroundExecutor {
                 "ProcessContinuation: no live ACP session; settling no_progress"
             );
             self.settle_p086_continuation_with_materialized_artifacts(
-                &run,
-                &stage_id,
-                &provider,
-                model,
-                &cont,
+                evidence,
                 "no_progress",
                 Some("live_handle_not_found"),
                 None,
-                worktree_root.as_deref().or(Some(workspace_root.as_str())),
                 None,
             )
             .await?;
@@ -8313,28 +7981,12 @@ impl BackgroundExecutor {
             );
         }
 
-        insert_side_effect_ledger_row(
-            &self.pool,
-            continuation_id,
-            &cont.idempotency_key,
-            "provider_session_attach",
-            0,
-            "committed",
-            Some(&cont.request_fingerprint_sha256),
-            None,
-        )
-        .await?;
-        let attach_receipt_json = serde_json::json!({
-            "schema_version": "provider_session_attach_receipt_v1",
-            "artifact_kind": "provider_session_attach_receipt",
-            "run_id": cont.run_id,
-            "stage_execution_id": cont.stage_execution_id,
-            "agent_execution_id": cont.agent_execution_id,
-            "continuation_id": cont.id,
-            "created_at": chrono::Utc::now().to_rfc3339(),
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": {
+        lease.record_effect("provider_session_attach", 0).await?;
+        let attach_receipt_json = evidence.envelope(
+            "provider_session_attach_receipt",
+            "provider_session_attach_receipt_v1",
+            &chrono::Utc::now().to_rfc3339(),
+            serde_json::json!({
                 "mode": cont.mode,
                 "attach_kind": "live_handle_continuation",
                 "session_generation_id": session_generation_id,
@@ -8346,17 +7998,11 @@ impl BackgroundExecutor {
                 "output_only": cont.mode == "output_only_recovery",
                 "source_edit_allowance": cont.mode != "output_only_recovery",
                 "changed_source_files_count": 0
-            }
-        });
+            }),
+        );
         let (attach_receipt_artifact_id, attach_receipt_sha256) = self
             .persist_p086_continuation_json_artifact(
-                &run,
-                &stage_id,
-                "code_writer",
-                &provider,
-                model.clone(),
-                &cont.agent_execution_id,
-                &cont.id,
+                evidence,
                 "provider_session_attach_receipt",
                 "provider_session_attach_receipt_v1",
                 &attach_receipt_json,
@@ -8386,67 +8032,17 @@ impl BackgroundExecutor {
         .await?;
         if has_pending {
             self.settle_p086_continuation_with_materialized_artifacts(
-                &run,
-                &stage_id,
-                &provider,
-                model,
-                &cont,
+                evidence,
                 "failed",
                 Some("approval_required"),
                 None,
-                worktree_root.as_deref().or(Some(workspace_root.as_str())),
                 None,
             )
             .await?;
             return Ok(());
         }
 
-        // 9. Acquire ordered runtime/worktree side-effect leases before provider send.
-        insert_side_effect_ledger_row(
-            &self.pool,
-            continuation_id,
-            &cont.idempotency_key,
-            "runtime_lease",
-            1,
-            "committed",
-            Some(&cont.request_fingerprint_sha256),
-            None,
-        )
-        .await?;
-        insert_side_effect_ledger_row(
-            &self.pool,
-            continuation_id,
-            &cont.idempotency_key,
-            "worktree_lease",
-            2,
-            "committed",
-            Some(&cont.request_fingerprint_sha256),
-            None,
-        )
-        .await?;
-
-        // 10. Transition starting → running.
-        update_continuation_status(&self.pool, continuation_id, "running", None).await?;
-        db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
-            &self.pool,
-            continuation_id,
-            worker_pid,
-            &daemon_generation_id,
-        )
-        .await?;
-
-        // 11. Record provider_send side-effect ledger row before prompt (idempotent guard).
-        let inserted = insert_side_effect_ledger_row(
-            &self.pool,
-            continuation_id,
-            &cont.idempotency_key,
-            "provider_send",
-            3,
-            "committed",
-            Some(&cont.request_fingerprint_sha256),
-            None,
-        )
-        .await?;
+        let inserted = lease.reserve_provider_send().await?;
         if inserted == 0 {
             warn!(
                 continuation_id,
@@ -8464,11 +8060,7 @@ impl BackgroundExecutor {
 
         let canonical_worktree_root = worktree_root.as_deref().unwrap_or(workspace_root.as_str());
         self.persist_p086_canonical_request_artifact(
-            &run,
-            &stage_id,
-            &provider,
-            model.clone(),
-            &cont,
+            evidence,
             &session_generation_id,
             canonical_worktree_root,
         )
@@ -8476,13 +8068,7 @@ impl BackgroundExecutor {
 
         // 12. Durable prompt_sent transition before ACP call — prevents duplicate sends on replay.
         update_continuation_status(&self.pool, continuation_id, "prompt_sent", None).await?;
-        db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
-            &self.pool,
-            continuation_id,
-            worker_pid,
-            &daemon_generation_id,
-        )
-        .await?;
+        lease.heartbeat().await?;
 
         // 13. Build the canonical P086 mode-reset continuation prompt.
         let continuation_prompt = Self::p086_continuation_prompt(
@@ -8506,15 +8092,7 @@ impl BackgroundExecutor {
         match exec_result {
             Ok(result) => {
                 if self
-                    .settle_p086_cancelled_after_provider_return(
-                        &run,
-                        &stage_id,
-                        &provider,
-                        model.clone(),
-                        &cont,
-                        Some(&result),
-                        worktree_root.as_deref().or(Some(workspace_root.as_str())),
-                    )
+                    .settle_p086_cancelled_after_provider_return(evidence, Some(&result))
                     .await?
                 {
                     info!(
@@ -8536,15 +8114,7 @@ impl BackgroundExecutor {
                         .await?;
                     if changed == 0
                         && self
-                            .settle_p086_cancelled_after_provider_return(
-                                &run,
-                                &stage_id,
-                                &provider,
-                                model.clone(),
-                                &cont,
-                                Some(&result),
-                                worktree_root.as_deref().or(Some(workspace_root.as_str())),
-                            )
+                            .settle_p086_cancelled_after_provider_return(evidence, Some(&result))
                             .await?
                     {
                         info!(
@@ -8563,15 +8133,10 @@ impl BackgroundExecutor {
                     ("no_progress", Some("provider_incomplete"))
                 };
                 self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model.clone(),
-                    &cont,
+                    evidence,
                     final_status,
                     failure_reason,
                     Some(&result),
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     None,
                 )
                 .await?;
@@ -8584,15 +8149,7 @@ impl BackgroundExecutor {
             }
             Err(err) => {
                 if self
-                    .settle_p086_cancelled_after_provider_return(
-                        &run,
-                        &stage_id,
-                        &provider,
-                        model.clone(),
-                        &cont,
-                        None,
-                        worktree_root.as_deref().or(Some(workspace_root.as_str())),
-                    )
+                    .settle_p086_cancelled_after_provider_return(evidence, None)
                     .await?
                 {
                     info!(
@@ -8615,15 +8172,10 @@ impl BackgroundExecutor {
                     "provider_error"
                 };
                 self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model,
-                    &cont,
+                    evidence,
                     "failed",
                     Some(failure_reason),
                     None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     None,
                 )
                 .await?;

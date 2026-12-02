@@ -390,6 +390,35 @@ fn operator_mcp_caller(tool: &str) -> CallerContext {
     }
 }
 
+// These legacy-routing scenarios supply their own predicates for the two review exits.
+fn freeze_review_transitions(run: &mut Run, release: &str, refine: &str) {
+    let workflow_path = test_workflow_yaml_path();
+    let catalog_path = test_agent_catalog_yaml_path();
+    let plan = workflow::compiler::compile(&workflow_path, &catalog_path).unwrap();
+    let mut workflow: serde_json::Value =
+        serde_json::from_str(&plan.workflow_snapshot_json).unwrap();
+    let exits = workflow["states"]["state_9_implementation_reviewed"]["transitions"]
+        .as_array_mut()
+        .expect("implementation review has transitions");
+    for (destination, predicate) in [
+        ("state_11_manual_release", release),
+        ("state_10_implementation_refined", refine),
+    ] {
+        let exit = exits
+            .iter_mut()
+            .find(|exit| exit["to"] == destination)
+            .expect("implementation review exit exists");
+        exit["when"] = predicate.into();
+    }
+    let json = serde_json::to_string(&workflow).unwrap();
+    run.workflow_snapshot_hash = Some(sha256_hex(&json));
+    run.workflow_snapshot_json = Some(json);
+    run.catalog_snapshot_hash = Some(plan.catalog_snapshot_hash);
+    run.catalog_snapshot_json = Some(plan.catalog_snapshot_json);
+    run.workflow_yaml_path = Some(workflow_path);
+    run.agent_catalog_yaml_path = Some(catalog_path);
+}
+
 fn sha256_hex(content: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(content.as_bytes());

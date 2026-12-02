@@ -1348,6 +1348,52 @@ async fn p091_runtime_advance_matrix_returns_typed_target_authority_outcomes() {
         .contains("advance_run_authority_target_mismatch"));
 }
 
+async fn seed_completed_retry_output(
+    pool: &sqlx::SqlitePool,
+    run_id: RunId,
+    stage_execution_id: StageExecutionId,
+    agent_execution_id: AgentExecutionId,
+    work_item_id: &str,
+    now: chrono::DateTime<Utc>,
+) {
+    use domain::agent::ArtifactSourceClaimState;
+    use domain::artifact_contracts::{
+        ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey,
+    };
+    use domain::mediation::OwnerKind;
+
+    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
+    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
+    facts.valid_required_outputs = true;
+    agent_execution_runtime_facts::upsert(pool, &facts)
+        .await
+        .unwrap();
+    artifact_contracts::insert_source_generation_claim(
+        pool,
+        ArtifactSourceGenerationClaim {
+            key: ArtifactSourceGenerationClaimKey {
+                run_id,
+                owner_kind: OwnerKind::StageExecution,
+                owner_id: stage_execution_id.to_string(),
+                stage_execution_id: Some(stage_execution_id),
+                agent_execution_id: agent_execution_id,
+                source_work_item_id: work_item_id.into(),
+            },
+            current_session_generation_id: None,
+            claim_state: ArtifactSourceClaimState::Active,
+            superseding_work_item_id: None,
+            superseded_by_agent_execution_id: None,
+            supersession_journal_id: None,
+            superseded_at: None,
+            closed_at: None,
+            created_at: now,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+}
+
 async fn seed_p091_post_invoke_settlement_case(
     pool: &sqlx::SqlitePool,
     entry_kind: &str,
@@ -1439,6 +1485,10 @@ async fn seed_p091_post_invoke_settlement_case(
     .await
     .unwrap();
 
+    if !should_fail {
+        seed_completed_retry_output(pool, run_id, target_id, agent_execution_id, &invoke_id, now)
+            .await;
+    }
     (run_id, target_id, sibling_id, invoke_id)
 }
 
@@ -1542,13 +1592,6 @@ async fn seed_p092_stranded_retry_payload_case(
     execution.provider = "junie".into();
     execution.completed_at = Some(now);
     agent_executions::insert(pool, &execution).await.unwrap();
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
-    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
-    facts.valid_required_outputs = true;
-    agent_execution_runtime_facts::upsert(pool, &facts)
-        .await
-        .unwrap();
-
     work_items::enqueue(
         pool,
         &db::work_item::WorkItem {
@@ -1586,6 +1629,8 @@ async fn seed_p092_stranded_retry_payload_case(
     .await
     .unwrap();
 
+    seed_completed_retry_output(pool, run_id, target_id, agent_execution_id, &invoke_id, now)
+        .await;
     (run_id, target_id, stale_id, invoke_id)
 }
 
