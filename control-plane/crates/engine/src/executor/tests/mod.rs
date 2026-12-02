@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_workflow::json_output_schema;
 use domain::validation::{OutputValidationResult, ValidationFailureClass, ValidationStatus};
 
 // boundary-no-op: Test fixtures supply provider responses and prior validation outcomes
@@ -511,22 +512,6 @@ fn declared_output(
         reuse_policy: None,
         companion_output_name: None,
         companion_path: None,
-    }
-}
-
-fn json_output_schema(contract_id: &str, required_fields: &[&str]) -> workflow::plan::OutputSchema {
-    workflow::plan::OutputSchema {
-        contract_id: contract_id.into(),
-        format: "json".into(),
-        human_format: None,
-        machine_format: Some("json".into()),
-        validation_mode: Some("strict_structured".into()),
-        normalized_artifact_name: None,
-        raw_artifact_name: None,
-        required_fields: required_fields
-            .iter()
-            .map(|field| (*field).to_owned())
-            .collect(),
     }
 }
 

@@ -1456,31 +1456,162 @@ fn validate_producer_inventory(
 }
 
 fn production_engine_sources(root: &std::path::Path) -> HashMap<String, String> {
-    fn visit(base: &std::path::Path, dir: &std::path::Path, sources: &mut HashMap<String, String>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let file_type = entry.file_type().unwrap();
-            if file_type.is_dir() {
-                visit(base, &path, sources);
-            } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
-                let relative = path
-                    .strip_prefix(base)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/");
-                let source = std::fs::read_to_string(&path).unwrap();
-                sources.insert(
-                    relative,
-                    source.split("#[cfg(test)]").next().unwrap().to_string(),
-                );
+    use std::path::PathBuf;
+    use syn::{spanned::Spanned, visit::Visit};
+
+    struct Modules {
+        directory: PathBuf,
+        path_base: PathBuf,
+        children: Vec<(PathBuf, PathBuf, bool)>,
+        in_test: bool,
+        excluded: Vec<std::ops::Range<usize>>,
+    }
+
+    fn test_only(attrs: &[syn::Attribute]) -> bool {
+        attrs.iter().any(|attr| {
+            attr.path().is_ident("cfg")
+                && attr
+                    .parse_args::<syn::Ident>()
+                    .is_ok_and(|ident| ident == "test")
+        })
+    }
+
+    impl<'ast> Visit<'ast> for Modules {
+        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+            let parent_is_test = self.in_test;
+            let is_test = parent_is_test || test_only(&item.attrs);
+            if is_test && !parent_is_test {
+                self.excluded.push(item.span().byte_range());
+            }
+            let name = item.ident.to_string();
+            let explicit = item
+                .attrs
+                .iter()
+                .find(|attr| attr.path().is_ident("path"))
+                .map(|attr| {
+                    let syn::Expr::Lit(value) = &attr.meta.require_name_value().unwrap().value
+                    else {
+                        panic!("expected literal module path")
+                    };
+                    let syn::Lit::Str(path) = &value.lit else {
+                        panic!("expected string module path")
+                    };
+                    self.path_base.join(path.value())
+                });
+            if let Some((_, items)) = &item.content {
+                let directory = explicit.unwrap_or_else(|| self.directory.join(&name));
+                let old_dir = std::mem::replace(&mut self.directory, directory.clone());
+                let old_base = std::mem::replace(&mut self.path_base, directory);
+                self.in_test = is_test;
+                for child in items {
+                    self.visit_item(child);
+                }
+                self.in_test = parent_is_test;
+                self.path_base = old_base;
+                self.directory = old_dir;
+            } else {
+                let explicit_path = explicit.is_some();
+                let file = explicit.unwrap_or_else(|| {
+                    let flat = self.directory.join(format!("{name}.rs"));
+                    if flat.exists() {
+                        flat
+                    } else {
+                        self.directory.join(&name).join("mod.rs")
+                    }
+                });
+                let directory = if explicit_path || file.ends_with("mod.rs") {
+                    file.parent().unwrap().to_path_buf()
+                } else {
+                    file.with_extension("")
+                };
+                self.children.push((file, directory, is_test));
+            }
+        }
+
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            if self.in_test {
+                return;
+            }
+            if test_only(&item.attrs) {
+                self.excluded.push(item.span().byte_range());
+            } else {
+                syn::visit::visit_item_fn(self, item);
+            }
+        }
+
+        fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+            if self.in_test {
+                return;
+            }
+            if test_only(&item.attrs) {
+                self.excluded.push(item.span().byte_range());
+            } else {
+                syn::visit::visit_impl_item_fn(self, item);
             }
         }
     }
 
-    let source_root = root.join("control-plane/crates/engine/src");
+    let base = root
+        .join("control-plane/crates/engine/src")
+        .canonicalize()
+        .unwrap();
+    let mut pending = vec![(base.join("lib.rs"), base.clone(), false)];
+    let mut visited = std::collections::HashSet::new();
     let mut sources = HashMap::new();
-    visit(&source_root, &source_root, &mut sources);
+    while let Some((file, directory, in_test)) = pending.pop() {
+        let file = file.canonicalize().unwrap();
+        if !file.starts_with(&base) || !visited.insert((file.clone(), in_test)) {
+            continue;
+        }
+        let relative = file
+            .strip_prefix(&base)
+            .unwrap()
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+
+        let mut source = std::fs::read_to_string(&file).unwrap();
+        let syntax = syn::parse_file(&source).unwrap();
+        let mut modules = Modules {
+            path_base: file.parent().unwrap().to_owned(),
+            directory,
+            in_test,
+            children: Vec::new(),
+            excluded: Vec::new(),
+        };
+        modules.visit_file(&syntax);
+        pending.extend(modules.children);
+        if in_test {
+            continue;
+        }
+        for span in modules.excluded.into_iter().rev() {
+            source.replace_range(span, "\n");
+        }
+        sources.insert(relative, source);
+    }
+    // A new source file can appear before its mod declaration. Keep the guard
+    // fail-closed for these files until their owning module is known.
+    let mut dirs = vec![base.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file()
+                && path.extension().is_some_and(|ext| ext == "rs")
+                && !visited.contains(&(path.clone(), true))
+                && !visited.contains(&(path.clone(), false))
+            {
+                let relative = path
+                    .strip_prefix(&base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                sources.insert(relative, std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
     sources
 }
 
@@ -1512,6 +1643,9 @@ fn invoke_agent_producer_manifest_is_closed_and_each_guard_is_mutation_sensitive
     assert_eq!(actual_ids, expected_ids.into_iter().collect());
 
     let sources = production_engine_sources(&root);
+    assert!(!sources.contains_key("executor/tests/mod.rs"));
+    assert!(!sources.contains_key("orchestrator/tests/reviewer_retry.rs"));
+    assert!(sources["orchestrator.rs"].contains("fn resolve_path_template("));
     validate_producer_inventory(&manifest, &sources).unwrap();
 
     for entry in &manifest {

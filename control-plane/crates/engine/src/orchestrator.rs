@@ -188,6 +188,143 @@ fn p094_apply_server_no_progress_proofs(
     }
 }
 
+/// Owns the new attempt, its work item identity, and the authority they share.
+struct ScheduledStageRetry {
+    stage: StageExecution,
+    source_execution_id: AgentExecutionId,
+    work_item_id: String,
+    authority_id: String,
+}
+
+impl ScheduledStageRetry {
+    fn new(
+        stage: &StageExecution,
+        matching_stages: &[StageExecution],
+        source_execution_id: AgentExecutionId,
+        retry_reason: &str,
+        work_prefix: &str,
+    ) -> Self {
+        let next_attempt_number = matching_stages
+            .iter()
+            .filter(|candidate| candidate.stage_id == stage.stage_id)
+            .map(|candidate| candidate.attempt_number)
+            .max()
+            .unwrap_or(stage.attempt_number)
+            + 1;
+        let now = Utc::now();
+        let new_stage = StageExecution {
+            id: domain::ids::StageExecutionId::new(),
+            run_id: stage.run_id,
+            stage_id: stage.stage_id.clone(),
+            label: stage.label.clone(),
+            status: StageStatus::Running,
+            iteration: stage.iteration,
+            attempt_number: next_attempt_number,
+            settlement_kind: None,
+            started_at: now,
+            completed_at: None,
+            owner_agent: stage.owner_agent.clone(),
+            provider: stage.provider.clone(),
+            model: stage.model.clone(),
+            stage_type: stage.stage_type.clone(),
+            validation_failure_json: None,
+            evidence_packet_json: None,
+            recovery_snapshot_json: None,
+            retry_reason: Some(retry_reason.to_owned()),
+        };
+
+        Self {
+            work_item_id: format!("{work_prefix}:{}:{}", new_stage.id, source_execution_id),
+            authority_id: format!("p091-retry-authority:{}", new_stage.id),
+            stage: new_stage,
+            source_execution_id,
+        }
+    }
+
+    fn bind_identity(&self, object: &mut serde_json::Map<String, serde_json::Value>) {
+        for field in [
+            "p058_claimed",
+            "target_stage_execution_id",
+            "source_stage_execution_id",
+            "source_agent_execution_id",
+            "source_work_item_id",
+            "retry_authority_id",
+        ] {
+            object.remove(field);
+        }
+        object.insert(
+            "run_id".into(),
+            serde_json::json!(self.stage.run_id.to_string()),
+        );
+        object.insert("stage_id".into(), serde_json::json!(self.stage.stage_id));
+        object.insert(
+            "stage_execution_id".into(),
+            serde_json::json!(self.stage.id.to_string()),
+        );
+        object.insert(
+            "target_stage_execution_id".into(),
+            serde_json::json!(self.stage.id.to_string()),
+        );
+        object.insert(
+            "retry_authority_id".into(),
+            serde_json::json!(self.authority_id),
+        );
+    }
+
+    async fn record_authority_tx(
+        &self,
+        tx: &mut db::writer::QueuedTransaction,
+        source: StageExecutionId,
+    ) -> Result<()> {
+        let now = self.stage.started_at;
+        stages::settle_tx(tx, source, StageSettlementKind::Skipped, now).await?;
+        stages::insert_tx(tx, &self.stage).await?;
+        retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
+            tx,
+            self.stage.run_id,
+            &self.stage.stage_id,
+            self.stage.id,
+            None,
+            None,
+            self.work_item_id.clone(),
+            Some(self.source_execution_id.to_string()),
+            now,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn mark_run_running_tx(&self, tx: &mut db::writer::QueuedTransaction) -> Result<()> {
+        sqlx::query("UPDATE runs SET status = ?1, current_state = ?2 WHERE id = ?3")
+            .bind(RunStatus::Running.to_string())
+            .bind(self.stage.stage_id.as_str())
+            .bind(self.stage.run_id.to_string())
+            .execute(&mut ***tx)
+            .await?;
+        Ok(())
+    }
+
+    fn work_item(&self, kind: WorkItemKind, payload: &serde_json::Value) -> Result<WorkItem> {
+        Ok(WorkItem {
+            id: self.work_item_id.clone(),
+            kind,
+            payload_json: serde_json::to_string(payload)?,
+            status: WorkItemStatus::Pending,
+            run_id: Some(self.stage.run_id),
+            stage_id: Some(self.stage.stage_id.clone()),
+            created_at: self.stage.started_at,
+            scheduled_at: self.stage.started_at,
+            attempt_count: 0,
+            last_error: None,
+        })
+    }
+}
+
+enum DispatchPhase<'a> {
+    Start(Option<&'a crate::worktree::SourceContext>),
+    Resume,
+    Then(u32),
+}
 impl Orchestrator {
     pub fn new(pool: SqlitePool, events: EventSender, work_queue: WorkQueue) -> Self {
         let db_writer = Arc::new(DbWriter::new(pool.clone()));
@@ -490,13 +627,55 @@ impl Orchestrator {
     // Workflow-driven state machine (matches Swift WorkflowOrchestrator)
     // =====================================================================
 
-    async fn mark_run_completed_and_refresh(
+    fn publish_run_status(&self, run_id: RunId, status: RunStatus) {
+        let _ = self
+            .events
+            .send(DomainEvent::RunStatusChanged { run_id, status });
+    }
+
+    fn publish_stage_status(
         &self,
         run_id: RunId,
-        completed_at: chrono::DateTime<Utc>,
+        stage_execution_id: StageExecutionId,
+        status: StageStatus,
+    ) {
+        let _ = self.events.send(DomainEvent::StageStatusChanged {
+            run_id,
+            stage_execution_id,
+            status,
+        });
+    }
+
+    async fn set_run_status(&self, run_id: RunId, status: RunStatus) -> Result<()> {
+        runs::update_status(&self.pool, run_id, status.clone()).await?;
+        self.publish_run_status(run_id, status);
+        Ok(())
+    }
+
+    async fn set_stage_status(
+        &self,
+        run_id: RunId,
+        stage_id: StageExecutionId,
+        status: StageStatus,
     ) -> Result<()> {
-        runs::mark_completed(&self.pool, run_id, completed_at).await?;
+        stages::update_status(&self.pool, stage_id, status.clone()).await?;
+        self.publish_stage_status(run_id, stage_id, status);
+        Ok(())
+    }
+
+    async fn complete_run(
+        &self,
+        run_id: RunId,
+        now: chrono::DateTime<Utc>,
+        cleanup_worktree: Option<&domain::run::Run>,
+    ) -> Result<()> {
+        runs::mark_completed(&self.pool, run_id, now).await?;
         projections::rebuild_all_for_run(&self.pool, run_id).await?;
+        self.enqueue_steward_analysis(Some(run_id)).await?;
+        if let Some(run) = cleanup_worktree {
+            self.cleanup_worktree_if_needed(run).await;
+        }
+        self.publish_run_status(run_id, RunStatus::Completed);
         Ok(())
     }
 
@@ -556,103 +735,27 @@ impl Orchestrator {
                 .last()
         };
 
-        // ── Case 1: stage in progress — wait or check task completion ──
-        //
-        // IMPORTANT: A stage that is Completed from a **previous** iteration
-        // after a cross-state loop-back must NOT be re-evaluated. Instead we
-        // fall through to Case 2 (lazy creation) so a new stage is created for
-        // the next iteration. Without this check, loop-backs (e.g. state_5→state_4)
-        // cause an infinite advance_run cycle because the orchestrator sees the
-        // old Completed stage and immediately calls evaluate_and_transition,
-        // which transitions again, etc. Same-state self-loops are handled at
-        // transition time by pre-creating the next Pending iteration.
-        //
-        // We detect "stale" completed stages by checking whether any LATER state
-        // has a stage (meaning the workflow already moved past this state and
-        // looped back). If so, this Completed stage belongs to a prior cycle.
-        // Stale detection: a terminal stage from a prior loop iteration must
-        // not be re-evaluated — we need to create a new stage instead.
-        // Stale detection applies to any terminal status (Completed/Failed/etc)
-        // if the workflow has already moved past this state and looped back.
+        // A self-loop precreates its next Pending iteration. For a cross-state
+        // loop, the previous terminal stage is stale only when another state
+        // started later. An explicitly targeted advance always owns its stage.
         let stage_is_stale = target_stage_execution_id.is_none()
-            && current_stage
-                .filter(|s| {
-                    matches!(
-                        s.status,
-                        StageStatus::Completed
-                            | StageStatus::Failed
-                            | StageStatus::Blocked
-                            | StageStatus::Skipped
-                    )
-                })
-                .map(|terminal_stage| {
-                    // If any other stage (different state_id) was started AFTER
-                    // this one, the workflow has moved past this state and looped back.
-                    all_stages.iter().any(|other| {
-                        other.stage_id != current_state_id
-                            && other.started_at > terminal_stage.started_at
+            && current_stage.is_some_and(|stage| {
+                stage_is_terminal(&stage.status)
+                    && all_stages.iter().any(|other| {
+                        other.stage_id != current_state_id && other.started_at > stage.started_at
                     })
-                })
-                .unwrap_or(false);
+            });
 
         if let Some(stage) = current_stage {
-            // BUG 4 fix: Deduplication guard. When multiple AdvanceRun items
-            // fire concurrently (e.g. 5 parallel tasks each enqueue one), the
-            // first one advances the state. The remaining ones find a Running
-            // or WaitingApproval stage that is NOT stale — just return early.
-            //
-            // P044 carve-out: A manual_gate stage that just transitioned to
-            // Running after approval may have zero InvokeAgent work items yet.
-            // The post-approval kickstart (below) needs to fire in that case,
-            // so we must NOT skip when is_manual_gate + Running + no invokes.
-            //
-            // P044 refinement: When all enqueued InvokeAgent items for the
-            // stage are settled (Completed/Failed), we must NOT skip — phase
-            // advancement and stage settlement happen in the match block below.
-            if !stage_is_stale
-                && matches!(
-                    stage.status,
-                    StageStatus::Running | StageStatus::WaitingApproval
-                )
-            {
-                let should_skip = if stage.status == StageStatus::Running {
-                    let se_id_str = stage.id.to_string();
-                    let work_items = db::repos::work_items::list_by_run(&self.pool, run_id)
-                        .await
-                        .unwrap_or_default();
-                    let invokes: Vec<_> = work_items
-                        .iter()
-                        .filter(|w| {
-                            w.kind == db::work_item::WorkItemKind::InvokeAgent
-                                && payload_matches_stage_execution(&w.payload_json, &se_id_str)
-                        })
-                        .collect();
-                    if invokes.is_empty() {
-                        // No tasks enqueued yet. For manual_gate Running stages
-                        // this is the post-approval kickstart moment — must
-                        // fall through. For non-manual-gate Running without
-                        // invokes (rare, shouldn't normally happen), fall
-                        // through too so the match block can handle it.
-                        false
-                    } else {
-                        // Tasks exist: skip only if any are still in flight.
-                        // Once all are Completed/Failed, phase advancement
-                        // or stage settlement needs the logic below.
-                        invokes.iter().any(|w| {
-                            matches!(
-                                w.status,
-                                db::work_item::WorkItemStatus::Pending
-                                    | db::work_item::WorkItemStatus::Running
-                            )
-                        })
-                    }
-                } else {
-                    // P039 may need to repair the atomic approval-publication
-                    // gap before resuming the ordinary operator wait below.
-                    false
-                };
-
-                if should_skip {
+            // A second AdvanceRun can arrive while a different worker owns the invokes.
+            // Re-read after this best-effort check for authoritative settlement below.
+            if !stage_is_stale && stage.status == StageStatus::Running {
+                let work_items = work_items::list_by_run(&self.pool, run_id)
+                    .await
+                    .unwrap_or_default();
+                if invokes_for_stage(&work_items, stage.id)
+                    .any(|w| matches!(w.status, WorkItemStatus::Pending | WorkItemStatus::Running))
+                {
                     debug!(
                         run_id = %run_id,
                         state = %current_state_id,
@@ -680,16 +783,9 @@ impl Orchestrator {
                         // rather than stage_id (logical name) to avoid cross-iteration
                         // contamination — e.g. state_4 iter1 items being counted with
                         // state_4 iter2 items.
-                        let se_id_str = stage.id.to_string();
-                        let work_items =
-                            db::repos::work_items::list_by_run(&self.pool, run_id).await?;
-                        let stage_invokes: Vec<_> = work_items
-                            .iter()
-                            .filter(|w| {
-                                w.kind == db::work_item::WorkItemKind::InvokeAgent
-                                    && payload_matches_stage_execution(&w.payload_json, &se_id_str)
-                            })
-                            .collect();
+                        let work_items = work_items::list_by_run(&self.pool, run_id).await?;
+                        let stage_invokes: Vec<_> =
+                            invokes_for_stage(&work_items, stage.id).collect();
                         let total = stage_invokes.len();
                         let stage_agent_executions =
                             db::repos::agent_executions::find_by_stage(&self.pool, stage.id)
@@ -755,42 +851,10 @@ impl Orchestrator {
                                     return Ok(());
                                 };
                                 if self
-                                    .execute_system_routing_if_applicable(run_id, run, stage, &plan)
+                                    .route_or_materialize(run, stage, &plan, state, &dynamic_idea)
                                     .await?
                                 {
-                                    let updated_stage = stages::list_by_run(&self.pool, run_id)
-                                        .await?
-                                        .into_iter()
-                                        .find(|s| s.id == stage.id);
-                                    if let Some(ref s) = updated_stage {
-                                        if matches!(
-                                            s.status,
-                                            StageStatus::Failed
-                                                | StageStatus::Blocked
-                                                | StageStatus::Completed
-                                        ) {
-                                            return Ok(());
-                                        }
-                                    }
-                                }
-
-                                if let Some(ref dp) = state.dynamic_parallel {
-                                    let artifact_path = format!(
-                                        "{}/routing/agent-selection-plan.v1.json",
-                                        run.artifact_root.trim_end_matches('/')
-                                    );
-                                    if std::path::Path::new(&artifact_path).exists() {
-                                        self.materialize_dynamic_parallel(
-                                            run_id,
-                                            run,
-                                            stage,
-                                            &plan,
-                                            dp,
-                                            Some(&dynamic_idea),
-                                        )
-                                        .await?;
-                                        return Ok(());
-                                    }
+                                    return Ok(());
                                 }
                             }
 
@@ -806,82 +870,17 @@ impl Orchestrator {
                             else {
                                 return Ok(());
                             };
-                            let idea_opt = Some(idea);
-                            let effective_total = effective.len();
-                            if effective_total == 0 {
-                                let prompt = build_task_prompt_for_owner(
+                            return self
+                                .dispatch_workflow_phase(
+                                    run,
+                                    stage,
+                                    &plan,
                                     state,
-                                    &plan,
-                                    run,
-                                    idea_opt.as_ref(),
-                                )?;
-                                self.enqueue_invoke_agent_for_owner(
-                                    run_id,
-                                    stage,
-                                    &state.owner,
-                                    &prompt,
-                                    0,
-                                    1,
-                                    &plan,
+                                    effective,
+                                    &idea,
+                                    DispatchPhase::Resume,
                                 )
-                                .await?;
-                                return Ok(());
-                            }
-
-                            let approval_rejection_context = self
-                                .approval_rejection_context_for_state(run_id, &current_state_id)
-                                .await?;
-                            for (i, task) in effective.iter().enumerate() {
-                                if task.phase != 0 {
-                                    continue;
-                                }
-                                if self
-                                    .block_code_writer_handoff_if_unavailable(
-                                        run_id,
-                                        &current_state_id,
-                                        stage,
-                                        task,
-                                        &plan,
-                                        run,
-                                    )
-                                    .await?
-                                {
-                                    return Ok(());
-                                }
-                                let prompt = match build_task_prompt_for_runtime(
-                                    &self.pool,
-                                    task,
-                                    &plan,
-                                    run,
-                                    idea_opt.as_ref(),
-                                    None,
-                                    approval_rejection_context.as_deref(),
-                                    false,
-                                )
-                                .await
-                                {
-                                    Ok(prompt) => prompt,
-                                    Err(error) => {
-                                        self.block_prompt_finalization_failure(
-                                            run_id, stage, "task", &error,
-                                        )
-                                        .await?;
-                                        return Ok(());
-                                    }
-                                };
-                                self.enqueue_invoke_agent(
-                                    run_id,
-                                    stage,
-                                    task,
-                                    &prompt,
-                                    i,
-                                    effective_total,
-                                    &plan,
-                                    run,
-                                )
-                                .await?;
-                            }
-                            return Ok(());
+                                .await;
                         }
 
                         if total > 0 && settled_work_items == total {
@@ -920,156 +919,48 @@ impl Orchestrator {
                                 .filter(|&p| p > current_phase)
                                 .min();
 
-                            // Check if any tasks from the next phase are already enqueued.
-                            // P060: also check p060_dynamic_phase for dynamic work items.
-                            let next_phase_already_enqueued = next_phase.map_or(true, |np| {
-                                stage_invokes.iter().any(|w| {
-                                    let v =
-                                        serde_json::from_str::<serde_json::Value>(&w.payload_json)
-                                            .ok();
-                                    let v = match v {
-                                        Some(v) => v,
-                                        None => return false,
-                                    };
-                                    // P060: check explicit dynamic phase.
-                                    if let Some(dp) =
-                                        v.get("p060_dynamic_phase").and_then(|p| p.as_u64())
-                                    {
-                                        return dp as u32 == np;
-                                    }
-                                    v.get("task_index")
-                                        .and_then(|ti| ti.as_u64())
-                                        .map(|idx| {
-                                            effective
-                                                .get(idx as usize)
-                                                .map_or(false, |t| t.phase == np)
-                                        })
-                                        .unwrap_or(false)
-                                })
-                            });
-
                             if let Some(np) = next_phase {
-                                if !next_phase_already_enqueued {
-                                    // Current phase complete — enqueue next phase.
-                                    if failed > 0 {
-                                        warn!(
-                                            run_id = %run_id,
-                                            state = %current_state_id,
-                                            phase = current_phase,
-                                            failed = failed,
-                                            "Phase {} had failures — skipping phase {}, settling as Failed",
-                                            current_phase, np
-                                        );
-                                    } else {
-                                        info!(
-                                            run_id = %run_id,
-                                            state = %current_state_id,
-                                            completed_phase = current_phase,
-                                            next_phase = np,
-                                            "Phase {} complete — enqueuing phase {} tasks",
-                                            current_phase, np
-                                        );
-                                        let Some(idea) = self
-                                            .load_idea_for_provider_prompt(
-                                                run_id,
-                                                run,
-                                                stage,
-                                                &plan,
-                                                "next_phase",
-                                            )
-                                            .await?
-                                        else {
-                                            return Ok(());
-                                        };
-                                        let idea_opt = Some(idea);
-                                        let effective_total = effective.len();
-                                        let approval_rejection_context = self
-                                            .approval_rejection_context_for_state(
-                                                run_id,
-                                                &current_state_id,
-                                            )
-                                            .await?;
-                                        for (i, task) in effective.iter().enumerate() {
-                                            if task.phase != np {
-                                                continue;
-                                            }
-                                            if self
-                                                .block_code_writer_handoff_if_unavailable(
-                                                    run_id,
-                                                    &current_state_id,
-                                                    stage,
-                                                    task,
-                                                    &plan,
-                                                    run,
-                                                )
-                                                .await?
-                                            {
-                                                return Ok(());
-                                            }
-                                            let mut prompt = match build_task_prompt_for_runtime(
-                                                &self.pool,
-                                                task,
-                                                &plan,
-                                                run,
-                                                idea_opt.as_ref(),
-                                                None,
-                                                approval_rejection_context.as_deref(),
-                                                false,
-                                            )
-                                            .await
-                                            {
-                                                Ok(prompt) => prompt,
-                                                Err(error) => {
-                                                    self.block_prompt_finalization_failure(
-                                                        run_id,
-                                                        stage,
-                                                        "then_task",
-                                                        &error,
-                                                    )
-                                                    .await?;
-                                                    return Ok(());
-                                                }
-                                            };
-                                            // P060: If the then-task declares selected_outputs_from,
-                                            // resolve selected reviewer artifacts and inject paths.
-                                            if task.selected_outputs_from.is_some() {
-                                                if let Ok(Some((_bundle, file_paths))) = self
-                                                    .resolve_selected_outputs_for_task(
-                                                        run_id, run, stage, task,
-                                                    )
-                                                    .await
-                                                {
-                                                    if !file_paths.is_empty() {
-                                                        prompt.push_str(
-                                                            "\n\n### Selected Reviewer Artifacts\n",
-                                                        );
-                                                        prompt.push_str("The following reviewer outputs were selected by the routing algorithm. ");
-                                                        prompt.push_str(
-                                                            "Aggregate only these artifacts:\n",
-                                                        );
-                                                        for path in &file_paths {
-                                                            prompt.push_str(&format!(
-                                                                "- `{}`\n",
-                                                                path
-                                                            ));
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            self.enqueue_invoke_agent(
-                                                run_id,
-                                                stage,
-                                                task,
-                                                &prompt,
-                                                i,
-                                                effective_total,
-                                                &plan,
-                                                run,
-                                            )
-                                            .await?;
-                                        }
-                                        return Ok(()); // wait for next phase to complete
-                                    }
+                                if failed > 0 {
+                                    warn!(
+                                        run_id = %run_id,
+                                        state = %current_state_id,
+                                        phase = current_phase,
+                                        failed = failed,
+                                        "Phase {} had failures — skipping phase {}, settling as Failed",
+                                        current_phase, np
+                                    );
+                                } else {
+                                    info!(
+                                        run_id = %run_id,
+                                        state = %current_state_id,
+                                        completed_phase = current_phase,
+                                        next_phase = np,
+                                        "Phase {} complete — enqueuing phase {} tasks",
+                                        current_phase, np
+                                    );
+                                    let Some(idea) = self
+                                        .load_idea_for_provider_prompt(
+                                            run_id,
+                                            run,
+                                            stage,
+                                            &plan,
+                                            "next_phase",
+                                        )
+                                        .await?
+                                    else {
+                                        return Ok(());
+                                    };
+                                    return self
+                                        .dispatch_workflow_phase(
+                                            run,
+                                            stage,
+                                            &plan,
+                                            state,
+                                            effective,
+                                            &idea,
+                                            DispatchPhase::Then(np),
+                                        )
+                                        .await;
                                 }
                             }
 
@@ -1115,11 +1006,7 @@ impl Orchestrator {
                                 }
                             }
                             stages::settle(&self.pool, stage.id, kind, now).await?;
-                            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                                run_id,
-                                stage_execution_id: stage.id,
-                                status: settle_status.clone(),
-                            });
+                            self.publish_stage_status(run_id, stage.id, settle_status.clone());
                             if settle_status == StageStatus::Completed {
                                 // P044 §3h: End states with tasks complete the run
                                 // directly after their tasks finish. We must not
@@ -1132,13 +1019,7 @@ impl Orchestrator {
                                         state = %current_state_id,
                                         "End state with tasks complete — marking run Completed"
                                     );
-                                    self.mark_run_completed_and_refresh(run_id, now).await?;
-                                    self.enqueue_steward_analysis(Some(run_id)).await?;
-                                    self.cleanup_worktree_if_needed(&run).await;
-                                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                        run_id,
-                                        status: RunStatus::Completed,
-                                    });
+                                    self.complete_run(run_id, now, Some(&run)).await?;
                                     return Ok(());
                                 }
                                 // P077: Synthesize and persist closeout readiness before
@@ -1177,22 +1058,8 @@ impl Orchestrator {
                         {
                             self.link_p094_boundary_approval_request(&approval, stage.id)
                                 .await?;
-                            let _ = self.events.send(DomainEvent::ApprovalRequested {
-                                run_id,
-                                approval_id: approval.id,
-                                stage_id: current_state_id.clone(),
-                            });
-                            if run.status != RunStatus::WaitingApproval {
-                                runs::update_status(&self.pool, run_id, RunStatus::WaitingApproval)
-                                    .await?;
-                                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                    run_id,
-                                    status: RunStatus::WaitingApproval,
-                                });
-                            }
-                            projections::rebuild_run_summary(&self.pool, run_id).await?;
-                            projections::rebuild_stage_summaries(&self.pool, run_id).await?;
-                            projections::rebuild_approval_inbox(&self.pool, run_id).await?;
+                            self.publish_approval_request(run, &stage.stage_id, &approval)
+                                .await?;
                         }
                         return Ok(()); // wait for approval
                     }
@@ -1225,22 +1092,12 @@ impl Orchestrator {
                                 state = %current_state_id,
                                 "End state has a prior completed attempt — marking run Completed despite later failed retry"
                             );
-                            self.mark_run_completed_and_refresh(run_id, now).await?;
-                            self.enqueue_steward_analysis(Some(run_id)).await?;
-                            self.cleanup_worktree_if_needed(&run).await;
-                            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                run_id,
-                                status: RunStatus::Completed,
-                            });
+                            self.complete_run(run_id, now, Some(&run)).await?;
                             return Ok(());
                         }
                         // Stage failed — update run status
                         if run.status != RunStatus::Blocked {
-                            runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                run_id,
-                                status: RunStatus::Blocked,
-                            });
+                            self.set_run_status(run_id, RunStatus::Blocked).await?;
                         }
                         return Ok(());
                     }
@@ -1265,53 +1122,7 @@ impl Orchestrator {
                                 attempt = stage.attempt_number,
                                 "Retried manual gate — restoring to WaitingApproval with fresh approval"
                             );
-                            stages::update_status(
-                                &self.pool,
-                                stage.id,
-                                StageStatus::WaitingApproval,
-                            )
-                            .await?;
-
-                            let approval = Approval {
-                                id: ApprovalId::new(),
-                                run_id,
-                                stage_id: current_state_id.clone(),
-                                decision: ApprovalDecision::Requested,
-                                requested_at: Utc::now(),
-                                decided_at: None,
-                                comment: None,
-                                expires_at: None,
-                            };
-                            crate::run_carry_forward::approval::create(
-                                &self.pool, &approval, stage.id,
-                            )
-                            .await?;
-                            self.link_p094_boundary_approval_request(&approval, stage.id)
-                                .await?;
-
-                            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                                run_id,
-                                stage_execution_id: stage.id,
-                                status: StageStatus::WaitingApproval,
-                            });
-                            let _ = self.events.send(DomainEvent::ApprovalRequested {
-                                run_id,
-                                approval_id: approval.id,
-                                stage_id: current_state_id.clone(),
-                            });
-
-                            if run.status != RunStatus::WaitingApproval {
-                                runs::update_status(&self.pool, run_id, RunStatus::WaitingApproval)
-                                    .await?;
-                                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                    run_id,
-                                    status: RunStatus::WaitingApproval,
-                                });
-                            }
-                            projections::rebuild_run_summary(&self.pool, run_id).await?;
-                            projections::rebuild_stage_summaries(&self.pool, run_id).await?;
-                            projections::rebuild_approval_inbox(&self.pool, run_id).await?;
-                            return Ok(());
+                            return self.request_stage_approval(run, stage).await;
                         }
                         // Non-manual-gate Pending stages are left to fall
                         // through to Case 2 (preserves existing retry
@@ -1345,14 +1156,7 @@ impl Orchestrator {
                     now,
                 )
                 .await?;
-                self.mark_run_completed_and_refresh(run_id, now).await?;
-                self.enqueue_steward_analysis(Some(run_id)).await?;
-                // Worktree cleanup on completion (Proposal 007).
-                self.cleanup_worktree_if_needed(&run).await;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Completed,
-                });
+                self.complete_run(run_id, now, Some(&run)).await?;
                 return Ok(());
             }
             // End state with tasks — fall through to regular compute-state
@@ -1367,44 +1171,7 @@ impl Orchestrator {
             let stage = self
                 .create_stage_for_state(run_id, &current_state_id, state)
                 .await?;
-            stages::update_status(&self.pool, stage.id, StageStatus::WaitingApproval).await?;
-
-            let approval = Approval {
-                id: ApprovalId::new(),
-                run_id,
-                stage_id: current_state_id.clone(),
-                decision: ApprovalDecision::Requested,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
-            };
-            crate::run_carry_forward::approval::create(&self.pool, &approval, stage.id).await?;
-            self.link_p094_boundary_approval_request(&approval, stage.id)
-                .await?;
-
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::WaitingApproval,
-            });
-            let _ = self.events.send(DomainEvent::ApprovalRequested {
-                run_id,
-                approval_id: approval.id,
-                stage_id: current_state_id.clone(),
-            });
-
-            if run.status != RunStatus::WaitingApproval {
-                runs::update_status(&self.pool, run_id, RunStatus::WaitingApproval).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::WaitingApproval,
-                });
-            }
-            projections::rebuild_run_summary(&self.pool, run_id).await?;
-            projections::rebuild_stage_summaries(&self.pool, run_id).await?;
-            projections::rebuild_approval_inbox(&self.pool, run_id).await?;
-            return Ok(());
+            return self.request_stage_approval(run, &stage).await;
         }
 
         if self
@@ -1425,12 +1192,8 @@ impl Orchestrator {
                 self.create_stage_for_state(run_id, &current_state_id, state)
                     .await?
             };
-            stages::update_status(&self.pool, stage.id, StageStatus::Running).await?;
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Running,
-            });
+            self.set_stage_status(run_id, stage.id, StageStatus::Running)
+                .await?;
             if self
                 .synthesize_blocked_implementation_review_if_needed(
                     run_id, &stage, state, &plan, run,
@@ -1445,11 +1208,7 @@ impl Orchestrator {
                     now,
                 )
                 .await?;
-                let _ = self.events.send(DomainEvent::StageStatusChanged {
-                    run_id,
-                    stage_execution_id: stage.id,
-                    status: StageStatus::Completed,
-                });
+                self.publish_stage_status(run_id, stage.id, StageStatus::Completed);
                 let all_stages = stages::list_by_run(&self.pool, run_id).await?;
                 return self
                     .evaluate_and_transition(run_id, &current_state_id, &plan, &all_stages)
@@ -1461,14 +1220,17 @@ impl Orchestrator {
         // If any agent in this state needs a real git worktree (dedicated or
         // shared — NOT meta_only), provision one after the run-start rollout
         // contract preflight has had a chance to fail closed.
-        let needs_git_worktree = {
-            let needs_wt = |a: &workflow::plan::ResolvedAgent| -> bool {
-                a.worktree_write_enabled && a.worktree_strategy.as_deref() != Some("meta_only")
-            };
-            state.tasks.iter().any(|t| needs_wt(&t.agent))
-                || state.post_approval_tasks.iter().any(|t| needs_wt(&t.agent))
-                || needs_wt(&state.owner)
+        let agents = || {
+            state
+                .tasks
+                .iter()
+                .chain(&state.post_approval_tasks)
+                .map(|task| &task.agent)
+                .chain(std::iter::once(&state.owner))
         };
+        let needs_git_worktree = agents().any(|agent| {
+            agent.worktree_write_enabled && agent.worktree_strategy.as_deref() != Some("meta_only")
+        });
         let implementation_run_start_task = state
             .tasks
             .iter()
@@ -1514,20 +1276,11 @@ impl Orchestrator {
             }
         }
 
-        stages::update_status(&self.pool, stage.id, StageStatus::Running).await?;
-
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Running,
-        });
+        self.set_stage_status(run_id, stage.id, StageStatus::Running)
+            .await?;
 
         if !matches!(run.status, RunStatus::Running) {
-            runs::update_status(&self.pool, run_id, RunStatus::Running).await?;
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Running,
-            });
+            self.set_run_status(run_id, RunStatus::Running).await?;
         }
 
         if needs_git_worktree && run.worktree_root.is_none() {
@@ -1584,11 +1337,7 @@ impl Orchestrator {
                         error = %e,
                         "Worktree provisioning failed — blocking run"
                     );
-                    runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id,
-                        status: RunStatus::Blocked,
-                    });
+                    self.set_run_status(run_id, RunStatus::Blocked).await?;
                     return Ok(());
                 }
             }
@@ -1606,11 +1355,7 @@ impl Orchestrator {
                 now,
             )
             .await?;
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Completed,
-            });
+            self.publish_stage_status(run_id, stage.id, StageStatus::Completed);
             let all_stages = stages::list_by_run(&self.pool, run_id).await?;
             return self
                 .evaluate_and_transition(run_id, &current_state_id, &plan, &all_stages)
@@ -1627,26 +1372,17 @@ impl Orchestrator {
         else {
             return Ok(());
         };
-        let idea_opt = Some(idea);
 
         // Proposal 007 §7.7: Validate worktree readiness before write-enabled execution.
         // Also validates for release agents that need worktree (strategy=dedicated,
         // even if write_enabled=false — they read from the worktree to commit/push).
         let any_agent_needs_worktree = needs_git_worktree
-            || state.tasks.iter().any(|t| {
-                t.agent.worktree_strategy.as_deref() == Some("dedicated")
-                    || t.agent.worktree_strategy.as_deref()
-                        == Some("shared_implementation_worktree")
-            })
-            || state.post_approval_tasks.iter().any(|t| {
-                t.agent.worktree_strategy.as_deref() == Some("dedicated")
-                    || t.agent.worktree_strategy.as_deref()
-                        == Some("shared_implementation_worktree")
-            })
-            || matches!(
-                state.owner.worktree_strategy.as_deref(),
-                Some("dedicated") | Some("shared_implementation_worktree")
-            );
+            || agents().any(|agent| {
+                matches!(
+                    agent.worktree_strategy.as_deref(),
+                    Some("dedicated" | "shared_implementation_worktree")
+                )
+            });
 
         if any_agent_needs_worktree {
             if let Err(e) = crate::worktree::RepoSafetyGuard::validate_worktree_ready(
@@ -1658,11 +1394,7 @@ impl Orchestrator {
                     error = %e,
                     "RepoSafetyGuard failed — blocking run"
                 );
-                runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Blocked,
-                });
+                self.set_run_status(run_id, RunStatus::Blocked).await?;
                 return Ok(());
             }
         }
@@ -1680,133 +1412,205 @@ impl Orchestrator {
             None
         };
 
-        // P060: Execute system routing before dispatching agent tasks.
-        // If routing is applicable and was executed (success or handled failure),
-        // the routing outcome is persisted. On failure, the stage is settled and
-        // we return early. On success, we continue with normal task dispatch.
         if self
-            .execute_system_routing_if_applicable(run_id, &run, &stage, &plan)
+            .route_or_materialize(&run, &stage, &plan, state, &idea)
             .await?
         {
-            // Check if routing failed (stage settled as Failed/Blocked).
-            let updated_stage = stages::list_by_run(&self.pool, run_id)
-                .await?
-                .into_iter()
-                .find(|s| s.id == stage.id);
-            if let Some(ref s) = updated_stage {
-                if matches!(
-                    s.status,
-                    StageStatus::Failed | StageStatus::Blocked | StageStatus::Completed
-                ) {
-                    return Ok(());
-                }
-            }
-            // Routing succeeded — continue with normal task dispatch.
+            return Ok(());
         }
 
-        // P060: If routing succeeded and the state has dynamic_parallel,
-        // materialize selected reviewers instead of dispatching static phase 0 tasks.
-        if state.dynamic_parallel.is_some() {
-            if let Some(ref dp) = state.dynamic_parallel {
-                // Check if the AgentSelectionPlanV1 artifact exists (routing must have run).
-                let artifact_path = format!(
-                    "{}/routing/agent-selection-plan.v1.json",
-                    run.artifact_root.trim_end_matches('/')
-                );
-                if std::path::Path::new(&artifact_path).exists() {
-                    let enqueued = self
-                        .materialize_dynamic_parallel(
-                            run_id,
-                            &run,
-                            &stage,
-                            &plan,
-                            dp,
-                            idea_opt.as_ref(),
-                        )
-                        .await?;
-                    if enqueued > 0 {
-                        return Ok(());
-                    }
-                    // If enqueued == 0, all tasks were already materialized (resume).
-                    // Fall through — the phase advancement logic will handle completion
-                    // checks and then-block dispatch.
-                    return Ok(());
-                }
-                // No artifact yet — routing hasn't run or failed. Fall through to
-                // normal dispatch (which may include the system.routing task).
-            }
-        }
+        self.dispatch_workflow_phase(
+            &run,
+            &stage,
+            &plan,
+            state,
+            &state.tasks,
+            &idea,
+            DispatchPhase::Start(source_ctx.as_ref()),
+        )
+        .await
+    }
 
-        if state.tasks.is_empty() {
-            // No tasks defined — run the owner agent as a single task
-            let prompt = build_task_prompt_for_owner(state, &plan, &run, idea_opt.as_ref())?;
-            self.enqueue_invoke_agent_for_owner(run_id, &stage, &state.owner, &prompt, 0, 1, &plan)
+    async fn publish_approval_request(
+        &self,
+        run: &domain::run::Run,
+        stage_id: &str,
+        approval: &Approval,
+    ) -> Result<()> {
+        let run_id = run.id;
+        let _ = self.events.send(DomainEvent::ApprovalRequested {
+            run_id,
+            approval_id: approval.id,
+            stage_id: stage_id.to_owned(),
+        });
+
+        if run.status != RunStatus::WaitingApproval {
+            self.set_run_status(run_id, RunStatus::WaitingApproval)
                 .await?;
-        } else {
-            // Phase-aware enqueuing: phase 0 tasks (parallel + initial sequence)
-            // are enqueued immediately. Phase 1 tasks (`then` blocks — sequential
-            // after parallel) are deferred until all phase 0 tasks complete.
-            // This prevents aggregators from racing with the tasks they aggregate.
-            let phase0_tasks: Vec<_> = state
-                .tasks
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.phase == 0)
-                .collect();
-            let total = state.tasks.len();
-            let approval_rejection_context = self
-                .approval_rejection_context_for_state(run_id, &current_state_id)
-                .await?;
-            for (i, task) in &phase0_tasks {
-                if self
-                    .block_code_writer_handoff_if_unavailable(
-                        run_id,
-                        &current_state_id,
-                        &stage,
-                        task,
-                        &plan,
-                        &run,
-                    )
-                    .await?
-                {
-                    return Ok(());
-                }
-                let prompt = match build_task_prompt_for_runtime(
-                    &self.pool,
-                    task,
-                    &plan,
-                    &run,
-                    idea_opt.as_ref(),
-                    source_ctx.as_ref(),
-                    approval_rejection_context.as_deref(),
-                    false,
-                )
-                .await
-                {
-                    Ok(prompt) => prompt,
-                    Err(error) => {
-                        self.block_prompt_finalization_failure(run_id, &stage, "task", &error)
-                            .await?;
-                        return Ok(());
-                    }
-                };
-                info!(
-                    run_id = %run_id,
-                    task = %task.task_name,
-                    agent = %task.agent.agent_id,
-                    provider = %task.agent.provider,
-                    parallel = task.parallel,
-                    phase = task.phase,
-                    index = i,
-                    total = total,
-                    "Enqueuing task (phase 0)"
-                );
-                self.enqueue_invoke_agent(run_id, &stage, task, &prompt, *i, total, &plan, &run)
-                    .await?;
-            }
         }
-
+        projections::rebuild_run_summary(&self.pool, run_id).await?;
+        projections::rebuild_stage_summaries(&self.pool, run_id).await?;
+        projections::rebuild_approval_inbox(&self.pool, run_id).await?;
         Ok(())
+    }
+
+    async fn request_stage_approval(
+        &self,
+        run: &domain::run::Run,
+        stage: &StageExecution,
+    ) -> Result<()> {
+        let run_id = run.id;
+        stages::update_status(&self.pool, stage.id, StageStatus::WaitingApproval).await?;
+
+        let approval = Approval {
+            id: ApprovalId::new(),
+            run_id,
+            stage_id: stage.stage_id.clone(),
+            decision: ApprovalDecision::Requested,
+            requested_at: Utc::now(),
+            decided_at: None,
+            comment: None,
+            expires_at: None,
+        };
+        crate::run_carry_forward::approval::create(&self.pool, &approval, stage.id).await?;
+        self.link_p094_boundary_approval_request(&approval, stage.id)
+            .await?;
+
+        self.publish_stage_status(run_id, stage.id, StageStatus::WaitingApproval);
+        self.publish_approval_request(run, &stage.stage_id, &approval)
+            .await
+    }
+
+    // boundary-no-op: resumed, deferred and initial phases enqueue through the same validated producer.
+    async fn dispatch_workflow_phase(
+        &self,
+        run: &domain::run::Run,
+        stage: &StageExecution,
+        plan: &workflow::plan::RunPlan,
+        state: &workflow::plan::CompiledState,
+        tasks: &[workflow::plan::CompiledTask],
+        idea: &domain::idea::Idea,
+        phase: DispatchPhase<'_>,
+    ) -> Result<()> {
+        let run_id = run.id;
+        if tasks.is_empty() {
+            let prompt = build_task_prompt_for_owner(state, plan, run, Some(idea))?;
+            return self
+                .enqueue_invoke_agent_for_owner(run_id, stage, &state.owner, &prompt, 0, 1, plan)
+                .await;
+        }
+        let (phase_number, source_ctx, failure_lane) = match phase {
+            DispatchPhase::Start(source) => (0, source, "task"),
+            DispatchPhase::Resume => (0, None, "task"),
+            DispatchPhase::Then(number) => (number, None, "then_task"),
+        };
+        let rejection = self
+            .approval_rejection_context_for_state(run_id, &stage.stage_id)
+            .await?;
+        for (index, task) in tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, task)| task.phase == phase_number)
+        {
+            if self
+                .block_code_writer_handoff_if_unavailable(
+                    run_id,
+                    &stage.stage_id,
+                    stage,
+                    task,
+                    plan,
+                    run,
+                )
+                .await?
+            {
+                return Ok(());
+            }
+            let mut prompt = match build_task_prompt_for_runtime(
+                &self.pool,
+                task,
+                plan,
+                run,
+                Some(idea),
+                source_ctx,
+                rejection.as_deref(),
+                false,
+            )
+            .await
+            {
+                Ok(prompt) => prompt,
+                Err(error) => {
+                    self.block_prompt_finalization_failure(run_id, stage, failure_lane, &error)
+                        .await?;
+                    return Ok(());
+                }
+            };
+            if matches!(phase, DispatchPhase::Then(_)) && task.selected_outputs_from.is_some() {
+                if let Ok(Some((_bundle, paths))) = self
+                    .resolve_selected_outputs_for_task(run_id, run, stage, task)
+                    .await
+                {
+                    if !paths.is_empty() {
+                        prompt.push_str("\n\n### Selected Reviewer Artifacts\n");
+                        prompt.push_str("The following reviewer outputs were selected by the routing algorithm. Aggregate only these artifacts:\n");
+                        for path in paths {
+                            prompt.push_str(&format!("- `{path}`\n"));
+                        }
+                    }
+                }
+            }
+            if matches!(phase, DispatchPhase::Start(_)) {
+                info!(
+                    run_id = %run_id, task = %task.task_name, agent = %task.agent.agent_id,
+                    provider = %task.agent.provider, parallel = task.parallel, phase = task.phase,
+                    index = index, total = tasks.len(), "Enqueuing task (phase 0)"
+                );
+            }
+            self.enqueue_invoke_agent(run_id, stage, task, &prompt, index, tasks.len(), plan, run)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Returns true if routing settled the stage or its selection plan owns this dispatch.
+    async fn route_or_materialize(
+        &self,
+        run: &domain::run::Run,
+        stage: &StageExecution,
+        plan: &workflow::plan::RunPlan,
+        state: &workflow::plan::CompiledState,
+        idea: &domain::idea::Idea,
+    ) -> Result<bool> {
+        if self
+            .execute_system_routing_if_applicable(run.id, run, stage, plan)
+            .await?
+        {
+            let stages = stages::list_by_run(&self.pool, run.id).await?;
+            if stages
+                .iter()
+                .find(|candidate| candidate.id == stage.id)
+                .is_some_and(|s| {
+                    matches!(
+                        s.status,
+                        StageStatus::Failed | StageStatus::Blocked | StageStatus::Completed
+                    )
+                })
+            {
+                return Ok(true);
+            }
+        }
+        if let Some(dynamic) = &state.dynamic_parallel {
+            let path = format!(
+                "{}/routing/agent-selection-plan.v1.json",
+                run.artifact_root.trim_end_matches('/')
+            );
+            if Path::new(&path).exists() {
+                // A zero enqueue count means the selection is already materialized.
+                self.materialize_dynamic_parallel(run.id, run, stage, plan, dynamic, Some(idea))
+                    .await?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     async fn synthesize_blocked_implementation_review_if_needed(
@@ -2250,15 +2054,8 @@ impl Orchestrator {
             runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
         }
         artifact_contracts::rebuild_projection_and_exports(&self.pool, run_id).await?;
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Blocked,
-        });
-        let _ = self.events.send(DomainEvent::RunStatusChanged {
-            run_id,
-            status: RunStatus::Blocked,
-        });
+        self.publish_stage_status(run_id, stage.id, StageStatus::Blocked);
+        self.publish_run_status(run_id, RunStatus::Blocked);
         warn!(
             run_id = %run_id,
             state = current_state_id,
@@ -2382,15 +2179,8 @@ impl Orchestrator {
         if run.status != RunStatus::Blocked {
             runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
         }
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Blocked,
-        });
-        let _ = self.events.send(DomainEvent::RunStatusChanged {
-            run_id,
-            status: RunStatus::Blocked,
-        });
+        self.publish_stage_status(run_id, stage.id, StageStatus::Blocked);
+        self.publish_run_status(run_id, RunStatus::Blocked);
         warn!(
             run_id = %run_id,
             state = current_state_id,
@@ -2998,45 +2788,33 @@ impl Orchestrator {
                 WorkItemKind::InvokeAgent,
                 Some(run_id),
                 Some(stage.stage_id.clone()),
-                serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "stage_id": stage.stage_id,
-                    "stage_execution_id": stage.id.to_string(),
-                    "task_name": task.task_name,
-                    "task_inputs": task.inputs,
-                    "task_outputs": task.outputs,
-                    "agent_id": agent.agent_id,
-                    "backend_profile_id": agent.backend_profile_id,
-                    "provider": agent.provider,
-                    "model": agent.model,
-                    "effort": agent.effort,
-                    "max_turns": agent.max_turns,
-                    "temperature": agent.temperature,
-                    "permission_profile": agent.permission_profile,
-                    "skill_ref": agent.skill_ref,
-                    "skill_role": agent.skill_role,
-                    "skill_snapshot_hash": agent.skill_snapshot_hash,
-                    "requested_mcp_server_ids": agent.requested_mcp_server_ids,
-                    "xcode_broker_required": agent.xcode_broker_required,
-                    "xcode_shim_injection_signal": agent.xcode_shim_injection_signal,
-                    "requires_xcode_host_execution": agent.requires_xcode_host_execution,
-                    "output_contract": agent.output_contract,
-                    "prompt": prompt,
-                    "task_index": task_index,
-                    "total_tasks": total_tasks,
-                    "worktree_write_enabled": agent.worktree_write_enabled,
-                    "worktree_strategy": effective_worktree_strategy_for_task(task),
-                    "legacy_broad_discovery_policy": plan.legacy_broad_discovery_policy,
-                    "session_reuse_scope": agent.session_reuse_scope,
-                    "session_family_id": agent.session_family_id,
-                    "declared_outputs": declared_outputs,
-                    "provider_health_fallback": provider_health_fallback,
-                    "stage_degraded_output_policy": plan
-                        .states
-                        .get(&stage.stage_id)
-                        .map(|state| state.degraded_output_policy.clone())
-                        .unwrap_or_default(),
-                }),
+                invoke_payload_with_agent(
+                    &agent,
+                    serde_json::json!({
+                        "run_id": run_id.to_string(),
+                        "stage_id": stage.stage_id,
+                        "stage_execution_id": stage.id.to_string(),
+                        "task_name": task.task_name,
+                        "task_inputs": task.inputs,
+                        "task_outputs": task.outputs,
+
+                        "output_contract": agent.output_contract,
+                        "prompt": prompt,
+                        "task_index": task_index,
+                        "total_tasks": total_tasks,
+
+                        "worktree_strategy": effective_worktree_strategy_for_task(task),
+                        "legacy_broad_discovery_policy": plan.legacy_broad_discovery_policy,
+
+                        "declared_outputs": declared_outputs,
+                        "provider_health_fallback": provider_health_fallback,
+                        "stage_degraded_output_policy": plan
+                            .states
+                            .get(&stage.stage_id)
+                            .map(|state| state.degraded_output_policy.clone())
+                            .unwrap_or_default(),
+                    }),
+                ),
             )
             .await?;
         if is_code_writer_implementation_task(task) {
@@ -3270,15 +3048,8 @@ impl Orchestrator {
                     .await?;
                 }
                 tx.commit().await?;
-                let _ = self.events.send(DomainEvent::StageStatusChanged {
-                    run_id,
-                    stage_execution_id: stage.id,
-                    status: StageStatus::Failed,
-                });
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Blocked,
-                });
+                self.publish_stage_status(run_id, stage.id, StageStatus::Failed);
+                self.publish_run_status(run_id, RunStatus::Blocked);
                 projections::rebuild_all_for_run(&self.pool, run_id).await?;
                 Ok(true)
             }
@@ -3461,39 +3232,14 @@ impl Orchestrator {
                 continue;
             };
 
-            let next_attempt_number = matching_stages
-                .iter()
-                .filter(|candidate| candidate.stage_id == stage.stage_id)
-                .map(|candidate| candidate.attempt_number)
-                .max()
-                .unwrap_or(stage.attempt_number)
-                + 1;
-            let now = Utc::now();
-            let new_stage = StageExecution {
-                id: domain::ids::StageExecutionId::new(),
-                run_id,
-                stage_id: stage.stage_id.clone(),
-                label: stage.label.clone(),
-                status: StageStatus::Running,
-                iteration: stage.iteration,
-                attempt_number: next_attempt_number,
-                settlement_kind: None,
-                started_at: now,
-                completed_at: None,
-                owner_agent: stage.owner_agent.clone(),
-                provider: stage.provider.clone(),
-                model: stage.model.clone(),
-                stage_type: stage.stage_type.clone(),
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: Some(retry_reason.clone()),
-            };
-            let retry_work_item_id = format!(
-                "auto-contract-output-retry:{}:{}",
-                new_stage.id, execution.id
+            let retry = ScheduledStageRetry::new(
+                stage,
+                &matching_stages,
+                execution.id,
+                &retry_reason,
+                "auto-contract-output-retry",
             );
-            let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
+
             let from_backend_profile_id = retry_payload
                 .get("backend_profile_id")
                 .and_then(serde_json::Value::as_str)
@@ -3504,30 +3250,7 @@ impl Orchestrator {
             let Some(object) = retry_payload.as_object_mut() else {
                 continue;
             };
-            for field in [
-                "p058_claimed",
-                "target_stage_execution_id",
-                "source_stage_execution_id",
-                "source_agent_execution_id",
-                "source_work_item_id",
-                "retry_authority_id",
-            ] {
-                object.remove(field);
-            }
-            object.insert("run_id".into(), serde_json::json!(run_id.to_string()));
-            object.insert("stage_id".into(), serde_json::json!(stage.stage_id));
-            object.insert(
-                "stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
-            );
-            object.insert(
-                "target_stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
-            );
-            object.insert(
-                "retry_authority_id".into(),
-                serde_json::json!(retry_authority_id),
-            );
+            retry.bind_identity(object);
             object.insert(
                 "provider".into(),
                 serde_json::json!(fallback_profile.provider.clone()),
@@ -3558,7 +3281,7 @@ impl Orchestrator {
                 "source_stage_execution_id": stage.id.to_string(),
                 "source_agent_execution_id": execution.id.to_string(),
                 "source_work_item_id": source_item.id,
-                "retry_authority_id": retry_authority_id,
+                "retry_authority_id": retry.authority_id,
                 "reason": "auto_contract_output_retry",
                 "provider_fallback": {
                     "reason": "source_contract_outputs_missing",
@@ -3580,40 +3303,11 @@ impl Orchestrator {
                     format!("orchestrator.AutoContractOutputRetry:{}", stage.id),
                 )
                 .await?;
-            stages::settle_tx(&mut tx, stage.id, StageSettlementKind::Skipped, now).await?;
-            stages::insert_tx(&mut tx, &new_stage).await?;
-            retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
-                &mut tx,
-                run_id,
-                &stage.stage_id,
-                new_stage.id,
-                None,
-                None,
-                retry_work_item_id.clone(),
-                Some(execution.id.to_string()),
-                now,
-            )
-            .await?;
-            sqlx::query("UPDATE runs SET status = ?1, current_state = ?2 WHERE id = ?3")
-                .bind(RunStatus::Running.to_string())
-                .bind(stage.stage_id.as_str())
-                .bind(run_id.to_string())
-                .execute(&mut **tx)
-                .await?;
+            retry.record_authority_tx(&mut tx, stage.id).await?;
+            retry.mark_run_running_tx(&mut tx).await?;
             work_items::enqueue_tx(
                 &mut tx,
-                &WorkItem {
-                    id: retry_work_item_id,
-                    kind: WorkItemKind::InvokeAgent,
-                    payload_json: serde_json::to_string(&retry_payload)?,
-                    status: WorkItemStatus::Pending,
-                    run_id: Some(run_id),
-                    stage_id: Some(stage.stage_id.clone()),
-                    created_at: now,
-                    scheduled_at: now,
-                    attempt_count: 0,
-                    last_error: None,
-                },
+                &retry.work_item(WorkItemKind::InvokeAgent, &retry_payload)?,
             )
             .await?;
             tx.commit().await?;
@@ -3623,27 +3317,16 @@ impl Orchestrator {
                 run_id = %run_id,
                 stage_id = %stage.stage_id,
                 source_stage_execution_id = %stage.id,
-                retry_stage_execution_id = %new_stage.id,
+                retry_stage_execution_id = %retry.stage.id,
                 agent_id = %execution.agent_id,
                 from_provider = %source_provider,
                 to_provider = %retry_payload["provider"].as_str().unwrap_or_default(),
                 to_backend_profile_id = %retry_payload["backend_profile_id"].as_str().unwrap_or_default(),
                 "Scheduled auto targeted retry after missing required outputs"
             );
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Skipped,
-            });
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: new_stage.id,
-                status: StageStatus::Running,
-            });
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Running,
-            });
+            self.publish_stage_status(run_id, stage.id, StageStatus::Skipped);
+            self.publish_stage_status(run_id, retry.stage.id, StageStatus::Running);
+            self.publish_run_status(run_id, RunStatus::Running);
             projections::rebuild_all_for_run(&self.pool, run_id).await?;
             return Ok(true);
         }
@@ -3743,7 +3426,7 @@ impl Orchestrator {
             else {
                 continue;
             };
-            if self.p058_force_primary {
+            let pause = |reason, message, category, operation, event| {
                 self.pause_p058_escalation_stage(
                     run_id,
                     stage,
@@ -3751,6 +3434,15 @@ impl Orchestrator {
                     Some(policy.policy_id.as_str()),
                     Some(current_tier.tier_id.as_str()),
                     Some(current_tier.kind.as_str()),
+                    reason,
+                    message,
+                    category,
+                    operation,
+                    event,
+                )
+            };
+            if self.p058_force_primary {
+                pause(
                     "escalation_kill_switch_engaged",
                     "CHAINWORKS_ESCALATION_FORCE_PRIMARY is enabled; escalation retry suppressed.",
                     "escalation/kill-switch-engaged",
@@ -3763,13 +3455,7 @@ impl Orchestrator {
             if matches!(ledger.status_raw.as_str(), "paused" | "exhausted")
                 || current_tier.kind == "pause"
             {
-                self.pause_p058_escalation_stage(
-                    run_id,
-                    stage,
-                    ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                pause(
                     ledger
                         .pause_reason_raw
                         .as_deref()
@@ -3814,13 +3500,7 @@ impl Orchestrator {
                     .num_seconds()
                     .max(0) as u64;
                 if now > deadline_at {
-                    self.pause_p058_escalation_stage(
-                        run_id,
-                        stage,
-                        ledger.clone(),
-                        Some(policy.policy_id.as_str()),
-                        Some(current_tier.tier_id.as_str()),
-                        Some(current_tier.kind.as_str()),
+                    pause(
                         "escalation_deadline_elapsed",
                         "Escalation chain wall-clock deadline has elapsed.",
                         "escalation/deadline-elapsed",
@@ -3847,13 +3527,7 @@ impl Orchestrator {
             )
             .await?;
             if recent_launches >= P058_LAUNCH_RECYCLE_STORM_THRESHOLD {
-                self.pause_p058_escalation_stage(
-                    run_id,
-                    stage,
-                    ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                pause(
                     "escalation_recovery_inconsistent",
                     "Escalation launch recycled three times within five minutes; retry chain paused for operator recovery.",
                     "escalation/recovery-inconsistent",
@@ -3872,13 +3546,7 @@ impl Orchestrator {
                 return Ok(true);
             }
             if meta.capacity_probe_counter >= 3 {
-                self.pause_p058_escalation_stage(
-                    run_id,
-                    stage,
-                    ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                pause(
                     "capacity_probe_failed",
                     "Escalation capacity probe failed three consecutive times.",
                     "escalation/capacity-probe-failed",
@@ -3899,13 +3567,7 @@ impl Orchestrator {
                 agent_execution_runtime_facts::find_by_execution_id(&self.pool, execution.id)
                     .await?;
             if p058_requires_provider_force_detach(runtime_facts.as_ref()) {
-                self.pause_p058_escalation_stage(
-                    run_id,
-                    stage,
-                    ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                pause(
                     "provider_session_force_detached",
                     "Provider subprocess boundary is detached or unrecoverable; retry chain paused until operator recovery.",
                     "escalation/provider-session-force-detached",
@@ -4039,65 +3701,18 @@ impl Orchestrator {
                 continue;
             }
 
-            let next_attempt_number = matching_stages
-                .iter()
-                .filter(|candidate| candidate.stage_id == stage.stage_id)
-                .map(|candidate| candidate.attempt_number)
-                .max()
-                .unwrap_or(stage.attempt_number)
-                + 1;
-            let now = Utc::now();
-            let new_stage = StageExecution {
-                id: domain::ids::StageExecutionId::new(),
-                run_id,
-                stage_id: stage.stage_id.clone(),
-                label: stage.label.clone(),
-                status: StageStatus::Running,
-                iteration: stage.iteration,
-                attempt_number: next_attempt_number,
-                settlement_kind: None,
-                started_at: now,
-                completed_at: None,
-                owner_agent: stage.owner_agent.clone(),
-                provider: stage.provider.clone(),
-                model: stage.model.clone(),
-                stage_type: stage.stage_type.clone(),
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: Some(retry_reason.clone()),
-            };
-            let retry_work_item_id =
-                format!("p058-escalation-retry:{}:{}", new_stage.id, execution.id);
-            let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
+            let retry = ScheduledStageRetry::new(
+                stage,
+                &matching_stages,
+                execution.id,
+                &retry_reason,
+                "p058-escalation-retry",
+            );
 
             let Some(object) = retry_payload.as_object_mut() else {
                 continue;
             };
-            for field in [
-                "p058_claimed",
-                "target_stage_execution_id",
-                "source_stage_execution_id",
-                "source_agent_execution_id",
-                "source_work_item_id",
-                "retry_authority_id",
-            ] {
-                object.remove(field);
-            }
-            object.insert("run_id".into(), serde_json::json!(run_id.to_string()));
-            object.insert("stage_id".into(), serde_json::json!(stage.stage_id));
-            object.insert(
-                "stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
-            );
-            object.insert(
-                "target_stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
-            );
-            object.insert(
-                "retry_authority_id".into(),
-                serde_json::json!(retry_authority_id.clone()),
-            );
+            retry.bind_identity(object);
             object.insert(
                 "provider".into(),
                 serde_json::json!(fallback.provider.clone()),
@@ -4137,7 +3752,7 @@ impl Orchestrator {
                     "source_stage_execution_id": stage.id.to_string(),
                     "source_agent_execution_id": execution.id.to_string(),
                     "source_work_item_id": source_item.id,
-                    "retry_authority_id": retry_authority_id.clone(),
+                    "retry_authority_id": retry.authority_id.clone(),
                     "reason": "p058_escalation_retry",
                     "escalation": {
                         "ledger_id": ledger.id,
@@ -4176,42 +3791,13 @@ impl Orchestrator {
                     format!("orchestrator.P058EscalationRetry:{}", stage.id),
                 )
                 .await?;
-            stages::settle_tx(&mut tx, stage.id, StageSettlementKind::Skipped, now).await?;
-            stages::insert_tx(&mut tx, &new_stage).await?;
-            retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
-                &mut tx,
-                run_id,
-                &stage.stage_id,
-                new_stage.id,
-                None,
-                None,
-                retry_work_item_id.clone(),
-                Some(execution.id.to_string()),
-                now,
-            )
-            .await?;
+            retry.record_authority_tx(&mut tx, stage.id).await?;
             work_items::enqueue_tx(
                 &mut tx,
-                &WorkItem {
-                    id: retry_work_item_id,
-                    kind: WorkItemKind::InvokeAgent,
-                    payload_json: serde_json::to_string(&retry_payload)?,
-                    status: WorkItemStatus::Pending,
-                    run_id: Some(run_id),
-                    stage_id: Some(stage.stage_id.clone()),
-                    created_at: now,
-                    scheduled_at: now,
-                    attempt_count: 0,
-                    last_error: None,
-                },
+                &retry.work_item(WorkItemKind::InvokeAgent, &retry_payload)?,
             )
             .await?;
-            sqlx::query("UPDATE runs SET status = ?1, current_state = ?2 WHERE id = ?3")
-                .bind(RunStatus::Running.to_string())
-                .bind(stage.stage_id.as_str())
-                .bind(run_id.to_string())
-                .execute(&mut **tx)
-                .await?;
+            retry.mark_run_running_tx(&mut tx).await?;
             tx.commit().await?;
             db::pool::log_write_transaction("orchestrator.P058EscalationRetry", tx_started);
 
@@ -4219,7 +3805,7 @@ impl Orchestrator {
                 run_id = %run_id,
                 stage_id = %stage.stage_id,
                 source_stage_execution_id = %stage.id,
-                retry_stage_execution_id = %new_stage.id,
+                retry_stage_execution_id = %retry.stage.id,
                 agent_id = %execution.agent_id,
                 policy_id = %policy.policy_id,
                 tier_id = %current_tier.tier_id,
@@ -4228,20 +3814,9 @@ impl Orchestrator {
                 to_backend_profile_id = %fallback.backend_profile_id,
                 "Scheduled P058 escalation retry from durable current tier"
             );
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Skipped,
-            });
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: new_stage.id,
-                status: StageStatus::Running,
-            });
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Running,
-            });
+            self.publish_stage_status(run_id, stage.id, StageStatus::Skipped);
+            self.publish_stage_status(run_id, retry.stage.id, StageStatus::Running);
+            self.publish_run_status(run_id, RunStatus::Running);
             projections::rebuild_all_for_run(&self.pool, run_id).await?;
             return Ok(true);
         }
@@ -4313,15 +3888,8 @@ impl Orchestrator {
             .await?;
         tx.commit().await?;
         db::pool::log_write_transaction(operation_name, tx_started);
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Failed,
-        });
-        let _ = self.events.send(DomainEvent::RunStatusChanged {
-            run_id,
-            status: RunStatus::Blocked,
-        });
+        self.publish_stage_status(run_id, stage.id, StageStatus::Failed);
+        self.publish_run_status(run_id, RunStatus::Blocked);
         projections::rebuild_all_for_run(&self.pool, run_id).await?;
         Ok(())
     }
@@ -4358,39 +3926,23 @@ impl Orchestrator {
                 WorkItemKind::InvokeAgent,
                 Some(run_id),
                 Some(stage.stage_id.clone()),
-                serde_json::json!({
+                invoke_payload_with_agent(agent, serde_json::json!({
                     "run_id": run_id.to_string(),
                     "stage_id": stage.stage_id,
                     "stage_execution_id": stage.id.to_string(),
                     "task_name": stage.stage_id,
                     "task_inputs": Vec::<String>::new(),
                     "task_outputs": Vec::<String>::new(),
-                    "agent_id": agent.agent_id,
-                    "backend_profile_id": agent.backend_profile_id,
-                    "provider": agent.provider,
-                    "model": agent.model,
-                    "effort": agent.effort,
-                    "max_turns": agent.max_turns,
-                    "temperature": agent.temperature,
-                    "permission_profile": agent.permission_profile,
-                    "skill_ref": agent.skill_ref,
-                    "skill_role": agent.skill_role,
-                    "skill_snapshot_hash": agent.skill_snapshot_hash,
-                    "requested_mcp_server_ids": agent.requested_mcp_server_ids,
-                    "xcode_broker_required": agent.xcode_broker_required,
-                    "xcode_shim_injection_signal": agent.xcode_shim_injection_signal,
-                    "requires_xcode_host_execution": agent.requires_xcode_host_execution,
+
                     "output_contract": agent.output_contract,
                     "prompt": prompt,
                     "task_index": task_index,
                     "total_tasks": total_tasks,
-                    "worktree_write_enabled": agent.worktree_write_enabled,
-                    "worktree_strategy": agent.worktree_strategy,
+
                     "legacy_broad_discovery_policy": workflow::plan::LegacyBroadDiscoveryPolicy::Disabled,
-                    "session_reuse_scope": agent.session_reuse_scope,
-                    "session_family_id": agent.session_family_id,
+
                     "declared_outputs": Vec::<crate::contracts::DeclaredOutput>::new(),
-                }),
+                })),
             )
             .await
     }
@@ -4556,56 +4108,30 @@ impl Orchestrator {
         // Build proposal fingerprint from plan metadata.
         let fingerprint = self.build_proposal_fingerprint(run, plan).await;
 
-        // Build input snapshot hashes.
-        let routing_metadata_hash = {
-            let mut hasher = Sha256::new();
-            for b in &plan.dynamic_candidate_bindings {
-                hasher.update(b.routing_metadata_hash.as_bytes());
-            }
-            format!("{:x}", hasher.finalize())
-        };
-        let candidate_binding_hash = {
-            let mut hasher = Sha256::new();
-            for b in &plan.dynamic_candidate_bindings {
-                hasher.update(b.binding_id.as_bytes());
-                hasher.update(b.agent_id.as_bytes());
-            }
-            format!("{:x}", hasher.finalize())
-        };
-        let evidence_hash = {
-            let mut hasher = Sha256::new();
-            for er in &fingerprint.evidence_refs {
-                hasher.update(er.hash.as_bytes());
-            }
-            format!("{:x}", hasher.finalize())
-        };
-        let override_hash = if routing_options.force_include.is_empty()
-            && routing_options.force_exclude.is_empty()
-        {
-            None
-        } else {
-            let mut hasher = Sha256::new();
-            for inc in &routing_options.force_include {
-                hasher.update(inc.as_bytes());
-            }
-            for exc in &routing_options.force_exclude {
-                hasher.update(exc.as_bytes());
-            }
-            Some(format!("{:x}", hasher.finalize()))
-        };
-
+        let bindings = &plan.dynamic_candidate_bindings;
+        let include = &routing_options.force_include;
+        let exclude = &routing_options.force_exclude;
         let input_hashes = domain::routing::InputSnapshotHashes {
             workflow_snapshot_hash: plan.workflow_snapshot_hash.clone(),
             catalog_snapshot_hash: plan.catalog_snapshot_hash.clone(),
-            routing_metadata_hash,
-            candidate_binding_hash,
-            evidence_hash,
-            override_hash,
+            routing_metadata_hash: hash_routing_inputs(
+                bindings.iter().map(|b| b.routing_metadata_hash.as_str()),
+            ),
+            candidate_binding_hash: hash_routing_inputs(
+                bindings
+                    .iter()
+                    .flat_map(|b| [b.binding_id.as_str(), b.agent_id.as_str()]),
+            ),
+            evidence_hash: hash_routing_inputs(
+                fingerprint.evidence_refs.iter().map(|e| e.hash.as_str()),
+            ),
+            override_hash: (!include.is_empty() || !exclude.is_empty())
+                .then(|| hash_routing_inputs(include.iter().chain(exclude).map(String::as_str))),
         };
 
         // Execute the routing algorithm, or synthesize a fixed-quartet plan for
         // rollback mode so dynamic workflows still dispatch reviewers.
-        let outcome = if is_legacy {
+        let legacy_outcome = || {
             crate::proposal_review_router::build_legacy_fixed_routing_outcome(
                 run_id,
                 &stage.stage_id,
@@ -4614,6 +4140,31 @@ impl Orchestrator {
                 &fingerprint,
                 &input_hashes,
             )
+        };
+        let persist_legacy_plan = async |error_message: &'static str| -> Result<String> {
+            let crate::proposal_review_router::RoutingOutcome::Success {
+                plan: legacy_plan,
+                receipt,
+                system_execution,
+            } = legacy_outcome()
+            else {
+                anyhow::bail!(error_message);
+            };
+            self.persist_routing_success_artifact(
+                run_id,
+                run,
+                stage,
+                &legacy_plan,
+                &receipt,
+                &system_execution,
+                "agent-selection-plan.v1.json",
+                "agent_selection_plan_v1",
+            )
+            .await?;
+            Ok(legacy_plan.plan_hash)
+        };
+        let outcome = if is_legacy {
+            legacy_outcome()
         } else {
             crate::proposal_review_router::route_proposal_reviewers(
                 run_id,
@@ -4677,40 +4228,14 @@ impl Orchestrator {
                 });
 
                 if is_shadow {
-                    let legacy_outcome =
-                        crate::proposal_review_router::build_legacy_fixed_routing_outcome(
-                            run_id,
-                            &stage.stage_id,
-                            stage.attempt_number,
-                            &plan.dynamic_candidate_bindings,
-                            &fingerprint,
-                            &input_hashes,
-                        );
-                    let crate::proposal_review_router::RoutingOutcome::Success {
-                        plan: legacy_plan,
-                        receipt: legacy_receipt,
-                        system_execution: legacy_system_execution,
-                    } = legacy_outcome
-                    else {
-                        anyhow::bail!(
-                            "P060: shadow_dynamic failed to synthesize legacy fixed dispatch plan"
-                        );
-                    };
-                    self.persist_routing_success_artifact(
-                        run_id,
-                        run,
-                        stage,
-                        &legacy_plan,
-                        &legacy_receipt,
-                        &legacy_system_execution,
-                        "agent-selection-plan.v1.json",
-                        "agent_selection_plan_v1",
+                    let legacy_plan_hash = persist_legacy_plan(
+                        "P060: shadow_dynamic failed to synthesize legacy fixed dispatch plan",
                     )
                     .await?;
                     info!(
                         run_id = %run_id,
                         dynamic_plan_hash = %selection_plan.plan_hash,
-                        legacy_plan_hash = %legacy_plan.plan_hash,
+                        legacy_plan_hash = %legacy_plan_hash,
                         "P060: Shadow routing recorded — dispatching legacy fixed quartet"
                     );
                     return Ok(true);
@@ -4749,40 +4274,11 @@ impl Orchestrator {
                         status: "shadow_failed".to_string(),
                         plan_hash: None,
                     });
-                    let legacy_outcome =
-                        crate::proposal_review_router::build_legacy_fixed_routing_outcome(
-                            run_id,
-                            &stage.stage_id,
-                            stage.attempt_number,
-                            &plan.dynamic_candidate_bindings,
-                            &fingerprint,
-                            &input_hashes,
-                        );
-                    let crate::proposal_review_router::RoutingOutcome::Success {
-                        plan: legacy_plan,
-                        receipt: legacy_receipt,
-                        system_execution: legacy_system_execution,
-                    } = legacy_outcome
-                    else {
-                        anyhow::bail!(
-                            "P060: shadow_dynamic failure fallback failed to synthesize legacy fixed dispatch plan"
-                        );
-                    };
-                    self.persist_routing_success_artifact(
-                        run_id,
-                        run,
-                        stage,
-                        &legacy_plan,
-                        &legacy_receipt,
-                        &legacy_system_execution,
-                        "agent-selection-plan.v1.json",
-                        "agent_selection_plan_v1",
-                    )
-                    .await?;
+                    let legacy_plan_hash = persist_legacy_plan("P060: shadow_dynamic failure fallback failed to synthesize legacy fixed dispatch plan").await?;
                     info!(
                         run_id = %run_id,
                         failure = %failure_kind,
-                        legacy_plan_hash = %legacy_plan.plan_hash,
+                        legacy_plan_hash = %legacy_plan_hash,
                         "P060: Shadow routing failure recorded — dispatching legacy fixed quartet"
                     );
                     return Ok(true);
@@ -4806,16 +4302,8 @@ impl Orchestrator {
                     now,
                 )
                 .await?;
-                let _ = self.events.send(DomainEvent::StageStatusChanged {
-                    run_id,
-                    stage_execution_id: stage.id,
-                    status: StageStatus::Failed,
-                });
-                runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Blocked,
-                });
+                self.publish_stage_status(run_id, stage.id, StageStatus::Failed);
+                self.set_run_status(run_id, RunStatus::Blocked).await?;
 
                 Ok(true)
             }
@@ -5141,11 +4629,7 @@ impl Orchestrator {
             now,
         )
         .await?;
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Completed,
-        });
+        self.publish_stage_status(run_id, stage.id, StageStatus::Completed);
         Ok(())
     }
 
@@ -5775,44 +5259,31 @@ impl Orchestrator {
             };
             let declared_outputs = build_declared_outputs(&task, plan, run);
             let now = Utc::now();
-            let payload = serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": stage.stage_id,
-                "stage_execution_id": stage.id.to_string(),
-                "task_name": task.task_name,
-                "task_inputs": task.inputs,
-                "task_outputs": task.outputs,
-                "agent_id": task.agent.agent_id,
-                "backend_profile_id": task.agent.backend_profile_id,
-                "provider": task.agent.provider,
-                "model": task.agent.model,
-                "effort": task.agent.effort,
-                "max_turns": task.agent.max_turns,
-                "temperature": task.agent.temperature,
-                "permission_profile": task.agent.permission_profile,
-                "skill_ref": task.agent.skill_ref,
-                "skill_role": task.agent.skill_role,
-                "skill_snapshot_hash": task.agent.skill_snapshot_hash,
-                "requested_mcp_server_ids": task.agent.requested_mcp_server_ids,
-                "xcode_broker_required": task.agent.xcode_broker_required,
-                "xcode_shim_injection_signal": task.agent.xcode_shim_injection_signal,
-                "requires_xcode_host_execution": task.agent.requires_xcode_host_execution,
-                "output_contract": task.agent.output_contract,
-                "prompt": prompt,
-                "task_index": idx,
-                "total_tasks": total_tasks,
-                "worktree_write_enabled": task.agent.worktree_write_enabled,
-                "worktree_strategy": task.agent.worktree_strategy,
-                "legacy_broad_discovery_policy": plan.legacy_broad_discovery_policy,
-                "session_reuse_scope": task.agent.session_reuse_scope,
-                "session_family_id": task.agent.session_family_id,
-                "declared_outputs": declared_outputs,
-                "provider_health_fallback": provider_health_fallback,
-                "p060_dynamic_phase": 0,
-                "p060_dispatch_mode": selection_plan.mode.to_string(),
-                "p060_plan_hash": selection_plan.plan_hash,
-                "p060_binding_id": binding.binding_id,
-            });
+            let payload = invoke_payload_with_agent(
+                &task.agent,
+                serde_json::json!({
+                    "run_id": run_id.to_string(),
+                    "stage_id": stage.stage_id,
+                    "stage_execution_id": stage.id.to_string(),
+                    "task_name": task.task_name,
+                    "task_inputs": task.inputs,
+                    "task_outputs": task.outputs,
+
+                    "output_contract": task.agent.output_contract,
+                    "prompt": prompt,
+                    "task_index": idx,
+                    "total_tasks": total_tasks,
+
+                    "legacy_broad_discovery_policy": plan.legacy_broad_discovery_policy,
+
+                    "declared_outputs": declared_outputs,
+                    "provider_health_fallback": provider_health_fallback,
+                    "p060_dynamic_phase": 0,
+                    "p060_dispatch_mode": selection_plan.mode.to_string(),
+                    "p060_plan_hash": selection_plan.plan_hash,
+                    "p060_binding_id": binding.binding_id,
+                }),
+            );
             let item = WorkItem {
                 id: work_item_id,
                 kind: WorkItemKind::InvokeAgent,
@@ -5919,15 +5390,8 @@ impl Orchestrator {
             "orchestrator.DynamicPromptFinalizationFailure",
             tx_started,
         );
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Blocked,
-        });
-        let _ = self.events.send(DomainEvent::RunStatusChanged {
-            run_id,
-            status: RunStatus::Blocked,
-        });
+        self.publish_stage_status(run_id, stage.id, StageStatus::Blocked);
+        self.publish_run_status(run_id, RunStatus::Blocked);
         Ok(())
     }
 
@@ -6138,12 +5602,7 @@ impl Orchestrator {
 
         if state.is_end {
             let now = Utc::now();
-            self.mark_run_completed_and_refresh(run_id, now).await?;
-            self.enqueue_steward_analysis(Some(run_id)).await?;
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Completed,
-            });
+            self.complete_run(run_id, now, None).await?;
             return Ok(());
         }
 
@@ -6343,12 +5802,7 @@ impl Orchestrator {
         // No transition matched — check if run should complete or block.
         if state.transitions.is_empty() || state.is_end {
             let now = Utc::now();
-            self.mark_run_completed_and_refresh(run_id, now).await?;
-            self.enqueue_steward_analysis(Some(run_id)).await?;
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Completed,
-            });
+            self.complete_run(run_id, now, None).await?;
         } else {
             info!(
                 run_id = %run_id,
@@ -6543,11 +5997,7 @@ impl Orchestrator {
 
         if let Ok(Some(run)) = runs::find_by_id(&self.pool, run_id).await {
             if run.status != RunStatus::Blocked {
-                runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Blocked,
-                });
+                self.set_run_status(run_id, RunStatus::Blocked).await?;
             }
         }
         // P017 Phase B: attempt mediation initiation for eligible conflicts.
@@ -6889,47 +6339,34 @@ impl Orchestrator {
         };
 
         let work_item_id = format!("p017-mediation:{}:0", mediation_id);
-        let payload = serde_json::json!({
-            "run_id": run_id.to_string(),
-            "stage_id": conflict.current_state_id,
-            "stage_execution_id": serde_json::Value::Null,
-            "task_name": format!("mediation_{}", mediation_id),
-            "task_inputs": Vec::<String>::new(),
-            "task_outputs": ["lead_resolution"],
-            "declared_outputs": declared_outputs,
-            "agent_id": lead.agent_id,
-            "backend_profile_id": lead.backend_profile_id,
-            "provider": lead.provider,
-            "model": lead.model,
-            "effort": lead.effort,
-            "max_turns": lead.max_turns,
-            "temperature": lead.temperature,
-            "permission_profile": lead.permission_profile,
-            "skill_ref": lead.skill_ref,
-            "skill_role": lead.skill_role,
-            "skill_snapshot_hash": lead.skill_snapshot_hash,
-            "requested_mcp_server_ids": lead.requested_mcp_server_ids,
-            "xcode_broker_required": lead.xcode_broker_required,
-            "xcode_shim_injection_signal": lead.xcode_shim_injection_signal,
-            "requires_xcode_host_execution": lead.requires_xcode_host_execution,
-            "output_contract": lead_resolution_contract_id,
-            "mediation_origin": "p017_conflict",
-            "conflict_or_escalation_id": conflict.conflict_id,
-            "prompt": prompt,
-            "task_index": 0,
-            "total_tasks": 1,
-            "worktree_write_enabled": lead.worktree_write_enabled,
-            "worktree_strategy": lead.worktree_strategy,
-            "legacy_broad_discovery_policy": plan.legacy_broad_discovery_policy,
-            "session_reuse_scope": lead.session_reuse_scope,
-            "session_family_id": lead.session_family_id,
-            "owner_kind": "lead_conflict_mediation",
-            "owner_id": mediation_id,
-            "origin_stage_id": conflict.current_state_id,
-            "origin_stage_execution_id": conflict.stage_execution_id,
-            "mediation_record_id": mediation_id,
-            "conflict_fingerprint": conflict.conflict_fingerprint,
-        });
+        let payload = invoke_payload_with_agent(
+            lead,
+            serde_json::json!({
+                "run_id": run_id.to_string(),
+                "stage_id": conflict.current_state_id,
+                "stage_execution_id": serde_json::Value::Null,
+                "task_name": format!("mediation_{}", mediation_id),
+                "task_inputs": Vec::<String>::new(),
+                "task_outputs": ["lead_resolution"],
+                "declared_outputs": declared_outputs,
+
+                "output_contract": lead_resolution_contract_id,
+                "mediation_origin": "p017_conflict",
+                "conflict_or_escalation_id": conflict.conflict_id,
+                "prompt": prompt,
+                "task_index": 0,
+                "total_tasks": 1,
+
+                "legacy_broad_discovery_policy": plan.legacy_broad_discovery_policy,
+
+                "owner_kind": "lead_conflict_mediation",
+                "owner_id": mediation_id,
+                "origin_stage_id": conflict.current_state_id,
+                "origin_stage_execution_id": conflict.stage_execution_id,
+                "mediation_record_id": mediation_id,
+                "conflict_fingerprint": conflict.conflict_fingerprint,
+            }),
+        );
         crate::agent_mission_context::validate_persisted_v1_payload_prompt(plan, &payload)?;
         Ok(WorkItem {
             id: work_item_id,
@@ -7423,28 +6860,10 @@ impl Orchestrator {
             .with_required_artifact(artifact_name);
         };
 
-        let resolved = resolve_path_template(
-            path_template,
-            &run.workspace_root,
-            run.chainworks_meta_root.as_deref(),
-        );
-        if std::path::Path::new(&resolved).exists() {
+        if existing_artifact_path(run, artifact_name, path_template).is_some() {
             return ClassifiedConditionEvaluation::matched()
                 .with_required_artifact(artifact_name)
                 .with_source_artifact(artifact_name);
-        }
-        if run.chainworks_meta_root.is_none() {
-            for suffix in &[
-                artifact_name.to_string(),
-                format!("{}/{}", run.id, artifact_name),
-            ] {
-                let path = format!("{}/{}", run.artifact_root, suffix);
-                if std::path::Path::new(&path).exists() {
-                    return ClassifiedConditionEvaluation::matched()
-                        .with_required_artifact(artifact_name)
-                        .with_source_artifact(artifact_name);
-                }
-            }
         }
 
         ClassifiedConditionEvaluation::missing_input(format!(
@@ -7702,59 +7121,7 @@ impl Orchestrator {
                 .await;
         }
 
-        match crate::run_carry_forward::inputs::output_for_predicate(
-            &self.pool,
-            run,
-            plan,
-            artifact_name,
-        )
-        .await
-        {
-            Ok(crate::run_carry_forward::inputs::OutputResolution::OrdinaryRun) => {}
-            Ok(crate::run_carry_forward::inputs::OutputResolution::Output(input)) => {
-                return extract_json_field(
-                    &serde_json::from_str::<serde_json::Value>(&input.content).ok()?,
-                    field_name,
-                );
-            }
-            _ => return None,
-        }
-
-        // Find the artifact file path
-        let path = if let Some(template) = plan.artifact_paths.get(artifact_name) {
-            let resolved = resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
-            if std::path::Path::new(&resolved).exists() {
-                resolved
-            } else if run.chainworks_meta_root.is_none() {
-                // Legacy fallback: try artifact_root (only for pre-P050 runs).
-                // P050: Post-P050 runs must NOT fall back to shared artifact_root.
-                let alt = format!("{}/{}", run.artifact_root, artifact_name);
-                if std::path::Path::new(&alt).exists() {
-                    alt
-                } else {
-                    let alt2 = format!("{}/{}/{}", run.artifact_root, run.id, artifact_name);
-                    if std::path::Path::new(&alt2).exists() {
-                        alt2
-                    } else {
-                        return None;
-                    }
-                }
-            } else {
-                // Post-P050 run: no artifact_root fallback — canonical path is the only truth.
-                return None;
-            }
-        } else {
-            return None;
-        };
-
-        // Read and parse JSON
-        let content = std::fs::read_to_string(&path).ok()?;
-        let json: serde_json::Value = serde_json::from_str(&content).ok()?;
-
+        let json = self.read_artifact_json(artifact_name, run, plan).await?;
         extract_json_field(&json, field_name)
     }
 
@@ -7778,33 +7145,8 @@ impl Orchestrator {
             }
             _ => return None,
         }
-        let path = if let Some(template) = plan.artifact_paths.get(artifact_name) {
-            let resolved = resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
-            if std::path::Path::new(&resolved).exists() {
-                resolved
-            } else if run.chainworks_meta_root.is_none() {
-                let alt = format!("{}/{}", run.artifact_root, artifact_name);
-                if std::path::Path::new(&alt).exists() {
-                    alt
-                } else {
-                    let alt2 = format!("{}/{}/{}", run.artifact_root, run.id, artifact_name);
-                    if std::path::Path::new(&alt2).exists() {
-                        alt2
-                    } else {
-                        return None;
-                    }
-                }
-            } else {
-                return None;
-            }
-        } else {
-            return None;
-        };
-
+        let template = plan.artifact_paths.get(artifact_name)?;
+        let path = existing_artifact_path(run, artifact_name, template)?;
         let content = std::fs::read_to_string(&path).ok()?;
         serde_json::from_str(&content).ok()
     }
@@ -7846,31 +7188,19 @@ impl Orchestrator {
             RunEvaluation::Complete => {
                 info!(run_id = %run_id, "Run complete, marking completed");
                 let now = Utc::now();
-                self.mark_run_completed_and_refresh(run_id, now).await?;
-                self.enqueue_steward_analysis(Some(run_id)).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Completed,
-                });
+                self.complete_run(run_id, now, None).await?;
             }
 
             RunEvaluation::Failed => {
                 info!(run_id = %run_id, "All stages terminal, none succeeded — marking failed");
-                runs::update_status(&self.pool, run_id, RunStatus::Failed).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Failed,
-                });
+                self.set_run_status(run_id, RunStatus::Failed).await?;
             }
 
             RunEvaluation::WaitingApproval { stage_id } => {
                 info!(run_id = %run_id, stage_id = %stage_id, "Run waiting for approval");
                 if run.status != RunStatus::WaitingApproval {
-                    runs::update_status(&self.pool, run_id, RunStatus::WaitingApproval).await?;
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id,
-                        status: RunStatus::WaitingApproval,
-                    });
+                    self.set_run_status(run_id, RunStatus::WaitingApproval)
+                        .await?;
                 }
             }
 
@@ -7879,16 +7209,9 @@ impl Orchestrator {
                 if run.status == RunStatus::Cancelling {
                     let now = Utc::now();
                     runs::mark_cancelled(&self.pool, run_id, now).await?;
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id,
-                        status: RunStatus::Cancelled,
-                    });
+                    self.publish_run_status(run_id, RunStatus::Cancelled);
                 } else if run.status != RunStatus::Blocked {
-                    runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id,
-                        status: RunStatus::Blocked,
-                    });
+                    self.set_run_status(run_id, RunStatus::Blocked).await?;
                 }
             }
 
@@ -7898,19 +7221,11 @@ impl Orchestrator {
                 if let Some(stage) = stage {
                     info!(run_id = %run_id, stage_id = %stage.stage_id, "Activating next stage");
                     crate::agent_mission_context::validate_legacy_flat_invoke_agent(run)?;
-                    stages::update_status(&self.pool, stage.id, StageStatus::Running).await?;
-                    let _ = self.events.send(DomainEvent::StageStatusChanged {
-                        run_id,
-                        stage_execution_id: stage.id,
-                        status: StageStatus::Running,
-                    });
+                    self.set_stage_status(run_id, stage.id, StageStatus::Running)
+                        .await?;
 
                     if !matches!(run.status, RunStatus::Running) {
-                        runs::update_status(&self.pool, run_id, RunStatus::Running).await?;
-                        let _ = self.events.send(DomainEvent::RunStatusChanged {
-                            run_id,
-                            status: RunStatus::Running,
-                        });
+                        self.set_run_status(run_id, RunStatus::Running).await?;
                     }
 
                     // Use per-stage provider if available, else env default.
@@ -7974,6 +7289,27 @@ fn latest_stage_execution_id_for_state(
         .filter(|stage| stage.stage_id == current_state_id)
         .max_by_key(|stage| (stage.iteration, stage.attempt_number, stage.started_at))
         .map(|stage| stage.id.to_string())
+}
+
+/// Only legacy runs without a frozen meta root may fall back to artifact_root.
+fn existing_artifact_path(run: &domain::run::Run, name: &str, template: &str) -> Option<String> {
+    let resolved = resolve_path_template(
+        template,
+        &run.workspace_root,
+        run.chainworks_meta_root.as_deref(),
+    );
+    if Path::new(&resolved).exists() {
+        return Some(resolved);
+    }
+    if run.chainworks_meta_root.is_some() {
+        return None;
+    }
+    [
+        format!("{}/{}", run.artifact_root, name),
+        format!("{}/{}/{}", run.artifact_root, run.id, name),
+    ]
+    .into_iter()
+    .find(|path| Path::new(path).exists())
 }
 
 fn read_json_file(path: &str) -> Option<serde_json::Value> {
@@ -8052,6 +7388,14 @@ fn advisory_evidence_refs_for_hint(
         ));
     }
     refs
+}
+
+fn hash_routing_inputs<'a>(inputs: impl IntoIterator<Item = &'a str>) -> String {
+    let mut hasher = Sha256::new();
+    for input in inputs {
+        hasher.update(input.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
 }
 
 fn sha256_prefixed_json<T: serde::Serialize + ?Sized>(value: &T) -> String {
@@ -8479,6 +7823,20 @@ async fn select_run_local_health_fallback_profile(
         );
     }
     Ok(None)
+}
+
+/// The same frozen authority is used for fresh invokes and replacement of a retry's agent.
+fn invoke_payload_with_agent(
+    agent: &workflow::plan::ResolvedAgent,
+    dispatch: serde_json::Value,
+) -> serde_json::Value {
+    let mut payload = serde_json::Map::new();
+    replace_invoke_payload_agent_authority(&mut payload, agent);
+    let serde_json::Value::Object(fields) = dispatch else {
+        unreachable!("invoke dispatch fields are an object");
+    };
+    payload.extend(fields);
+    serde_json::Value::Object(payload)
 }
 
 fn replace_invoke_payload_agent_authority(
@@ -8964,6 +8322,17 @@ fn extract_json_field(json: &serde_json::Value, field_name: &str) -> Option<serd
 
 /// Check if an InvokeAgent work item's payload belongs to a specific stage execution.
 /// Parses the `stage_execution_id` field from the JSON payload and compares it.
+fn invokes_for_stage(
+    items: &[WorkItem],
+    stage_id: StageExecutionId,
+) -> impl Iterator<Item = &WorkItem> {
+    let stage_id = stage_id.to_string();
+    items.iter().filter(move |item| {
+        item.kind == WorkItemKind::InvokeAgent
+            && payload_matches_stage_execution(&item.payload_json, &stage_id)
+    })
+}
+
 fn payload_matches_stage_execution(payload_json: &str, expected_se_id: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(payload_json)
         .ok()
@@ -10321,6 +9690,7 @@ mod tests {
     mod reviewer_retry;
     mod worktree_strategy;
     use super::*;
+    use crate::test_workflow::{full_mvp_plan, json_output_schema};
     use chrono::{Duration, Utc};
     use db::pool::create_pool;
     use db::repos::{
@@ -10436,8 +9806,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn approved_proposal_snapshot_requires_valid_rollout_contract() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -10512,8 +9881,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn approved_proposal_registration_requires_valid_rollout_contract() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (_, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -10556,6 +9924,12 @@ mod tests {
             snapshot.is_none(),
             "existing approved_proposal file must not be registered without a valid rollout_contract_v1"
         );
+    }
+
+    async fn orchestration_db() -> (SqlitePool, Orchestrator) {
+        let pool = test_pool().await;
+        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        (pool, orchestrator)
     }
 
     fn test_run(run_id: RunId) -> Run {
@@ -10616,8 +9990,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_094_links_boundary_approval_request_to_created_approval() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -10711,8 +10084,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_094_no_progress_verification_is_server_owned_from_prior_boundary_truth() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let run = test_run(run_id);
@@ -10860,14 +10232,7 @@ mod tests {
 
     #[test]
     fn idea_is_delivered_once_in_task_and_owner_prompts() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let mut plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
+        let mut plan = full_mvp_plan();
         let mut run = test_run(RunId::new());
         run.current_state = Some(plan.initial_state.clone());
         let mut idea = test_idea(run.idea_id);
@@ -10977,14 +10342,9 @@ mod tests {
         output_schemas.insert(
             "proposal_review_po".into(),
             OutputSchema {
-                contract_id: "proposal_review_v1".into(),
-                format: "json".into(),
-                human_format: None,
-                machine_format: Some("json".into()),
-                validation_mode: Some("strict_structured".into()),
                 normalized_artifact_name: Some("proposal_review_normalized".into()),
                 raw_artifact_name: Some("proposal_review_raw".into()),
-                required_fields: vec!["agent_id".into(), "verdict".into()],
+                ..json_output_schema("proposal_review_v1", &["agent_id", "verdict"])
             },
         );
 
@@ -11102,14 +10462,7 @@ mod tests {
 
     #[test]
     fn persisted_dynamic_health_fallback_payload_uses_frozen_target_profile_authority() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .expect("full MVP plan must compile");
+        let plan = full_mvp_plan();
         assert_eq!(
             plan.mission_context_version.as_deref(),
             Some("agent_mission_context_v1")
@@ -12367,14 +11720,7 @@ mod tests {
 
     #[test]
     fn proposal_058_lead_mediation_replaces_complete_source_agent_authority() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
+        let plan = full_mvp_plan();
         let lead = resolved_agent_from_plan(&plan, "lead_orchestrator")
             .expect("frozen plan must contain the system lead");
         let state = plan.states.get(&plan.initial_state).unwrap();
@@ -12638,6 +11984,77 @@ mod tests {
         );
     }
 
+    async fn run_for_active_idea(
+        pool: &SqlitePool,
+        title: &str,
+        body: &str,
+        now: chrono::DateTime<Utc>,
+    ) -> Run {
+        let idea = domain::idea::Idea {
+            id: IdeaId::new(),
+            title: title.into(),
+            body: body.into(),
+            status: domain::idea::IdeaStatus::Active,
+            created_at: now,
+            ..crate::test_records::idea()
+        };
+        db::repos::ideas::insert(pool, &idea).await.unwrap();
+
+        let run_id = RunId::new();
+        let mut run = test_run(run_id);
+        run.idea_id = idea.id;
+        run
+    }
+
+    async fn insert_completed_review(
+        pool: &SqlitePool,
+        run_id: RunId,
+        owner: &str,
+        now: chrono::DateTime<Utc>,
+    ) -> StageExecution {
+        let stage = StageExecution {
+            id: StageExecutionId::new(),
+            run_id,
+            stage_id: "review".into(),
+            label: "Review".into(),
+            status: StageStatus::Completed,
+            iteration: 1,
+            attempt_number: 1,
+            started_at: now,
+            completed_at: Some(now),
+            owner_agent: Some(owner.into()),
+            provider: Some("codex".into()),
+            model: Some("test".into()),
+            ..crate::test_records::stage_execution()
+        };
+        db::repos::stages::insert(pool, &stage).await.unwrap();
+        stage
+    }
+
+    fn review_plan(routes: &[(&str, &str)]) -> RunPlan {
+        let mut plan = test_plan();
+        let transitions = routes
+            .iter()
+            .map(|&(target, condition)| transition_to(target, condition))
+            .collect();
+        plan.states.insert(
+            "review".into(),
+            compiled_state("review", transitions, false),
+        );
+        for &(target, _) in routes {
+            plan.states
+                .insert(target.into(), compiled_state(target, Vec::new(), true));
+        }
+        plan
+    }
+
+    fn transition_to(state: &str, condition: &str) -> CompiledTransition {
+        CompiledTransition {
+            to: state.into(),
+            condition: condition.into(),
+        }
+    }
+
     fn compiled_state(
         id: &str,
         transitions: Vec<CompiledTransition>,
@@ -12757,26 +12174,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn agent_context_owner_validation_failure_enqueues_zero_provider_work() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
-        let state = plan
-            .states
-            .values()
-            .find(|state| state.tasks.is_empty() && !state.is_end)
-            .unwrap();
-        let stage = StageExecution {
+    fn running_stage_for_state(run_id: RunId, state: &CompiledState) -> StageExecution {
+        StageExecution {
             id: StageExecutionId::new(),
-            run_id: RunId::new(),
+            run_id,
             stage_id: state.id.clone(),
             label: state.label.clone(),
             status: StageStatus::Running,
@@ -12788,7 +12189,67 @@ mod tests {
             model: state.owner.model.clone(),
             stage_type: state.state_type.clone(),
             ..crate::test_records::stage_execution()
+        }
+    }
+
+    fn write_selection_plan(
+        root: &std::path::Path,
+        plan: &RunPlan,
+        bindings: &[domain::routing::CompiledDynamicAgentBinding],
+    ) {
+        let routing_dir = root.join("routing");
+        std::fs::create_dir_all(&routing_dir).unwrap();
+        let selected_agents = bindings
+            .iter()
+            .map(|binding| SelectedAgent {
+                agent_id: binding.agent_id.clone(),
+                routing_id: binding.routing_metadata.routing_id.clone(),
+                score: 1,
+                mandatory: true,
+                override_source: None,
+                score_terms: ScoreTerms::default(),
+                rationale: "fixture".into(),
+                evidence_refs: Vec::new(),
+                materialization_binding_id: binding.binding_id.clone(),
+            })
+            .collect();
+        let selection = AgentSelectionPlanV1 {
+            schema_version: "agent_selection_plan_v1".into(),
+            routing_rules_version: "fixture".into(),
+            proposal_md5: "fixture".into(),
+            plan_hash: "fixture-plan-hash".into(),
+            mode: ReviewRoutingMode::Dynamic,
+            fingerprint: vec!["fixture".into()],
+            selected_agents,
+            rejected_alternatives: Vec::new(),
+            ineligible_candidates: Vec::new(),
+            warnings: Vec::new(),
+            input_snapshot_hashes: InputSnapshotHashes {
+                workflow_snapshot_hash: plan.workflow_snapshot_hash.clone(),
+                catalog_snapshot_hash: plan.catalog_snapshot_hash.clone(),
+                routing_metadata_hash: "fixture".into(),
+                candidate_binding_hash: "fixture".into(),
+                evidence_hash: "fixture".into(),
+                override_hash: None,
+            },
         };
+        std::fs::write(
+            routing_dir.join("agent-selection-plan.v1.json"),
+            serde_json::to_vec(&selection).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn agent_context_owner_validation_failure_enqueues_zero_provider_work() {
+        let (pool, orchestrator) = orchestration_db().await;
+        let plan = full_mvp_plan();
+        let state = plan
+            .states
+            .values()
+            .find(|state| state.tasks.is_empty() && !state.is_end)
+            .unwrap();
+        let stage = running_stage_for_state(RunId::new(), state);
 
         let error = orchestrator
             .enqueue_invoke_agent_for_owner(
@@ -12813,16 +12274,8 @@ mod tests {
 
     #[tokio::test]
     async fn agent_context_corrupted_frozen_snapshot_enqueues_zero_provider_work() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
+        let (pool, orchestrator) = orchestration_db().await;
+        let plan = full_mvp_plan();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.workflow_yaml_path = Some("/must/not-be-read/workflow.yaml".into());
@@ -12849,16 +12302,8 @@ mod tests {
 
     #[tokio::test]
     async fn agent_context_dynamic_finalizer_failure_enqueues_and_materializes_zero_work() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
+        let (pool, orchestrator) = orchestration_db().await;
+        let plan = full_mvp_plan();
         let state = plan
             .states
             .values()
@@ -12867,62 +12312,12 @@ mod tests {
         let dynamic_parallel = state.dynamic_parallel.as_ref().unwrap();
         let binding = plan.dynamic_candidate_bindings.first().unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        let routing_dir = tmp.path().join("routing");
-        std::fs::create_dir_all(&routing_dir).unwrap();
-        let selection = AgentSelectionPlanV1 {
-            schema_version: "agent_selection_plan_v1".into(),
-            routing_rules_version: "fixture".into(),
-            proposal_md5: "fixture".into(),
-            plan_hash: "fixture-plan-hash".into(),
-            mode: ReviewRoutingMode::Dynamic,
-            fingerprint: vec!["fixture".into()],
-            selected_agents: vec![SelectedAgent {
-                agent_id: binding.agent_id.clone(),
-                routing_id: binding.routing_metadata.routing_id.clone(),
-                score: 1,
-                mandatory: true,
-                override_source: None,
-                score_terms: ScoreTerms::default(),
-                rationale: "fixture".into(),
-                evidence_refs: Vec::new(),
-                materialization_binding_id: binding.binding_id.clone(),
-            }],
-            rejected_alternatives: Vec::new(),
-            ineligible_candidates: Vec::new(),
-            warnings: Vec::new(),
-            input_snapshot_hashes: InputSnapshotHashes {
-                workflow_snapshot_hash: plan.workflow_snapshot_hash.clone(),
-                catalog_snapshot_hash: plan.catalog_snapshot_hash.clone(),
-                routing_metadata_hash: "fixture".into(),
-                candidate_binding_hash: "fixture".into(),
-                evidence_hash: "fixture".into(),
-                override_hash: None,
-            },
-        };
-        std::fs::write(
-            routing_dir.join("agent-selection-plan.v1.json"),
-            serde_json::to_vec(&selection).unwrap(),
-        )
-        .unwrap();
+        write_selection_plan(tmp.path(), &plan, std::slice::from_ref(binding));
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.artifact_root = tmp.path().to_string_lossy().into_owned();
         run.current_state = Some(state.id.clone());
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: state.id.clone(),
-            label: state.label.clone(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            owner_agent: Some(state.owner.agent_id.clone()),
-            provider: Some(state.owner.provider.clone()),
-            model: state.owner.model.clone(),
-            stage_type: state.state_type.clone(),
-            ..crate::test_records::stage_execution()
-        };
+        let stage = running_stage_for_state(run_id, state);
         let oversized = Idea {
             id: run.idea_id,
             title: String::new(),
@@ -13025,16 +12420,8 @@ mod tests {
 
     #[tokio::test]
     async fn agent_context_advance_run_missing_idea_settles_dynamic_stage_atomically() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
+        let (pool, orchestrator) = orchestration_db().await;
+        let plan = full_mvp_plan();
         let state = plan
             .states
             .values()
@@ -13042,43 +12429,7 @@ mod tests {
             .unwrap();
         let binding = plan.dynamic_candidate_bindings.first().unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        let routing_dir = tmp.path().join("routing");
-        std::fs::create_dir_all(&routing_dir).unwrap();
-        let selection = AgentSelectionPlanV1 {
-            schema_version: "agent_selection_plan_v1".into(),
-            routing_rules_version: "fixture".into(),
-            proposal_md5: "fixture".into(),
-            plan_hash: "fixture-plan-hash".into(),
-            mode: ReviewRoutingMode::Dynamic,
-            fingerprint: vec!["fixture".into()],
-            selected_agents: vec![SelectedAgent {
-                agent_id: binding.agent_id.clone(),
-                routing_id: binding.routing_metadata.routing_id.clone(),
-                score: 1,
-                mandatory: true,
-                override_source: None,
-                score_terms: ScoreTerms::default(),
-                rationale: "fixture".into(),
-                evidence_refs: Vec::new(),
-                materialization_binding_id: binding.binding_id.clone(),
-            }],
-            rejected_alternatives: Vec::new(),
-            ineligible_candidates: Vec::new(),
-            warnings: Vec::new(),
-            input_snapshot_hashes: InputSnapshotHashes {
-                workflow_snapshot_hash: plan.workflow_snapshot_hash.clone(),
-                catalog_snapshot_hash: plan.catalog_snapshot_hash.clone(),
-                routing_metadata_hash: "fixture".into(),
-                candidate_binding_hash: "fixture".into(),
-                evidence_hash: "fixture".into(),
-                override_hash: None,
-            },
-        };
-        std::fs::write(
-            routing_dir.join("agent-selection-plan.v1.json"),
-            serde_json::to_vec(&selection).unwrap(),
-        )
-        .unwrap();
+        write_selection_plan(tmp.path(), &plan, std::slice::from_ref(binding));
 
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -13095,21 +12446,7 @@ mod tests {
             &workflow_snapshot_json,
             &plan.catalog_snapshot_json,
         );
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: state.id.clone(),
-            label: state.label.clone(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            owner_agent: Some(state.owner.agent_id.clone()),
-            provider: Some(state.owner.provider.clone()),
-            model: state.owner.model.clone(),
-            stage_type: state.state_type.clone(),
-            ..crate::test_records::stage_execution()
-        };
+        let stage = running_stage_for_state(run_id, state);
         ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
         stages::insert(&pool, &stage).await.unwrap();
@@ -13146,16 +12483,8 @@ mod tests {
 
     #[tokio::test]
     async fn agent_context_late_dynamic_finalizer_failure_rolls_back_the_entire_fanout() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let mut plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
+        let (pool, orchestrator) = orchestration_db().await;
+        let mut plan = full_mvp_plan();
         let state = plan
             .states
             .values()
@@ -13181,68 +12510,14 @@ mod tests {
         second.resolved_agent_snapshot_json = serde_json::to_string(&invalid_agent).unwrap();
 
         let tmp = tempfile::tempdir().unwrap();
-        let routing_dir = tmp.path().join("routing");
-        std::fs::create_dir_all(&routing_dir).unwrap();
-        let selected_agents = bindings
-            .iter()
-            .map(|binding| SelectedAgent {
-                agent_id: binding.agent_id.clone(),
-                routing_id: binding.routing_metadata.routing_id.clone(),
-                score: 1,
-                mandatory: true,
-                override_source: None,
-                score_terms: ScoreTerms::default(),
-                rationale: "fixture".into(),
-                evidence_refs: Vec::new(),
-                materialization_binding_id: binding.binding_id.clone(),
-            })
-            .collect();
-        let selection = AgentSelectionPlanV1 {
-            schema_version: "agent_selection_plan_v1".into(),
-            routing_rules_version: "fixture".into(),
-            proposal_md5: "fixture".into(),
-            plan_hash: "fixture-plan-hash".into(),
-            mode: ReviewRoutingMode::Dynamic,
-            fingerprint: vec!["fixture".into()],
-            selected_agents,
-            rejected_alternatives: Vec::new(),
-            ineligible_candidates: Vec::new(),
-            warnings: Vec::new(),
-            input_snapshot_hashes: InputSnapshotHashes {
-                workflow_snapshot_hash: plan.workflow_snapshot_hash.clone(),
-                catalog_snapshot_hash: plan.catalog_snapshot_hash.clone(),
-                routing_metadata_hash: "fixture".into(),
-                candidate_binding_hash: "fixture".into(),
-                evidence_hash: "fixture".into(),
-                override_hash: None,
-            },
-        };
-        std::fs::write(
-            routing_dir.join("agent-selection-plan.v1.json"),
-            serde_json::to_vec(&selection).unwrap(),
-        )
-        .unwrap();
+        write_selection_plan(tmp.path(), &plan, &bindings);
 
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.artifact_root = tmp.path().to_string_lossy().into_owned();
         run.current_state = Some(state.id.clone());
         let idea = test_idea(run.idea_id);
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: state.id.clone(),
-            label: state.label.clone(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            owner_agent: Some(state.owner.agent_id.clone()),
-            provider: Some(state.owner.provider.clone()),
-            model: state.owner.model.clone(),
-            stage_type: state.state_type.clone(),
-            ..crate::test_records::stage_execution()
-        };
+        let stage = running_stage_for_state(run_id, &state);
         ideas::insert(&pool, &idea).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
         stages::insert(&pool, &stage).await.unwrap();
@@ -13374,8 +12649,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_context_dynamic_blocked_settlement_is_atomic_under_write_failure() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let run_id = RunId::new();
         let run = test_run(run_id);
         let stage = StageExecution {
@@ -13448,16 +12722,8 @@ mod tests {
 
     #[tokio::test]
     async fn agent_context_p017_finalizer_failure_preserves_unresolved_conflict_and_zero_work() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
+        let (pool, orchestrator) = orchestration_db().await;
+        let plan = full_mvp_plan();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.workflow_yaml_path = Some("examples/workflows/full-mvp-live.yaml".into());
@@ -13802,70 +13068,40 @@ mod tests {
         task.output_schemas.clear();
         task.output_schemas.insert(
             "implementation_progress".into(),
-            OutputSchema {
-                contract_id: "implementation_progress".into(),
-                format: "json".into(),
-                human_format: None,
-                machine_format: Some("json".into()),
-                validation_mode: Some("strict_structured".into()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "status".into(),
-                    "current_phase".into(),
-                    "completed_items".into(),
-                    "deferred_items".into(),
-                    "notes".into(),
+            json_output_schema(
+                "implementation_progress",
+                &[
+                    "status",
+                    "current_phase",
+                    "completed_items",
+                    "deferred_items",
+                    "notes",
                 ],
-            },
+            ),
         );
         task.output_schemas.insert(
             "implementation_self_assessment".into(),
-            OutputSchema {
-                contract_id: "implementation_self_assessment_v2".into(),
-                format: "json".into(),
-                human_format: None,
-                machine_format: Some("json".into()),
-                validation_mode: Some("strict_structured".into()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "status".into(),
-                    "implementation_complete".into(),
-                    "verification_green".into(),
-                    "remaining_code_tasks".into(),
-                    "handoff_tasks".into(),
-                    "known_risks".into(),
-                    "tests_run".into(),
-                    "docs_impacted".into(),
+            json_output_schema(
+                "implementation_self_assessment_v2",
+                &[
+                    "status",
+                    "implementation_complete",
+                    "verification_green",
+                    "remaining_code_tasks",
+                    "handoff_tasks",
+                    "known_risks",
+                    "tests_run",
+                    "docs_impacted",
                 ],
-            },
+            ),
         );
         task.output_schemas.insert(
             "changed_files_manifest".into(),
-            OutputSchema {
-                contract_id: "changed_files_manifest_v1".into(),
-                format: "json".into(),
-                human_format: None,
-                machine_format: Some("json".into()),
-                validation_mode: Some("strict_structured".into()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["status".into(), "files".into()],
-            },
+            json_output_schema("changed_files_manifest_v1", &["status", "files"]),
         );
         task.output_schemas.insert(
             "tests_result".into(),
-            OutputSchema {
-                contract_id: "tests_result_v1".into(),
-                format: "json".into(),
-                human_format: None,
-                machine_format: Some("json".into()),
-                validation_mode: Some("strict_structured".into()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["status".into(), "summary".into()],
-            },
+            json_output_schema("tests_result_v1", &["status", "summary"]),
         );
 
         let prompt = build_task_prompt(&task, &plan, &run, None, None, None)
@@ -13918,28 +13154,22 @@ mod tests {
         task.output_schemas.clear();
         task.output_schemas.insert(
             "proposal_review_summary".into(),
-            OutputSchema {
-                contract_id: "proposal_review_summary_v2".into(),
-                format: "json".into(),
-                human_format: None,
-                machine_format: Some("json".into()),
-                validation_mode: Some("strict_structured".into()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "pass".into(),
-                    "average_score".into(),
-                    "aggregate_score".into(),
-                    "min_individual_score".into(),
-                    "blocker_count".into(),
-                    "blocking_issues".into(),
-                    "summary".into(),
-                    "blocking_required_changes".into(),
-                    "advisory_follow_ups".into(),
-                    "recurring_themes".into(),
-                    "decision".into(),
+            json_output_schema(
+                "proposal_review_summary_v2",
+                &[
+                    "pass",
+                    "average_score",
+                    "aggregate_score",
+                    "min_individual_score",
+                    "blocker_count",
+                    "blocking_issues",
+                    "summary",
+                    "blocking_required_changes",
+                    "advisory_follow_ups",
+                    "recurring_themes",
+                    "decision",
                 ],
-            },
+            ),
         );
 
         let prompt = build_task_prompt(&task, &plan, &run, None, None, None)
@@ -13966,20 +13196,14 @@ mod tests {
         task.output_schemas.clear();
         task.output_schemas.insert(
             "proposal_decomposition_plan".into(),
-            OutputSchema {
-                contract_id: "proposal_decomposition_plan_v1".into(),
-                format: "json".into(),
-                human_format: None,
-                machine_format: Some("json".into()),
-                validation_mode: Some("strict_structured".into()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "schema_version".into(),
-                    "requires_split".into(),
-                    "implementation_start_decision".into(),
+            json_output_schema(
+                "proposal_decomposition_plan_v1",
+                &[
+                    "schema_version",
+                    "requires_split",
+                    "implementation_start_decision",
                 ],
-            },
+            ),
         );
 
         let prompt = build_task_prompt(&task, &plan, &run, None, None, None)
@@ -14386,14 +13610,8 @@ mod tests {
             task.output_schemas.insert(
                 output_name.to_string(),
                 OutputSchema {
-                    contract_id: contract_id.to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
                     normalized_artifact_name: Some(output_name.to_string()),
-                    raw_artifact_name: None,
-                    required_fields: vec!["status".to_string()],
+                    ..json_output_schema(contract_id, &["status"])
                 },
             );
 
@@ -14464,8 +13682,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn resolve_base_branch_prefers_frozen_snapshot_over_live_catalog_path() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (_, orchestrator) = orchestration_db().await;
         let mut run = test_run(RunId::new());
         run.agent_catalog_yaml_path = Some("/path/that/must/not/be/read/agents.yaml".to_string());
         run.catalog_snapshot_json = Some(
@@ -14492,8 +13709,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_057_controlled_artifact_does_not_fall_back_to_raw_file_truth() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let idea_id = IdeaId::new();
@@ -14564,8 +13780,7 @@ mod tests {
 
     #[tokio::test]
     async fn p039_seed_files_do_not_satisfy_exists_or_output_fields() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let mut run = test_run(RunId::new());
@@ -14631,8 +13846,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_057_controlled_exists_uses_active_contract_truth_not_raw_files() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let idea_id = IdeaId::new();
@@ -14719,8 +13933,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn proposal_057_controlled_artifact_fails_closed_without_async_lookup() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (_, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let mut run = test_run(RunId::new());
         run.workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -14746,8 +13959,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_exists_unknown_artifact_fails_closed() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (_, orchestrator) = orchestration_db().await;
         let run = test_run(RunId::new());
         let plan = test_plan();
 
@@ -14763,8 +13975,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_stale_failed_stage_reentry_is_ignored() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let now = Utc::now();
         let idea = domain::idea::Idea {
             id: IdeaId::new(),
@@ -14894,8 +14105,7 @@ permission_profiles:
 
     #[tokio::test(flavor = "multi_thread")]
     async fn retry_rows_do_not_skip_the_next_logical_iteration() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         let idea = test_idea(run.idea_id);
@@ -14946,34 +14156,21 @@ permission_profiles:
 
     #[tokio::test(flavor = "multi_thread")]
     async fn loop_budget_allows_final_cross_state_review_after_refinement() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "Loop budget".into(),
-            body: "final refinement should still be reviewed".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
+        let mut run = run_for_active_idea(
+            &pool,
+            "Loop budget",
+            "final refinement should still be reviewed",
+            now,
+        )
+        .await;
+        let run_id = run.id;
         run.current_state = Some("refine".into());
         db::repos::runs::insert(&pool, &run).await.unwrap();
 
         let mut plan = test_plan();
-        let mut refine = compiled_state(
-            "refine",
-            vec![CompiledTransition {
-                to: "review".into(),
-                condition: "true".into(),
-            }],
-            false,
-        );
+        let mut refine = compiled_state("refine", vec![transition_to("review", "true")], false);
         refine.loop_config = Some(CompiledLoop {
             counter: "proposal_revision_count".into(),
             max: 2,
@@ -15036,36 +14233,18 @@ permission_profiles:
 
     #[tokio::test(flavor = "multi_thread")]
     async fn loop_budget_blocks_entering_exhausted_loop_state() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "Loop budget".into(),
-            body: "do not enter exhausted loop".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
+        let mut run =
+            run_for_active_idea(&pool, "Loop budget", "do not enter exhausted loop", now).await;
+        let run_id = run.id;
         run.current_state = Some("review".into());
         db::repos::runs::insert(&pool, &run).await.unwrap();
 
         let mut plan = test_plan();
         plan.states.insert(
             "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "true".into(),
-                }],
-                false,
-            ),
+            compiled_state("review", vec![transition_to("refine", "true")], false),
         );
         let mut refine = compiled_state("refine", Vec::new(), false);
         refine.loop_config = Some(CompiledLoop {
@@ -15172,23 +14351,12 @@ permission_profiles:
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_persists_no_match_workflow_conflict() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P017".into(),
-            body: "workflow conflict runtime wiring".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
+        let mut run =
+            run_for_active_idea(&pool, "P017", "workflow conflict runtime wiring", now).await;
+        let run_id = run.id;
         run.workspace_root = tmp.path().to_string_lossy().into_owned();
         let meta_root = tmp.path().join(".chainworks/runs").join(run_id.to_string());
         run.chainworks_meta_root = Some(meta_root.to_string_lossy().into_owned());
@@ -15201,37 +14369,9 @@ permission_profiles:
         .unwrap();
         db::repos::runs::insert(&pool, &run).await.unwrap();
 
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("proposal_reviewer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            ..crate::test_records::stage_execution()
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
+        let stage = insert_completed_review(&pool, run_id, "proposal_reviewer", now).await;
 
-        let mut plan = test_plan();
-        plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "false".into(),
-                }],
-                false,
-            ),
-        );
-        plan.states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
+        let plan = review_plan(&[("refine", "false")]);
 
         orchestrator
             .evaluate_and_transition(run_id, "review", &plan, &[stage.clone()])
@@ -15314,43 +14454,22 @@ permission_profiles:
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_records_non_blocking_advisory_rejection() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P017".into(),
-            body: "workflow advisory rejection runtime wiring".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
+        let mut run = run_for_active_idea(
+            &pool,
+            "P017",
+            "workflow advisory rejection runtime wiring",
+            now,
+        )
+        .await;
+        let run_id = run.id;
         run.workspace_root = tmp.path().to_string_lossy().into_owned();
         run.chainworks_meta_root = Some(tmp.path().to_string_lossy().into_owned());
         db::repos::runs::insert(&pool, &run).await.unwrap();
 
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("proposal_reviewer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            ..crate::test_records::stage_execution()
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
+        let stage = insert_completed_review(&pool, run_id, "proposal_reviewer", now).await;
 
         let raw_run_state_path = tmp.path().join("state/run-state.json");
         std::fs::create_dir_all(raw_run_state_path.parent().unwrap()).unwrap();
@@ -15384,20 +14503,7 @@ permission_profiles:
         .unwrap();
         tx.commit().await.unwrap();
 
-        let mut plan = test_plan();
-        plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "true".into(),
-                }],
-                false,
-            ),
-        );
-        plan.states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
+        let plan = review_plan(&[("refine", "true")]);
 
         orchestrator
             .evaluate_and_transition(run_id, "review", &plan, &[stage.clone()])
@@ -15455,43 +14561,17 @@ permission_profiles:
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_blocks_conflicted_proposal_review_summary() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P017".into(),
-            body: "aggregate transition truth conflict".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
+        let mut run =
+            run_for_active_idea(&pool, "P017", "aggregate transition truth conflict", now).await;
+        let run_id = run.id;
         run.workspace_root = tmp.path().to_string_lossy().into_owned();
         run.chainworks_meta_root = Some(tmp.path().to_string_lossy().into_owned());
         db::repos::runs::insert(&pool, &run).await.unwrap();
 
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("lead_orchestrator".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            ..crate::test_records::stage_execution()
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
+        let stage = insert_completed_review(&pool, run_id, "lead_orchestrator", now).await;
 
         let summary_path = tmp.path().join("reviews/proposal/summary.json");
         std::fs::create_dir_all(summary_path.parent().unwrap()).unwrap();
@@ -15501,34 +14581,14 @@ permission_profiles:
         )
         .unwrap();
 
-        let mut plan = test_plan();
+        let mut plan = review_plan(&[
+            ("approved", "proposal_review_summary.pass == true"),
+            ("refine", "proposal_review_summary.pass == false"),
+        ]);
         plan.artifact_paths.insert(
             "proposal_review_summary".into(),
             "${CHAINWORKS_META_ROOT:-.chainworks}/reviews/proposal/summary.json".into(),
         );
-        plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![
-                    CompiledTransition {
-                        to: "approved".into(),
-                        condition: "proposal_review_summary.pass == true".into(),
-                    },
-                    CompiledTransition {
-                        to: "refine".into(),
-                        condition: "proposal_review_summary.pass == false".into(),
-                    },
-                ],
-                false,
-            ),
-        );
-        plan.states.insert(
-            "approved".into(),
-            compiled_state("approved", Vec::new(), true),
-        );
-        plan.states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
 
         orchestrator
             .evaluate_and_transition(run_id, "review", &plan, &[stage])
@@ -15564,43 +14624,17 @@ permission_profiles:
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_allows_v2_advisory_follow_ups_without_conflict() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P036".into(),
-            body: "advisory follow ups should not block".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
+        let mut run =
+            run_for_active_idea(&pool, "P036", "advisory follow ups should not block", now).await;
+        let run_id = run.id;
         run.workspace_root = tmp.path().to_string_lossy().into_owned();
         run.chainworks_meta_root = Some(tmp.path().to_string_lossy().into_owned());
         db::repos::runs::insert(&pool, &run).await.unwrap();
 
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("lead_orchestrator".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            ..crate::test_records::stage_execution()
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
+        let stage = insert_completed_review(&pool, run_id, "lead_orchestrator", now).await;
 
         let summary_path = tmp.path().join("reviews/proposal/summary.json");
         std::fs::create_dir_all(summary_path.parent().unwrap()).unwrap();
@@ -15610,34 +14644,14 @@ permission_profiles:
         )
         .unwrap();
 
-        let mut plan = test_plan();
+        let mut plan = review_plan(&[
+            ("approved", "proposal_review_summary.pass == true"),
+            ("refine", "proposal_review_summary.pass == false"),
+        ]);
         plan.artifact_paths.insert(
             "proposal_review_summary".into(),
             "${CHAINWORKS_META_ROOT:-.chainworks}/reviews/proposal/summary.json".into(),
         );
-        plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![
-                    CompiledTransition {
-                        to: "approved".into(),
-                        condition: "proposal_review_summary.pass == true".into(),
-                    },
-                    CompiledTransition {
-                        to: "refine".into(),
-                        condition: "proposal_review_summary.pass == false".into(),
-                    },
-                ],
-                false,
-            ),
-        );
-        plan.states.insert(
-            "approved".into(),
-            compiled_state("approved", Vec::new(), true),
-        );
-        plan.states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
 
         orchestrator
             .evaluate_and_transition(run_id, "review", &plan, &[stage])
@@ -15661,55 +14675,21 @@ permission_profiles:
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_persists_terminal_unverifiable_conflict_history() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P017".into(),
-            body: "terminal unverifiable workflow conflict".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
+        let run = run_for_active_idea(
+            &pool,
+            "P017",
+            "terminal unverifiable workflow conflict",
+            now,
+        )
+        .await;
+        let run_id = run.id;
         db::repos::runs::insert(&pool, &run).await.unwrap();
 
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("proposal_reviewer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            ..crate::test_records::stage_execution()
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
+        let stage = insert_completed_review(&pool, run_id, "proposal_reviewer", now).await;
 
-        let mut plan = test_plan();
-        plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "exists('unknown_artifact')".into(),
-                }],
-                false,
-            ),
-        );
-        plan.states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
+        let plan = review_plan(&[("refine", "exists('unknown_artifact')")]);
 
         orchestrator
             .evaluate_and_transition(run_id, "review", &plan, &[stage])
@@ -15760,56 +14740,21 @@ permission_profiles:
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_resolves_current_conflict_on_later_legal_transition() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (pool, orchestrator) = orchestration_db().await;
         let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P017".into(),
-            body: "workflow conflict resolution runtime wiring".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
+        let run = run_for_active_idea(
+            &pool,
+            "P017",
+            "workflow conflict resolution runtime wiring",
+            now,
+        )
+        .await;
+        let run_id = run.id;
         db::repos::runs::insert(&pool, &run).await.unwrap();
 
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("proposal_reviewer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            ..crate::test_records::stage_execution()
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
+        let stage = insert_completed_review(&pool, run_id, "proposal_reviewer", now).await;
 
-        let mut blocking_plan = test_plan();
-        blocking_plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "false".into(),
-                }],
-                false,
-            ),
-        );
-        blocking_plan
-            .states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
+        let blocking_plan = review_plan(&[("refine", "false")]);
         orchestrator
             .evaluate_and_transition(run_id, "review", &blocking_plan, &[stage.clone()])
             .await
@@ -15822,14 +14767,7 @@ permission_profiles:
         let mut resolving_plan = blocking_plan;
         resolving_plan.states.insert(
             "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "true".into(),
-                }],
-                false,
-            ),
+            compiled_state("review", vec![transition_to("refine", "true")], false),
         );
         orchestrator
             .evaluate_and_transition(run_id, "review", &resolving_plan, &[stage])
@@ -15870,8 +14808,7 @@ permission_profiles:
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_candidate_transition_evaluation_classifies_unknown_and_missing_inputs() {
-        let pool = test_pool().await;
-        let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(16));
+        let (_, orchestrator) = orchestration_db().await;
         let tmp = tempfile::tempdir().unwrap();
         let mut run = test_run(RunId::new());
         run.workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -15886,10 +14823,7 @@ permission_profiles:
             .evaluate_transition_candidate(
                 0,
                 "review",
-                &CompiledTransition {
-                    to: "refine".into(),
-                    condition: "exists('unknown_artifact')".into(),
-                },
+                &transition_to("refine", "exists('unknown_artifact')"),
                 &run,
                 &plan,
             )
@@ -15907,10 +14841,7 @@ permission_profiles:
             .evaluate_transition_candidate(
                 1,
                 "review",
-                &CompiledTransition {
-                    to: "refine".into(),
-                    condition: "unknown_artifact.pass == true".into(),
-                },
+                &transition_to("refine", "unknown_artifact.pass == true"),
                 &run,
                 &plan,
             )
@@ -15924,10 +14855,7 @@ permission_profiles:
             .evaluate_transition_candidate(
                 2,
                 "review",
-                &CompiledTransition {
-                    to: "refine".into(),
-                    condition: "exists('proposal_review_summary')".into(),
-                },
+                &transition_to("refine", "exists('proposal_review_summary')"),
                 &run,
                 &plan,
             )
@@ -15948,10 +14876,7 @@ permission_profiles:
             .evaluate_transition_candidate(
                 3,
                 "review",
-                &CompiledTransition {
-                    to: "refine".into(),
-                    condition: "proposal_review_summary.pass == false".into(),
-                },
+                &transition_to("refine", "proposal_review_summary.pass == false"),
                 &run,
                 &plan,
             )
@@ -15970,10 +14895,7 @@ permission_profiles:
             .evaluate_transition_candidate(
                 4,
                 "review",
-                &CompiledTransition {
-                    to: "refine".into(),
-                    condition: "proposal_review_summary.pass == false".into(),
-                },
+                &transition_to("refine", "proposal_review_summary.pass == false"),
                 &run,
                 &plan,
             )
@@ -16040,14 +14962,8 @@ permission_profiles:
     async fn check_p058_v1_retry_settlement(tamper: Option<&str>) {
         let pool = test_pool().await;
         let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let plan = full_mvp_plan();
         let state = &plan.states["state_7_implementation_started"];
         let task = &state.tasks[0];
         let tmp = tempfile::tempdir().unwrap();
