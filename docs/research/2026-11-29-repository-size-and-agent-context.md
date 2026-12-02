@@ -188,7 +188,7 @@ The 19 P082 MCP scenarios retained 75 assertions. The ACP fixture proof expanded
 | Consolidate the gate index and archive the superseded May roadmap | `2df2681c9` | 643,987 | 1,048 |
 | Share integration scenario setup, commands, readback and YAML | `82b524342` | 642,797 | 1,190 |
 | Share DB query shapes, write bindings, row decoding and fixture records | `20509fc48` | 641,729 | 1,068 |
-| Share engine continuation and replay handling, session fixtures and verified retry setup, including this report | this revision | 640,638 | 1,091 |
+| Share engine continuation and replay handling, session fixtures and verified retry setup, including this report | `bbd86eadd` | 640,638 | 1,091 |
 
 The seven rewritten references occupied 113,675 UTF-8 bytes before the change and 55,884 after it. Their historical descriptions are linked at an immutable revision. The link check covered incoming fragments as well as outgoing paths. The Swift fast gate passed 170 tests. The consolidated gate index retained 158 literal expectations from the gate scripts. The P083 evidence check still resolves 120 paths.
 
@@ -203,3 +203,17 @@ LLVM coverage was collected with the same 641 engine and 448 DB library tests on
 In the final tree, cloc measured 166,189 physical lines in engine, 101,007 in DB and 86,030 in documentation. A scan across 483 Rust files found 73 engine/DB function names that occur only once in Rust source, spanning about 1,153 lines. They include test entry points and public or schema-related APIs. At the intermediate DB step, exact whole-file duplicates across the measured tree accounted for 887 lines when counted once per redundant copy. The P039 cross-file scan covered 16,092 nonblank engine/DB lines and found at most 104 lines in matching blocks of eight or more in a single file pair. These scans measure specific kinds of duplication and do not bound the savings possible from a new architecture.
 
 Moving the P086 worker alone would lower the size of `executor.rs` while keeping repository cloc essentially flat. Eight of its functions, 2,168 cloc code lines, are located using the canonical gate or five archived file/symbol references. Their present location preserves those consumers. The original repository target is 493,495 lines. The cumulative reduction is 64,356 (9.13%). Another 147,143 lines would meet the target.
+
+## December 2 follow-up
+
+| Change | Revision | Physical lines | Net removed |
+| --- | --- | ---: | ---: |
+| Archive seven historical P039 and P095 proof records | `26400b493` | 639,349 | 1,289 |
+| Supply complete frozen inputs and wait for eligible work in engine tests | `2708074a0` | 639,345 | 4 |
+| Use one reference index and correct the repository entry point, including this update | this revision | 639,058 | 287 |
+
+Each historical record keeps its verdict, open conditions and a link to the original at a pinned Git revision. All seven original files were recovered byte-for-byte and checked against SHA-256. A fresh archive of the current revision contains the summaries. The full integration target passed 198 of 216, up from 189 on the initial main. Every remaining failure also occurred on the initial main.
+
+The two entry-point READMEs fell from 41,535 to 14,121 UTF-8 bytes. All 58 previous reference destinations remain reachable. The Swift fast gate passed all 170 tests. Provider input tokens, latency and cost were not measured in this round.
+
+Across 193 orchestrator, rollout-preflight and Xcode unit tests (12,040 physical lines), blocks of 16 or more substantive lines yielded 856 repeated lines after normalizing literals. The gate runner had 116 exact repeated lines at the same threshold when compared with itself and 23 supporting scripts. Fourteen byte-reproducible P041 artifacts (1,041 lines) serve as historical evidence, including a report read directly by Cargo tests. The cumulative reduction from 704,994 is 65,936 (9.35%). Another 145,563 lines would reach 493,495.
