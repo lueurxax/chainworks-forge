@@ -240,12 +240,6 @@ pub(super) fn find_scenario<'a>(
         .find(|row| row.get("scenario_id").and_then(serde_json::Value::as_str) == Some(id))
 }
 
-pub(super) async fn run_readbacks(pool: &sqlx::SqlitePool, id: RunId) -> Vec<serde_json::Value> {
-    db::repos::p082_recovery_matrix::readbacks_for_run(pool, id)
-        .await
-        .expect("readbacks_for_run must not fail")
-}
-
 pub(super) enum RepairNotes {
     Readback(serde_json::Value),
     FirstGeneration(serde_json::Value),
@@ -380,4 +374,229 @@ pub(super) async fn set_cancellation_log(
         .bind(run)
         .execute(pool)
         .await
+}
+
+/// Owns the database, run identity and clock shared by the writes and restart in one scenario.
+pub(super) struct RecoveryRun {
+    pub(super) pool: sqlx::SqlitePool,
+    pub(super) id: RunId,
+    pub(super) now: chrono::DateTime<Utc>,
+}
+
+impl RecoveryRun {
+    /// Allocates a run ID without inserting a run or an idea.
+    pub(super) async fn unpersisted() -> Self {
+        let pool = setup_db().await;
+        let now = Utc::now();
+        Self {
+            pool,
+            id: RunId::new(),
+            now,
+        }
+    }
+
+    pub(super) async fn persisted() -> Self {
+        let run = Self::unpersisted().await;
+        insert_test_run(&run.pool, &run.id.to_string(), &run.now.to_rfc3339()).await;
+        run
+    }
+
+    pub(super) async fn journal_command(
+        &self,
+        id: &str,
+        origin: RecoveryJournalOrigin,
+        stage: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let mut payload = serde_json::json!({ "run_id": self.id.to_string() });
+        if let Some(stage) = stage {
+            payload["stage_id"] = serde_json::json!(stage);
+        }
+        record_recovery_journal(
+            &self.pool,
+            id,
+            &self.id.to_string(),
+            self.now,
+            &payload.to_string(),
+            origin,
+        )
+        .await
+    }
+
+    pub(super) async fn scheduled_invoke(
+        &self,
+        work_id: &str,
+        journal_id: &str,
+    ) -> sqlx::Result<sqlx::sqlite::SqliteQueryResult> {
+        insert_running_invoke(
+            &self.pool,
+            work_id,
+            &self.id.to_string(),
+            serde_json::json!({"run_id": self.id.to_string(), "journal_id": journal_id})
+                .to_string(),
+            &self.now.to_rfc3339(),
+            RunningInvokeRow::Scheduled,
+        )
+        .await
+    }
+
+    /// The caller sets up the precise crash boundary before advancing this run's clock.
+    pub(super) async fn restart_after_seconds(&self, seconds: i64) -> anyhow::Result<u64> {
+        db::repos::work_items::requeue_running_invoke_agent_on_startup(
+            &self.pool,
+            self.now + chrono::Duration::seconds(seconds),
+            "startup_repair_abandoned_invoke_agent",
+        )
+        .await
+    }
+
+    pub(super) async fn record_projection_notes(
+        &self,
+        key: &str,
+        notes: RepairNotes,
+    ) -> anyhow::Result<()> {
+        record_readback_notes(
+            &self.pool,
+            key,
+            &self.id.to_string(),
+            "requeue_once",
+            self.now,
+            notes,
+        )
+        .await
+    }
+
+    pub(super) async fn readbacks_expecting(&self, context: &str) -> Vec<serde_json::Value> {
+        db::repos::p082_recovery_matrix::readbacks_for_run(&self.pool, self.id)
+            .await
+            .expect(context)
+    }
+
+    /// A Claude/default session whose work-item payload requests the Xcode grace period.
+    pub(super) async fn xcode_payload_session(
+        &self,
+        fixture: &str,
+        at: chrono::DateTime<Utc>,
+    ) -> sqlx::Result<String> {
+        let run = self.id.to_string();
+        let at = at.to_rfc3339();
+        let execution = format!("p082-{fixture}-ae-{run}");
+        let work = format!("p082-{fixture}-wi-{run}");
+        RunningSession {
+            agent: &format!("agent-{fixture}"),
+            execution: &execution,
+            lineage: &format!("p082-{fixture}-lineage-{run}"),
+            generation: &format!("p082-{fixture}-generation-{run}"),
+            invocation_owner: &work,
+            binding: &format!("binding-{fixture}"),
+            provider: "claude",
+            model: "default",
+        }
+        .insert(&self.pool, &run, &at)
+        .await;
+        let payload = serde_json::json!({
+            "run_id": run,
+            "xcode_broker_required": true,
+            "p058_claimed": { "agent_execution_id": execution },
+        });
+        insert_running_invoke(
+            &self.pool,
+            &work,
+            &run,
+            payload.to_string(),
+            &at,
+            RunningInvokeRow::Started,
+        )
+        .await?;
+        Ok(work)
+    }
+
+    pub(super) fn scheduled_repair_readback(
+        &self,
+        key: &str,
+        work: &str,
+        journal: &str,
+        scope: &str,
+    ) -> serde_json::Value {
+        let at = self.now.to_rfc3339();
+        recovery_matrix::set_readback_startup_repair(
+            startup_repair_notes(key, &at, "Startup requeue scheduled."),
+            startup_summary(key, work, journal, false, &at, scope),
+            None,
+        )
+    }
+
+    pub(super) fn first_invoke_readback(
+        &self,
+        key: &str,
+        work: &str,
+        journal: &str,
+    ) -> serde_json::Value {
+        let at = self.now.to_rfc3339();
+        recovery_matrix::set_readback_startup_repair(
+            startup_invoke_readback(key, &at),
+            startup_summary(key, work, journal, false, &at, "global"),
+            None,
+        )
+    }
+    pub(super) async fn readbacks(&self) -> Vec<serde_json::Value> {
+        self.readbacks_expecting("readbacks_for_run must not fail")
+            .await
+    }
+}
+
+pub(super) async fn work_payload(pool: &sqlx::SqlitePool, work_id: &str) -> sqlx::Result<String> {
+    sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id = ?1")
+        .bind(work_id)
+        .fetch_one(pool)
+        .await
+}
+
+pub(super) async fn work_status(pool: &sqlx::SqlitePool, work_id: &str) -> sqlx::Result<String> {
+    sqlx::query_scalar("SELECT status FROM work_items WHERE id = ?1")
+        .bind(work_id)
+        .fetch_one(pool)
+        .await
+}
+
+pub(super) async fn count_repairs_for_run(
+    pool: &sqlx::SqlitePool,
+    run_id: &str,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs WHERE run_id = ?1")
+        .bind(run_id)
+        .fetch_one(pool)
+        .await
+}
+
+pub(super) async fn count_repairs_for_key(
+    pool: &sqlx::SqlitePool,
+    repair_id: &str,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs WHERE id = ?1")
+        .bind(repair_id)
+        .fetch_one(pool)
+        .await
+}
+
+pub(super) fn cancelled_agent_entry(
+    action_id: Option<&str>,
+    execution_id: &str,
+    agent_id: &str,
+    at: chrono::DateTime<Utc>,
+    readback: serde_json::Value,
+) -> serde_json::Value {
+    let mut entry = serde_json::json!({
+        "agent_execution_id": execution_id,
+        "agent_id": agent_id,
+        "prior_status": "running",
+        "terminal_status": "cancelled",
+        "session_close_attempted": false,
+        "session_close_succeeded": null,
+        "settled_at": at.to_rfc3339(),
+        "p082_recovery_matrix_readback": readback,
+    });
+    if let Some(id) = action_id {
+        entry["action_id"] = serde_json::json!(id);
+    }
+    entry
 }
