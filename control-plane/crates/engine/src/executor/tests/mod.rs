@@ -253,6 +253,119 @@ async fn proposal_065_operator_retry_instruction_reaches_prompt_and_delivery_rea
     assert_eq!(replay_prompt.matches(instruction).count(), 1);
 }
 
+#[tokio::test]
+async fn p017_only_stale_mediation_outputs_settle_as_ignored() {
+    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+    let writer = Arc::new(DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer.clone())
+        .await
+        .unwrap();
+    let events = crate::event_bus::new_bus(8);
+    let queue = WorkQueue::new(pool.clone());
+    let orchestrator = Arc::new(Orchestrator::new(
+        pool.clone(),
+        events.clone(),
+        queue.clone(),
+    ));
+    let executor = BackgroundExecutor::new(
+        pool.clone(),
+        queue,
+        orchestrator,
+        Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
+        events,
+    );
+
+    for (med_id, status, ignored) in [
+        ("active", Some("running"), false),
+        ("stale", Some("superseded"), true),
+        ("missing", None, true),
+        ("unreadable", Some("running"), true),
+    ] {
+        let run_id = RunId::new();
+        let now = chrono::Utc::now();
+        seed_retry_ledger_run(&pool, run_id, now).await;
+        if let Some(status) = status {
+            let timestamp = if med_id == "unreadable" {
+                "invalid".to_owned()
+            } else {
+                now.to_rfc3339()
+            };
+            sqlx::query("INSERT INTO lead_conflict_mediations
+                (id,run_id,conflict_id,conflict_fingerprint,lead_agent_id,status,created_at,updated_at)
+                VALUES (?1,?2,'conflict','fingerprint','lead',?3,?4,?4)")
+                .bind(med_id).bind(run_id.to_string()).bind(status).bind(timestamp)
+                .execute(&pool).await.unwrap();
+        }
+        let execution = domain::agent::AgentExecution {
+            id: domain::ids::AgentExecutionId::new(),
+            agent_id: "lead".into(),
+            provider: "codex".into(),
+            owner_kind: Some("lead_conflict_mediation".into()),
+            owner_id: Some(med_id.into()),
+            lead_mediation_record_id: Some(med_id.into()),
+            ..crate::test_records::agent_execution()
+        };
+        agent_executions::insert(&pool, &execution).await.unwrap();
+
+        assert_eq!(
+            executor
+                .discard_stale_mediation_output(med_id, run_id, "lead", execution.id)
+                .await
+                .unwrap(),
+            ignored,
+            "{med_id}"
+        );
+        let after = agent_executions::find_by_id(&pool, execution.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, execution.id)
+            .await
+            .unwrap();
+        let metrics = db::repos::workflow_conflicts::list_metric_events_for_run(&pool, run_id)
+            .await
+            .unwrap();
+        let rebuilt: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_summaries WHERE run_id = ?)")
+                .bind(run_id.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rebuilt, ignored, "{med_id}");
+        if ignored {
+            assert_eq!(after.status, AgentStatus::Failed);
+            let facts = facts.unwrap();
+            assert_eq!(after.completed_at, Some(facts.updated_at));
+            assert_eq!(
+                facts.output_settlement,
+                AgentOutputSettlement::IgnoredLateOutputs
+            );
+            assert_eq!(
+                (facts.ignored_late_output_count, facts.late_output_count),
+                (1, 1)
+            );
+            assert!(!facts.valid_required_outputs);
+            let [event] = metrics.as_slice() else {
+                panic!("expected one ignored-output metric for {med_id}: {metrics:?}")
+            };
+            assert_eq!(event.metric_name, "mediation_late_output_ignored_total");
+            assert_eq!((event.value, event.unit.as_str()), (1.0, "count"));
+            assert_eq!(event.conflict_id, None);
+            assert_eq!(
+                event.labels_json,
+                serde_json::json!({
+                    "mediation_record_id": med_id, "reason": "mediation_terminal_or_missing"
+                })
+            );
+            assert_eq!(after.completed_at, Some(event.occurred_at));
+        } else {
+            assert_eq!(after.status, AgentStatus::Running);
+            assert!(after.completed_at.is_none() && facts.is_none() && metrics.is_empty());
+        }
+    }
+    writer.shutdown().await;
+}
+
 async fn seed_retry_ledger_run(
     pool: &sqlx::SqlitePool,
     run_id: RunId,

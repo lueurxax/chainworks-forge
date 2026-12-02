@@ -8925,20 +8925,17 @@ for required_term in [
     if required_term not in db_repo_text:
         raise SystemExit(f"proposal-088: DB receipt repo missing {required_term!r}")
 
-engine_executor = root / "control-plane/crates/engine/src/executor.rs"
-engine_executor_text = engine_executor.read_text()
-for required_term in [
-    "skipped_no_live_session",
-    "p037_idle_terminalization",
-    "upsert_with_runtime_receipts",
-    "completion_receipt_partial_write",
-    "storage_write_failed",
-    "CodeWriterCompletionStarted",
-    "CodeWriterCompletionSucceeded",
-    "CodeWriterCompletionFailed",
+executor_source = root / "control-plane/crates/engine/src/executor.rs"
+for source, terms in [
+    (executor_source, ["mod output_repair;", "p037_idle_terminalization", "upsert_with_runtime_receipts",
+                       "completion_receipt_partial_write", "storage_write_failed"]),
+    (executor_source.parent / "executor/output_repair.rs",
+     ["skipped_no_live_session", "CodeWriterCompletionStarted", "CodeWriterCompletionSucceeded", "CodeWriterCompletionFailed"]),
 ]:
-    if required_term not in engine_executor_text:
-        raise SystemExit(f"proposal-088: engine executor missing {required_term!r}")
+    text = source.read_text()
+    for term in terms:
+        if term not in text:
+            raise SystemExit(f"proposal-088: {source.relative_to(root)} missing {term!r}")
 
 engine_integration_text = "\n".join(Path(path).read_text() for path in sys.argv[1].splitlines())
 for required_term in [

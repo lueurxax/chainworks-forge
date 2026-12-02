@@ -1,4 +1,7 @@
 mod output_discovery;
+mod output_repair;
+
+use output_repair::{RepairInputs, RepairSession};
 mod release_agent;
 
 #[cfg(unix)]
@@ -4383,71 +4386,6 @@ impl BackgroundExecutor {
         }
     }
 
-    async fn record_output_contract_repair_event(
-        &self,
-        policy_decision: Option<&SessionPolicyDecision>,
-        event_type: domain::session::SessionEventType,
-        details: serde_json::Value,
-        run_id: RunId,
-        stage_id: &str,
-        agent_id: &str,
-    ) {
-        let Some(decision) = policy_decision else {
-            return;
-        };
-        let event = domain::session::SessionEvent {
-            id: uuid::Uuid::new_v4().to_string(),
-            lineage_id: decision.lineage.id.clone(),
-            generation_id: decision.generation.id.clone(),
-            event_type,
-            recorded_at: chrono::Utc::now(),
-            details_json: Some(details.to_string()),
-        };
-        if let Err(error) = sessions::insert_event(&self.pool, &event).await {
-            warn!(
-                run_id = %run_id,
-                stage_id = %stage_id,
-                agent_id = %agent_id,
-                session_generation_id = %decision.generation.id,
-                error = %error,
-                "Failed to persist output contract repair session event"
-            );
-        } else {
-            let _ = self
-                .events
-                .send(domain::events::DomainEvent::SessionEventRecorded { run_id });
-        }
-    }
-
-    async fn record_code_writer_completion_event(
-        &self,
-        policy_decision: Option<&SessionPolicyDecision>,
-        event_type: domain::session::SessionEventType,
-        mut details: serde_json::Value,
-        run_id: RunId,
-        stage_id: &str,
-        agent_id: &str,
-    ) {
-        let Some(decision) = policy_decision else {
-            return;
-        };
-        if let Some(details) = details.as_object_mut() {
-            details.insert(
-                "session_generation_id".to_string(),
-                serde_json::Value::String(decision.generation.id.clone()),
-            );
-        }
-        self.record_output_contract_repair_event(
-            Some(decision),
-            event_type,
-            details,
-            run_id,
-            stage_id,
-            agent_id,
-        )
-        .await;
-    }
-
     fn p086_lead_auto_json_str<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
         value.get(key).and_then(serde_json::Value::as_str)
     }
@@ -8493,6 +8431,81 @@ impl BackgroundExecutor {
         }
     }
 
+    async fn discard_stale_mediation_output(
+        &self,
+        med_id: &str,
+        run_id: RunId,
+        agent_id: &str,
+        agent_exec_id: domain::ids::AgentExecutionId,
+    ) -> Result<bool> {
+        // The second read can observe a cancellation committed after the first read.
+        for _ in 0..2 {
+            match db::repos::lead_conflict_mediations::find_by_id(&self.pool, med_id).await {
+                Ok(Some(med)) if !med.status.is_terminal() => continue,
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    warn!(
+                        mediation_id = %med_id,
+                        "Mediation record not found; treating output as stale"
+                    );
+                }
+                Err(e) => {
+                    // MC-003: Fail closed on DB error — if we can't verify
+                    // mediation status, treat output as stale to prevent
+                    // persisting against a terminal or superseded mediation.
+                    warn!(
+                        mediation_id = %med_id,
+                        error = %e,
+                        "Failed to check mediation staleness; treating as stale (fail-closed)"
+                    );
+                }
+            }
+            info!(
+                run_id = %run_id,
+                agent_id = %agent_id,
+                mediation_record_id = ?Some(med_id),
+                "Mediation-owned execution output is stale; recording as ignored_late_output"
+            );
+            let completed_at = chrono::Utc::now();
+            let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_exec_id, completed_at);
+            facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs;
+            facts.ignored_late_output_count = 1;
+            facts.late_output_count = 1;
+            facts.valid_required_outputs = false;
+            agent_execution_runtime_facts::upsert(&self.pool, &facts).await?;
+            agent_executions::update_completed(
+                &self.pool,
+                agent_exec_id,
+                AgentStatus::Failed,
+                completed_at,
+            )
+            .await?;
+            // OPS-002 (P017 R4): emit mediation_late_output_ignored_total
+            // per ignored late output so dashboards can detect
+            // unexpected provider lag against superseded/canceled
+            // mediations.
+            let mut metric_tx = self
+                .begin_executor_transaction(
+                    "executor.record_mediation_late_output_ignored",
+                    format!("executor.record_mediation_late_output_ignored:{med_id}"),
+                )
+                .await?;
+            let _ = db::repos::workflow_conflicts::record_mediation_late_output_ignored_tx(
+                &mut metric_tx,
+                &run_id.to_string(),
+                None,
+                med_id,
+                "mediation_terminal_or_missing",
+                completed_at,
+            )
+            .await;
+            let _ = metric_tx.commit().await;
+            projections::rebuild_all_for_run(&self.pool, run_id).await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn should_run_terminal_invoke_recovery_sweep(&self) -> bool {
         let now = Instant::now();
         let mut last_sweep = match self.terminal_invoke_recovery_last_sweep.lock() {
@@ -10264,52 +10277,27 @@ impl BackgroundExecutor {
                     agent_id == "code_writer" && !declared_outputs.is_empty();
                 let p088_operator_retry_completion_recovery = p088_code_writer_completion_candidate
                     && payload_requests_p088_operator_retry_completion_recovery(&payload);
-                let mut p088_pre_original_fingerprint_path: Option<String> = None;
-                let p088_pre_original_fingerprint = if p088_code_writer_completion_candidate
-                    && worktree_write_enabled
-                {
-                    match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-                        worktree_root: PathBuf::from(&effective_working_directory),
-                        run_id: run_id.to_string(),
-                        stage_execution_id: stage_execution_id
-                            .map(|id| id.to_string())
-                            .unwrap_or_else(|| stage_id.clone()),
-                        agent_execution_id: agent_exec_id.to_string(),
-                        session_generation_id: req
-                            .session_generation_id
-                            .clone()
-                            .unwrap_or_else(|| "none".to_string()),
-                        capture_phase: CapturePhase::PreOriginalPrompt,
-                        active_proposal_id: Some("088".to_string()),
-                        baseline: None,
-                    })
-                    .await
-                    {
-                        Ok(fingerprint) => {
-                            p088_pre_original_fingerprint_path = persist_p088_worktree_fingerprint(
-                                &run.artifact_root,
-                                agent_exec_id,
-                                &fingerprint,
-                            )
-                            .await
-                            .ok();
-                            Some(fingerprint)
-                        }
-                        Err(error) => {
-                            warn!(
-                                run_id = %run_id,
-                                stage_id = %stage_id,
-                                agent_id = %agent_id,
-                                agent_execution_id = %agent_exec_id,
-                                error = %error,
-                                "P088 pre-original worktree fingerprint capture failed"
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    None
+                let repair_session = RepairSession {
+                    executor: self,
+                    workspace: &effective_working_directory,
+                    artifact_root: &run.artifact_root,
+                    decision: policy_decision.as_ref(),
+                    run_id,
+                    stage_id: &stage_id,
+                    agent_id: &agent_id,
+                    execution_id: agent_exec_id,
+                    stage_execution_id,
                 };
+                let (p088_pre_original_fingerprint, p088_pre_original_fingerprint_path) =
+                    repair_session
+                        .capture_fingerprint(
+                            p088_code_writer_completion_candidate && worktree_write_enabled,
+                            req.session_generation_id.as_deref(),
+                            CapturePhase::PreOriginalPrompt,
+                            None,
+                            "P088 pre-original worktree fingerprint capture failed",
+                        )
+                        .await;
                 let admission = match crate::run_carry_forward::launch::approve_metadata_root(
                     &self.pool, &mut req,
                 )
@@ -10516,51 +10504,10 @@ impl BackgroundExecutor {
                             }
                         }
                         if p088_code_writer_completion_candidate {
-                            let mut p088_error_post_fingerprint_path: Option<String> = None;
-                            let p088_error_post_fingerprint = if worktree_write_enabled {
-                                match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-                                    worktree_root: PathBuf::from(&effective_working_directory),
-                                    run_id: run_id.to_string(),
-                                    stage_execution_id: stage_execution_id
-                                        .map(|id| id.to_string())
-                                        .unwrap_or_else(|| stage_id.clone()),
-                                    agent_execution_id: agent_exec_id.to_string(),
-                                    session_generation_id: req
-                                        .session_generation_id
-                                        .clone()
-                                        .unwrap_or_else(|| "none".to_string()),
-                                    capture_phase: CapturePhase::PostOriginalPrompt,
-                                    active_proposal_id: Some("088".to_string()),
-                                    baseline: p088_pre_original_fingerprint.as_ref(),
-                                })
-                                .await
-                                {
-                                    Ok(fingerprint) => {
-                                        p088_error_post_fingerprint_path =
-                                            persist_p088_worktree_fingerprint(
-                                                &run.artifact_root,
-                                                agent_exec_id,
-                                                &fingerprint,
-                                            )
-                                            .await
-                                            .ok();
-                                        Some(fingerprint)
-                                    }
-                                    Err(capture_error) => {
-                                        warn!(
-                                            run_id = %run_id,
-                                            stage_id = %stage_id,
-                                            agent_id = %agent_id,
-                                            agent_execution_id = %agent_exec_id,
-                                            error = %capture_error,
-                                            "P088 error-path post-original worktree fingerprint capture failed"
-                                        );
-                                        None
-                                    }
-                                }
-                            } else {
-                                None
-                            };
+                            let (p088_error_post_fingerprint, p088_error_post_fingerprint_path) = repair_session.capture_fingerprint(
+                                worktree_write_enabled, req.session_generation_id.as_deref(), CapturePhase::PostOriginalPrompt,
+                                p088_pre_original_fingerprint.as_ref(), "P088 error-path post-original worktree fingerprint capture failed",
+                            ).await;
                             let error_settlement = settle_agent_outputs_from_discovery_decisions(
                                 &declared_outputs,
                                 &expected_outputs,
@@ -10700,172 +10647,16 @@ impl BackgroundExecutor {
                     .into());
                 }
 
-                // P017 B2-004: Check mediation staleness for mediation-owned executions.
-                // If the mediation has been superseded or canceled while the agent ran,
-                // record the output as ignored_late_output and skip artifact persistence.
-                let mediation_stale = if owner_kind == "lead_conflict_mediation" {
-                    if let Some(ref med_id) = mediation_record_id {
-                        match db::repos::lead_conflict_mediations::find_by_id(&self.pool, med_id)
-                            .await
-                        {
-                            Ok(Some(med)) => med.status.is_terminal(),
-                            Ok(None) => {
-                                warn!(
-                                    mediation_id = %med_id,
-                                    "Mediation record not found; treating output as stale"
-                                );
-                                true
-                            }
-                            Err(e) => {
-                                // MC-003: Fail closed on DB error — if we can't verify
-                                // mediation status, treat output as stale to prevent
-                                // persisting against a terminal or superseded mediation.
-                                warn!(
-                                    mediation_id = %med_id,
-                                    error = %e,
-                                    "Failed to check mediation staleness; treating as stale (fail-closed)"
-                                );
-                                true
-                            }
-                        }
-                    } else {
-                        false
+                if let Some(med_id) = mediation_record_id
+                    .as_deref()
+                    .filter(|_| is_mediation_owned)
+                {
+                    if self
+                        .discard_stale_mediation_output(med_id, run_id, &agent_id, agent_exec_id)
+                        .await?
+                    {
+                        return Ok(());
                     }
-                } else {
-                    false
-                };
-
-                if mediation_stale {
-                    info!(
-                        run_id = %run_id,
-                        agent_id = %agent_id,
-                        mediation_record_id = ?mediation_record_id,
-                        "Mediation-owned execution output is stale; recording as ignored_late_output"
-                    );
-                    let completed_at = chrono::Utc::now();
-                    let mut facts =
-                        AgentExecutionRuntimeFacts::defaults_for(agent_exec_id, completed_at);
-                    facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs;
-                    facts.ignored_late_output_count = 1;
-                    facts.late_output_count = 1;
-                    facts.valid_required_outputs = false;
-                    agent_execution_runtime_facts::upsert(&self.pool, &facts).await?;
-                    agent_executions::update_completed(
-                        &self.pool,
-                        agent_exec_id,
-                        AgentStatus::Failed,
-                        completed_at,
-                    )
-                    .await?;
-                    // OPS-002 (P017 R4): emit mediation_late_output_ignored_total
-                    // per ignored late output so dashboards can detect
-                    // unexpected provider lag against superseded/canceled
-                    // mediations.
-                    if let Some(ref med_id) = mediation_record_id {
-                        let mut metric_tx = self
-                            .begin_executor_transaction(
-                                "executor.record_mediation_late_output_ignored",
-                                format!("executor.record_mediation_late_output_ignored:{med_id}"),
-                            )
-                            .await?;
-                        let _ =
-                            db::repos::workflow_conflicts::record_mediation_late_output_ignored_tx(
-                                &mut metric_tx,
-                                &run_id.to_string(),
-                                None,
-                                med_id,
-                                "mediation_terminal_or_missing",
-                                completed_at,
-                            )
-                            .await;
-                        let _ = metric_tx.commit().await;
-                    }
-                    projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                    return Ok(());
-                }
-
-                // P017 B2-004: Check mediation staleness for mediation-owned executions.
-                // If the mediation has been superseded or canceled while the agent ran,
-                // record the output as ignored_late_output and skip artifact persistence.
-                let mediation_stale = if owner_kind == "lead_conflict_mediation" {
-                    if let Some(ref med_id) = mediation_record_id {
-                        match db::repos::lead_conflict_mediations::find_by_id(&self.pool, med_id)
-                            .await
-                        {
-                            Ok(Some(med)) => med.status.is_terminal(),
-                            Ok(None) => {
-                                warn!(
-                                    mediation_id = %med_id,
-                                    "Mediation record not found; treating output as stale"
-                                );
-                                true
-                            }
-                            Err(e) => {
-                                // MC-003: Fail closed on DB error — if we can't verify
-                                // mediation status, treat output as stale to prevent
-                                // persisting against a terminal or superseded mediation.
-                                warn!(
-                                    mediation_id = %med_id,
-                                    error = %e,
-                                    "Failed to check mediation staleness; treating as stale (fail-closed)"
-                                );
-                                true
-                            }
-                        }
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-
-                if mediation_stale {
-                    info!(
-                        run_id = %run_id,
-                        agent_id = %agent_id,
-                        mediation_record_id = ?mediation_record_id,
-                        "Mediation-owned execution output is stale; recording as ignored_late_output"
-                    );
-                    let completed_at = chrono::Utc::now();
-                    let mut facts =
-                        AgentExecutionRuntimeFacts::defaults_for(agent_exec_id, completed_at);
-                    facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs;
-                    facts.ignored_late_output_count = 1;
-                    facts.late_output_count = 1;
-                    facts.valid_required_outputs = false;
-                    agent_execution_runtime_facts::upsert(&self.pool, &facts).await?;
-                    agent_executions::update_completed(
-                        &self.pool,
-                        agent_exec_id,
-                        AgentStatus::Failed,
-                        completed_at,
-                    )
-                    .await?;
-                    // OPS-002 (P017 R4): emit mediation_late_output_ignored_total
-                    // per ignored late output so dashboards can detect
-                    // unexpected provider lag against superseded/canceled
-                    // mediations.
-                    if let Some(ref med_id) = mediation_record_id {
-                        let mut metric_tx = self
-                            .begin_executor_transaction(
-                                "executor.record_mediation_late_output_ignored",
-                                format!("executor.record_mediation_late_output_ignored:{med_id}"),
-                            )
-                            .await?;
-                        let _ =
-                            db::repos::workflow_conflicts::record_mediation_late_output_ignored_tx(
-                                &mut metric_tx,
-                                &run_id.to_string(),
-                                None,
-                                med_id,
-                                "mediation_terminal_or_missing",
-                                completed_at,
-                            )
-                            .await;
-                        let _ = metric_tx.commit().await;
-                    }
-                    projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                    return Ok(());
                 }
 
                 if !requested_mcp_server_ids.is_empty() {
@@ -10895,53 +10686,19 @@ impl BackgroundExecutor {
                 let mut changed_files_manifest_status: Option<GitManifestStatus> = None;
                 let mut acp_exact_output_acceptance_latency_ms: Option<u64> = None;
                 let mut acp_resume_discovery_warning: Option<String> = None;
-                let mut p088_post_original_fingerprint_path: Option<String> = None;
-                let p088_post_original_fingerprint =
-                    if p088_code_writer_completion_candidate && worktree_write_enabled {
-                        match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-                            worktree_root: PathBuf::from(&effective_working_directory),
-                            run_id: run_id.to_string(),
-                            stage_execution_id: stage_execution_id
-                                .map(|id| id.to_string())
-                                .unwrap_or_else(|| stage_id.clone()),
-                            agent_execution_id: agent_exec_id.to_string(),
-                            session_generation_id: result
+                let (p088_post_original_fingerprint, p088_post_original_fingerprint_path) =
+                    repair_session
+                        .capture_fingerprint(
+                            p088_code_writer_completion_candidate && worktree_write_enabled,
+                            result
                                 .session_generation_id
-                                .clone()
-                                .or_else(|| req.session_generation_id.clone())
-                                .unwrap_or_else(|| "none".to_string()),
-                            capture_phase: CapturePhase::PostOriginalPrompt,
-                            active_proposal_id: Some("088".to_string()),
-                            baseline: p088_pre_original_fingerprint.as_ref(),
-                        })
-                        .await
-                        {
-                            Ok(fingerprint) => {
-                                p088_post_original_fingerprint_path =
-                                    persist_p088_worktree_fingerprint(
-                                        &run.artifact_root,
-                                        agent_exec_id,
-                                        &fingerprint,
-                                    )
-                                    .await
-                                    .ok();
-                                Some(fingerprint)
-                            }
-                            Err(error) => {
-                                warn!(
-                                    run_id = %run_id,
-                                    stage_id = %stage_id,
-                                    agent_id = %agent_id,
-                                    agent_execution_id = %agent_exec_id,
-                                    error = %error,
-                                    "P088 post-original worktree fingerprint capture failed"
-                                );
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    };
+                                .as_deref()
+                                .or(req.session_generation_id.as_deref()),
+                            CapturePhase::PostOriginalPrompt,
+                            p088_pre_original_fingerprint.as_ref(),
+                            "P088 post-original worktree fingerprint capture failed",
+                        )
+                        .await;
                 let generated_run_state =
                     generate_declared_run_state_output(&self.pool, &run, &expected_outputs).await;
                 let mut declared_output_settlement = if !declared_outputs.is_empty() {
@@ -11051,2015 +10808,23 @@ impl BackgroundExecutor {
                     None
                 };
 
-                let mut output_contract_repair_turn_count = 0_i64;
-                let mut p079_repair_succeeded = false;
-                // SEC-P079-SETTLEMENT-002: hoisted to outer scope so the post-import terminal
-                // settle block (outside the nested repair block) can access them.
-                let mut p079_repair_attempt_id_outer: Option<String> = None;
-                let mut p079_repair_lease_key_outer: Option<String> = None;
-                let mut p079_repair_lease_inserted_outer = false;
-                let mut p079_repair_materialized_outer = false;
-                let mut p079_recovered_final_settlement_outer = "valid_outputs_from_repair";
-                let mut p088_completion_turn_attempted = false;
-                let mut p088_completion_turn_result: Option<String> = None;
-                let mut p088_completion_repair_text_capture: Option<
-                    acp::AcpCompletionTextCaptureMetadata,
-                > = None;
-                let mut p088_completion_repair_runtime_receipt: Option<acp::AcpRuntimeReceipt> =
-                    None;
-                let mut p088_completion_repair_runtime_prompt_receipt: Option<
-                    AgentExecutionRuntimePromptReceiptRecord,
-                > = None;
-                let mut p090_staged_repair_materialization: Option<
-                    P090StagedRepairMaterialization,
-                > = None;
-                if let Some(settlement) = declared_output_settlement.as_ref() {
-                    let captured = build_captured_outputs_from_discovery_decisions(
-                        &declared_outputs,
-                        &settlement.decisions,
-                        &settlement.accepted_payloads,
-                    );
-                    let mut validation = self
-                        .validate_task_outputs_with_conflict_resolution_context(
-                            run_id, &stage_id, &agent_id, &captured,
-                        )
-                        .await?;
-                    enforce_generated_run_state_status(&mut validation, settlement);
-                    if validation_summary_requires_output_contract_repair(&validation)
-                        && !generated_run_state_failed(settlement)
-                    {
-                        if let Some(skip_classification) =
-                            output_contract_repair_skip_classification(
-                                &result.status,
-                                result.transcript_text.as_deref(),
-                                result.runtime_receipt.as_ref(),
-                            )
-                        {
-                            warn!(
-                                run_id = %run_id,
-                                stage_id = %stage_id,
-                                agent_id = %agent_id,
-                                agent_execution_id = %agent_exec_id,
-                                failure_kind = %skip_classification.failure_kind,
-                                "Output contract repair skipped because provider failed before producing assistant output"
-                            );
-                            self.record_output_contract_repair_event(
-                                policy_decision.as_ref(),
-                                domain::session::SessionEventType::OutputContractRepairSkipped,
-                                serde_json::json!({
-                                    "agent_execution_id": agent_exec_id.to_string(),
-                                    "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                    "failure_kind": skip_classification.failure_kind.to_string(),
-                                    "operator_action_hint": skip_classification.operator_action_hint.to_string(),
-                                    "retry_after": skip_classification.retry_after.map(|dt| dt.to_rfc3339()),
-                                    "reason": "provider_failed_before_assistant_output",
-                                }),
-                                run_id,
-                                &stage_id,
-                                &agent_id,
-                            )
-                            .await;
-                        } else {
-                            let p088_work_change_kind = p088_post_original_fingerprint
-                                .as_ref()
-                                .map(|fingerprint| fingerprint.summary.work_change_kind);
-                            let p088_completion_eligible = p088_code_writer_completion_candidate
-                                && (matches!(
-                                    p088_work_change_kind,
-                                    Some(WorkChangeKind::CurrentAttemptDiff)
-                                ) || p088_operator_retry_completion_recovery);
-                            if let Some(session_generation_id) =
-                                result.session_generation_id.clone().or_else(|| {
-                                    policy_decision
-                                        .as_ref()
-                                        .map(|decision| decision.generation.id.clone())
-                                })
-                            {
-                                let failed_generic_repair_count =
-                                sessions::count_generation_events_for_agent_execution(
-                                    &self.pool,
-                                    &session_generation_id,
-                                    domain::session::SessionEventType::OutputContractRepairFailed,
-                                    &agent_exec_id.to_string(),
-                                )
-                                .await
-                                .unwrap_or(0);
-                                let generic_repair_already_failed =
-                                    p088_should_block_after_generic_repair_failed(
-                                        p088_code_writer_completion_candidate,
-                                        p088_completion_eligible,
-                                        failed_generic_repair_count,
-                                    );
-                                if generic_repair_already_failed {
-                                    p088_completion_turn_result = Some(
-                                    "generic_repair_already_failed_completion_contract_required"
-                                        .to_string(),
-                                );
-                                    warn!(
-                                        run_id = %run_id,
-                                        stage_id = %stage_id,
-                                        agent_id = %agent_id,
-                                        agent_execution_id = %agent_exec_id,
-                                        session_generation_id = %session_generation_id,
-                                        "P088 blocked ineligible code_writer completion attempt after failed generic repair"
-                                    );
-                                    self.record_output_contract_repair_event(
-                                    policy_decision.as_ref(),
-                                    domain::session::SessionEventType::OutputContractRepairSkipped,
-                                    serde_json::json!({
-                                        "agent_execution_id": agent_exec_id.to_string(),
-                                        "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                        "failure_kind": "generic_repair_already_failed_completion_contract_required",
-                                    }),
-                                    run_id,
-                                    &stage_id,
-                                    &agent_id,
-                                )
-                                .await;
-                                    self.record_code_writer_completion_event(
-                                    policy_decision.as_ref(),
-                                    domain::session::SessionEventType::CodeWriterCompletionFailed,
-                                    serde_json::json!({
-                                        "agent_execution_id": agent_exec_id.to_string(),
-                                        "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                        "repair_turn_count": 0,
-                                        "result": "generic_repair_already_failed_completion_contract_required",
-                                    }),
-                                    run_id,
-                                    &stage_id,
-                                    &agent_id,
-                                )
-                                .await;
-                                } else {
-                                    // P079 MISSING-006 eligibility gates — skip the repair lane if the
-                                    // run is in an ineligible state. Covers cancellation, approval-pending,
-                                    // and active workflow conflict as required by the approved proposal.
-                                    let p079_run_state_opt =
-                                        db::repos::runs::find_by_id(&self.pool, run_id)
-                                            .await
-                                            .ok()
-                                            .flatten();
-                                    let p079_run_is_cancelling = p079_run_state_opt
-                                        .as_ref()
-                                        .map(|r| {
-                                            matches!(
-                                                r.status,
-                                                domain::run::RunStatus::Cancelling
-                                                    | domain::run::RunStatus::Cancelled
-                                            )
-                                        })
-                                        .unwrap_or(false);
-                                    // P079 gate: approval-pending — do not initiate repair while an
-                                    // operator approval is outstanding; the run may transition before
-                                    // repair completes, leaving a dangling in-progress lease.
-                                    let p079_run_is_waiting_approval = p079_run_state_opt
-                                        .as_ref()
-                                        .map(|r| {
-                                            matches!(
-                                                r.status,
-                                                domain::run::RunStatus::WaitingApproval
-                                            )
-                                        })
-                                        .unwrap_or(false);
-                                    // P079 gate: active workflow conflict — do not initiate repair
-                                    // while a blocking conflict is unresolved. Repair outputs could be
-                                    // invalidated by the pending conflict resolution decision.
-                                    let p079_has_blocking_conflict =
-                                        db::repos::workflow_conflicts::get_current_blocking_conflict(
-                                            &self.pool, run_id,
-                                        )
-                                        .await
-                                        .ok()
-                                        .flatten()
-                                        .is_some();
-                                    // Combined ineligibility flag threaded into the dispatch block.
-                                    let p079_run_is_cancelling = p079_run_is_cancelling
-                                        || p079_run_is_waiting_approval
-                                        || p079_has_blocking_conflict;
-
-                                    // P079 recovery step: parse current-invocation transcript output
-                                    // with the ACP envelope parser, then route candidates through the
-                                    // same settlement and validation path as normal provider output.
-                                    let mut p079_transcript_recovery_obj =
-                                        p079_attempt_transcript_recovery_with_generated_run_state(
-                                            result.transcript_text.as_deref(),
-                                            &expected_outputs,
-                                            &result.pre_prompt_expected_outputs,
-                                            generated_run_state.as_ref(),
-                                        );
-                                    let mut p079_transcript_recovery_settlement: Option<
-                                        DeclaredOutputDiscoverySettlement,
-                                    > = None;
-                                    let mut p079_transcript_recovery_validation: Option<
-                                        TaskValidationSummary,
-                                    > = None;
-                                    if let Some(transcript_settlement) =
-                                        p079_transcript_recovery_obj.settlement.clone()
-                                    {
-                                        let merged_transcript_settlement =
-                                            declared_output_settlement
-                                                .as_ref()
-                                                .map(|original_settlement| {
-                                                    merge_repair_discovery_settlements(
-                                                        original_settlement,
-                                                        &transcript_settlement,
-                                                    )
-                                                })
-                                                .unwrap_or_else(|| transcript_settlement.clone());
-                                        let transcript_captured =
-                                            build_captured_outputs_from_discovery_decisions(
-                                                &declared_outputs,
-                                                &merged_transcript_settlement.decisions,
-                                                &merged_transcript_settlement.accepted_payloads,
-                                            );
-                                        let transcript_validation = self
-                                            .validate_task_outputs_with_conflict_resolution_context(
-                                                run_id,
-                                                &stage_id,
-                                                &agent_id,
-                                                &transcript_captured,
-                                            )
-                                            .await?;
-                                        if transcript_validation.failure_class.is_none() {
-                                            p079_transcript_recovery_obj.evidence.result =
-                                                domain::output_contract_repair::TranscriptRecoveryResult::Accepted;
-                                            p079_transcript_recovery_obj.evidence.result_subtype =
-                                                None;
-                                            p079_transcript_recovery_obj.evidence.recovery_source =
-                                                Some(domain::output_contract_repair::RecoverySource::Transcript);
-                                            p079_transcript_recovery_settlement =
-                                                Some(merged_transcript_settlement);
-                                            p079_transcript_recovery_validation =
-                                                Some(transcript_validation);
-                                        } else {
-                                            p079_transcript_recovery_obj.evidence.result =
-                                                domain::output_contract_repair::TranscriptRecoveryResult::RejectedInvalid;
-                                            p079_transcript_recovery_obj.evidence.result_subtype =
-                                                transcript_validation.failure_class.as_ref().map(
-                                                    |failure| match failure {
-                                                        domain::validation::ValidationFailureClass::NoOutputProduced => {
-                                                            "no_output_produced"
-                                                        }
-                                                        domain::validation::ValidationFailureClass::EmptyOutput => {
-                                                            "empty_output"
-                                                        }
-                                                        domain::validation::ValidationFailureClass::MissingRequiredOutputs => {
-                                                            "missing_required_outputs"
-                                                        }
-                                                        domain::validation::ValidationFailureClass::InvalidRequiredOutputs => {
-                                                            "invalid_required_outputs"
-                                                        }
-                                                        domain::validation::ValidationFailureClass::ProviderModeMismatch => {
-                                                            "provider_mode_mismatch"
-                                                        }
-                                                        domain::validation::ValidationFailureClass::OutputContractMismatch => {
-                                                            "output_contract_mismatch"
-                                                        }
-                                                        domain::validation::ValidationFailureClass::PersistenceFailure => {
-                                                            "persistence_failure"
-                                                        }
-                                                    }
-                                                    .to_string(),
-                                                );
-                                            p079_transcript_recovery_obj.evidence.recovery_source =
-                                                Some(domain::output_contract_repair::RecoverySource::Transcript);
-                                        }
-                                    }
-                                    let p079_transcript_recovery_succeeded = matches!(
-                                        p079_transcript_recovery_obj.evidence.result,
-                                        domain::output_contract_repair::TranscriptRecoveryResult::Accepted
-                                    );
-                                    let p079_transcript_recovery_json_str = serde_json::to_string(
-                                        &p079_transcript_recovery_obj.evidence,
-                                    )
-                                    .ok();
-
-                                    // P079: repair_attempt_id is threaded out of the insert block so
-                                    // update functions can record the final outcome after the repair turn.
-                                    // P079-SEC-HIGH-003: repair is fail-closed — if the evidence row
-                                    // cannot be durably committed, the ACP repair turn is blocked.
-                                    // REL-r2-1: lease_key and lease_inserted track durable ordering state.
-                                    let mut p079_repair_attempt_id: Option<String> = None;
-                                    let mut p079_repair_lease_key: Option<String> = None;
-                                    let mut p079_repair_lease_inserted = false;
-                                    // SEC-P079-SETTLEMENT-002: capture materialized flag at outer scope
-                                    // so the terminal "recovered" settle can be deferred until AFTER
-                                    // import_declared_contract_outputs commits the CAS. Without this
-                                    // deferral, P079 evidence can be marked recovered while the CAS
-                                    // rejects outputs as ignored_late.
-                                    // SEC-P079-001: set inside the inner block once provider_family
-                                    // is known. The block unconditionally assigns this before any
-                                    // conditional paths, so no initializer is needed here.
-                                    let p079_permission_enforcement_advisory;
-                                    {
-                                        let initial_failure_class = match &validation.failure_class {
-                                            Some(domain::validation::ValidationFailureClass::NoOutputProduced) => "no_output_produced",
-                                            Some(domain::validation::ValidationFailureClass::EmptyOutput) => "empty_output",
-                                            Some(domain::validation::ValidationFailureClass::MissingRequiredOutputs) => "missing_required_outputs",
-                                            Some(domain::validation::ValidationFailureClass::InvalidRequiredOutputs) => "invalid_required_outputs",
-                                            Some(domain::validation::ValidationFailureClass::ProviderModeMismatch) => "provider_mode_mismatch",
-                                            _ => "output_contract_mismatch",
-                                        };
-                                        let provider_lower = provider.to_lowercase();
-                                        // SEC-P079-MED-006: track whether the provider string is a
-                                        // recognized canonical value. Unknown provider names must not
-                                        // inherit the fixture/enforced posture; they are forced
-                                        // advisory-only (fail-closed) below.
-                                        let p079_unknown_provider = !matches!(
-                                            provider_lower.as_str(),
-                                            "claude"
-                                                | "claude-code"
-                                                | "anthropic"
-                                                | "codex"
-                                                | "openai"
-                                                | "gemini"
-                                                | "google"
-                                                | "junie"
-                                                | "auggie"
-                                                | "fixture"
-                                                | "test"
-                                                | "mock"
-                                        );
-                                        let provider_family = match provider_lower.as_str() {
-                                            "claude" | "claude-code" | "anthropic" => "claude",
-                                            "codex" | "openai" => "codex",
-                                            "gemini" | "google" => "gemini",
-                                            "junie" => "junie",
-                                            "auggie" => "auggie",
-                                            // Unknown providers: DB requires a valid CHECK value,
-                                            // but advisory posture is forced below so repair
-                                            // dispatch never proceeds.
-                                            _ => "fixture",
-                                        };
-                                        // SEC-P079-001: record whether this provider's session runs in
-                                        // enforcement-capable mode. All current providers (codex, claude,
-                                        // gemini, junie, auggie) use full-access/bypassPermissions, so
-                                        // permission enforcement is advisory only — the transport posture
-                                        // intercepts only voluntary permission requests.
-                                        // SEC-P079-MED-006: unknown providers are also forced advisory
-                                        // (fail-closed) to prevent bypass via unrecognized provider aliases.
-                                        // Assigned to the outer variable so the dispatch gate can read it.
-                                        p079_permission_enforcement_advisory = p079_unknown_provider
-                                            || !p079_provider_supports_enforced_permissions(
-                                                provider_family,
-                                            );
-                                        let now_ts = chrono::Utc::now().to_rfc3339();
-                                        let required_outputs_json = serde_json::to_string(
-                                            &declared_outputs.iter().map(|o| serde_json::json!({
-                                                "name": o.output_name,
-                                                "contract_id": o.schema.as_ref().map(|s| s.contract_id.as_str()).unwrap_or(""),
-                                                "canonical_path": o.target_path,
-                                            })).collect::<Vec<_>>()
-                                        ).unwrap_or_else(|_| "[]".to_string());
-                                        let required_output_mode = declared_outputs
-                                            .first()
-                                            .and_then(|o| o.schema.as_ref())
-                                            .and_then(|s| s.validation_mode.as_deref())
-                                            .unwrap_or("strict_structured")
-                                            .to_string();
-                                        let p079_new_attempt_id = uuid::Uuid::new_v4().to_string();
-                                        // REL-r2-1: pre-compute deterministic lease key so it can be
-                                        // persisted in both the event row and the lease row atomically.
-                                        // The key includes frozen_fallback_policy_hash (empty string for repair
-                                        // leases; actual hash for fallback leases) to satisfy the single-flight
-                                        // contract from the approved proposal (REL-r2-10).
-                                        let p079_computed_lease_key = {
-                                            let stage_exe_str = stage_execution_id
-                                                .map(|id| id.to_string())
-                                                .unwrap_or_else(|| stage_id.to_string());
-                                            // Repair lease: policy hash component is empty string.
-                                            // Fallback leases (when implemented) must supply the actual frozen hash.
-                                            let frozen_policy_hash = "";
-                                            let raw = format!(
-                                                "{}:{}:{}:output_contract_repair.v1:{}",
-                                                run_id,
-                                                stage_exe_str,
-                                                agent_exec_id,
-                                                frozen_policy_hash
-                                            );
-                                            format!("{:x}", Sha256::digest(raw.as_bytes()))
-                                        };
-                                        let p079_lease_idempotency =
-                                            uuid::Uuid::new_v4().to_string();
-                                        let p079_event = domain::output_contract_repair::OutputContractRepairEventRow {
-                                            repair_attempt_id: p079_new_attempt_id.clone(),
-                                            schema_version: domain::output_contract_repair::OutputContractRepairEvidence::SCHEMA_VERSION.to_string(),
-                                            run_id: run_id.to_string(),
-                                            stage_execution_id: stage_execution_id.map(|id| id.to_string()).unwrap_or_else(|| stage_id.to_string()),
-                                            agent_execution_id: agent_exec_id.to_string(),
-                                            session_generation_id: session_generation_id.clone(),
-                                            role: agent_id.to_string(),
-                                            provider_family: provider_family.to_string(),
-                                            adapter_family: provider_family.to_string(),
-                                            required_output_mode,
-                                            initial_failure_class: initial_failure_class.to_string(),
-                                            initial_failure_subtype: None,
-                                            status: "in_progress".to_string(),
-                                            presentation_category: "informational".to_string(),
-                                            recommended_next_action: "continue".to_string(),
-                                            final_output_settlement: None,
-                                            same_session_repair_json: None,
-                                            // MISSING-001/002: persist transcript recovery result
-                                            // (bounds-checked, ordering-establishing) in the event row.
-                                            transcript_recovery_json: p079_transcript_recovery_json_str.clone(),
-                                            provider_fallback_json: None,
-                                            provider_plan_evidence_json: None,
-                                            required_outputs_json,
-                                            permission_decisions_json: "[]".to_string(),
-                                            repair_budget_consumed: false,
-                                            fallback_budget_consumed: false,
-                                            repair_prompt_template_version: Some(domain::output_contract_repair::OutputContractRepairEvidence::REPAIR_PROMPT_TEMPLATE_VERSION.to_string()),
-                                            recovery_parser_version: Some(domain::output_contract_repair::OutputContractRepairEvidence::RECOVERY_PARSER_VERSION.to_string()),
-                                            // Output repair is always-on core settlement behavior. Keep
-                                            // policy_feature_flags empty unless a future frozen YAML policy
-                                            // contributes explicit feature flags.
-                                            policy_feature_flags_json: "[]".to_string(),
-                                            evidence_artifact_path: None,
-                                            lease_id: Some(p079_computed_lease_key.clone()),
-                                            evidence_version: 1,
-                                            projection_integrity: "fresh".to_string(),
-                                            projection_stale_since: None,
-                                            projection_schema_version: "output_contract_repair_events_v1".to_string(),
-                                            projection_rebuild_attempts: 0,
-                                            recorded_at: now_ts.clone(),
-                                            created_at: now_ts.clone(),
-                                            updated_at: now_ts,
-                                        };
-                                        // REL-r2-1: pre-build lease row before the atomic
-                                        // insert so a crash between the two writes is impossible.
-                                        let p079_lease_now = chrono::Utc::now();
-                                        let p079_lease_expires = p079_lease_now
-                                            + chrono::Duration::seconds(domain::output_contract_repair::DEFAULT_REPAIR_LEASE_SECONDS);
-                                        let p079_lease_row = domain::output_contract_repair::OutputContractRepairLeaseRow {
-                                            lease_key: p079_computed_lease_key.clone(),
-                                            schema_version: "output_contract_repair_leases_v1".to_string(),
-                                            repair_event_id: p079_new_attempt_id.clone(),
-                                            run_id: run_id.to_string(),
-                                            stage_execution_id: stage_execution_id
-                                                .map(|id| id.to_string())
-                                                .unwrap_or_else(|| stage_id.to_string()),
-                                            parent_agent_execution_id: agent_exec_id.to_string(),
-                                            lease_kind: domain::output_contract_repair::LeaseKind::Repair,
-                                            lease_state: domain::output_contract_repair::LeaseState::Reserved,
-                                            settled_result: None,
-                                            reclamation_reason: None,
-                                            frozen_fallback_policy_hash: None,
-                                            idempotency_token: p079_lease_idempotency.clone(),
-                                            // SEC-HIGH-003: bind to the authenticated
-                                            // caller_principal_id from the work-item payload
-                                            // (set by external API callers via P029). When
-                                            // the repair is triggered internally by the engine
-                                            // orchestrator (no caller in the payload), use the
-                                            // named system principal rather than unknown_principal
-                                            // so the lease is always traceable and never
-                                            // ambiguous in the audit trail. Do NOT fall back
-                                            // to unknown_principal.
-                                            lease_owner_principal_id: payload["caller_principal_id"]
-                                                .as_str()
-                                                .filter(|s| !s.trim().is_empty())
-                                                .unwrap_or(domain::output_contract_repair::ENGINE_REPAIR_SYSTEM_PRINCIPAL)
-                                                .to_string(),
-                                            lease_acquired_at: p079_lease_now.to_rfc3339(),
-                                            lease_expires_at: p079_lease_expires.to_rfc3339(),
-                                            lease_seconds: domain::output_contract_repair::DEFAULT_REPAIR_LEASE_SECONDS,
-                                            dispatch_committed_at: None,
-                                            version: 0,
-                                            infra_retry_count: 0,
-                                            created_at: p079_lease_now.to_rfc3339(),
-                                            updated_at: p079_lease_now.to_rfc3339(),
-                                        };
-                                        // Atomic: event + reserved lease in one SQLite transaction.
-                                        // On failure neither row is committed, no orphan cleanup needed.
-                                        match ocr_repo::insert_repair_event_and_lease(
-                                            &self.pool,
-                                            &p079_event,
-                                            &p079_lease_row,
-                                        )
-                                        .await
-                                        {
-                                            Ok(()) => {
-                                                p079_repair_attempt_id =
-                                                    Some(p079_new_attempt_id.clone());
-                                                p079_repair_lease_key =
-                                                    Some(p079_computed_lease_key.clone());
-                                                p079_repair_lease_inserted = true;
-                                            }
-                                            Err(insert_err) => {
-                                                // P079-SEC-HIGH-003: fail closed — do not dispatch repair turn
-                                                // without durable evidence + lease rows.
-                                                error!(
-                                                    run_id = %run_id,
-                                                    stage_id = %stage_id,
-                                                    agent_execution_id = %agent_exec_id,
-                                                    error = %insert_err,
-                                                    "P079 repair event+lease atomic insert failed; repair blocked (fail-closed)"
-                                                );
-                                            }
-                                        }
-                                    }
-                                    // P079-SEC-HIGH-002: only proceed if both the evidence row and
-                                    // the repair lease are durably committed (fail-closed).
-                                    if p079_repair_attempt_id.is_none()
-                                        || !p079_repair_lease_inserted
-                                    {
-                                        error!(
-                                            run_id = %run_id,
-                                            stage_id = %stage_id,
-                                            agent_execution_id = %agent_exec_id,
-                                            lease_inserted = p079_repair_lease_inserted,
-                                            "P079 repair dispatch blocked: evidence row or lease not committed (fail-closed)"
-                                        );
-                                    } else {
-                                        let mut repair_req = req.clone();
-                                        // P079 SEC-003: create a 0700 protected directory for
-                                        // plan-evidence isolation and collect any provider plan files.
-                                        if let (Some(ref meta_root), Some(ref attempt_id)) = (
-                                            req.chainworks_meta_root.as_ref(),
-                                            p079_repair_attempt_id.as_ref(),
-                                        ) {
-                                            // Resolve relative meta-root against run.workspace_root
-                                            // so plan-evidence files land inside the canonical run
-                                            // boundary regardless of daemon working directory.
-                                            let meta_root_abs = p079_resolve_meta_root_abs(
-                                                meta_root.as_str(),
-                                                &req.workspace_root,
-                                            );
-                                            // P079 approved contract: directory uses agent_execution_id.
-                                            let plan_ev_dir = meta_root_abs
-                                                .join("output_contract_repair")
-                                                .join(agent_exec_id.to_string())
-                                                .join("plan_evidence");
-                                            // Defense-in-depth: assert plan_ev_dir is inside meta_root_abs
-                                            // before any filesystem operation (path traversal guard).
-                                            let plan_ev_in_boundary =
-                                                plan_ev_dir.starts_with(&meta_root_abs);
-                                            if !plan_ev_in_boundary {
-                                                warn!(
-                                                    run_id = %run_id,
-                                                    plan_ev_dir = %plan_ev_dir.display(),
-                                                    meta_root = %meta_root_abs.display(),
-                                                    "P079: plan_evidence dir escaped meta_root boundary; \
-                                                     skipping directory creation (sec-p079-boundary)"
-                                                );
-                                            }
-                                            // SEC-P079-MED-001: create and permission the
-                                            // plan_evidence directory via dirfd/fchmod to
-                                            // eliminate the path-based chmod TOCTOU window.
-                                            #[cfg(unix)]
-                                            let dir_ok = match sec001_mkdirall_dirfd_unix(
-                                                &plan_ev_dir,
-                                            ) {
-                                                Err(e) => {
-                                                    warn!(
-                                                        run_id = %run_id,
-                                                        repair_attempt_id = %attempt_id,
-                                                        path = %plan_ev_dir.display(),
-                                                        error = %e,
-                                                        "P079: failed to create plan_evidence directory (non-fatal)"
-                                                    );
-                                                    false
-                                                }
-                                                Ok(dir_fd) => {
-                                                    use std::os::unix::io::AsRawFd;
-                                                    // fchmod on the open fd; no path-based
-                                                    // operation after the dirfd walk.
-                                                    if unsafe {
-                                                        libc::fchmod(dir_fd.as_raw_fd(), 0o700)
-                                                    } < 0
-                                                    {
-                                                        warn!(
-                                                            run_id = %run_id,
-                                                            path = %plan_ev_dir.display(),
-                                                            error = %std::io::Error::last_os_error(),
-                                                            "P079: fchmod 0700 on plan_evidence directory failed"
-                                                        );
-                                                    }
-                                                    true
-                                                }
-                                            };
-                                            #[cfg(not(unix))]
-                                            let dir_ok = match std::fs::create_dir_all(&plan_ev_dir)
-                                            {
-                                                Err(e) => {
-                                                    warn!(
-                                                        run_id = %run_id,
-                                                        repair_attempt_id = %attempt_id,
-                                                        path = %plan_ev_dir.display(),
-                                                        error = %e,
-                                                        "P079: failed to create plan_evidence directory (non-fatal)"
-                                                    );
-                                                    false
-                                                }
-                                                Ok(()) => true,
-                                            };
-                                            // P079 MISSING-004 (now implemented): collect plan evidence
-                                            // files from provider-specific locations, redact, and store.
-                                            if dir_ok && plan_ev_in_boundary {
-                                                let provider_fam = {
-                                                    let pl = provider.to_lowercase();
-                                                    match pl.as_str() {
-                                                        "junie" => "junie",
-                                                        _ => "unknown",
-                                                    }
-                                                };
-                                                let p079_plan_evidence = p079_collect_plan_evidence(
-                                                    provider_fam,
-                                                    &run.workspace_root,
-                                                    &meta_root_abs,
-                                                    &plan_ev_dir,
-                                                    &agent_exec_id.to_string(),
-                                                );
-                                                if let Some(ref ev) = p079_plan_evidence {
-                                                    info!(
-                                                        run_id = %run_id,
-                                                        stage_id = %stage_id,
-                                                        paths = ?ev.paths,
-                                                        redactions = ?ev.redactions_applied,
-                                                        "P079: plan evidence collected"
-                                                    );
-                                                    // Persist plan evidence to DB row.
-                                                    if let Some(ref pe) = p079_plan_evidence {
-                                                        if let Ok(pe_json) =
-                                                            serde_json::to_string(pe)
-                                                        {
-                                                            let pe_ts =
-                                                                chrono::Utc::now().to_rfc3339();
-                                                            if let Err(e) =
-                                                                ocr_repo::update_plan_evidence(
-                                                                    &self.pool, attempt_id,
-                                                                    &pe_json, &pe_ts,
-                                                                )
-                                                                .await
-                                                            {
-                                                                warn!(
-                                                                    run_id = %run_id,
-                                                                    repair_attempt_id = %attempt_id,
-                                                                    error = %e,
-                                                                    "P079: failed to persist plan evidence to DB (non-fatal)"
-                                                                );
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        repair_req.prompt = if p088_completion_eligible {
-                                            code_writer_completion_repair_prompt(
-                                                &validation,
-                                                &declared_outputs,
-                                            )
-                                        } else {
-                                            output_contract_repair_prompt(
-                                                &validation,
-                                                &declared_outputs,
-                                                &run_id.to_string(),
-                                                &stage_execution_id
-                                                    .map(|id| id.to_string())
-                                                    .unwrap_or_else(|| stage_id.to_string()),
-                                                &agent_exec_id.to_string(),
-                                            )
-                                        };
-                                        repair_req.reuse_existing_session = true;
-                                        repair_req.keep_session_alive = true;
-                                        repair_req.session_generation_id =
-                                            Some(session_generation_id.clone());
-                                        repair_req.provider_session_id = result
-                                            .provider_session_id
-                                            .clone()
-                                            .or_else(|| repair_req.provider_session_id.clone());
-                                        // P079-SEC-HIGH-001: set repair permission posture so transport
-                                        // only grants fs.write to the failed output canonical paths.
-                                        let p079_failed_canonical_paths: Vec<String> = declared_outputs
-                                        .iter()
-                                        .filter(|o| {
-                                            validation.output_results.iter().any(|r| {
-                                                r.output_name == o.output_name
-                                                    && r.status
-                                                        != domain::validation::ValidationStatus::Passed
-                                            })
-                                        })
-                                        .map(|o| o.target_path.clone())
-                                        .collect();
-                                        repair_req.p079_repair_canonical_paths =
-                                            Some(p079_failed_canonical_paths);
-                                        let repair_prompt_text = repair_req.prompt.clone();
-                                        let repair_prompt_bytes = repair_req.prompt.len();
-                                        let failed_outputs =
-                                            failed_output_validation_details(&validation);
-                                        let p088_repair_prompt_artifact_path =
-                                            if p088_completion_eligible {
-                                                persist_p088_prompt_artifact(
-                                                    &run.artifact_root,
-                                                    agent_exec_id,
-                                                    "code_writer_completion_repair",
-                                                    1,
-                                                    &repair_prompt_text,
-                                                )
-                                                .await
-                                                .ok()
-                                            } else {
-                                                None
-                                            };
-                                        let p088_expected_output_snapshot =
-                                            if p088_completion_eligible {
-                                                persist_p088_expected_output_snapshot(
-                                                    &run.artifact_root,
-                                                    agent_exec_id,
-                                                    "code_writer_completion_repair",
-                                                    1,
-                                                    &declared_outputs,
-                                                )
-                                                .await
-                                                .ok()
-                                            } else {
-                                                None
-                                            };
-                                        if p088_completion_eligible {
-                                            p088_completion_turn_attempted = true;
-                                        }
-                                        info!(
-                                            run_id = %run_id,
-                                            stage_id = %stage_id,
-                                            agent_id = %agent_id,
-                                            agent_execution_id = %agent_exec_id,
-                                            session_generation_id = %session_generation_id,
-                                            failed_output_count = failed_outputs.len(),
-                                            repair_prompt_bytes,
-                                            "Output contract repair turn starting"
-                                        );
-                                        self.record_output_contract_repair_event(
-                                policy_decision.as_ref(),
-                                domain::session::SessionEventType::OutputContractRepairStarted,
-                                serde_json::json!({
-                                    "agent_execution_id": agent_exec_id.to_string(),
-                                    "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                    "failed_outputs": failed_outputs,
-                                    "repair_prompt_bytes": repair_prompt_bytes,
-                                }),
-                                run_id,
-                                &stage_id,
-                                &agent_id,
-                            )
-                            .await;
-                                        if p088_completion_eligible {
-                                            self.record_code_writer_completion_event(
-                                    policy_decision.as_ref(),
-                                    domain::session::SessionEventType::CodeWriterCompletionStarted,
-                                    serde_json::json!({
-                                        "agent_execution_id": agent_exec_id.to_string(),
-                                        "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                        "repair_turn_count": 1,
-                                        "repair_prompt_bytes": repair_prompt_bytes,
-                                    }),
-                                    run_id,
-                                    &stage_id,
-                                    &agent_id,
-                                )
-                                .await;
-                                        }
-
-                                        let p088_pre_completion_repair_fingerprint =
-                                            if p088_completion_eligible && worktree_write_enabled {
-                                                match capture_worktree_fingerprint_v1(
-                                                    WorktreeFingerprintInput {
-                                                        worktree_root: PathBuf::from(
-                                                            &effective_working_directory,
-                                                        ),
-                                                        run_id: run_id.to_string(),
-                                                        stage_execution_id: stage_execution_id
-                                                            .map(|id| id.to_string())
-                                                            .unwrap_or_else(|| stage_id.clone()),
-                                                        agent_execution_id: agent_exec_id
-                                                            .to_string(),
-                                                        session_generation_id:
-                                                            session_generation_id.clone(),
-                                                        capture_phase:
-                                                            CapturePhase::PreCompletionRepair,
-                                                        active_proposal_id: Some("088".to_string()),
-                                                        baseline: p088_post_original_fingerprint
-                                                            .as_ref(),
-                                                    },
-                                                )
-                                                .await
-                                                {
-                                                    Ok(fingerprint) => {
-                                                        let _ = persist_p088_worktree_fingerprint(
-                                                            &run.artifact_root,
-                                                            agent_exec_id,
-                                                            &fingerprint,
-                                                        )
-                                                        .await;
-                                                        Some(fingerprint)
-                                                    }
-                                                    Err(error) => {
-                                                        warn!(
-                                                            run_id = %run_id,
-                                                            stage_id = %stage_id,
-                                                            agent_id = %agent_id,
-                                                            agent_execution_id = %agent_exec_id,
-                                                            error = %error,
-                                                            "P088 pre-completion repair worktree fingerprint capture failed"
-                                                        );
-                                                        None
-                                                    }
-                                                }
-                                            } else {
-                                                None
-                                            };
-
-                                        // REL-r2-1 / P079-SEC-HIGH-002: transition lease to prompt_sent
-                                        // BEFORE ACP bytes are transmitted. If the transition cannot be
-                                        // durably committed, break the labeled block and skip dispatch
-                                        // entirely (fail-closed). Recovery treats reserved as
-                                        // not-yet-dispatched; it MUST NOT re-issue after prompt_sent.
-                                        'p079_repair_dispatch: {
-                                            // P079 MISSING-006: combined eligibility gate — bail if run is
-                                            // cancelling, waiting_approval, or has a blocking workflow conflict.
-                                            if p079_run_is_cancelling {
-                                                // Distinguish approval/conflict skips (status=skipped) from
-                                                // operator cancellation (status=cancelled) per proposal budget table.
-                                                let (
-                                                    term_status,
-                                                    term_category,
-                                                    term_action,
-                                                    lease_result,
-                                                    skip_reason,
-                                                ) = if p079_run_is_waiting_approval {
-                                                    (
-                                                        "skipped",
-                                                        "skipped",
-                                                        "operator_resolve_approval",
-                                                        "skipped_ineligible",
-                                                        "waiting_approval",
-                                                    )
-                                                } else if p079_has_blocking_conflict {
-                                                    (
-                                                        "skipped",
-                                                        "skipped",
-                                                        "operator_resolve_workflow_conflict",
-                                                        "skipped_ineligible",
-                                                        "blocking_workflow_conflict",
-                                                    )
-                                                } else {
-                                                    (
-                                                        "cancelled",
-                                                        "cancelled",
-                                                        "cancel_acknowledged",
-                                                        "cancelled",
-                                                        "run_cancelling",
-                                                    )
-                                                };
-                                                warn!(
-                                                    run_id = %run_id,
-                                                    stage_id = %stage_id,
-                                                    skip_reason = %skip_reason,
-                                                    "P079 repair dispatch skipped: ineligible run state"
-                                                );
-                                                let cancel_ts = chrono::Utc::now().to_rfc3339();
-                                                if let Some(ref attempt_id) = p079_repair_attempt_id
-                                                {
-                                                    if let Some(ref lease_key) =
-                                                        p079_repair_lease_key
-                                                    {
-                                                        if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
-                                                    &self.pool, attempt_id, lease_key,
-                                                    term_status, term_category,
-                                                    term_action, None,
-                                                    lease_result, &cancel_ts,
-                                                ).await {
-                                                    error!(
-                                                        repair_attempt_id = %attempt_id,
-                                                        error = %e,
-                                                        "P079: failed to settle ineligible repair event"
-                                                    );
-                                                }
-                                                    } else if let Err(e) =
-                                                        ocr_repo::update_repair_event_status(
-                                                            &self.pool,
-                                                            attempt_id,
-                                                            term_status,
-                                                            term_category,
-                                                            term_action,
-                                                            None,
-                                                            &cancel_ts,
-                                                        )
-                                                        .await
-                                                    {
-                                                        error!(
-                                                            repair_attempt_id = %attempt_id,
-                                                            error = %e,
-                                                            "P079: failed to update ineligible repair event"
-                                                        );
-                                                    }
-                                                }
-                                                break 'p079_repair_dispatch;
-                                            }
-                                            // P079 MISSING-006: Junie provider_mode_mismatch_risk eligibility
-                                            // gate. If the provider is Junie and the failure is a
-                                            // provider_mode_mismatch (plan output instead of required output),
-                                            // same-session repair is skipped as `provider_mode_mismatch_risk`.
-                                            // Fallback may run only if frozen policy allows it (not yet wired).
-                                            let p079_is_junie =
-                                                provider.eq_ignore_ascii_case("junie");
-                                            let p079_is_mode_mismatch = matches!(
-                                        &validation.failure_class,
-                                        Some(domain::validation::ValidationFailureClass::ProviderModeMismatch)
-                                    );
-                                            if p079_is_junie && p079_is_mode_mismatch {
-                                                warn!(
-                                                    run_id = %run_id,
-                                                    stage_id = %stage_id,
-                                                    agent_execution_id = %agent_exec_id,
-                                                    "P079 repair dispatch skipped: Junie provider_mode_mismatch_risk \
-                                                     (plan output detected; same-session repair not eligible)"
-                                                );
-                                                let skip_ts = chrono::Utc::now().to_rfc3339();
-                                                if let Some(ref attempt_id) = p079_repair_attempt_id
-                                                {
-                                                    if let Some(ref lease_key) =
-                                                        p079_repair_lease_key
-                                                    {
-                                                        if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
-                                                    &self.pool, attempt_id, lease_key,
-                                                    "skipped", "skipped",
-                                                    "manual_investigation",
-                                                    Some("blocked_provider_mode_mismatch"),
-                                                    "skipped_ineligible", &skip_ts,
-                                                ).await {
-                                                    error!(
-                                                        repair_attempt_id = %attempt_id,
-                                                        error = %e,
-                                                        "P079: failed to settle junie_mismatch_risk skip"
-                                                    );
-                                                }
-                                                    } else if let Err(e) =
-                                                        ocr_repo::update_repair_event_status(
-                                                            &self.pool,
-                                                            attempt_id,
-                                                            "skipped",
-                                                            "skipped",
-                                                            "manual_investigation",
-                                                            Some("blocked_provider_mode_mismatch"),
-                                                            &skip_ts,
-                                                        )
-                                                        .await
-                                                    {
-                                                        error!(
-                                                            repair_attempt_id = %attempt_id,
-                                                            error = %e,
-                                                            "P079: failed to update junie_mismatch_risk skip"
-                                                        );
-                                                    }
-                                                }
-                                                break 'p079_repair_dispatch;
-                                            }
-                                            // SEC-P079-001: fail-closed permission posture guard.
-                                            // When the provider runs with full-access or bypassPermissions
-                                            // (all current production providers), the ACP transport can only
-                                            // intercept voluntary session/request_permission messages — it
-                                            // cannot prevent direct file writes. Repair is blocked until the
-                                            // runtime provides enforceable server-side restrictions.
-                                            if p079_permission_enforcement_advisory {
-                                                // advisory_posture_not_enforceable: production same-session repair
-                                                // is blocked until the provider runtime exposes server-side
-                                                // filesystem/tool/network restrictions (SEC-P079-HIGH-003).
-                                                warn!(
-                                                    run_id = %run_id,
-                                                    stage_id = %stage_id,
-                                                    agent_execution_id = %agent_exec_id,
-                                                    "P079 repair dispatch: advisory_posture_not_enforceable — \
-                                                     provider runs with full-access/bypassPermissions; enforceable \
-                                                     sandbox required before production repair dispatch \
-                                                     (SEC-P079-HIGH-003)"
-                                                );
-                                                if let Some(ref attempt_id) = p079_repair_attempt_id
-                                                {
-                                                    let skip_ts = chrono::Utc::now().to_rfc3339();
-                                                    if let Some(ref lease_key) =
-                                                        p079_repair_lease_key
-                                                    {
-                                                        if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
-                                                    &self.pool, attempt_id, lease_key,
-                                                    "skipped", "skipped",
-                                                    "manual_investigation",
-                                                    None,
-                                                    "skipped_ineligible", &skip_ts,
-                                                ).await {
-                                                    error!(
-                                                        repair_attempt_id = %attempt_id,
-                                                        error = %e,
-                                                        "P079 advisory fail-closed: settlement error; \
-                                                         lease may remain reserved until TTL sweep"
-                                                    );
-                                                }
-                                                    } else if let Err(e) =
-                                                        ocr_repo::update_repair_event_status(
-                                                            &self.pool,
-                                                            attempt_id,
-                                                            "skipped",
-                                                            "skipped",
-                                                            "manual_investigation",
-                                                            None,
-                                                            &skip_ts,
-                                                        )
-                                                        .await
-                                                    {
-                                                        error!(
-                                                            repair_attempt_id = %attempt_id,
-                                                            error = %e,
-                                                            "P079 advisory fail-closed: event status update \
-                                                             error; event may remain in_progress until TTL sweep"
-                                                        );
-                                                    }
-                                                }
-                                                break 'p079_repair_dispatch;
-                                            }
-                                            // MISSING-001/002: transcript recovery gate — if transcript recovery
-                                            // already accepted outputs, skip same-session ACP dispatch.
-                                            // (Currently always false until full attribution scan is implemented.)
-                                            if p079_transcript_recovery_succeeded {
-                                                info!(
-                                                    run_id = %run_id,
-                                                    stage_id = %stage_id,
-                                                    "P079 transcript recovery accepted; skipping same-session repair turn"
-                                                );
-                                                p079_repair_succeeded = true;
-                                                if let (
-                                                    Some(transcript_settlement),
-                                                    Some(transcript_validation),
-                                                ) = (
-                                                    p079_transcript_recovery_settlement.take(),
-                                                    p079_transcript_recovery_validation.take(),
-                                                ) {
-                                                    materialize_validated_discovery_decisions(
-                                                        &declared_outputs,
-                                                        &transcript_settlement,
-                                                        &transcript_validation,
-                                                        Some(&trusted_output_root_for_run(&run)),
-                                                    )?;
-                                                    declared_output_settlement =
-                                                        Some(transcript_settlement);
-                                                    p079_repair_materialized_outer = true;
-                                                    p079_recovered_final_settlement_outer =
-                                                        "valid_outputs_from_transcript_recovery";
-                                                    p079_repair_attempt_id_outer =
-                                                        p079_repair_attempt_id.clone();
-                                                    p079_repair_lease_key_outer =
-                                                        p079_repair_lease_key.clone();
-                                                    p079_repair_lease_inserted_outer =
-                                                        p079_repair_lease_inserted;
-                                                    if let Some(ref attempt_id) =
-                                                        p079_repair_attempt_id
-                                                    {
-                                                        let p079_now =
-                                                            chrono::Utc::now().to_rfc3339();
-                                                        let transcript_json = serde_json::json!({
-                                                            "result": "accepted",
-                                                            "recovery_source": "transcript",
-                                                            "recovery_parser_version": domain::output_contract_repair::OutputContractRepairEvidence::RECOVERY_PARSER_VERSION,
-                                                        }).to_string();
-                                                        if let Err(e) =
-                                                            ocr_repo::update_repair_event_subobjects(
-                                                                &self.pool,
-                                                                attempt_id,
-                                                                None,
-                                                                Some(&transcript_json),
-                                                                None,
-                                                                None,
-                                                                false,
-                                                                false,
-                                                                &p079_now,
-                                                            )
-                                                            .await
-                                                        {
-                                                            error!(
-                                                                repair_attempt_id = %attempt_id,
-                                                                error = %e,
-                                                                "P079: failed to persist accepted transcript recovery subobject"
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                                break 'p079_repair_dispatch;
-                                            }
-                                            if let Some(ref lease_key) = p079_repair_lease_key {
-                                                let dispatch_ts = chrono::Utc::now().to_rfc3339();
-                                                if let Err(lease_err) =
-                                                    ocr_repo::transition_lease_to_prompt_sent(
-                                                        &self.pool,
-                                                        lease_key,
-                                                        &dispatch_ts,
-                                                        &dispatch_ts,
-                                                    )
-                                                    .await
-                                                {
-                                                    error!(
-                                                        run_id = %run_id,
-                                                        stage_id = %stage_id,
-                                                        lease_key = %lease_key,
-                                                        error = %lease_err,
-                                                        "P079 repair lease transition to prompt_sent failed; dispatch blocked (fail-closed)"
-                                                    );
-                                                    break 'p079_repair_dispatch;
-                                                }
-                                            } else {
-                                                error!(
-                                                    run_id = %run_id,
-                                                    stage_id = %stage_id,
-                                                    "P079 repair lease key missing; dispatch blocked (fail-closed)"
-                                                );
-                                                break 'p079_repair_dispatch;
-                                            }
-                                            match self
-                                                .acp
-                                                .prompt_session(&session_generation_id, repair_req)
-                                                .await
-                                            {
-                                                Ok(repair_result) => {
-                                                    output_contract_repair_turn_count += 1;
-                                                    if p088_completion_eligible {
-                                                        p088_completion_repair_text_capture = Some(
-                                                            repair_result
-                                                                .completion_text_capture
-                                                                .clone(),
-                                                        );
-                                                        p088_completion_repair_runtime_receipt =
-                                                            repair_result.runtime_receipt.clone();
-                                                        if let Some(runtime_receipt) =
-                                                            repair_result.runtime_receipt.as_ref()
-                                                        {
-                                                            if let Ok(receipt_record) =
-                                                        runtime_prompt_receipt_record_from_receipt(
-                                                            agent_exec_id,
-                                                            runtime_receipt,
-                                                            chrono::Utc::now(),
-                                                            "code_writer_completion_repair",
-                                                            output_contract_repair_turn_count,
-                                                            "code_writer_completion_repair_v1",
-                                                            "1",
-                                                            &repair_prompt_text,
-                                                            "missing_required_outputs",
-                                                            p088_repair_prompt_artifact_path
-                                                                .as_deref(),
-                                                            p088_expected_output_snapshot
-                                                                .as_ref()
-                                                                .map(|snapshot| {
-                                                                    snapshot.0.as_str()
-                                                                }),
-                                                            p088_expected_output_snapshot
-                                                                .as_ref()
-                                                                .map(|snapshot| {
-                                                                    snapshot.1.as_str()
-                                                                }),
-                                                        )
-                                                    {
-                                                        p088_completion_repair_runtime_prompt_receipt =
-                                                        Some(receipt_record.clone());
-                                                        if let Err(error) =
-                                                    agent_execution_runtime_receipts::upsert_prompt_receipt(
-                                                        &self.pool,
-                                                        &receipt_record,
-                                                    )
-                                                    .await
-                                                {
-                                                    warn!(
-                                                        run_id = %run_id,
-                                                        stage_id = %stage_id,
-                                                        agent_id = %agent_id,
-                                                        agent_execution_id = %agent_exec_id,
-                                                        error = %error,
-                                                        "Failed to persist P088 completion repair runtime receipt"
-                                                    );
-                                                }
-                                                    }
-                                                        }
-                                                    }
-                                                    if !p088_completion_eligible {
-                                                        if let Some(runtime_receipt) =
-                                                            repair_result.runtime_receipt.as_ref()
-                                                        {
-                                                            if let Ok(receipt_record) =
-                                                        runtime_prompt_receipt_record_from_receipt(
-                                                            agent_exec_id,
-                                                            runtime_receipt,
-                                                            chrono::Utc::now(),
-                                                            "output_contract_repair",
-                                                            output_contract_repair_turn_count,
-                                                            "output_contract_repair_v1",
-                                                            "1",
-                                                            &repair_prompt_text,
-                                                            "missing_required_outputs",
-                                                            None,
-                                                            None,
-                                                            None,
-                                                        )
-                                                    {
-                                                        if let Err(error) =
-                                                        agent_execution_runtime_receipts::upsert_prompt_receipt(
-                                                            &self.pool,
-                                                            &receipt_record,
-                                                        )
-                                                        .await
-                                                    {
-                                                        warn!(
-                                                            run_id = %run_id,
-                                                            stage_id = %stage_id,
-                                                            agent_id = %agent_id,
-                                                            agent_execution_id = %agent_exec_id,
-                                                            error = %error,
-                                                            "Failed to persist output contract repair runtime receipt"
-                                                        );
-                                                    }
-                                                    }
-                                                        }
-                                                    }
-                                                    let p088_completion_repair_mutation_failure =
-                                                        if p088_completion_eligible
-                                                            && worktree_write_enabled
-                                                        {
-                                                            match capture_worktree_fingerprint_v1(
-                                                    WorktreeFingerprintInput {
-                                                        worktree_root: PathBuf::from(
-                                                            &effective_working_directory,
-                                                        ),
-                                                        run_id: run_id.to_string(),
-                                                        stage_execution_id: stage_execution_id
-                                                            .map(|id| id.to_string())
-                                                            .unwrap_or_else(|| stage_id.clone()),
-                                                        agent_execution_id: agent_exec_id
-                                                            .to_string(),
-                                                        session_generation_id:
-                                                            session_generation_id.clone(),
-                                                        capture_phase:
-                                                            CapturePhase::PostCompletionRepair,
-                                                        active_proposal_id: Some("088".to_string()),
-                                                        baseline:
-                                                            p088_pre_completion_repair_fingerprint
-                                                                .as_ref(),
-                                                    },
-                                                )
-                                                .await
-                                                {
-                                                    Ok(fingerprint) => {
-                                                        let _ = persist_p088_worktree_fingerprint(
-                                                            &run.artifact_root,
-                                                            agent_exec_id,
-                                                            &fingerprint,
-                                                        )
-                                                        .await;
-                                                        (fingerprint
-                                                        .summary
-                                                        .current_attempt_changed_path_count
-                                                        > 0)
-                                                        .then_some(
-                                                            "unexpected_worktree_mutation_during_completion_repair",
-                                                        )
-                                                    }
-                                                    Err(error) => {
-                                                        warn!(
-                                                            run_id = %run_id,
-                                                            stage_id = %stage_id,
-                                                            agent_id = %agent_id,
-                                                            agent_execution_id = %agent_exec_id,
-                                                            error = %error,
-                                                            "P088 post-completion repair worktree fingerprint capture failed"
-                                                        );
-                                                        Some("completion_repair_mutation_guard_unavailable")
-                                                    }
-                                                }
-                                                        } else {
-                                                            None
-                                                        };
-                                                    if let Some(failure_kind) =
-                                                        p088_completion_repair_mutation_failure
-                                                    {
-                                                        p088_completion_turn_result =
-                                                            Some(failure_kind.to_string());
-                                                        warn!(
-                                                            run_id = %run_id,
-                                                            stage_id = %stage_id,
-                                                            agent_id = %agent_id,
-                                                            agent_execution_id = %agent_exec_id,
-                                                            session_generation_id = %session_generation_id,
-                                                            failure_kind,
-                                                            "P088 completion repair rejected by mutation guard"
-                                                        );
-                                                        self.record_output_contract_repair_event(
-                                            policy_decision.as_ref(),
-                                            domain::session::SessionEventType::OutputContractRepairFailed,
-                                            serde_json::json!({
-                                                "agent_execution_id": agent_exec_id.to_string(),
-                                                "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                                "failure_kind": failure_kind,
-                                            }),
-                                            run_id,
-                                            &stage_id,
-                                            &agent_id,
-                                        )
-                                        .await;
-                                                        if p088_completion_eligible {
-                                                            self.record_code_writer_completion_event(
-                                                policy_decision.as_ref(),
-                                                domain::session::SessionEventType::CodeWriterCompletionFailed,
-                                                serde_json::json!({
-                                                    "agent_execution_id": agent_exec_id.to_string(),
-                                                    "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                                    "repair_turn_count": output_contract_repair_turn_count,
-                                                    "result": "failed_unexpected_worktree_mutation",
-                                                    "failure_kind": failure_kind,
-                                                }),
-                                                run_id,
-                                                &stage_id,
-                                                &agent_id,
-                                            )
-                                            .await;
-                                                        }
-                                                    } else {
-                                                        match Ok::<_, anyhow::Error>(
-                                                    build_declared_output_discovery_settlement_with_generated_run_state(
-                                                        &expected_outputs,
-                                                        &repair_result.discovered_artifacts,
-                                                        &repair_result.pre_prompt_expected_outputs,
-                                                        &StdDiscoveryFilesystem,
-                                                        generated_run_state.as_ref(),
-                                                    ),
-                                                ) {
-                                                    Ok(repair_settlement) => {
-                                                        let repair_captured =
-                                                    build_captured_outputs_from_discovery_decisions(
-                                                        &declared_outputs,
-                                                        &repair_settlement.decisions,
-                                                        &repair_settlement.accepted_payloads,
-                                                    );
-                                                        let merged_repair_settlement =
-                                                        declared_output_settlement
-                                                            .as_ref()
-                                                            .map(|original_settlement| {
-                                                                merge_repair_discovery_settlements(
-                                                                    original_settlement,
-                                                                    &repair_settlement,
-                                                                )
-                                                            })
-                                                            .unwrap_or_else(|| {
-                                                                repair_settlement.clone()
-                                                            });
-                                                        let merged_repair_captured =
-                                                            merge_repair_captured_outputs(
-                                                                &captured,
-                                                                &repair_captured,
-                                                            );
-                                                        let (
-                                                            repair_found_count,
-                                                            repair_missing_count,
-                                                            repair_stale_count,
-                                                            repair_rejected_count,
-                                                        ) = output_discovery_decision_counts(
-                                                            &repair_settlement.decisions,
-                                                        );
-                                                        let repair_validation = self
-                                                .validate_task_outputs_with_conflict_resolution_context(
-                                                    run_id,
-                                                    &stage_id,
-                                                    &agent_id,
-                                                    &merged_repair_captured,
-                                                )
-                                                .await?;
-                                                        let staged_repair_materialization =
-                                                            // DEFECT-001 fix: only stage when the overall
-                                                            // repair validation succeeded. Without this guard
-                                                            // a partial repair (one valid output, one missing)
-                                                            // could be staged and later committed by
-                                                            // persist_p088_code_writer_completion_receipt,
-                                                            // violating P079's all-or-nothing settlement.
-                                                            if p090_staged_repair_settlement_enabled(
-                                                                &provider,
-                                                            ) && stage_execution_id.is_some()
-                                                                && repair_validation.failure_class.is_none()
-                                                            {
-                                                                Some(stage_p090_repair_materialization(
-                                                                &run.artifact_root,
-                                                                run_id,
-                                                                &stage_id,
-                                                                stage_execution_id
-                                                                    .expect("checked above"),
-                                                                agent_exec_id,
-                                                                result
-                                                                    .session_generation_id
-                                                                    .as_deref()
-                                                                    .or(Some(
-                                                                        session_generation_id
-                                                                            .as_str(),
-                                                                    )),
-                                                                output_contract_repair_turn_count,
-                                                                &format!(
-                                                                    "{}:code_writer_completion_receipt_v1",
-                                                                    agent_exec_id
-                                                                ),
-                                                                &declared_outputs,
-                                                                &repair_settlement,
-                                                                &repair_validation,
-                                                                chrono::Utc::now(),
-                                                            )?)
-                                                            } else if repair_validation
-                                                                .failure_class
-                                                                .is_none()
-                                                            {
-                                                                None
-                                                            } else {
-                                                                None
-                                                            };
-                                                        let repair_materialized_partially =
-                                                            repair_validation
-                                                                .failure_class
-                                                                .is_some()
-                                                                && repair_found_count > 0;
-                                                        p090_staged_repair_materialization =
-                                                            staged_repair_materialization;
-                                                        declared_output_settlement =
-                                                            Some(merged_repair_settlement);
-                                                        if repair_validation.failure_class.is_none()
-                                                        {
-                                                            // P079: mark that the repair turn produced
-                                                            // valid outputs so import_declared_contract_outputs
-                                                            // records ValidOutputsFromRepair, not
-                                                            // ValidOutputsFromCompletedExecution.
-                                                            p079_repair_succeeded = true;
-                                                            if p088_completion_eligible {
-                                                                p088_completion_turn_result =
-                                                                    Some("succeeded".to_string());
-                                                            }
-                                                            // P079-SEC-HIGH-001: extract permission
-                                                            // decisions before repair_result is moved.
-                                                            let p079_perm_decisions_accepted = repair_result
-                                                                .runtime_receipt.as_ref()
-                                                                .map(|r| p079_permission_decisions_from_receipt(r));
-                                                            merge_contract_repair_result(
-                                                                &mut result,
-                                                                repair_result,
-                                                            );
-                                                            info!(
-                                                                run_id = %run_id,
-                                                                stage_id = %stage_id,
-                                                                agent_id = %agent_id,
-                                                                agent_execution_id = %agent_exec_id,
-                                                                session_generation_id = %session_generation_id,
-                                                                repair_found_count,
-                                                                repair_missing_count,
-                                                                repair_stale_count,
-                                                                repair_rejected_count,
-                                                                "Output contract repair turn produced valid declared outputs"
-                                                            );
-                                                            self.record_output_contract_repair_event(
-                                                        policy_decision.as_ref(),
-                                                        domain::session::SessionEventType::OutputContractRepairSucceeded,
-                                                        serde_json::json!({
-                                                            "agent_execution_id": agent_exec_id.to_string(),
-                                                            "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                                            "repair_found_count": repair_found_count,
-                                                            "repair_missing_count": repair_missing_count,
-                                                            "repair_stale_count": repair_stale_count,
-                                                            "repair_rejected_count": repair_rejected_count,
-                                                        }),
-                                                        run_id,
-                                                        &stage_id,
-                                                        &agent_id,
-                                                    )
-                                                    .await;
-                                                            // SEC-P079-SETTLEMENT-001: materialize
-                                                            // validated outputs BEFORE advancing the DB
-                                                            // evidence row to "recovered". A crash after
-                                                            // file write but before DB settle leaves the
-                                                            // evidence row in_progress; recovery will
-                                                            // re-validate and re-settle. Settling first
-                                                            // risks a false-recovered state because the
-                                                            // evidence row does not store payload bytes.
-                                                            let materialize_result = materialize_validated_discovery_decisions(
-                                                                &declared_outputs,
-                                                                &repair_settlement,
-                                                                &repair_validation,
-                                                                Some(&trusted_output_root_for_run(&run)),
-                                                            );
-                                                            // P079: update evidence row to recovered only
-                                                            // after materialization succeeds.
-                                                            // SEC-MED-001: use explicit error handling so
-                                                            // failures are visible in logs; a silent
-                                                            // best-effort swallow can leave in_progress
-                                                            // evidence rows that confuse operator readback.
-                                                            if materialize_result.is_ok() {
-                                                            if let Some(ref attempt_id) = p079_repair_attempt_id {
-                                                                let p079_now = chrono::Utc::now().to_rfc3339();
-                                                                let repair_json = serde_json::json!({
-                                                                    "result": "accepted",
-                                                                    "turn_count": output_contract_repair_turn_count,
-                                                                    "repair_attempt_id": attempt_id,
-                                                                }).to_string();
-                                                                if let Err(e) = ocr_repo::update_repair_event_subobjects(
-                                                                    &self.pool, attempt_id,
-                                                                    Some(&repair_json), None, None,
-                                                                    p079_perm_decisions_accepted.as_deref(),
-                                                                    true, false, &p079_now,
-                                                                ).await {
-                                                                    error!(
-                                                                        repair_attempt_id = %attempt_id,
-                                                                        error = %e,
-                                                                        "P079: failed to update repair event subobjects; evidence may be incomplete"
-                                                                    );
-                                                                }
-                                                                // SEC-P079-SETTLEMENT-002: defer the terminal
-                                                                // "recovered" settle until after
-                                                                // import_declared_contract_outputs commits the CAS.
-                                                                // Settling here would mark evidence recovered even
-                                                                // if the CAS later rejects with IgnoredLateOutputs.
-                                                                // Outer vars are set so the post-import settle
-                                                                // block (outside this nested scope) can access them.
-                                                                p079_repair_materialized_outer = true;
-                                                                p079_repair_attempt_id_outer = p079_repair_attempt_id.clone();
-                                                                p079_repair_lease_key_outer = p079_repair_lease_key.clone();
-                                                                p079_repair_lease_inserted_outer = p079_repair_lease_inserted;
-                                                            }
-                                                            }
-                                                            materialize_result?;
-                                                            if p088_completion_eligible {
-                                                                self.record_code_writer_completion_event(
-                                                            policy_decision.as_ref(),
-                                                            domain::session::SessionEventType::CodeWriterCompletionSucceeded,
-                                                            serde_json::json!({
-                                                                "agent_execution_id": agent_exec_id.to_string(),
-                                                                "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                                                "repair_turn_count": output_contract_repair_turn_count,
-                                                                "result": "succeeded",
-                                                                "repair_found_count": repair_found_count,
-                                                                "repair_missing_count": repair_missing_count,
-                                                                "repair_stale_count": repair_stale_count,
-                                                                "repair_rejected_count": repair_rejected_count,
-                                                            }),
-                                                            run_id,
-                                                            &stage_id,
-                                                            &agent_id,
-                                                        )
-                                                        .await;
-                                                            }
-                                                        } else {
-                                                            if p088_completion_eligible {
-                                                                p088_completion_turn_result = Some(
-                                                                    if repair_materialized_partially
-                                                                    {
-                                                                        "partial_outputs_materialized_missing_outputs".to_string()
-                                                                    } else {
-                                                                        "failed_missing_outputs"
-                                                                            .to_string()
-                                                                    },
-                                                                );
-                                                            }
-                                                            let repair_failed_outputs =
-                                                                failed_output_validation_details(
-                                                                    &repair_validation,
-                                                                );
-                                                            warn!(
-                                                                run_id = %run_id,
-                                                                stage_id = %stage_id,
-                                                                agent_id = %agent_id,
-                                                                agent_execution_id = %agent_exec_id,
-                                                                session_generation_id = %session_generation_id,
-                                                                repair_found_count,
-                                                                repair_missing_count,
-                                                                repair_stale_count,
-                                                                repair_rejected_count,
-                                                                failed_output_count = repair_failed_outputs.len(),
-                                                                failure = ?repair_validation.failure_summary,
-                                                                "Output contract repair turn did not produce valid declared outputs"
-                                                            );
-                                                            self.record_output_contract_repair_event(
-                                                        policy_decision.as_ref(),
-                                                        domain::session::SessionEventType::OutputContractRepairFailed,
-                                                        serde_json::json!({
-                                                            "agent_execution_id": agent_exec_id.to_string(),
-                                                            "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                                            "failure_kind": "validation_failed",
-                                                            "failure_summary": repair_validation.failure_summary,
-                                                            "repair_found_count": repair_found_count,
-                                                            "repair_missing_count": repair_missing_count,
-                                                            "repair_stale_count": repair_stale_count,
-                                                            "repair_rejected_count": repair_rejected_count,
-                                                            "failed_outputs": repair_failed_outputs,
-                                                        }),
-                                                        run_id,
-                                                        &stage_id,
-                                                        &agent_id,
-                                                    )
-                                                    .await;
-                                                            // P079: update evidence row to blocked.
-                                                            // SEC-MED-001: explicit error handling so failures are
-                                                            // visible in logs rather than silently swallowed.
-                                                            if let Some(ref attempt_id) = p079_repair_attempt_id {
-                                                                let p079_now = chrono::Utc::now().to_rfc3339();
-                                                                let repair_json = serde_json::json!({
-                                                                    "result": "rejected_invalid",
-                                                                    "turn_count": output_contract_repair_turn_count,
-                                                                    "repair_attempt_id": attempt_id,
-                                                                }).to_string();
-                                                                // Persist permission decisions from the repair turn receipt.
-                                                                let perm_decisions_json = repair_result
-                                                                    .runtime_receipt.as_ref()
-                                                                    .map(|r| p079_permission_decisions_from_receipt(r));
-                                                                if let Err(e) = ocr_repo::update_repair_event_subobjects(
-                                                                    &self.pool, attempt_id,
-                                                                    Some(&repair_json), None, None,
-                                                                    perm_decisions_json.as_deref(),
-                                                                    true, false, &p079_now,
-                                                                ).await {
-                                                                    error!(
-                                                                        repair_attempt_id = %attempt_id,
-                                                                        error = %e,
-                                                                        "P079: failed to update blocked repair event subobjects; evidence may be incomplete"
-                                                                    );
-                                                                }
-                                                                let p079_final_settlement = match &repair_validation.failure_class {
-                                                                    Some(domain::validation::ValidationFailureClass::InvalidRequiredOutputs) => "blocked_invalid_required_outputs",
-                                                                    Some(domain::validation::ValidationFailureClass::ProviderModeMismatch) => "blocked_provider_mode_mismatch",
-                                                                    _ => "blocked_missing_required_outputs",
-                                                                };
-                                                                // DEFECT-004 fix: atomically settle status+lease in one transaction
-                                                                // to eliminate the crash window between status update and lease settle.
-                                                                if p079_repair_lease_inserted {
-                                                                    if let Some(ref lease_key) = p079_repair_lease_key {
-                                                                        if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
-                                                                            &self.pool, attempt_id, lease_key,
-                                                                            "blocked", "blocked", "inspect_repair_evidence",
-                                                                            Some(p079_final_settlement), "rejected_invalid",
-                                                                            &p079_now,
-                                                                        ).await {
-                                                                            error!(
-                                                                                repair_attempt_id = %attempt_id,
-                                                                                lease_key = %lease_key,
-                                                                                error = %e,
-                                                                                "P079: failed to atomically settle blocked repair event+lease; evidence may show stale in_progress"
-                                                                            );
-                                                                        }
-                                                                    } else if let Err(e) = ocr_repo::update_repair_event_status(
-                                                                        &self.pool, attempt_id,
-                                                                        "blocked", "blocked", "inspect_repair_evidence",
-                                                                        Some(p079_final_settlement), &p079_now,
-                                                                    ).await {
-                                                                        error!(
-                                                                            repair_attempt_id = %attempt_id,
-                                                                            error = %e,
-                                                                            "P079: failed to update repair event status to blocked; evidence may show stale in_progress"
-                                                                        );
-                                                                    }
-                                                                } else if let Err(e) = ocr_repo::update_repair_event_status(
-                                                                    &self.pool, attempt_id,
-                                                                    "blocked", "blocked", "inspect_repair_evidence",
-                                                                    Some(p079_final_settlement), &p079_now,
-                                                                ).await {
-                                                                    error!(
-                                                                        repair_attempt_id = %attempt_id,
-                                                                        error = %e,
-                                                                        "P079: failed to update repair event status to blocked; evidence may show stale in_progress"
-                                                                    );
-                                                                }
-                                                            }
-                                                            if p088_completion_eligible {
-                                                                self.record_code_writer_completion_event(
-                                                            policy_decision.as_ref(),
-                                                            domain::session::SessionEventType::CodeWriterCompletionFailed,
-                                                            serde_json::json!({
-                                                                "agent_execution_id": agent_exec_id.to_string(),
-                                                                "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                                                "repair_turn_count": output_contract_repair_turn_count,
-                                                                "result": "failed_missing_outputs",
-                                                                "failure_kind": "validation_failed",
-                                                                "failure_summary": repair_validation.failure_summary,
-                                                                "repair_found_count": repair_found_count,
-                                                                "repair_missing_count": repair_missing_count,
-                                                                "repair_stale_count": repair_stale_count,
-                                                                "repair_rejected_count": repair_rejected_count,
-                                                                "failed_outputs": repair_failed_outputs,
-                                                            }),
-                                                            run_id,
-                                                            &stage_id,
-                                                            &agent_id,
-                                                        )
-                                                        .await;
-                                                            }
-                                                        }
-                                                    }
-                                                    Err(error) => {
-                                                        if p088_completion_eligible {
-                                                            p088_completion_turn_result = Some(
-                                                                "failed_missing_outputs"
-                                                                    .to_string(),
-                                                            );
-                                                        }
-                                                        warn!(
-                                                            run_id = %run_id,
-                                                            stage_id = %stage_id,
-                                                            agent_id = %agent_id,
-                                                            agent_execution_id = %agent_exec_id,
-                                                            session_generation_id = %session_generation_id,
-                                                            error = %error,
-                                                            "Output contract repair settlement failed"
-                                                        );
-                                                        self.record_output_contract_repair_event(
-                                                    policy_decision.as_ref(),
-                                                    domain::session::SessionEventType::OutputContractRepairFailed,
-                                                    serde_json::json!({
-                                                        "agent_execution_id": agent_exec_id.to_string(),
-                                                        "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                                        "failure_kind": "settlement_failed",
-                                                        // SEC-P079-MED-001: redact and cap error before persistence.
-                                                        "error": p079_redact_transport_error(&error.to_string()),
-                                                    }),
-                                                    run_id,
-                                                    &stage_id,
-                                                    &agent_id,
-                                                )
-                                                .await;
-                                                        // P079: update evidence row to blocked on settlement error.
-                                                        // DEFECT-004 fix: atomically settle status+lease in one transaction.
-                                                        if let Some(ref attempt_id) = p079_repair_attempt_id {
-                                                            let p079_now = chrono::Utc::now().to_rfc3339();
-                                                            if p079_repair_lease_inserted {
-                                                                if let Some(ref lease_key) = p079_repair_lease_key {
-                                                                    if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
-                                                                        &self.pool, attempt_id, lease_key,
-                                                                        "blocked", "blocked", "inspect_repair_evidence",
-                                                                        Some("blocked_missing_required_outputs"), "failed_transport",
-                                                                        &p079_now,
-                                                                    ).await {
-                                                                        error!(
-                                                                            repair_attempt_id = %attempt_id,
-                                                                            lease_key = %lease_key,
-                                                                            error = %e,
-                                                                            "P079: failed to atomically settle settlement-error event+lease; evidence may show stale in_progress"
-                                                                        );
-                                                                    }
-                                                                } else if let Err(e) = ocr_repo::update_repair_event_status(
-                                                                    &self.pool, attempt_id,
-                                                                    "blocked", "blocked", "inspect_repair_evidence",
-                                                                    Some("blocked_missing_required_outputs"), &p079_now,
-                                                                ).await {
-                                                                    error!(
-                                                                        repair_attempt_id = %attempt_id,
-                                                                        error = %e,
-                                                                        "P079: failed to update repair event status on settlement error; evidence may show stale in_progress"
-                                                                    );
-                                                                }
-                                                            } else if let Err(e) = ocr_repo::update_repair_event_status(
-                                                                &self.pool, attempt_id,
-                                                                "blocked", "blocked", "inspect_repair_evidence",
-                                                                Some("blocked_missing_required_outputs"), &p079_now,
-                                                            ).await {
-                                                                error!(
-                                                                    repair_attempt_id = %attempt_id,
-                                                                    error = %e,
-                                                                    "P079: failed to update repair event status on settlement error; evidence may show stale in_progress"
-                                                                );
-                                                            }
-                                                        }
-                                                        if p088_completion_eligible {
-                                                            self.record_code_writer_completion_event(
-                                                        policy_decision.as_ref(),
-                                                        domain::session::SessionEventType::CodeWriterCompletionFailed,
-                                                        serde_json::json!({
-                                                            "agent_execution_id": agent_exec_id.to_string(),
-                                                            "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                                            "repair_turn_count": output_contract_repair_turn_count,
-                                                            "result": "failed_missing_outputs",
-                                                            "failure_kind": "settlement_failed",
-                                                            // SEC-P079-MED-005: redact before persistence;
-                                                            // raw errors can contain paths, prompts, or tokens.
-                                                            "error": p079_redact_transport_error(&error.to_string()),
-                                                        }),
-                                                        run_id,
-                                                        &stage_id,
-                                                        &agent_id,
-                                                    )
-                                                    .await;
-                                                        }
-                                                    }
-                                                }
-                                                    }
-                                                }
-                                                Err(error) => {
-                                                    // P079-SEC-HIGH-001: distinguish unsafe_continuation
-                                                    // (posture denial) from generic transport errors.
-                                                    let repair_receipt =
-                                                        acp::runtime_receipt_from_error(&error);
-                                                    let is_unsafe_continuation = repair_receipt
-                                                        .map(|r| r.p079_unsafe_continuation)
-                                                        .unwrap_or(false);
-                                                    let (
-                                                        failure_kind,
-                                                        p079_final_settlement,
-                                                        p079_status,
-                                                        recommended_action,
-                                                        lease_result,
-                                                    ) = if is_unsafe_continuation {
-                                                        (
-                                                            "unsafe_continuation",
-                                                            "blocked_missing_required_outputs",
-                                                            "failed",
-                                                            "inspect_repair_evidence",
-                                                            "rejected_invalid",
-                                                        )
-                                                    } else {
-                                                        (
-                                                            "prompt_failed",
-                                                            "failed_transport",
-                                                            "blocked",
-                                                            "retry_after_transport_restored",
-                                                            "failed_transport",
-                                                        )
-                                                    };
-                                                    if p088_completion_eligible {
-                                                        p088_completion_turn_result = Some(
-                                                            "failed_missing_outputs".to_string(),
-                                                        );
-                                                    }
-                                                    if is_unsafe_continuation {
-                                                        warn!(
-                                                            run_id = %run_id,
-                                                            stage_id = %stage_id,
-                                                            agent_id = %agent_id,
-                                                            agent_execution_id = %agent_exec_id,
-                                                            session_generation_id = %session_generation_id,
-                                                            "P079 repair turn terminated: unsafe_continuation (non-canonical permission denied)"
-                                                        );
-                                                    } else {
-                                                        warn!(
-                                                            run_id = %run_id,
-                                                            stage_id = %stage_id,
-                                                            agent_id = %agent_id,
-                                                            agent_execution_id = %agent_exec_id,
-                                                            session_generation_id = %session_generation_id,
-                                                            error = %error,
-                                                            "Output contract repair turn failed"
-                                                        );
-                                                    }
-                                                    self.record_output_contract_repair_event(
-                                        policy_decision.as_ref(),
-                                        domain::session::SessionEventType::OutputContractRepairFailed,
-                                        serde_json::json!({
-                                            "agent_execution_id": agent_exec_id.to_string(),
-                                            "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                            "failure_kind": failure_kind,
-                                            // SEC-P079-003: redact raw transport errors before persistence
-                                            // to prevent prompt fragments or credential-like text leaking
-                                            // through session event, GraphQL, or MCP readback paths.
-                                            "error": p079_redact_transport_error(&error.to_string()),
-                                        }),
-                                        run_id,
-                                        &stage_id,
-                                        &agent_id,
-                                    )
-                                    .await;
-                                                    // P079: update evidence row (best-effort for subobjects;
-                                                    // atomic for terminal status + lease — DEFECT-004 fix).
-                                                    if let Some(ref attempt_id) =
-                                                        p079_repair_attempt_id
-                                                    {
-                                                        let p079_now =
-                                                            chrono::Utc::now().to_rfc3339();
-                                                        // Persist repair JSON + permission decisions (best-effort, before tx).
-                                                        let perm_decisions_json = repair_receipt
-                                                    .map(|r| p079_permission_decisions_from_receipt(r));
-                                                        let repair_json = serde_json::json!({
-                                                    "result": if is_unsafe_continuation { "rejected_invalid" } else { "failed_transport" },
-                                                    "turn_count": output_contract_repair_turn_count,
-                                                    "repair_attempt_id": attempt_id,
-                                                    "failure_subtype": if is_unsafe_continuation { "unsafe_continuation" } else { "transport_error" },
-                                                }).to_string();
-                                                        if let Err(e) = ocr_repo::update_repair_event_subobjects(
-                                                    &self.pool, attempt_id,
-                                                    Some(&repair_json), None, None,
-                                                    perm_decisions_json.as_deref(),
-                                                    true, false, &p079_now,
-                                                ).await {
-                                                    error!(
-                                                        repair_attempt_id = %attempt_id,
-                                                        error = %e,
-                                                        "P079: failed to update repair event subobjects on error path; evidence may be incomplete"
-                                                    );
-                                                }
-                                                        // DEFECT-001 fix: promote initial_failure_subtype
-                                                        // to the top-level field for unsafe_continuation.
-                                                        if is_unsafe_continuation {
-                                                            if let Err(e) = ocr_repo::update_initial_failure_subtype(
-                                                        &self.pool, attempt_id,
-                                                        "unsafe_continuation", &p079_now,
-                                                    ).await {
-                                                        error!(
-                                                            repair_attempt_id = %attempt_id,
-                                                            error = %e,
-                                                            "P079 failed to update initial_failure_subtype for unsafe_continuation"
-                                                        );
-                                                    }
-                                                        }
-                                                        // DEFECT-004 fix: atomically settle terminal status
-                                                        // and lease in a single transaction.
-                                                        if p079_repair_lease_inserted {
-                                                            if let Some(ref lease_key) =
-                                                                p079_repair_lease_key
-                                                            {
-                                                                if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
-                                                            &self.pool, attempt_id, lease_key,
-                                                            p079_status, p079_status, recommended_action,
-                                                            Some(p079_final_settlement), lease_result,
-                                                            &p079_now,
-                                                        ).await {
-                                                            error!(
-                                                                repair_attempt_id = %attempt_id,
-                                                                lease_key = %lease_key,
-                                                                p079_status = p079_status,
-                                                                error = %e,
-                                                                "P079 failed to atomically settle terminal event and lease"
-                                                            );
-                                                        }
-                                                            } else {
-                                                                // Lease key missing; fall back to non-atomic status update.
-                                                                if let Err(e) = ocr_repo::update_repair_event_status(
-                                                            &self.pool, attempt_id,
-                                                            p079_status, p079_status, recommended_action,
-                                                            Some(p079_final_settlement), &p079_now,
-                                                        ).await {
-                                                            error!(
-                                                                repair_attempt_id = %attempt_id,
-                                                                error = %e,
-                                                                "P079 failed to update repair event status (no lease key)"
-                                                            );
-                                                        }
-                                                            }
-                                                        } else {
-                                                            // Lease was not inserted; just update status.
-                                                            if let Err(e) = ocr_repo::update_repair_event_status(
-                                                        &self.pool, attempt_id,
-                                                        p079_status, p079_status, recommended_action,
-                                                        Some(p079_final_settlement), &p079_now,
-                                                    ).await {
-                                                        error!(
-                                                            repair_attempt_id = %attempt_id,
-                                                            error = %e,
-                                                            "P079 failed to update repair event status (no lease inserted)"
-                                                        );
-                                                    }
-                                                        }
-                                                    }
-                                                    if p088_completion_eligible {
-                                                        self.record_code_writer_completion_event(
-                                            policy_decision.as_ref(),
-                                            domain::session::SessionEventType::CodeWriterCompletionFailed,
-                                            serde_json::json!({
-                                                "agent_execution_id": agent_exec_id.to_string(),
-                                                "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                                "repair_turn_count": output_contract_repair_turn_count,
-                                                "result": "failed_missing_outputs",
-                                                "failure_kind": failure_kind,
-                                                // SEC-P079-LOW-002: redact raw transport error on the P088
-                                                // completion event for the same reason as the P079 repair
-                                                // event above; provider errors can contain prompt fragments
-                                                // or paths that must not reach P088 readback paths.
-                                                "error": p079_redact_transport_error(&error.to_string()),
-                                            }),
-                                            run_id,
-                                            &stage_id,
-                                            &agent_id,
-                                        )
-                                        .await;
-                                                    }
-                                                }
-                                            }
-                                        } // 'p079_repair_dispatch labeled block (fail-closed lease gate)
-                                    } // P079-SEC-HIGH-003: close p079 evidence-committed gate
-                                }
-                            } else {
-                                if p088_code_writer_completion_candidate {
-                                    p088_completion_turn_result =
-                                        Some("skipped_no_live_session".to_string());
-                                }
-                                warn!(
-                                    run_id = %run_id,
-                                    stage_id = %stage_id,
-                                    agent_id = %agent_id,
-                                    "Output contract repair skipped because no live session generation is available"
-                                );
-                                self.record_output_contract_repair_event(
-                                policy_decision.as_ref(),
-                                domain::session::SessionEventType::OutputContractRepairSkipped,
-                                serde_json::json!({
-                                    "agent_execution_id": agent_exec_id.to_string(),
-                                    "stage_execution_id": stage_execution_id.map(|id| id.to_string()),
-                                    "failure_kind": "missing_session_generation",
-                                }),
-                                run_id,
-                                &stage_id,
-                                &agent_id,
-                            )
-                            .await;
-                            }
-                        }
-                    }
-                }
+                let repair = repair_session
+                    .repair_outputs(
+                        RepairInputs {
+                            run: &run,
+                            req: &req,
+                            declared_outputs: &declared_outputs,
+                            expected_outputs: &expected_outputs,
+                            generated_run_state: generated_run_state.as_ref(),
+                            original_fingerprint: p088_post_original_fingerprint.as_ref(),
+                            code_writer: p088_code_writer_completion_candidate,
+                            operator_retry: p088_operator_retry_completion_recovery,
+                            caller_principal_id: payload["caller_principal_id"].as_str(),
+                        },
+                        &mut declared_output_settlement,
+                        &mut result,
+                    )
+                    .await?;
 
                 if let (Some(decision), Some(provider_session_id)) = (
                     policy_decision.as_ref(),
@@ -13070,8 +10835,7 @@ impl BackgroundExecutor {
                         .as_ref()
                         .and_then(|usage| usage.input_tokens)
                         .unwrap_or(estimated_prompt_tokens);
-                    let session_turn_count =
-                        decision.generation.turn_count + 1 + output_contract_repair_turn_count;
+                    let session_turn_count = decision.generation.turn_count + 1 + repair.turn_count;
                     sessions::update_generation_usage(
                         &self.pool,
                         &decision.generation.id,
@@ -13719,108 +11483,17 @@ impl BackgroundExecutor {
                         discovery_diagnostics.as_ref(),
                         &stage_degraded_output_policy,
                         validation_summary_override,
-                        p079_repair_succeeded,
+                        repair.succeeded,
                         completed_at,
                     )
                     .await?;
                 let validation_summary = import_result.validation_summary;
                 let final_agent_status = import_result.final_agent_status;
                 let _degraded_outputs_satisfy_stage = import_result.degraded_outputs_satisfy_stage;
-                // SEC-P079-SETTLEMENT-002: terminal P079 "recovered" settle runs AFTER CAS.
-                // If the CAS rejected outputs (IgnoredLateOutputs), settle as blocked/ignored
-                // rather than recovered so P079 evidence never claims recovery when artifact
-                // truth was not accepted. Uses _outer vars hoisted out of the nested repair block.
-                if p079_repair_materialized_outer {
-                    if let Some(ref attempt_id) = p079_repair_attempt_id_outer {
-                        let p079_post_now = chrono::Utc::now().to_rfc3339();
-                        let cas_rejected = import_result.output_settlement
-                            == domain::agent::AgentOutputSettlement::IgnoredLateOutputs;
-                        // REL-r2-1: status update and lease settlement MUST be atomic.
-                        if p079_repair_lease_inserted_outer {
-                            if let Some(ref lease_key) = p079_repair_lease_key_outer {
-                                let (
-                                    ev_status,
-                                    ev_pres,
-                                    ev_action,
-                                    ev_final_settlement,
-                                    lease_result,
-                                ) = if cas_rejected {
-                                    (
-                                        "blocked",
-                                        "blocked",
-                                        "manual_investigation",
-                                        Some("ignored_late_outputs"),
-                                        "failed_transport",
-                                    )
-                                } else {
-                                    (
-                                        "recovered",
-                                        "recovered",
-                                        "continue",
-                                        Some(p079_recovered_final_settlement_outer),
-                                        "accepted",
-                                    )
-                                };
-                                if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
-                                    &self.pool,
-                                    attempt_id,
-                                    lease_key,
-                                    ev_status,
-                                    ev_pres,
-                                    ev_action,
-                                    ev_final_settlement,
-                                    lease_result,
-                                    &p079_post_now,
-                                )
-                                .await
-                                {
-                                    error!(
-                                        repair_attempt_id = %attempt_id,
-                                        lease_key = %lease_key,
-                                        cas_rejected,
-                                        error = %e,
-                                        "P079: post-CAS terminal settle failed; evidence may be stale"
-                                    );
-                                }
-                            }
-                        } else {
-                            let (ev_status, ev_pres, ev_action, ev_final_settlement) =
-                                if cas_rejected {
-                                    (
-                                        "blocked",
-                                        "blocked",
-                                        "manual_investigation",
-                                        Some("ignored_late_outputs"),
-                                    )
-                                } else {
-                                    (
-                                        "recovered",
-                                        "recovered",
-                                        "continue",
-                                        Some(p079_recovered_final_settlement_outer),
-                                    )
-                                };
-                            if let Err(e) = ocr_repo::update_repair_event_status(
-                                &self.pool,
-                                attempt_id,
-                                ev_status,
-                                ev_pres,
-                                ev_action,
-                                ev_final_settlement,
-                                &p079_post_now,
-                            )
-                            .await
-                            {
-                                error!(
-                                    repair_attempt_id = %attempt_id,
-                                    cas_rejected,
-                                    error = %e,
-                                    "P079: post-CAS terminal status update failed; evidence may be stale"
-                                );
-                            }
-                        }
-                    }
-                }
+                // Terminal evidence follows the output claim CAS, including late-output quarantine.
+                repair
+                    .settle_after_import(&self.pool, import_result.output_settlement)
+                    .await;
                 if let Some(capture) = result.provider_session_store_capture.as_ref() {
                     let preserve_failure = final_agent_status == AgentStatus::Failed;
                     let archive_context = ProviderSessionStoreArchiveContext {
@@ -13874,16 +11547,16 @@ impl BackgroundExecutor {
                         declared_output_settlement.as_ref(),
                         validation_summary.as_ref(),
                         &result.completion_text_capture,
-                        p088_completion_repair_text_capture.as_ref(),
+                        repair.text_capture.as_ref(),
                         result.runtime_receipt.as_ref(),
-                        p088_completion_repair_runtime_receipt.as_ref(),
-                        p088_completion_repair_runtime_prompt_receipt.as_ref(),
-                        p090_staged_repair_materialization,
+                        repair.runtime_receipt.as_ref(),
+                        repair.prompt_receipt.as_ref(),
+                        repair.staged_materialization,
                         result.runtime_tool_path_preflight_json.clone(),
-                        p088_completion_turn_attempted,
-                        output_contract_repair_turn_count,
+                        repair.completion_attempted,
+                        repair.turn_count,
                         p088_operator_retry_completion_recovery,
-                        p088_completion_turn_result.as_deref(),
+                        repair.completion_result.as_deref(),
                         result.transcript_text.as_deref(),
                         transcript_artifact
                             .as_ref()
@@ -16835,7 +14508,8 @@ fn append_chainworks_output_contract_example(
     prompt: &mut String,
     declared_outputs: &[DeclaredOutput],
 ) {
-    let example = chainworks_output_contract_example(declared_outputs);
+    let example =
+        chainworks_output_contract_example(declared_outputs, OutputExampleKey::TargetPath);
     if example.is_empty() {
         return;
     }
@@ -16851,34 +14525,26 @@ fn append_chainworks_output_contract_example(
     }
 }
 
-fn chainworks_output_contract_example(
-    declared_outputs: &[DeclaredOutput],
-) -> serde_json::Map<String, serde_json::Value> {
-    let mut outputs = serde_json::Map::new();
-    for output in declared_outputs {
-        if path_looks_like_directory_target(&output.target_path) {
-            continue;
-        }
-        outputs.insert(
-            output.target_path.clone(),
-            declared_output_contract_example_value(output),
-        );
-    }
-    outputs
+#[derive(Clone, Copy)]
+enum OutputExampleKey {
+    TargetPath,
+    OutputName,
 }
 
-fn chainworks_output_contract_example_by_output_name(
+fn chainworks_output_contract_example(
     declared_outputs: &[DeclaredOutput],
+    key: OutputExampleKey,
 ) -> serde_json::Map<String, serde_json::Value> {
     let mut outputs = serde_json::Map::new();
     for output in declared_outputs {
         if path_looks_like_directory_target(&output.target_path) {
             continue;
         }
-        outputs.insert(
-            output.output_name.clone(),
-            declared_output_contract_example_value(output),
-        );
+        let name = match key {
+            OutputExampleKey::TargetPath => &output.target_path,
+            OutputExampleKey::OutputName => &output.output_name,
+        };
+        outputs.insert(name.clone(), declared_output_contract_example_value(output));
     }
     outputs
 }
@@ -19974,6 +17640,42 @@ fn p079_attempt_transcript_recovery_with_generated_run_state(
     }
 }
 
+fn append_repair_output_example(
+    prompt: &mut String,
+    validation: &TaskValidationSummary,
+    declared_outputs: &[DeclaredOutput],
+    key: OutputExampleKey,
+) {
+    let failed_outputs: Vec<DeclaredOutput> = declared_outputs
+        .iter()
+        .filter(|output| {
+            validation.output_results.iter().any(|result| {
+                result.output_name == output.output_name
+                    && result.status != domain::validation::ValidationStatus::Passed
+            })
+        })
+        .cloned()
+        .collect();
+    let outputs_for_example = if failed_outputs.is_empty() {
+        declared_outputs.to_vec()
+    } else {
+        failed_outputs
+    };
+    for output in &outputs_for_example {
+        append_status_allowed_values_for_declared_output(prompt, output);
+    }
+    let example_outputs = chainworks_output_contract_example(&outputs_for_example, key);
+    let example = serde_json::json!({ "CHAINWORKS_OUTPUT": example_outputs });
+    if let Ok(example) = serde_json::to_string(&example) {
+        prompt.push_str(&example);
+        prompt.push('\n');
+    }
+    if matches!(key, OutputExampleKey::TargetPath) {
+        append_proposal_current_freeze_readiness_guidance(prompt, &outputs_for_example);
+    }
+    append_docs_noop_contract_guidance(prompt, declared_outputs);
+}
+
 fn output_contract_repair_prompt(
     validation: &TaskValidationSummary,
     declared_outputs: &[DeclaredOutput],
@@ -20042,32 +17744,12 @@ fn output_contract_repair_prompt(
         "\nReturn exactly one final JSON object. Use canonical target paths as \
          `CHAINWORKS_OUTPUT` keys; output-name keys are accepted only as fallback:\n",
     );
-    let failed_outputs: Vec<DeclaredOutput> = declared_outputs
-        .iter()
-        .filter(|output| {
-            validation.output_results.iter().any(|result| {
-                result.output_name == output.output_name
-                    && result.status != domain::validation::ValidationStatus::Passed
-            })
-        })
-        .cloned()
-        .collect();
-    let outputs_for_example = if failed_outputs.is_empty() {
-        declared_outputs.to_vec()
-    } else {
-        failed_outputs
-    };
-    for output in &outputs_for_example {
-        append_status_allowed_values_for_declared_output(&mut prompt, output);
-    }
-    let example_outputs = chainworks_output_contract_example(&outputs_for_example);
-    let example = serde_json::json!({ "CHAINWORKS_OUTPUT": example_outputs });
-    if let Ok(example) = serde_json::to_string(&example) {
-        prompt.push_str(&example);
-        prompt.push('\n');
-    }
-    append_proposal_current_freeze_readiness_guidance(&mut prompt, &outputs_for_example);
-    append_docs_noop_contract_guidance(&mut prompt, declared_outputs);
+    append_repair_output_example(
+        &mut prompt,
+        validation,
+        declared_outputs,
+        OutputExampleKey::TargetPath,
+    );
     prompt
 }
 
@@ -20130,31 +17812,12 @@ fn code_writer_completion_repair_prompt(
          manifest instead: `{ \"mode\": \"direct_file\", \"output_name\": \"<name>\", \"path\": \
          \"<canonical path>\", \"digest\": \"sha256:<digest>\", \"size_bytes\": <bytes> }`.\n",
     );
-    let failed_outputs: Vec<DeclaredOutput> = declared_outputs
-        .iter()
-        .filter(|output| {
-            validation.output_results.iter().any(|result| {
-                result.output_name == output.output_name
-                    && result.status != domain::validation::ValidationStatus::Passed
-            })
-        })
-        .cloned()
-        .collect();
-    let outputs_for_example = if failed_outputs.is_empty() {
-        declared_outputs.to_vec()
-    } else {
-        failed_outputs
-    };
-    for output in &outputs_for_example {
-        append_status_allowed_values_for_declared_output(&mut prompt, output);
-    }
-    let example_outputs = chainworks_output_contract_example_by_output_name(&outputs_for_example);
-    let example = serde_json::json!({ "CHAINWORKS_OUTPUT": example_outputs });
-    if let Ok(example) = serde_json::to_string(&example) {
-        prompt.push_str(&example);
-        prompt.push('\n');
-    }
-    append_docs_noop_contract_guidance(&mut prompt, declared_outputs);
+    append_repair_output_example(
+        &mut prompt,
+        validation,
+        declared_outputs,
+        OutputExampleKey::OutputName,
+    );
     prompt
 }
 
