@@ -91,8 +91,11 @@ async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
     run.current_state = Some("state_9_implementation_reviewed".into());
     run.workflow_yaml_path = Some(test_workflow_yaml_path());
     run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
-    run.workflow_snapshot_json = Some(frozen.workflow_snapshot_json);
-    run.catalog_snapshot_json = Some(frozen.catalog_snapshot_json);
+    set_frozen_inputs(
+        &mut run,
+        frozen.workflow_snapshot_json,
+        frozen.catalog_snapshot_json,
+    );
     runs::insert(&pool, &run).await.unwrap();
 
     let retry_stage_id = StageExecutionId::new();

@@ -90,10 +90,7 @@ async fn assert_p049_targeted_rehydration(scenario: &str) {
     run.current_state = Some(stage_id.into());
     run.workspace_root = tmp.path().to_string_lossy().into_owned();
     run.artifact_root = run.workspace_root.clone();
-    run.workflow_snapshot_hash = Some(sha256_hex(&workflow_json));
-    run.catalog_snapshot_hash = Some(sha256_hex(&catalog_json));
-    run.workflow_snapshot_json = Some(workflow_json);
-    run.catalog_snapshot_json = Some(catalog_json);
+    set_frozen_inputs(&mut run, workflow_json, catalog_json);
     if scenario == "frozen_missing" {
         run.workflow_snapshot_json = None;
         run.catalog_snapshot_json = None;
@@ -389,10 +386,7 @@ async fn assert_input_context_failure_stays_terminal(
     run.current_state = Some("review".into());
     run.workflow_yaml_path = Some("frozen-workflow.yaml".into());
     run.agent_catalog_yaml_path = Some("frozen-agents.yaml".into());
-    run.workflow_snapshot_hash = Some(sha256_hex(&workflow_json));
-    run.catalog_snapshot_hash = Some(sha256_hex(&catalog_json));
-    run.workflow_snapshot_json = Some(workflow_json);
-    run.catalog_snapshot_json = Some(catalog_json);
+    set_frozen_inputs(&mut run, workflow_json, catalog_json);
     runs::insert(&pool, &run).await.unwrap();
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
     stage.stage_id = "review".into();

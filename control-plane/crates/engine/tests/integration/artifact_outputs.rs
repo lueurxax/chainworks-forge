@@ -617,7 +617,7 @@ sys.exit(0)
         .await
         .unwrap();
 
-    assert!(executor.process_next_item().await.unwrap());
+    assert!(process_due_item(&executor).await.unwrap());
 
     let summary =
         artifact_contracts::find_active_implementation_self_assessment_summary(&pool, run_id)
