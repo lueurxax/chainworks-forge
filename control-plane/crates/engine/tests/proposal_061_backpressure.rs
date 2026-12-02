@@ -18,7 +18,7 @@ use domain::artifact_contracts::{
 };
 use domain::commands::{
     ApproveStageCmd, CallerContext, CancelRunCmd, Command, RejectStageCmd, ResetSessionCmd,
-    RetryStageCmd, StartRunCmd,
+    StartRunCmd,
 };
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{AgentExecutionId, ApprovalId, ArtifactId, IdeaId, RunId, StageExecutionId};
@@ -26,7 +26,7 @@ use domain::mediation::OwnerKind;
 use domain::provider::{
     InvokeAgentCapacityConfig as DomainInvokeAgentCapacityConfig, ProviderFamily,
 };
-use domain::run::{Run, RunStatus};
+use domain::run::RunStatus;
 use domain::session::{SessionGeneration, SessionGenerationStatus, SessionLineage};
 use domain::stage::{StageExecution, StageSettlementKind, StageStatus};
 use engine::command_handler::CommandHandler;
@@ -39,7 +39,13 @@ use engine::host_interruption::{
     HostInterruptionEvent, HostInterruptionKind, HostInterruptionRuntimeCleanup,
     HostInterruptionService,
 };
-use engine::{event_bus, recovery::RecoveryService, work_queue::WorkQueue};
+use engine::{event_bus, work_queue::WorkQueue};
+
+#[path = "fixtures/invoke_claim.rs"]
+mod invoke_claim;
+use invoke_claim::{
+    command_handler, make_run, recovery_service, retry_command, test_agent_catalog_yaml_path,
+};
 
 async fn test_pool() -> sqlx::SqlitePool {
     let pool = create_pool("sqlite::memory:").await.unwrap();
@@ -49,19 +55,12 @@ async fn test_pool() -> sqlx::SqlitePool {
     pool
 }
 
-fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
-    Run {
-        id: run_id,
-        idea_id,
-        status: RunStatus::Running,
-        workflow_id: "wf".into(),
-        workflow_title: "Workflow".into(),
-        workspace_root: "/tmp/workspace".into(),
-        artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
-        current_state: Some("implementation".into()),
-        ..crate::test_records::run()
-    }
+async fn journal_status(pool: &sqlx::SqlitePool, journal_id: &str) -> (String, Option<String>) {
+    sqlx::query_as("SELECT result_status, completed_at FROM command_journal WHERE id = ?1")
+        .bind(journal_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 async fn seed_idea(
@@ -112,22 +111,6 @@ async fn seed_running_stage(
         .await
         .unwrap();
     (run_id, stage_execution_id)
-}
-
-fn command_handler(pool: &sqlx::SqlitePool) -> CommandHandler {
-    CommandHandler::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    )
-}
-
-fn recovery_service(pool: &sqlx::SqlitePool) -> RecoveryService {
-    RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-    )
 }
 
 fn make_stage(
@@ -236,13 +219,6 @@ fn test_workflow_yaml_path() -> String {
     )
 }
 
-fn test_agent_catalog_yaml_path() -> String {
-    format!(
-        "{}/../../../examples/agents/agents.yaml",
-        env!("CARGO_MANIFEST_DIR")
-    )
-}
-
 #[derive(Default)]
 struct RecordingRuntimeCleanup {
     closed_generations: Mutex<Vec<String>>,
@@ -261,6 +237,173 @@ impl HostInterruptionRuntimeCleanup for RecordingRuntimeCleanup {
         }
         Ok(())
     }
+}
+
+async fn insert_starting_session(
+    pool: &sqlx::SqlitePool,
+    run_id: RunId,
+    invocation_owner_key: &str,
+    lineage_id: &str,
+    generation_id: &str,
+    started_at: chrono::DateTime<Utc>,
+) {
+    sessions::insert_lineage(
+        pool,
+        &SessionLineage {
+            id: lineage_id.to_owned(),
+            run_id: run_id.to_string(),
+            agent_id: "claude_agent".into(),
+            lineage_id: invocation_owner_key.into(),
+            session_reuse_scope: "same_agent_family_within_run".into(),
+            session_family_id: Some("claude_agent".into()),
+            active_generation_id: Some(generation_id.to_owned()),
+            created_at: started_at,
+            closed_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    sessions::insert_generation(
+        pool,
+        &SessionGeneration {
+            id: generation_id.to_owned(),
+            lineage_id: lineage_id.to_owned(),
+            generation: 1,
+            invocation_owner_key: invocation_owner_key.into(),
+            provider_session_id: None,
+            binding_fingerprint: "binding".into(),
+            rehydrated_from_checkpoint_artifact_id: None,
+            working_directory: "/tmp/workspace".into(),
+            workspace_mode: "read_only".into(),
+            runtime_provider: "claude".into(),
+            runtime_model: "default".into(),
+            status: SessionGenerationStatus::Active,
+            turn_count: 0,
+            estimated_input_tokens: 0,
+            latest_cached_input_tokens: None,
+            latest_output_tokens: None,
+            latest_model_context_window: None,
+            cumulative_prompt_tokens: 0,
+            cumulative_cost_cents: 0,
+            created_at: started_at,
+            last_activity_at: None,
+            ended_at: None,
+            end_reason: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn seed_stalled_startup(
+    pool: &sqlx::SqlitePool,
+    now: chrono::DateTime<Utc>,
+    title: &str,
+    work_item_id: &str,
+    owner_key: Option<&str>,
+    xcode_required: bool,
+) -> (AgentExecutionId, Option<String>) {
+    let started_at = now - Duration::minutes(10);
+    let session_ids = owner_key.map(|key| {
+        (
+            key,
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        )
+    });
+    let (run_id, stage_id) =
+        seed_running_stage(pool, title, "restart recovery", now, "implementation").await;
+    if let Some((key, lineage, generation)) = &session_ids {
+        insert_starting_session(pool, run_id, key, lineage, generation, started_at).await;
+    }
+    let mut execution = make_running_execution(stage_id, "claude");
+    execution.started_at = started_at;
+    if let Some((key, lineage, generation)) = &session_ids {
+        execution.session_lineage_id = Some(lineage.clone());
+        execution.session_generation_id = Some(generation.clone());
+        execution.invocation_owner_key = Some((*key).into());
+    }
+    agent_executions::insert(pool, &execution).await.unwrap();
+    let mut invoke = make_invoke_work_item(
+        work_item_id,
+        run_id,
+        stage_id,
+        "implementation",
+        "claude",
+        -600,
+    );
+    let mut payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
+    if xcode_required {
+        payload["xcode_broker_required"] = serde_json::json!(true);
+        payload["requested_mcp_server_ids"] = serde_json::json!(["xcode"]);
+    }
+    payload["p058_claimed"] = serde_json::json!({"agent_execution_id": execution.id.to_string()});
+    invoke.payload_json = payload.to_string();
+    invoke.status = WorkItemStatus::Running;
+    work_items::enqueue(pool, &invoke).await.unwrap();
+    sqlx::query("UPDATE work_items SET started_at = ?1 WHERE id = ?2")
+        .bind(started_at.to_rfc3339())
+        .bind(work_item_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    (execution.id, execution.session_generation_id)
+}
+
+async fn seed_interrupted_invoke(
+    pool: &sqlx::SqlitePool,
+    now: chrono::DateTime<Utc>,
+    run_id: RunId,
+    stage_id: StageExecutionId,
+    item_id: &str,
+    provider: &str,
+    generation: Option<&str>,
+) -> AgentExecutionId {
+    let mut execution = make_running_execution(stage_id, provider);
+    execution.started_at = now - Duration::seconds(45);
+    execution.session_generation_id = generation.map(str::to_owned);
+    agent_executions::insert(pool, &execution).await.unwrap();
+    let mut item =
+        make_invoke_work_item(item_id, run_id, stage_id, "implementation", provider, -40);
+    item.status = WorkItemStatus::Running;
+    work_items::enqueue(pool, &item).await.unwrap();
+    execution.id
+}
+
+fn system_sleep(now: chrono::DateTime<Utc>) -> HostInterruptionEvent {
+    HostInterruptionEvent {
+        kind: HostInterruptionKind::SystemSleep,
+        started_at: now - Duration::seconds(60),
+        ended_at: Some(now),
+        monotonic_gap_ms: None,
+        wall_clock_gap_ms: Some(60_000),
+        details_json: Some(r#"{"source":"test"}"#.into()),
+    }
+}
+
+fn interruption_service(
+    pool: &sqlx::SqlitePool,
+    runtime_cleanup: &Arc<RecordingRuntimeCleanup>,
+) -> HostInterruptionService {
+    HostInterruptionService::with_capacity_config_and_runtime_cleanup(
+        pool.clone(),
+        WorkQueue::new(pool.clone()),
+        domain::provider::InvokeAgentCapacityConfig::default(),
+        runtime_cleanup.clone(),
+    )
+}
+
+async fn enqueue_pending_invoke(
+    pool: &sqlx::SqlitePool,
+    item_id: &str,
+    run_id: RunId,
+    stage_id: StageExecutionId,
+    stage: &str,
+    provider: &str,
+    offset: i64,
+) {
+    let item = make_invoke_work_item(item_id, run_id, stage_id, stage, provider, offset);
+    work_items::enqueue(pool, &item).await.unwrap();
 }
 
 const COMMAND_LATENCY_SAMPLE_COUNT: usize = 20;
@@ -435,16 +578,7 @@ async fn approve_retry_cancel_p95_latency_stays_below_two_seconds_under_twenty_a
         let started = Instant::now();
         handler
             .handle(
-                Command::RetryStage(RetryStageCmd {
-                    run_id: retry_run_id,
-                    stage_id: retry_stage_id,
-                    agent_execution_id: None,
-                    consume_quota_budget_now: false,
-                    legacy_discovery_override_policy: None,
-                    legacy_discovery_override_reason: None,
-                    operator_instruction: None,
-                    request_id: Some(uuid::Uuid::new_v4().to_string()),
-                }),
+                retry_command(retry_run_id, &retry_stage_id, false, None),
                 CallerContext::test_fixture(),
             )
             .await
@@ -508,19 +642,16 @@ async fn command_handler_refreshes_scheduler_projection_with_configured_capacity
     )
     .await
     .unwrap();
-    work_items::enqueue(
+    enqueue_pending_invoke(
         &pool,
-        &make_invoke_work_item(
-            "queued-codex-custom-capacity",
-            queued_run_id,
-            queued_stage_execution_id,
-            "queued_codex",
-            "codex",
-            -300,
-        ),
+        "queued-codex-custom-capacity",
+        queued_run_id,
+        queued_stage_execution_id,
+        "queued_codex",
+        "codex",
+        -300,
     )
-    .await
-    .unwrap();
+    .await;
 
     let capacity = DomainInvokeAgentCapacityConfig {
         global_active_agent_executions: 20,
@@ -598,12 +729,7 @@ async fn cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_re
         .await
         .unwrap();
 
-    let journal_row: (String, Option<String>) =
-        sqlx::query_as("SELECT result_status, completed_at FROM command_journal WHERE id = ?1")
-            .bind(&commanded.journal_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let journal_row = journal_status(&pool, &commanded.journal_id).await;
     assert_eq!(journal_row.0, "completed");
     assert!(
         journal_row.1.is_some(),
@@ -675,12 +801,7 @@ async fn reset_session_closes_journal_with_repair_wake_and_scheduler_refresh() {
         .await
         .unwrap();
 
-    let journal_row: (String, Option<String>) =
-        sqlx::query_as("SELECT result_status, completed_at FROM command_journal WHERE id = ?1")
-            .bind(&commanded.journal_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let journal_row = journal_status(&pool, &commanded.journal_id).await;
     assert_eq!(journal_row.0, "completed");
     assert!(
         journal_row.1.is_some(),
@@ -916,95 +1037,16 @@ async fn startup_repair_requeues_abandoned_running_invoke_agent() {
 async fn startup_repair_requeues_stale_acp_startup_without_provider_session() {
     let pool = test_pool().await;
     let now = Utc::now();
-    let stale_started_at = now - Duration::minutes(10);
-    let lineage_id = uuid::Uuid::new_v4().to_string();
-    let generation_id = uuid::Uuid::new_v4().to_string();
-    let invocation_owner_key = "stale-acp-startup-owner";
-
-    let (run_id, stage_execution_id) = seed_running_stage(
+    let (execution_id, generation_id) = seed_stalled_startup(
         &pool,
-        "P061 stale ACP startup",
-        "restart recovery",
         now,
-        "implementation",
+        "P061 stale ACP startup",
+        "stale-acp-startup",
+        Some("stale-acp-startup-owner"),
+        false,
     )
     .await;
-    sessions::insert_lineage(
-        &pool,
-        &SessionLineage {
-            id: lineage_id.clone(),
-            run_id: run_id.to_string(),
-            agent_id: "claude_agent".into(),
-            lineage_id: invocation_owner_key.into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("claude_agent".into()),
-            active_generation_id: Some(generation_id.clone()),
-            created_at: stale_started_at,
-            closed_at: None,
-        },
-    )
-    .await
-    .unwrap();
-    sessions::insert_generation(
-        &pool,
-        &SessionGeneration {
-            id: generation_id.clone(),
-            lineage_id: lineage_id.clone(),
-            generation: 1,
-            invocation_owner_key: invocation_owner_key.into(),
-            provider_session_id: None,
-            binding_fingerprint: "binding".into(),
-            rehydrated_from_checkpoint_artifact_id: None,
-            working_directory: "/tmp/workspace".into(),
-            workspace_mode: "read_only".into(),
-            runtime_provider: "claude".into(),
-            runtime_model: "default".into(),
-            status: SessionGenerationStatus::Active,
-            turn_count: 0,
-            estimated_input_tokens: 0,
-            latest_cached_input_tokens: None,
-            latest_output_tokens: None,
-            latest_model_context_window: None,
-            cumulative_prompt_tokens: 0,
-            cumulative_cost_cents: 0,
-            created_at: stale_started_at,
-            last_activity_at: None,
-            ended_at: None,
-            end_reason: None,
-        },
-    )
-    .await
-    .unwrap();
-
-    let mut execution = make_running_execution(stage_execution_id, "claude");
-    execution.started_at = stale_started_at;
-    execution.session_lineage_id = Some(lineage_id.clone());
-    execution.session_generation_id = Some(generation_id.clone());
-    execution.invocation_owner_key = Some(invocation_owner_key.into());
-    let execution_id = execution.id;
-    agent_executions::insert(&pool, &execution).await.unwrap();
-
-    let mut invoke = make_invoke_work_item(
-        "stale-acp-startup",
-        run_id,
-        stage_execution_id,
-        "implementation",
-        "claude",
-        -600,
-    );
-    let mut payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
-    payload["p058_claimed"] = serde_json::json!({
-        "agent_execution_id": execution_id.to_string()
-    });
-    invoke.payload_json = payload.to_string();
-    invoke.status = WorkItemStatus::Running;
-    work_items::enqueue(&pool, &invoke).await.unwrap();
-    sqlx::query("UPDATE work_items SET started_at = ?1 WHERE id = ?2")
-        .bind(stale_started_at.to_rfc3339())
-        .bind("stale-acp-startup")
-        .execute(&pool)
-        .await
-        .unwrap();
+    let generation_id = generation_id.unwrap();
 
     let recovery = recovery_service(&pool);
     let requeued = recovery
@@ -1056,97 +1098,16 @@ async fn startup_repair_requeues_stale_acp_startup_without_provider_session() {
 async fn startup_repair_preserves_xcode_acp_startup_until_modal_grace_expires() {
     let pool = test_pool().await;
     let now = Utc::now();
-    let stale_started_at = now - Duration::minutes(10);
-    let lineage_id = uuid::Uuid::new_v4().to_string();
-    let generation_id = uuid::Uuid::new_v4().to_string();
-    let invocation_owner_key = "xcode-acp-startup-owner";
-
-    let (run_id, stage_execution_id) = seed_running_stage(
+    let (execution_id, generation_id) = seed_stalled_startup(
         &pool,
-        "P061 xcode ACP startup grace",
-        "restart recovery",
         now,
-        "implementation",
+        "P061 xcode ACP startup grace",
+        "xcode-acp-startup",
+        Some("xcode-acp-startup-owner"),
+        true,
     )
     .await;
-    sessions::insert_lineage(
-        &pool,
-        &SessionLineage {
-            id: lineage_id.clone(),
-            run_id: run_id.to_string(),
-            agent_id: "claude_agent".into(),
-            lineage_id: invocation_owner_key.into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("claude_agent".into()),
-            active_generation_id: Some(generation_id.clone()),
-            created_at: stale_started_at,
-            closed_at: None,
-        },
-    )
-    .await
-    .unwrap();
-    sessions::insert_generation(
-        &pool,
-        &SessionGeneration {
-            id: generation_id.clone(),
-            lineage_id: lineage_id.clone(),
-            generation: 1,
-            invocation_owner_key: invocation_owner_key.into(),
-            provider_session_id: None,
-            binding_fingerprint: "binding".into(),
-            rehydrated_from_checkpoint_artifact_id: None,
-            working_directory: "/tmp/workspace".into(),
-            workspace_mode: "read_only".into(),
-            runtime_provider: "claude".into(),
-            runtime_model: "default".into(),
-            status: SessionGenerationStatus::Active,
-            turn_count: 0,
-            estimated_input_tokens: 0,
-            latest_cached_input_tokens: None,
-            latest_output_tokens: None,
-            latest_model_context_window: None,
-            cumulative_prompt_tokens: 0,
-            cumulative_cost_cents: 0,
-            created_at: stale_started_at,
-            last_activity_at: None,
-            ended_at: None,
-            end_reason: None,
-        },
-    )
-    .await
-    .unwrap();
-
-    let mut execution = make_running_execution(stage_execution_id, "claude");
-    execution.started_at = stale_started_at;
-    execution.session_lineage_id = Some(lineage_id.clone());
-    execution.session_generation_id = Some(generation_id.clone());
-    execution.invocation_owner_key = Some(invocation_owner_key.into());
-    let execution_id = execution.id;
-    agent_executions::insert(&pool, &execution).await.unwrap();
-
-    let mut invoke = make_invoke_work_item(
-        "xcode-acp-startup",
-        run_id,
-        stage_execution_id,
-        "implementation",
-        "claude",
-        -600,
-    );
-    let mut payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
-    payload["xcode_broker_required"] = serde_json::json!(true);
-    payload["requested_mcp_server_ids"] = serde_json::json!(["xcode"]);
-    payload["p058_claimed"] = serde_json::json!({
-        "agent_execution_id": execution_id.to_string()
-    });
-    invoke.payload_json = payload.to_string();
-    invoke.status = WorkItemStatus::Running;
-    work_items::enqueue(&pool, &invoke).await.unwrap();
-    sqlx::query("UPDATE work_items SET started_at = ?1 WHERE id = ?2")
-        .bind(stale_started_at.to_rfc3339())
-        .bind("xcode-acp-startup")
-        .execute(&pool)
-        .await
-        .unwrap();
+    let generation_id = generation_id.unwrap();
 
     let recovery = recovery_service(&pool);
     let requeued = recovery
@@ -1179,45 +1140,15 @@ async fn startup_repair_preserves_xcode_acp_startup_until_modal_grace_expires() 
 async fn startup_repair_preserves_xcode_pre_session_startup_until_modal_grace_expires() {
     let pool = test_pool().await;
     let now = Utc::now();
-    let started_at = now - Duration::minutes(10);
-
-    let (run_id, stage_execution_id) = seed_running_stage(
+    let (execution_id, _) = seed_stalled_startup(
         &pool,
-        "P061 xcode pre-session grace",
-        "restart recovery",
         now,
-        "implementation",
+        "P061 xcode pre-session grace",
+        "xcode-pre-session",
+        None,
+        true,
     )
     .await;
-
-    let mut execution = make_running_execution(stage_execution_id, "claude");
-    execution.started_at = started_at;
-    let execution_id = execution.id;
-    agent_executions::insert(&pool, &execution).await.unwrap();
-
-    let mut invoke = make_invoke_work_item(
-        "xcode-pre-session",
-        run_id,
-        stage_execution_id,
-        "implementation",
-        "claude",
-        -600,
-    );
-    let mut payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
-    payload["xcode_broker_required"] = serde_json::json!(true);
-    payload["requested_mcp_server_ids"] = serde_json::json!(["xcode"]);
-    payload["p058_claimed"] = serde_json::json!({
-        "agent_execution_id": execution_id.to_string()
-    });
-    invoke.payload_json = payload.to_string();
-    invoke.status = WorkItemStatus::Running;
-    work_items::enqueue(&pool, &invoke).await.unwrap();
-    sqlx::query("UPDATE work_items SET started_at = ?1 WHERE id = ?2")
-        .bind(started_at.to_rfc3339())
-        .bind("xcode-pre-session")
-        .execute(&pool)
-        .await
-        .unwrap();
 
     let recovery = recovery_service(&pool);
     let requeued = recovery
@@ -1245,43 +1176,15 @@ async fn startup_repair_preserves_xcode_pre_session_startup_until_modal_grace_ex
 async fn startup_repair_requeues_non_xcode_pre_session_startup_after_short_grace() {
     let pool = test_pool().await;
     let now = Utc::now();
-    let started_at = now - Duration::minutes(10);
-
-    let (run_id, stage_execution_id) = seed_running_stage(
+    seed_stalled_startup(
         &pool,
-        "P061 non-xcode pre-session",
-        "restart recovery",
         now,
-        "implementation",
+        "P061 non-xcode pre-session",
+        "non-xcode-pre-session",
+        None,
+        false,
     )
     .await;
-
-    let mut execution = make_running_execution(stage_execution_id, "claude");
-    execution.started_at = started_at;
-    let execution_id = execution.id;
-    agent_executions::insert(&pool, &execution).await.unwrap();
-
-    let mut invoke = make_invoke_work_item(
-        "non-xcode-pre-session",
-        run_id,
-        stage_execution_id,
-        "implementation",
-        "claude",
-        -600,
-    );
-    let mut payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
-    payload["p058_claimed"] = serde_json::json!({
-        "agent_execution_id": execution_id.to_string()
-    });
-    invoke.payload_json = payload.to_string();
-    invoke.status = WorkItemStatus::Running;
-    work_items::enqueue(&pool, &invoke).await.unwrap();
-    sqlx::query("UPDATE work_items SET started_at = ?1 WHERE id = ?2")
-        .bind(started_at.to_rfc3339())
-        .bind("non-xcode-pre-session")
-        .execute(&pool)
-        .await
-        .unwrap();
 
     let recovery = recovery_service(&pool);
     let requeued = recovery
@@ -1318,19 +1221,16 @@ async fn retry_stage_capacity_refresh_clears_superseded_invoke_backpressure() {
     agent_executions::insert(&pool, &running_execution)
         .await
         .unwrap();
-    work_items::enqueue(
+    enqueue_pending_invoke(
         &pool,
-        &make_invoke_work_item(
-            "old-pending-invoke",
-            run_id,
-            old_stage_execution_id,
-            "implementation",
-            "claude",
-            -300,
-        ),
+        "old-pending-invoke",
+        run_id,
+        old_stage_execution_id,
+        "implementation",
+        "claude",
+        -300,
     )
-    .await
-    .unwrap();
+    .await;
 
     scheduler::refresh_queue_summaries(
         &pool,
@@ -1349,27 +1249,13 @@ async fn retry_stage_capacity_refresh_clears_superseded_invoke_backpressure() {
     let handler = command_handler(&pool);
     let commanded = handler
         .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "implementation".into(),
-                agent_execution_id: None,
-                consume_quota_budget_now: false,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
+            retry_command(run_id, "implementation", false, None),
             CallerContext::test_fixture(),
         )
         .await
         .unwrap();
 
-    let journal_row: (String, Option<String>) =
-        sqlx::query_as("SELECT result_status, completed_at FROM command_journal WHERE id = ?1")
-            .bind(&commanded.journal_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let journal_row = journal_status(&pool, &commanded.journal_id).await;
     assert_eq!(journal_row.0, "completed");
     assert!(
         journal_row.1.is_some(),
@@ -1474,16 +1360,7 @@ async fn retry_stage_injected_crashes_roll_back_and_startup_repair_clears_stale_
 
         let err = match handler
             .handle(
-                Command::RetryStage(RetryStageCmd {
-                    run_id,
-                    stage_id: "implementation".into(),
-                    agent_execution_id: None,
-                    consume_quota_budget_now: false,
-                    legacy_discovery_override_policy: None,
-                    legacy_discovery_override_reason: None,
-                    operator_instruction: None,
-                    request_id: Some(uuid::Uuid::new_v4().to_string()),
-                }),
+                retry_command(run_id, "implementation", false, None),
                 CallerContext::test_fixture(),
             )
             .await
@@ -1624,12 +1501,7 @@ async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_schedule
         .unwrap();
 
     for journal_id in [&approved.journal_id, &rejected.journal_id] {
-        let row: (String, Option<String>) =
-            sqlx::query_as("SELECT result_status, completed_at FROM command_journal WHERE id = ?1")
-                .bind(journal_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let row = journal_status(&pool, journal_id).await;
         assert_eq!(row.0, "completed");
         assert!(
             row.1.is_some(),
@@ -1766,12 +1638,7 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
         engine::command_handler::CommandResult::RunStarted { run_id } => run_id,
         _ => panic!("expected StartRun to start a run"),
     };
-    let journal_row: (String, Option<String>) =
-        sqlx::query_as("SELECT result_status, completed_at FROM command_journal WHERE id = ?1")
-            .bind(&commanded.journal_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let journal_row = journal_status(&pool, &commanded.journal_id).await;
     assert_eq!(journal_row.0, "completed");
     assert!(
         journal_row.1.is_some(),
@@ -1802,62 +1669,66 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
     );
 }
 
-#[tokio::test]
-async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_provider() {
-    let pool = test_pool().await;
+async fn seed_gemini_at_capacity(
+    pool: &sqlx::SqlitePool,
+    description: &str,
+    running_provider: &str,
+    pending_provider: &str,
+) -> (RunId, StageExecutionId, StartCapacityConfig) {
     let running_gemini_stage = StageExecutionId::new();
     let pending_gemini_stage = StageExecutionId::new();
     let pending_codex_stage = StageExecutionId::new();
 
-    let run_id = seed_run(&pool, "P061", "backpressure", Utc::now()).await;
+    let run_id = seed_run(pool, "P061", description, Utc::now()).await;
     for (stage_execution_id, stage_id) in [
         (running_gemini_stage, "running_gemini"),
         (pending_gemini_stage, "pending_gemini"),
         (pending_codex_stage, "pending_codex"),
     ] {
-        stages::insert(&pool, &make_stage(run_id, stage_execution_id, stage_id))
+        stages::insert(pool, &make_stage(run_id, stage_execution_id, stage_id))
             .await
             .unwrap();
     }
     agent_executions::insert(
-        &pool,
-        &make_running_execution(running_gemini_stage, "gemini_acp"),
+        pool,
+        &make_running_execution(running_gemini_stage, running_provider),
     )
     .await
     .unwrap();
-    work_items::enqueue(
-        &pool,
-        &make_invoke_work_item(
-            "gemini-pending",
-            run_id,
-            pending_gemini_stage,
-            "pending_gemini",
-            "gemini_cli_acp",
-            -2,
-        ),
+    enqueue_pending_invoke(
+        pool,
+        "gemini-pending",
+        run_id,
+        pending_gemini_stage,
+        "pending_gemini",
+        pending_provider,
+        -2,
     )
-    .await
-    .unwrap();
-    work_items::enqueue(
-        &pool,
-        &make_invoke_work_item(
-            "codex-pending",
-            run_id,
-            pending_codex_stage,
-            "pending_codex",
-            "codex",
-            -1,
-        ),
-    )
-    .await
-    .unwrap();
-
+    .await;
     let capacity = StartCapacityConfig {
         max_active_total: 6,
         max_active_per_run: 10,
         max_active_xcode_mcp: 4,
         provider_caps: HashMap::from([("gemini".into(), 1), ("codex".into(), 3)]),
     };
+    (run_id, pending_codex_stage, capacity)
+}
+
+#[tokio::test]
+async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_provider() {
+    let pool = test_pool().await;
+    let (run_id, pending_codex_stage, capacity) =
+        seed_gemini_at_capacity(&pool, "backpressure", "gemini_acp", "gemini_cli_acp").await;
+    enqueue_pending_invoke(
+        &pool,
+        "codex-pending",
+        run_id,
+        pending_codex_stage,
+        "pending_codex",
+        "codex",
+        -1,
+    )
+    .await;
 
     let claimed = claim_next_invoke_agent_with_start_with_capacity(&pool, &capacity)
         .await
@@ -1965,47 +1836,8 @@ async fn xcode_mcp_capacity_backpressure_is_reported_as_its_own_reason() {
 #[tokio::test]
 async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked() {
     let pool = test_pool().await;
-    let running_gemini_stage = StageExecutionId::new();
-    let pending_gemini_stage = StageExecutionId::new();
-    let pending_codex_stage = StageExecutionId::new();
-
-    let run_id = seed_run(&pool, "P061", "capacity precheck", Utc::now()).await;
-    for (stage_execution_id, stage_id) in [
-        (running_gemini_stage, "running_gemini"),
-        (pending_gemini_stage, "pending_gemini"),
-        (pending_codex_stage, "pending_codex"),
-    ] {
-        stages::insert(&pool, &make_stage(run_id, stage_execution_id, stage_id))
-            .await
-            .unwrap();
-    }
-    agent_executions::insert(
-        &pool,
-        &make_running_execution(running_gemini_stage, "gemini"),
-    )
-    .await
-    .unwrap();
-
-    let capacity = StartCapacityConfig {
-        max_active_total: 6,
-        max_active_per_run: 10,
-        max_active_xcode_mcp: 4,
-        provider_caps: HashMap::from([("gemini".into(), 1), ("codex".into(), 3)]),
-    };
-
-    work_items::enqueue(
-        &pool,
-        &make_invoke_work_item(
-            "gemini-pending",
-            run_id,
-            pending_gemini_stage,
-            "pending_gemini",
-            "gemini",
-            -2,
-        ),
-    )
-    .await
-    .unwrap();
+    let (run_id, pending_codex_stage, capacity) =
+        seed_gemini_at_capacity(&pool, "capacity precheck", "gemini", "gemini").await;
 
     assert!(
         !has_capacity_eligible_pending_invoke_agent_for_start(&pool, &capacity)
@@ -2014,19 +1846,16 @@ async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked
         "precheck should report no eligible work when every pending item is capacity blocked"
     );
 
-    work_items::enqueue(
+    enqueue_pending_invoke(
         &pool,
-        &make_invoke_work_item(
-            "codex-pending",
-            run_id,
-            pending_codex_stage,
-            "pending_codex",
-            "codex",
-            -1,
-        ),
+        "codex-pending",
+        run_id,
+        pending_codex_stage,
+        "pending_codex",
+        "codex",
+        -1,
     )
-    .await
-    .unwrap();
+    .await;
 
     assert!(
         has_capacity_eligible_pending_invoke_agent_for_start(&pool, &capacity)
@@ -2090,32 +1919,26 @@ async fn invoke_agent_claim_prefers_least_recently_served_run_within_candidate_w
     )
     .await
     .unwrap();
-    work_items::enqueue(
+    enqueue_pending_invoke(
         &pool,
-        &make_invoke_work_item(
-            "recent-run-older-work",
-            recently_served_run_id,
-            recent_stage_execution_id,
-            "recent_run_stage",
-            "codex",
-            -5,
-        ),
+        "recent-run-older-work",
+        recently_served_run_id,
+        recent_stage_execution_id,
+        "recent_run_stage",
+        "codex",
+        -5,
     )
-    .await
-    .unwrap();
-    work_items::enqueue(
+    .await;
+    enqueue_pending_invoke(
         &pool,
-        &make_invoke_work_item(
-            "unserved-run-newer-work",
-            unserved_run_id,
-            unserved_stage_execution_id,
-            "unserved_run_stage",
-            "codex",
-            -1,
-        ),
+        "unserved-run-newer-work",
+        unserved_run_id,
+        unserved_stage_execution_id,
+        "unserved_run_stage",
+        "codex",
+        -1,
     )
-    .await
-    .unwrap();
+    .await;
 
     let claimed = claim_next_invoke_agent_with_start_with_capacity(
         &pool,
@@ -2150,19 +1973,16 @@ async fn work_queue_refresh_publishes_scheduler_backpressure_domain_event_on_tra
     let run_id = RunId::new();
     let stage_execution_id = StageExecutionId::new();
 
-    work_items::enqueue(
+    enqueue_pending_invoke(
         &pool,
-        &make_invoke_work_item(
-            "old-codex-pending",
-            run_id,
-            stage_execution_id,
-            "implementation",
-            "codex",
-            -360,
-        ),
+        "old-codex-pending",
+        run_id,
+        stage_execution_id,
+        "implementation",
+        "codex",
+        -360,
     )
-    .await
-    .unwrap();
+    .await;
 
     work_queue
         .refresh_scheduler_projection_with_capacity(
@@ -2217,41 +2037,20 @@ async fn host_interruption_records_epoch_cancels_execution_and_requeues_invoke_w
     )
     .await;
 
-    let mut execution = make_running_execution(stage_execution_id, "codex_cli");
-    execution.started_at = now - Duration::seconds(45);
-    execution.session_generation_id = Some("generation-cleanup-1".into());
-    let execution_id = execution.id;
-    agent_executions::insert(&pool, &execution).await.unwrap();
-
-    let mut work_item = make_invoke_work_item(
-        "codex-running",
+    let execution_id = seed_interrupted_invoke(
+        &pool,
+        now,
         run_id,
         stage_execution_id,
-        "implementation",
+        "codex-running",
         "codex_cli",
-        -40,
-    );
-    work_item.status = WorkItemStatus::Running;
-    work_items::enqueue(&pool, &work_item).await.unwrap();
+        Some("generation-cleanup-1"),
+    )
+    .await;
 
     let runtime_cleanup = Arc::new(RecordingRuntimeCleanup::default());
-    let service = HostInterruptionService::with_capacity_config_and_runtime_cleanup(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        domain::provider::InvokeAgentCapacityConfig::default(),
-        runtime_cleanup.clone(),
-    );
-    let summary = service
-        .record_and_requeue(HostInterruptionEvent {
-            kind: HostInterruptionKind::SystemSleep,
-            started_at: now - Duration::seconds(60),
-            ended_at: Some(now),
-            monotonic_gap_ms: None,
-            wall_clock_gap_ms: Some(60_000),
-            details_json: Some(r#"{"source":"test"}"#.into()),
-        })
-        .await
-        .unwrap();
+    let service = interruption_service(&pool, &runtime_cleanup);
+    let summary = service.record_and_requeue(system_sleep(now)).await.unwrap();
 
     assert_eq!(summary.affected_executions, 1);
     assert_eq!(summary.cancelled_executions, 1);
@@ -2349,30 +2148,19 @@ async fn network_migration_records_epoch_without_cancelling_active_prompt() {
     )
     .await;
 
-    let mut execution = make_running_execution(stage_execution_id, "claude");
-    execution.started_at = now - Duration::seconds(45);
-    execution.session_generation_id = Some("generation-network-migration".into());
-    let execution_id = execution.id;
-    agent_executions::insert(&pool, &execution).await.unwrap();
-
-    let mut work_item = make_invoke_work_item(
-        "claude-running-network-migration",
+    let execution_id = seed_interrupted_invoke(
+        &pool,
+        now,
         run_id,
         stage_execution_id,
-        "implementation",
+        "claude-running-network-migration",
         "claude",
-        -40,
-    );
-    work_item.status = WorkItemStatus::Running;
-    work_items::enqueue(&pool, &work_item).await.unwrap();
+        Some("generation-network-migration"),
+    )
+    .await;
 
     let runtime_cleanup = Arc::new(RecordingRuntimeCleanup::default());
-    let service = HostInterruptionService::with_capacity_config_and_runtime_cleanup(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        domain::provider::InvokeAgentCapacityConfig::default(),
-        runtime_cleanup.clone(),
-    );
+    let service = interruption_service(&pool, &runtime_cleanup);
     let summary = service
         .record_and_requeue(HostInterruptionEvent {
             kind: HostInterruptionKind::NetworkMigration,
@@ -2712,17 +2500,7 @@ async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_ov
     .unwrap();
 
     let service = HostInterruptionService::new(pool.clone(), WorkQueue::new(pool.clone()));
-    let summary = service
-        .record_and_requeue(HostInterruptionEvent {
-            kind: HostInterruptionKind::SystemSleep,
-            started_at: now - Duration::seconds(60),
-            ended_at: Some(now),
-            monotonic_gap_ms: None,
-            wall_clock_gap_ms: Some(60_000),
-            details_json: Some(r#"{"source":"test"}"#.into()),
-        })
-        .await
-        .unwrap();
+    let summary = service.record_and_requeue(system_sleep(now)).await.unwrap();
     assert_eq!(summary.retries_enqueued, 1);
 
     let old_claim = artifact_contracts::load_source_generation_claim(&pool, &old_claim_key)
@@ -2868,43 +2646,25 @@ async fn host_interruption_requires_runtime_cleanup_before_retry_enqueue() {
     )
     .await;
 
-    let mut execution = make_running_execution(stage_execution_id, "codex_cli");
-    execution.started_at = now - Duration::seconds(45);
-    execution.session_generation_id = Some("generation-cleanup-fails".into());
-    let execution_id = execution.id;
-    agent_executions::insert(&pool, &execution).await.unwrap();
-
-    let mut work_item = make_invoke_work_item(
-        "codex-running-cleanup-fails",
+    let execution_id = seed_interrupted_invoke(
+        &pool,
+        now,
         run_id,
         stage_execution_id,
-        "implementation",
+        "codex-running-cleanup-fails",
         "codex_cli",
-        -40,
-    );
-    work_item.status = WorkItemStatus::Running;
-    work_items::enqueue(&pool, &work_item).await.unwrap();
+        Some("generation-cleanup-fails"),
+    )
+    .await;
 
     let runtime_cleanup = Arc::new(RecordingRuntimeCleanup {
         closed_generations: Mutex::new(Vec::new()),
         fail_generation: Some("generation-cleanup-fails".into()),
     });
-    let service = HostInterruptionService::with_capacity_config_and_runtime_cleanup(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        domain::provider::InvokeAgentCapacityConfig::default(),
-        runtime_cleanup.clone(),
-    );
+    let service = interruption_service(&pool, &runtime_cleanup);
 
     let summary = service
-        .record_and_requeue(HostInterruptionEvent {
-            kind: HostInterruptionKind::SystemSleep,
-            started_at: now - Duration::seconds(60),
-            ended_at: Some(now),
-            monotonic_gap_ms: None,
-            wall_clock_gap_ms: Some(60_000),
-            details_json: Some(r#"{"source":"test"}"#.into()),
-        })
+        .record_and_requeue(system_sleep(now))
         .await
         .expect("host interruption should record cleanup failure");
 
@@ -2971,34 +2731,19 @@ async fn host_interruption_retry_does_not_consume_provider_quota_budget() {
     )
     .await;
 
-    let mut execution = make_running_execution(stage_execution_id, "codex_cli");
-    execution.started_at = now - Duration::seconds(45);
-    let execution_id = execution.id;
-    agent_executions::insert(&pool, &execution).await.unwrap();
-
-    let mut work_item = make_invoke_work_item(
-        "codex-running-quota-exempt",
+    let execution_id = seed_interrupted_invoke(
+        &pool,
+        now,
         run_id,
         stage_execution_id,
-        "implementation",
+        "codex-running-quota-exempt",
         "codex_cli",
-        -40,
-    );
-    work_item.status = WorkItemStatus::Running;
-    work_items::enqueue(&pool, &work_item).await.unwrap();
+        None,
+    )
+    .await;
 
     let service = HostInterruptionService::new(pool.clone(), WorkQueue::new(pool.clone()));
-    let summary = service
-        .record_and_requeue(HostInterruptionEvent {
-            kind: HostInterruptionKind::SystemSleep,
-            started_at: now - Duration::seconds(60),
-            ended_at: Some(now),
-            monotonic_gap_ms: None,
-            wall_clock_gap_ms: Some(60_000),
-            details_json: Some(r#"{"source":"test"}"#.into()),
-        })
-        .await
-        .unwrap();
+    let summary = service.record_and_requeue(system_sleep(now)).await.unwrap();
 
     assert_eq!(summary.affected_executions, 1);
     assert_eq!(summary.retries_enqueued, 1);

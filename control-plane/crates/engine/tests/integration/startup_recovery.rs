@@ -330,11 +330,7 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
     .await
     .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(64),
-    );
+    let recovery = test_recovery_service(&pool, 64);
     let summary = recovery.run_startup_repair().await.unwrap();
     assert_eq!(summary.runs_inspected, 1);
     assert_eq!(
@@ -447,11 +443,7 @@ async fn proposal_017_startup_repair_requeues_abandoned_steward_analysis() {
     .await
     .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(64),
-    );
+    let recovery = test_recovery_service(&pool, 64);
     let summary = recovery.run_startup_repair().await.unwrap();
 
     assert_eq!(summary.runs_inspected, 0);
@@ -584,11 +576,7 @@ async fn proposal_017_startup_repair_cancels_stale_advance_for_conflict_cursor()
     .await
     .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(64),
-    );
+    let recovery = test_recovery_service(&pool, 64);
     let summary = recovery.run_startup_repair().await.unwrap();
 
     assert_eq!(summary.work_items_requeued, 0);
@@ -747,11 +735,7 @@ async fn proposal_017_startup_repair_requeues_abandoned_advance_without_blocking
     .await
     .unwrap();
 
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(64),
-    );
+    let recovery = test_recovery_service(&pool, 64);
     let summary = recovery.run_startup_repair().await.unwrap();
 
     assert_eq!(summary.runs_repaired, 1);

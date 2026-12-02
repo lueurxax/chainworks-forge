@@ -228,3 +228,19 @@ In executor tests, expanding the 129 fixture calls reproduced the bodies of all 
 All 87 DB recovery tests passed and kept their original names, the same 335 ordered assertion and pattern checks, and all 188 distinct expectation messages. SQLite traces from 58 fresh databases matched across 1,178 statements, including bound values and statement order. The comparison normalized generated UUIDs and clocks while preserving identity links and time offsets.
 
 Final cloc in this round measured 165,817 physical lines in engine, 100,668 in DB and 83,586 in documentation. Of those, at least 85,742 engine and 40,412 DB lines are in test code or test fixtures, including inline test modules. The largest production source files are `engine/src/executor.rs` (20,245) and `engine/src/orchestrator.rs` (16,503). The cumulative reduction from 704,994 is 67,762 (9.61%). Another 143,737 lines would reach 493,495.
+
+## Executor, orchestrator and queue scenarios
+
+| Step | Revision | Repository physical lines | Removed |
+| --- | --- | ---: | ---: |
+| Share phase dispatch, retry authority, approval handling and workflow fixtures | `efa388077` | 636,300 | 932 |
+| Consolidate output repair, stale-mediation handling and repair prompts in the executor | `349faebe6` | 635,690 | 610 |
+| Share queue, session, approval and recovery scenario setup, including this report | this revision | 634,682 | 1,008 |
+
+Starting at `5231728b9` (637,232 lines), 55 orchestration scenarios reproduced all 6,593 ordered SQLite operations and event publications after normalizing clocks and generated identifiers. Checks compared 139 payload fields, 50,000 scheduling choices and 240 repair prompts. The extracted repair owner reproduced 128 admission and 12 terminal settlement cases. A new SQLite regression covers active, superseded, missing and unreadable mediation records. The engine unit suite went from 641 to 642 passing tests. Production unit coverage went from 24,008/58,775 to 23,937/57,859 mapped lines. Every previously executed line matched to an unchanged line in the same function was still exercised at both production steps.
+
+The queue and retry fixtures preserve all 119 P058/P061 test names and 587 assertion and panic expressions. The session and transition fixtures reproduce six Python provider scripts and three generated workflow YAML inputs byte-for-byte. Release tests now inspect the queued task name and exercise a duplicate advance. A retry scenario tests recovery both with and without a source claim for a completed execution. The integration suite passed 202 of 216, up from 198 of 216 on the starting tree. Fourteen earlier failures remain. Integration coverage in the fixture step retained all 23,219 previously hit production lines and exercised 90 additional lines. The P075, P078 and P087 source gates already had failures at the starting revision.
+
+Reading both requested Rust source files together with the extracted repair module requires 1,453,920 UTF-8 bytes, down from 1,615,235. This byte count measures source size. The cumulative reduction from 704,994 is 70,312 (9.97%). Another 141,187 physical lines would reach 493,495.
+
+The executor and orchestrator module trees occupy 47,625 physical lines including inline tests, child modules and fixture helpers. A scan for shared GraphQL/MCP setup across eight-line substantive blocks in their Rust src directories found 1,544 gross repeated physical lines with literals preserved, or 333 after excluding test-only code. This count precedes the cost of extracting shared code.

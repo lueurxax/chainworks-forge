@@ -841,11 +841,7 @@ async fn assert_host_interruption_prompt_result(
                     .await
                     .unwrap();
             }
-            let recovery = engine::recovery::RecoveryService::new(
-                pool.clone(),
-                WorkQueue::new(pool.clone()),
-                event_bus::new_bus(16),
-            );
+            let recovery = test_recovery_service(&pool, 16);
             recovery.run_startup_repair().await.unwrap();
             let recovered = stored_work_item(&pool, &running[0].id).await;
             assert_eq!(recovered.status, WorkItemStatus::Pending);

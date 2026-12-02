@@ -369,6 +369,14 @@ async fn stored_work_item(pool: &sqlx::SqlitePool, id: &str) -> db::work_item::W
     work_items::find_by_id(pool, id).await.unwrap().unwrap()
 }
 
+fn test_recovery_service(pool: &sqlx::SqlitePool, event_capacity: usize) -> RecoveryService {
+    RecoveryService::new(
+        pool.clone(),
+        WorkQueue::new(pool.clone()),
+        event_bus::new_bus(event_capacity),
+    )
+}
+
 fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {
     let events = event_bus::new_bus(64);
     let work_queue = WorkQueue::new(pool.clone());

@@ -37,14 +37,7 @@ mcp:
     stage.stage_id = "mcp_stage".into();
     stages::insert(&pool, &stage).await.unwrap();
 
-    let (events, work_queue, orchestrator) = runtime_parts(&pool);
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(AcpRuntimeManager::new()),
-        events,
-    );
+    let (work_queue, executor) = executor_and_queue(&pool, Arc::new(AcpRuntimeManager::new()));
     work_queue
         .enqueue(
             db::work_item::WorkItemKind::InvokeAgent,
@@ -533,13 +526,9 @@ async fn test_invoke_agent_startup_error_marks_agent_execution_failed() {
     stage.label = "Startup Stage".into();
     stages::insert(&pool, &stage).await.unwrap();
 
-    let (events, work_queue, orchestrator) = runtime_parts(&pool);
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
+    let (work_queue, executor) = executor_and_queue(
+        &pool,
         Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
     );
 
     work_queue
@@ -656,14 +645,7 @@ sys.exit(0)
     stage_two.stage_id = "reuse_stage_2".into();
     stages::insert(&pool, &stage_two).await.unwrap();
 
-    let (events, work_queue, orchestrator) = runtime_parts(&pool);
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        acp.clone(),
-        events,
-    );
+    let (work_queue, executor) = executor_and_queue(&pool, acp.clone());
 
     work_queue
         .enqueue(
@@ -852,14 +834,7 @@ sys.exit(0)
     stage.stage_id = "contract_repair_stage".into();
     stages::insert(&pool, &stage).await.unwrap();
 
-    let (events, work_queue, orchestrator) = runtime_parts(&pool);
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        acp.clone(),
-        events,
-    );
+    let (work_queue, executor) = executor_and_queue(&pool, acp.clone());
 
     work_queue
         .enqueue(
@@ -949,13 +924,162 @@ sys.exit(0)
 }
 
 #[cfg(unix)]
+fn read_only_claude_fingerprint(agent_id: &str, prompt: &str, workspace_root: &str) -> String {
+    use engine::session::fingerprint::{binding_fingerprint, BindingFingerprintInput};
+    binding_fingerprint(&BindingFingerprintInput {
+        agent_id,
+        provider: "claude",
+        model: None,
+        effort: None,
+        prompt,
+        working_directory: workspace_root,
+        workspace_mode: "read_only",
+        worktree_write_enabled: false,
+        worktree_strategy: None,
+        inputs: &[],
+        outputs: &[],
+        backend_profile: None,
+        permission_profile: None,
+        mcp_servers: &[],
+        xcode_broker_contract_hash: None,
+        xcode_broker_required: false,
+        xcode_shim_injection_signal: false,
+        requires_xcode_host_execution: false,
+        skill_snapshot_hash: None,
+        skill_ref: None,
+        skill_role: None,
+        output_contract: None,
+        max_turns: None,
+        temperature: None,
+    })
+}
+
+#[cfg(unix)]
+struct BudgetTurn {
+    run_id: RunId,
+    stage_exec_id: StageExecutionId,
+    stage_id: &'static str,
+    prompt: &'static str,
+    generation: domain::session::SessionGeneration,
+}
+
+#[cfg(unix)]
+impl BudgetTurn {
+    async fn invoke(
+        pool: &sqlx::SqlitePool,
+        workspace_root: &str,
+        meta_root: &std::path::Path,
+        acp: Arc<acp::AcpRuntimeManager>,
+        (output, workflow_title): (&str, &str),
+        stage_id: &'static str,
+        prompt: &'static str,
+    ) -> Self {
+        let (idea_id, run_id, stage_exec_id) = new_stage_ids();
+
+        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+        runs::insert(
+            pool,
+            &Run {
+                id: run_id,
+                idea_id,
+                status: RunStatus::Running,
+                workflow_id: format!("wf-{output}"),
+                workflow_title: workflow_title.into(),
+                workspace_root: workspace_root.to_owned(),
+                artifact_root: workspace_root.to_owned(),
+                chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
+                started_at: Utc::now(),
+                ..crate::test_records::run()
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
+        stage.stage_id = stage_id.into();
+        stages::insert(pool, &stage).await.unwrap();
+
+        let (work_queue, executor) = executor_and_queue(pool, acp);
+
+        work_queue
+            .enqueue(
+                db::work_item::WorkItemKind::InvokeAgent,
+                Some(run_id),
+                Some(stage_id.into()),
+                serde_json::json!({
+                    "run_id": run_id.to_string(),
+                    "stage_id": stage_id,
+                    "stage_execution_id": stage_exec_id.to_string(),
+                    "agent_id": "budget-agent",
+                    "provider": "claude",
+                    "prompt": prompt,
+                    "declared_outputs": acp_session::output_contract(meta_root, output, "turn"),
+                    "session_reuse_scope": "same_agent_family_within_run",
+                    "session_family_id": "proposal-loop",
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(process_due_item(&executor).await.unwrap());
+
+        let lineage =
+            sessions::find_lineage_by_run_and_key(pool, &run_id.to_string(), "proposal-loop")
+                .await
+                .unwrap()
+                .expect("lineage should exist after first turn");
+        let generation = sessions::find_active_generation(pool, &lineage.id)
+            .await
+            .unwrap()
+            .expect("active generation should exist after first turn");
+        Self {
+            run_id,
+            stage_exec_id,
+            stage_id,
+            prompt,
+            generation,
+        }
+    }
+
+    async fn follow_up(
+        &self,
+        pool: &sqlx::SqlitePool,
+        workspace_root: &str,
+        owner: &str,
+    ) -> engine::session::policy::SessionPolicyDecision {
+        use engine::session::fingerprint::{invocation_owner_key, InvocationOwnerKeyInput};
+        use engine::session::policy::{ensure_policy, SessionPolicyInput};
+        let run_id_str = self.run_id.to_string();
+        let owner_key = invocation_owner_key(&InvocationOwnerKeyInput {
+            run_id: &run_id_str,
+            agent_id: "budget-agent",
+            stage_lineage_id: self.stage_id,
+            task_name: self.stage_id,
+            owner_execution_lineage_id: owner,
+        });
+        let fingerprint = read_only_claude_fingerprint("budget-agent", self.prompt, workspace_root);
+        ensure_policy(
+            pool,
+            SessionPolicyInput {
+                run_id: run_id_str,
+                agent_id: "budget-agent".into(),
+                provider: "claude".into(),
+                model: "default".into(),
+                working_directory: workspace_root.to_owned(),
+                workspace_mode: "read_only".into(),
+                session_reuse_scope: Some("same_agent_family_within_run".into()),
+                session_family_id: Some("proposal-loop".into()),
+                invocation_owner_key: owner_key,
+                binding_fingerprint: fingerprint,
+            },
+        )
+        .await
+        .unwrap()
+    }
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_persists_budget_snapshot_and_next_policy_uses_it() {
-    use engine::session::fingerprint::{
-        binding_fingerprint, invocation_owner_key, BindingFingerprintInput, InvocationOwnerKeyInput,
-    };
-    use engine::session::policy::{ensure_policy, SessionPolicyInput};
-
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("budget.sqlite");
     let pool = file_backed_test_pool(&db_path).await;
@@ -1003,71 +1127,17 @@ sys.exit(0)
 "#,
     );
 
-    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(
+    let turn = BudgetTurn::invoke(
         &pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-budget".into(),
-            workflow_title: "Budget Workflow".into(),
-            workspace_root: workspace_root.clone(),
-            artifact_root: workspace_root.clone(),
-            chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            started_at: Utc::now(),
-            ..crate::test_records::run()
-        },
-    )
-    .await
-    .unwrap();
-
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "budget_stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let (events, work_queue, orchestrator) = runtime_parts(&pool);
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
+        &workspace_root,
+        &meta_root,
         acp.clone(),
-        events,
-    );
-
-    let prompt = "budget turn from runtime telemetry";
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("budget_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "budget_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "budget-agent",
-                "provider": "claude",
-                "prompt": prompt,
-                "declared_outputs": acp_session::output_contract(&meta_root, "budget", "turn"),
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "proposal-loop",
-            }),
-        )
-        .await
-        .unwrap();
-    assert!(process_due_item(&executor).await.unwrap());
-
-    let lineage =
-        sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "proposal-loop")
-            .await
-            .unwrap()
-            .expect("lineage should exist after first turn");
-    let generation = sessions::find_active_generation(&pool, &lineage.id)
-        .await
-        .unwrap()
-        .expect("active generation should exist after first turn");
+        ("budget", "Budget Workflow"),
+        "budget_stage",
+        "budget turn from runtime telemetry",
+    )
+    .await;
+    let generation = &turn.generation;
     assert_eq!(generation.turn_count, 1);
     assert_eq!(generation.estimated_input_tokens, 60_000);
     assert_eq!(generation.latest_cached_input_tokens, Some(6_000));
@@ -1080,57 +1150,9 @@ sys.exit(0)
         Some("budget-engine-session")
     );
 
-    let run_id_str = run_id.to_string();
-    let owner_key = invocation_owner_key(&InvocationOwnerKeyInput {
-        run_id: &run_id_str,
-        agent_id: "budget-agent",
-        stage_lineage_id: "budget_stage",
-        task_name: "budget_stage",
-        owner_execution_lineage_id: "follow-up-owner",
-    });
-    let fingerprint = binding_fingerprint(&BindingFingerprintInput {
-        agent_id: "budget-agent",
-        provider: "claude",
-        model: None,
-        effort: None,
-        prompt,
-        working_directory: &workspace_root,
-        workspace_mode: "read_only",
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        inputs: &Vec::new(),
-        outputs: &Vec::new(),
-        backend_profile: None,
-        permission_profile: None,
-        mcp_servers: &Vec::new(),
-        xcode_broker_contract_hash: None,
-        xcode_broker_required: false,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        skill_snapshot_hash: None,
-        skill_ref: None,
-        skill_role: None,
-        output_contract: None,
-        max_turns: None,
-        temperature: None,
-    });
-    let decision = ensure_policy(
-        &pool,
-        SessionPolicyInput {
-            run_id: run_id.to_string(),
-            agent_id: "budget-agent".into(),
-            provider: "claude".into(),
-            model: "default".into(),
-            working_directory: workspace_root.clone(),
-            workspace_mode: "read_only".into(),
-            session_reuse_scope: Some("same_agent_family_within_run".into()),
-            session_family_id: Some("proposal-loop".into()),
-            invocation_owner_key: owner_key,
-            binding_fingerprint: fingerprint,
-        },
-    )
-    .await
-    .unwrap();
+    let decision = turn
+        .follow_up(&pool, &workspace_root, "follow-up-owner")
+        .await;
 
     assert_eq!(
         decision.disposition,
@@ -1148,11 +1170,6 @@ sys.exit(0)
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_persists_runtime_cost_and_next_policy_invalidates_on_cost_budget() {
-    use engine::session::fingerprint::{
-        binding_fingerprint, invocation_owner_key, BindingFingerprintInput, InvocationOwnerKeyInput,
-    };
-    use engine::session::policy::{ensure_policy, SessionPolicyInput};
-
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("budget-cost.sqlite");
     let pool = file_backed_test_pool(&db_path).await;
@@ -1201,125 +1218,23 @@ sys.exit(0)
 "#,
     );
 
-    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(
+    let turn = BudgetTurn::invoke(
         &pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-budget-cost".into(),
-            workflow_title: "Budget Cost Workflow".into(),
-            workspace_root: workspace_root.clone(),
-            artifact_root: workspace_root.clone(),
-            chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            started_at: Utc::now(),
-            ..crate::test_records::run()
-        },
-    )
-    .await
-    .unwrap();
-
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "budget_cost_stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let (events, work_queue, orchestrator) = runtime_parts(&pool);
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
+        &workspace_root,
+        &meta_root,
         acp.clone(),
-        events,
-    );
-
-    let prompt = "budget cost turn from runtime telemetry";
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("budget_cost_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "budget_cost_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "budget-agent",
-                "provider": "claude",
-                "prompt": prompt,
-                "declared_outputs": acp_session::output_contract(&meta_root, "budget-cost", "turn"),
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "proposal-loop",
-            }),
-        )
-        .await
-        .unwrap();
-    assert!(process_due_item(&executor).await.unwrap());
-
-    let lineage =
-        sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "proposal-loop")
-            .await
-            .unwrap()
-            .expect("lineage should exist after first turn");
-    let generation = sessions::find_active_generation(&pool, &lineage.id)
-        .await
-        .unwrap()
-        .expect("active generation should exist after first turn");
+        ("budget-cost", "Budget Cost Workflow"),
+        "budget_cost_stage",
+        "budget cost turn from runtime telemetry",
+    )
+    .await;
+    let generation = &turn.generation;
     assert_eq!(generation.cumulative_cost_cents, 600);
     assert_eq!(generation.estimated_input_tokens, 2_000);
 
-    let run_id_str = run_id.to_string();
-    let owner_key = invocation_owner_key(&InvocationOwnerKeyInput {
-        run_id: &run_id_str,
-        agent_id: "budget-agent",
-        stage_lineage_id: "budget_cost_stage",
-        task_name: "budget_cost_stage",
-        owner_execution_lineage_id: &stage_exec_id.to_string(),
-    });
-    let fingerprint = binding_fingerprint(&BindingFingerprintInput {
-        agent_id: "budget-agent",
-        provider: "claude",
-        model: None,
-        effort: None,
-        prompt,
-        working_directory: &workspace_root,
-        workspace_mode: "read_only",
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        inputs: &Vec::new(),
-        outputs: &Vec::new(),
-        backend_profile: None,
-        permission_profile: None,
-        mcp_servers: &Vec::new(),
-        xcode_broker_contract_hash: None,
-        xcode_broker_required: false,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        skill_snapshot_hash: None,
-        skill_ref: None,
-        skill_role: None,
-        output_contract: None,
-        max_turns: None,
-        temperature: None,
-    });
-    let decision = ensure_policy(
-        &pool,
-        SessionPolicyInput {
-            run_id: run_id.to_string(),
-            agent_id: "budget-agent".into(),
-            provider: "claude".into(),
-            model: "default".into(),
-            working_directory: workspace_root.clone(),
-            workspace_mode: "read_only".into(),
-            session_reuse_scope: Some("same_agent_family_within_run".into()),
-            session_family_id: Some("proposal-loop".into()),
-            invocation_owner_key: owner_key,
-            binding_fingerprint: fingerprint,
-        },
-    )
-    .await
-    .unwrap();
+    let decision = turn
+        .follow_up(&pool, &workspace_root, &turn.stage_exec_id.to_string())
+        .await;
 
     assert_eq!(
         decision.disposition,
@@ -1427,8 +1342,6 @@ async fn p082_r04_startup_repair_invalidates_duplicate_active_session_owner() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_invoke_agent_missing_live_handle_falls_back_to_fresh_generation() {
-    use engine::session::fingerprint::{binding_fingerprint, BindingFingerprintInput};
-
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("missing-live-handle.sqlite");
     let pool = file_backed_test_pool(&db_path).await;
@@ -1458,32 +1371,11 @@ sys.exit(0)
 
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     let now = Utc::now();
-    let fingerprint = binding_fingerprint(&BindingFingerprintInput {
-        agent_id: "reuse-agent",
-        provider: "claude",
-        model: None,
-        effort: None,
-        prompt: "fallback after missing live handle",
-        working_directory: &workspace_root,
-        workspace_mode: "read_only",
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        inputs: &Vec::new(),
-        outputs: &Vec::new(),
-        backend_profile: None,
-        permission_profile: None,
-        mcp_servers: &Vec::new(),
-        xcode_broker_contract_hash: None,
-        xcode_broker_required: false,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        skill_snapshot_hash: None,
-        skill_ref: None,
-        skill_role: None,
-        output_contract: None,
-        max_turns: None,
-        temperature: None,
-    });
+    let fingerprint = read_only_claude_fingerprint(
+        "reuse-agent",
+        "fallback after missing live handle",
+        &workspace_root,
+    );
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     runs::insert(
@@ -1647,34 +1539,8 @@ sys.exit(0)
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     let now = Utc::now();
     let checkpoint_artifact_id = domain::ids::ArtifactId::new().to_string();
-    let fingerprint = engine::session::fingerprint::binding_fingerprint(
-        &engine::session::fingerprint::BindingFingerprintInput {
-            agent_id: "resume-agent",
-            provider: "claude",
-            model: None,
-            effort: None,
-            prompt: "resume from checkpoint",
-            working_directory: &workspace_root,
-            workspace_mode: "read_only",
-            worktree_write_enabled: false,
-            worktree_strategy: None,
-            inputs: &Vec::new(),
-            outputs: &Vec::new(),
-            backend_profile: None,
-            permission_profile: None,
-            mcp_servers: &Vec::new(),
-            xcode_broker_contract_hash: None,
-            xcode_broker_required: false,
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
-            skill_snapshot_hash: None,
-            skill_ref: None,
-            skill_role: None,
-            output_contract: None,
-            max_turns: None,
-            temperature: None,
-        },
-    );
+    let fingerprint =
+        read_only_claude_fingerprint("resume-agent", "resume from checkpoint", &workspace_root);
 
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     runs::insert(
