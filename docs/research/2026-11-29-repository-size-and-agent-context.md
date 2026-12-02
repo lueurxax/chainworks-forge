@@ -210,10 +210,21 @@ Moving the P086 worker alone would lower the size of `executor.rs` while keeping
 | --- | --- | ---: | ---: |
 | Archive seven historical P039 and P095 proof records | `26400b493` | 639,349 | 1,289 |
 | Supply complete frozen inputs and wait for eligible work in engine tests | `2708074a0` | 639,345 | 4 |
-| Use one reference index and correct the repository entry point, including this update | this revision | 639,058 | 287 |
+| Use one reference index and correct the repository entry point, including this update | `6564f4825` | 639,058 | 287 |
+| Retain findings and holds from six superseded reviews and audits | `c1df18969` | 637,928 | 1,130 |
+| Share artifact-discovery and validation inputs in executor tests | `8cd2f24c6` | 637,560 | 368 |
+| Share the persisted recovery scenario and DB probes in the P082 matrix, including this update | this revision | 637,232 | 328 |
 
 Each historical record keeps its verdict, open conditions and a link to the original at a pinned Git revision. All seven original files were recovered byte-for-byte and checked against SHA-256. A fresh archive of the current revision contains the summaries. The full integration target passed 198 of 216, up from 189 on the initial main. Every remaining failure also occurred on the initial main.
 
 The two entry-point READMEs fell from 41,535 to 14,121 UTF-8 bytes. All 58 previous reference destinations remain reachable. The Swift fast gate passed all 170 tests. Provider input tokens, latency and cost were not measured in this round.
 
-Across 193 orchestrator, rollout-preflight and Xcode unit tests (12,040 physical lines), blocks of 16 or more substantive lines yielded 856 repeated lines after normalizing literals. The gate runner had 116 exact repeated lines at the same threshold when compared with itself and 23 supporting scripts. Fourteen byte-reproducible P041 artifacts (1,041 lines) serve as historical evidence, including a report read directly by Cargo tests. The cumulative reduction from 704,994 is 65,936 (9.35%). Another 145,563 lines would reach 493,495.
+Across 193 orchestrator, rollout-preflight and Xcode unit tests (12,040 physical lines), blocks of 16 or more substantive lines yielded 856 repeated lines after normalizing literals. The gate runner had 116 exact repeated lines at the same threshold when compared with itself and 23 supporting scripts. Fourteen byte-reproducible P041 artifacts (1,041 lines) serve as historical evidence, including a report read directly by Cargo tests.
+
+The six P044, P045, P076 and P096 review summaries retain the original sources at a pinned revision, including the outstanding release holds. P044 and P045 still have active draft specifications. Their discovery paths, artifact types and reviewer IDs matched before and after the edit, and all five audit-plugin tests passed.
+
+In executor tests, expanding the 129 fixture calls reproduced the bodies of all 198 affected tests, including their 764 assertion and panic sites. The engine library passed all 641 tests. A repeat LLVM profile after the fixture change covered the same 24,008 of 58,775 production lines, with zero changes in which lines were exercised. The additional P075 static registry check failed on the same 18 unregistered write-operation names on both revisions.
+
+All 87 DB recovery tests passed and kept their original names, the same 335 ordered assertion and pattern checks, and all 188 distinct expectation messages. SQLite traces from 58 fresh databases matched across 1,178 statements, including bound values and statement order. The comparison normalized generated UUIDs and clocks while preserving identity links and time offsets.
+
+Final cloc in this round measured 165,817 physical lines in engine, 100,668 in DB and 83,586 in documentation. Of those, at least 85,742 engine and 40,412 DB lines are in test code or test fixtures, including inline test modules. The largest production source files are `engine/src/executor.rs` (20,245) and `engine/src/orchestrator.rs` (16,503). The cumulative reduction from 704,994 is 67,762 (9.61%). Another 143,737 lines would reach 493,495.
