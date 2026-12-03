@@ -8,61 +8,28 @@
 
 use serde::{Deserialize, Serialize};
 
-/// P066: Typed subreasons for toolchain_mapping_setup_failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolchainSetupFailureReason {
-    /// TOOLCHAIN_HOME volume free space is below the configured minimum.
-    DiskFull,
-    /// OS rejected the directory creation or permission set with EACCES/EPERM.
-    PermissionDenied,
-    /// Directory preparation did not complete within the 2000 ms deadline.
-    Timeout,
-    /// A prepared root path failed containment validation (path segment invalid).
-    InvalidRoot,
-    /// A derived path conflicts with an existing sibling root.
-    PathConflict,
-    /// Prepared roots could not be registered with the launch-resource rollback guard.
-    CleanupRegistrationFailed,
-    /// A derived path segment attempts to escape TOOLCHAIN_HOME (path traversal).
-    PathEscape,
-}
-
-impl ToolchainSetupFailureReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::DiskFull => "mapping_setup_disk_full",
-            Self::PermissionDenied => "mapping_setup_permission_denied",
-            Self::Timeout => "mapping_setup_timeout",
-            Self::InvalidRoot => "mapping_setup_invalid_root",
-            Self::PathConflict => "mapping_setup_path_conflict",
-            Self::CleanupRegistrationFailed => "mapping_setup_cleanup_registration_failed",
-            Self::PathEscape => "mapping_setup_path_escape",
-        }
+crate::enum_text::impl_text_codec! {
+    /// P066: Typed subreasons for toolchain_mapping_setup_failed.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ToolchainSetupFailureReason {
+        /// TOOLCHAIN_HOME volume free space is below the configured minimum.
+        DiskFull => "mapping_setup_disk_full",
+        /// OS rejected the directory creation or permission set with EACCES/EPERM.
+        PermissionDenied => "mapping_setup_permission_denied",
+        /// Directory preparation did not complete within the 2000 ms deadline.
+        Timeout => "mapping_setup_timeout",
+        /// A prepared root path failed containment validation (path segment invalid).
+        InvalidRoot => "mapping_setup_invalid_root",
+        /// A derived path conflicts with an existing sibling root.
+        PathConflict => "mapping_setup_path_conflict",
+        /// Prepared roots could not be registered with the launch-resource rollback guard.
+        CleanupRegistrationFailed => "mapping_setup_cleanup_registration_failed",
+        /// A derived path segment attempts to escape TOOLCHAIN_HOME (path traversal).
+        PathEscape => "mapping_setup_path_escape",
     }
-}
-
-impl std::fmt::Display for ToolchainSetupFailureReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl std::str::FromStr for ToolchainSetupFailureReason {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "mapping_setup_disk_full" => Ok(Self::DiskFull),
-            "mapping_setup_permission_denied" => Ok(Self::PermissionDenied),
-            "mapping_setup_timeout" => Ok(Self::Timeout),
-            "mapping_setup_invalid_root" => Ok(Self::InvalidRoot),
-            "mapping_setup_path_conflict" => Ok(Self::PathConflict),
-            "mapping_setup_cleanup_registration_failed" => Ok(Self::CleanupRegistrationFailed),
-            "mapping_setup_path_escape" => Ok(Self::PathEscape),
-            other => Err(format!("Unknown ToolchainSetupFailureReason: {other}")),
-        }
-    }
+    as_str(self);
+    parse_error("Unknown ToolchainSetupFailureReason: ");
 }
 
 /// P066: Failure kind emitted when toolchain cache mapping setup fails.

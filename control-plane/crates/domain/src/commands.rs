@@ -7,26 +7,17 @@ use crate::risk_lineage::RiskAcceptanceLineage;
 
 // ── P029: Canonical PrincipalClass definition (owned by domain) ────────
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PrincipalClass {
-    Operator,
-    Agent,
-    Observer,
-    /// P080: read-only operator — diagnostics and diagnose_only only.
-    /// Grants p080:diagnostics and p080.reconcile diagnose_only; excludes
-    /// all mutating repair/clear actions.
-    ReadOnlyOperator,
-}
-
-impl std::fmt::Display for PrincipalClass {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            PrincipalClass::Operator => write!(f, "operator"),
-            PrincipalClass::Agent => write!(f, "agent"),
-            PrincipalClass::Observer => write!(f, "observer"),
-            PrincipalClass::ReadOnlyOperator => write!(f, "read_only_operator"),
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PrincipalClass {
+        Operator => "operator",
+        Agent => "agent",
+        Observer => "observer",
+        /// P080: read-only operator — diagnostics and diagnose_only only.
+        /// Grants p080:diagnostics and p080.reconcile diagnose_only; excludes
+        /// all mutating repair/clear actions.
+        ReadOnlyOperator => "read_only_operator",
     }
 }
 
@@ -428,21 +419,14 @@ pub struct ResolveLeadMediationConfirmationCmd {
 
 // ── P072: Converged approval resolution command ─────────────────────────
 
-/// Decision for `ResolveApprovalCmd`. Maps directly to the two GraphQL
-/// mutations: `approveApproval` → `Approved`, `rejectApproval` → `Rejected`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalResolutionDecision {
-    Approved,
-    Rejected,
-}
-
-impl std::fmt::Display for ApprovalResolutionDecision {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ApprovalResolutionDecision::Approved => write!(f, "approved"),
-            ApprovalResolutionDecision::Rejected => write!(f, "rejected"),
-        }
+crate::enum_text::impl_text_codec! {
+    /// Decision for `ResolveApprovalCmd`. Maps directly to the two GraphQL
+    /// mutations: `approveApproval` → `Approved`, `rejectApproval` → `Rejected`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ApprovalResolutionDecision {
+        Approved => "approved",
+        Rejected => "rejected",
     }
 }
 
@@ -586,19 +570,12 @@ pub struct MarkProviderSessionProcessAbsentCmd {
 
 // ── P029: Caller identity for audit journaling ──────────────────────────
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CallerSurface {
-    Mcp,
-    Graphql,
-}
-
-impl std::fmt::Display for CallerSurface {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CallerSurface::Mcp => write!(f, "mcp"),
-            CallerSurface::Graphql => write!(f, "graphql"),
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CallerSurface {
+        Mcp => "mcp",
+        Graphql => "graphql",
     }
 }
 

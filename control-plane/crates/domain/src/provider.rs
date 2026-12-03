@@ -1,18 +1,20 @@
 use std::collections::BTreeMap;
-use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderFamily {
-    Claude,
-    Gemini,
-    Codex,
-    Auggie,
-    Junie,
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ProviderFamily {
+        Claude => "claude",
+        Gemini => "gemini",
+        Codex => "codex",
+        Auggie => "auggie",
+        Junie => "junie",
+    }
+    as_str(self);
 }
 
 impl ProviderFamily {
@@ -27,16 +29,6 @@ impl ProviderFamily {
     /// Which recognized provider families may be selected by newly admitted runs.
     pub fn is_admitted_for_new_runs(self) -> bool {
         matches!(self, Self::Claude | Self::Gemini | Self::Codex)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ProviderFamily::Claude => "claude",
-            ProviderFamily::Gemini => "gemini",
-            ProviderFamily::Codex => "codex",
-            ProviderFamily::Auggie => "auggie",
-            ProviderFamily::Junie => "junie",
-        }
     }
 
     pub fn resolve(alias: impl AsRef<str>) -> Result<Self, UnknownProviderFamily> {
@@ -65,12 +57,6 @@ impl ProviderFamily {
         Self::resolve(alias)
             .ok()
             .map(|family| family.as_str().to_string())
-    }
-}
-
-impl fmt::Display for ProviderFamily {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 

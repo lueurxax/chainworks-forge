@@ -20,19 +20,21 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Process-wide lifecycle phases. Transitions are owned by
-/// `daemon::lifecycle_reporter`; the enum is intentionally flat so wire
-/// serialization via `snake_case` is unambiguous.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DaemonLifecycleState {
-    NotStarted,
-    Starting,
-    Ready,
-    Degraded,
-    Restarting,
-    Failed,
-    Shutdown,
+crate::enum_text::impl_text_codec! {
+    /// Process-wide lifecycle phases. Transitions are owned by
+    /// `daemon::lifecycle_reporter`; the enum is intentionally flat so wire
+    /// serialization via `snake_case` is unambiguous.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum DaemonLifecycleState {
+        NotStarted => "not_started",
+        Starting => "starting",
+        Ready => "ready",
+        Degraded => "degraded",
+        Restarting => "restarting",
+        Failed => "failed",
+        Shutdown => "shutdown",
+    }
 }
 
 impl DaemonLifecycleState {
@@ -58,88 +60,52 @@ impl DaemonLifecycleState {
     }
 }
 
-impl std::fmt::Display for DaemonLifecycleState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::NotStarted => "not_started",
-            Self::Starting => "starting",
-            Self::Ready => "ready",
-            Self::Degraded => "degraded",
-            Self::Restarting => "restarting",
-            Self::Failed => "failed",
-            Self::Shutdown => "shutdown",
-        };
-        f.write_str(s)
+crate::enum_text::impl_text_codec! {
+    /// Reasons a daemon may be alive but not fully healthy. Every variant is
+    /// recoverable without a restart; reaching `Ready` again clears the
+    /// condition without operator action in most cases.
+    ///
+    /// Explicitly **not** in this enum: anything terminal. A reviewer checking
+    /// a PR should treat a new `DegradedKind` variant as requiring a matching
+    /// entry in the Swift client's `Degraded` banner copy. Additions require
+    /// a proposal amendment per P042 §4.1.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum DegradedKind {
+        BackgroundExecutorStalled => "background_executor_stalled",
+        AcpRuntimeUnavailable => "acp_runtime_unavailable",
+        StaleProjection => "stale_projection",
+        AuthPrincipalTableUnreadable => "auth_principal_table_unreadable",
+        DiskSpaceLow => "disk_space_low",
     }
 }
 
-/// Reasons a daemon may be alive but not fully healthy. Every variant is
-/// recoverable without a restart; reaching `Ready` again clears the
-/// condition without operator action in most cases.
-///
-/// Explicitly **not** in this enum: anything terminal. A reviewer checking
-/// a PR should treat a new `DegradedKind` variant as requiring a matching
-/// entry in the Swift client's `Degraded` banner copy. Additions require
-/// a proposal amendment per P042 §4.1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DegradedKind {
-    BackgroundExecutorStalled,
-    AcpRuntimeUnavailable,
-    StaleProjection,
-    AuthPrincipalTableUnreadable,
-    DiskSpaceLow,
-}
-
-impl std::fmt::Display for DegradedKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::BackgroundExecutorStalled => "background_executor_stalled",
-            Self::AcpRuntimeUnavailable => "acp_runtime_unavailable",
-            Self::StaleProjection => "stale_projection",
-            Self::AuthPrincipalTableUnreadable => "auth_principal_table_unreadable",
-            Self::DiskSpaceLow => "disk_space_low",
-        };
-        f.write_str(s)
-    }
-}
-
-/// Reasons a daemon transitioned to `Failed`. Every variant is **terminal
-/// for the current process** AND **observable via the daemon's own readback
-/// surfaces** (`/health`, `daemonStatus`). Startup errors that prevent the
-/// daemon from binding HTTP at all — e.g. an anomalous PID lock state
-/// (§6.1) — are NOT represented here; they are supervisor-owned and
-/// surfaced via process exit code + app dialog.
-///
-/// Every variant has an AC-12 round-trip test in
-/// `daemon/tests/failure_round_trip.rs`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FailureKind {
-    /// DB migration preflight, backup, lock, or apply failed. Operator
-    /// investigates the detail + `backup_path` and decides whether to
-    /// re-run or restore.
-    MigrationFailed,
-    /// DB has migration versions above the binary's compile-time max.
-    /// Fail-closed; no downgrade, no backup.
-    SchemaNewerThanBinary,
-    /// Backup copy step failed before any migration ran. Original DB is
-    /// intact; operator fixes the backup directory and retries.
-    BackupFailed,
-    /// 5 crashes within 60 s. Daemon stays alive in degraded-serve mode
-    /// (§6.2) until operator clears `crash-budget.json`.
-    CrashLoopBudgetExhausted,
-}
-
-impl std::fmt::Display for FailureKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::MigrationFailed => "migration_failed",
-            Self::SchemaNewerThanBinary => "schema_newer_than_binary",
-            Self::BackupFailed => "backup_failed",
-            Self::CrashLoopBudgetExhausted => "crash_loop_budget_exhausted",
-        };
-        f.write_str(s)
+crate::enum_text::impl_text_codec! {
+    /// Reasons a daemon transitioned to `Failed`. Every variant is **terminal
+    /// for the current process** AND **observable via the daemon's own readback
+    /// surfaces** (`/health`, `daemonStatus`). Startup errors that prevent the
+    /// daemon from binding HTTP at all — e.g. an anomalous PID lock state
+    /// (§6.1) — are NOT represented here; they are supervisor-owned and
+    /// surfaced via process exit code + app dialog.
+    ///
+    /// Every variant has an AC-12 round-trip test in
+    /// `daemon/tests/failure_round_trip.rs`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum FailureKind {
+        /// DB migration preflight, backup, lock, or apply failed. Operator
+        /// investigates the detail + `backup_path` and decides whether to
+        /// re-run or restore.
+        MigrationFailed => "migration_failed",
+        /// DB has migration versions above the binary's compile-time max.
+        /// Fail-closed; no downgrade, no backup.
+        SchemaNewerThanBinary => "schema_newer_than_binary",
+        /// Backup copy step failed before any migration ran. Original DB is
+        /// intact; operator fixes the backup directory and retries.
+        BackupFailed => "backup_failed",
+        /// 5 crashes within 60 s. Daemon stays alive in degraded-serve mode
+        /// (§6.2) until operator clears `crash-budget.json`.
+        CrashLoopBudgetExhausted => "crash_loop_budget_exhausted",
     }
 }
 

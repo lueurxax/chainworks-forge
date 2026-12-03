@@ -3,21 +3,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{AgentExecutionId, StageExecutionId};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentStatus {
-    Running,
-    Completed,
-    Failed,
-    Cancelled,
-}
-
 crate::enum_text::impl_text_codec! {
-    AgentStatus, "Unknown AgentStatus: ";
-    Running => "running",
-    Completed => "completed",
-    Failed => "failed",
-    Cancelled => "cancelled",
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AgentStatus {
+        Running => "running",
+        Completed => "completed",
+        Failed => "failed",
+        Cancelled => "cancelled",
+    }
+    parse_error("Unknown AgentStatus: ");
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -251,31 +246,18 @@ impl std::str::FromStr for AgentOutputSettlement {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OperatorActionHint {
-    Retry,
-    WaitUntilRetryAfter,
-    SwitchProvider,
-    AuthorizeXcode,
-    RecoveringFromSystemSleep,
-    ResumingAfterNetworkChange,
-    IgnoreStaleOutput,
-    InspectLogs,
-}
-
-impl std::fmt::Display for OperatorActionHint {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            OperatorActionHint::Retry => "retry",
-            OperatorActionHint::WaitUntilRetryAfter => "wait_until_retry_after",
-            OperatorActionHint::SwitchProvider => "switch_provider",
-            OperatorActionHint::AuthorizeXcode => "authorize_xcode",
-            OperatorActionHint::RecoveringFromSystemSleep => "recovering_from_system_sleep",
-            OperatorActionHint::ResumingAfterNetworkChange => "resuming_after_network_change",
-            OperatorActionHint::IgnoreStaleOutput => "ignore_stale_output",
-            OperatorActionHint::InspectLogs => "inspect_logs",
-        })
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum OperatorActionHint {
+        Retry => "retry",
+        WaitUntilRetryAfter => "wait_until_retry_after",
+        SwitchProvider => "switch_provider",
+        AuthorizeXcode => "authorize_xcode",
+        RecoveringFromSystemSleep => "recovering_from_system_sleep",
+        ResumingAfterNetworkChange => "resuming_after_network_change",
+        IgnoreStaleOutput => "ignore_stale_output",
+        InspectLogs => "inspect_logs",
     }
 }
 
@@ -387,25 +369,15 @@ pub struct AgentExecutionRuntimePromptReceiptRecord {
     pub runtime_receipt: AgentExecutionRuntimeReceiptRecord,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ArtifactSourceClaimState {
-    Active,
-    SupersededPendingRetry,
-    Superseded,
-    Closed,
-    LegacyUnowned,
-}
-
-impl std::fmt::Display for ArtifactSourceClaimState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            ArtifactSourceClaimState::Active => "active",
-            ArtifactSourceClaimState::SupersededPendingRetry => "superseded_pending_retry",
-            ArtifactSourceClaimState::Superseded => "superseded",
-            ArtifactSourceClaimState::Closed => "closed",
-            ArtifactSourceClaimState::LegacyUnowned => "legacy_unowned",
-        })
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ArtifactSourceClaimState {
+        Active => "active",
+        SupersededPendingRetry => "superseded_pending_retry",
+        Superseded => "superseded",
+        Closed => "closed",
+        LegacyUnowned => "legacy_unowned",
     }
 }
 

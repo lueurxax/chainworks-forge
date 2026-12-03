@@ -12,24 +12,18 @@ use crate::ids::{DynamicMaterializationId, RoutingReceiptId, RunId, SystemExecut
 
 // ── SystemExecution ──────────────────────────────────────────────────
 
-/// Status of a system-executed task (no provider invocation).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SystemExecutionStatus {
-    Queued,
-    Running,
-    Succeeded,
-    Blocked,
-    Failed,
-}
-
 crate::enum_text::impl_text_codec! {
-    SystemExecutionStatus, "Unknown SystemExecutionStatus: ";
-    Queued => "queued",
-    Running => "running",
-    Succeeded => "succeeded",
-    Blocked => "blocked",
-    Failed => "failed",
+    /// Status of a system-executed task (no provider invocation).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SystemExecutionStatus {
+        Queued => "queued",
+        Running => "running",
+        Succeeded => "succeeded",
+        Blocked => "blocked",
+        Failed => "failed",
+    }
+    parse_error("Unknown SystemExecutionStatus: ");
 }
 
 /// A system-executed task record (P060 §6). Owns the task lifecycle for
@@ -52,20 +46,16 @@ pub struct SystemExecution {
 
 // ── RoutingReceipt ───────────────────────────────────────────────────
 
-/// Terminal routing outcome status.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RoutingReceiptStatus {
-    Succeeded,
-    Failed,
-    Blocked,
-}
-
 crate::enum_text::impl_text_codec! {
-    RoutingReceiptStatus, "Unknown RoutingReceiptStatus: ";
-    Succeeded => "succeeded",
-    Failed => "failed",
-    Blocked => "blocked",
+    /// Terminal routing outcome status.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RoutingReceiptStatus {
+        Succeeded => "succeeded",
+        Failed => "failed",
+        Blocked => "blocked",
+    }
+    parse_error("Unknown RoutingReceiptStatus: ");
 }
 
 /// A RoutingReceipt is created for every terminal routing outcome.
@@ -366,13 +356,16 @@ pub struct InputSnapshotHashes {
 
 // ── ReviewRoutingMode ────────────────────────────────────────────────
 
-/// Routing mode for proposal review.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewRoutingMode {
-    Dynamic,
-    LegacyFixed,
-    ShadowDynamic,
+crate::enum_text::impl_text_codec! {
+    /// Routing mode for proposal review.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ReviewRoutingMode {
+        Dynamic => "dynamic",
+        LegacyFixed => "legacy_fixed",
+        ShadowDynamic => "shadow_dynamic",
+    }
+    parse_error("Unknown ReviewRoutingMode: ");
 }
 
 impl Default for ReviewRoutingMode {
@@ -440,13 +433,6 @@ pub fn resolve_effective_routing_mode(
         },
         Err(_) => EffectiveRoutingModeResolution::UsedPerRunMode(per_run_mode.clone()),
     }
-}
-
-crate::enum_text::impl_text_codec! {
-    ReviewRoutingMode, "Unknown ReviewRoutingMode: ";
-    Dynamic => "dynamic",
-    LegacyFixed => "legacy_fixed",
-    ShadowDynamic => "shadow_dynamic",
 }
 
 // ── ReviewRoutingOptions (RunStartOptionsV2.review_routing) ──────────
@@ -558,30 +544,21 @@ pub struct ReviewCorpusBundleV2 {
 
 // ── Routing validation errors ────────────────────────────────────────
 
-/// Typed routing validation failure kinds.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RoutingFailureKind {
-    OverrideConflict,
-    MandatoryOverflow,
-    DisabledRolloutWave,
-    UnknownAgent,
-    PlaceholderResolvedAgent,
-    MalformedRoutingMetadata,
-    MixedVersionSnapshot,
-    MissingOutputContract,
-}
-
 crate::enum_text::impl_text_codec! {
-    RoutingFailureKind, "Unknown RoutingFailureKind: ";
-    OverrideConflict => "override_conflict",
-    MandatoryOverflow => "mandatory_overflow",
-    DisabledRolloutWave => "disabled_rollout_wave",
-    UnknownAgent => "unknown_agent",
-    PlaceholderResolvedAgent => "placeholder_resolved_agent",
-    MalformedRoutingMetadata => "malformed_routing_metadata",
-    MixedVersionSnapshot => "mixed_version_snapshot",
-    MissingOutputContract => "missing_output_contract",
+    /// Typed routing validation failure kinds.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RoutingFailureKind {
+        OverrideConflict => "override_conflict",
+        MandatoryOverflow => "mandatory_overflow",
+        DisabledRolloutWave => "disabled_rollout_wave",
+        UnknownAgent => "unknown_agent",
+        PlaceholderResolvedAgent => "placeholder_resolved_agent",
+        MalformedRoutingMetadata => "malformed_routing_metadata",
+        MixedVersionSnapshot => "mixed_version_snapshot",
+        MissingOutputContract => "missing_output_contract",
+    }
+    parse_error("Unknown RoutingFailureKind: ");
 }
 
 #[cfg(test)]

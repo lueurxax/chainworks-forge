@@ -43,83 +43,34 @@ pub struct HandoffTask {
     pub evidence: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HandoffOwnerClass {
-    Docs,
-    ManualEvidence,
-    Release,
-    Ops,
-    Product,
-    HumanOperator,
-    Unknown,
-}
-
-impl HandoffOwnerClass {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            HandoffOwnerClass::Docs => "docs",
-            HandoffOwnerClass::ManualEvidence => "manual_evidence",
-            HandoffOwnerClass::Release => "release",
-            HandoffOwnerClass::Ops => "ops",
-            HandoffOwnerClass::Product => "product",
-            HandoffOwnerClass::HumanOperator => "human_operator",
-            HandoffOwnerClass::Unknown => "unknown",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum HandoffOwnerClass {
+        Docs => "docs",
+        ManualEvidence => "manual_evidence",
+        Release => "release",
+        Ops => "ops",
+        Product => "product",
+        HumanOperator => "human_operator",
+        Unknown => "unknown",
     }
+    as_str(&self);
+    parse_error("unknown handoff owner_class: ");
 }
 
-impl std::fmt::Display for HandoffOwnerClass {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.as_str())
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ImplementationSelfAssessmentStatus {
+        Invalid => "invalid",
+        NeedsCodeFixes => "needs_code_fixes",
+        Blocked => "blocked",
+        HandoffRequired => "handoff_required",
+        Complete => "complete",
+        Unknown => "unknown",
     }
-}
-
-impl std::str::FromStr for HandoffOwnerClass {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "docs" => Ok(HandoffOwnerClass::Docs),
-            "manual_evidence" => Ok(HandoffOwnerClass::ManualEvidence),
-            "release" => Ok(HandoffOwnerClass::Release),
-            "ops" => Ok(HandoffOwnerClass::Ops),
-            "product" => Ok(HandoffOwnerClass::Product),
-            "human_operator" => Ok(HandoffOwnerClass::HumanOperator),
-            "unknown" => Ok(HandoffOwnerClass::Unknown),
-            other => Err(format!("unknown handoff owner_class: {other}")),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ImplementationSelfAssessmentStatus {
-    Invalid,
-    NeedsCodeFixes,
-    Blocked,
-    HandoffRequired,
-    Complete,
-    Unknown,
-}
-
-impl ImplementationSelfAssessmentStatus {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ImplementationSelfAssessmentStatus::Invalid => "invalid",
-            ImplementationSelfAssessmentStatus::NeedsCodeFixes => "needs_code_fixes",
-            ImplementationSelfAssessmentStatus::Blocked => "blocked",
-            ImplementationSelfAssessmentStatus::HandoffRequired => "handoff_required",
-            ImplementationSelfAssessmentStatus::Complete => "complete",
-            ImplementationSelfAssessmentStatus::Unknown => "unknown",
-        }
-    }
-}
-
-impl std::fmt::Display for ImplementationSelfAssessmentStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.as_str())
-    }
+    as_str(&self);
 }
 
 impl std::str::FromStr for ImplementationSelfAssessmentStatus {

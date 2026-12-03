@@ -5,38 +5,28 @@ use thiserror::Error;
 
 use crate::ids::{RunId, StageExecutionId};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RetryAuthorityEntryKind {
-    FullStageRetry,
-    TargetedAgentRetry,
-    HistoricalOrphanRecovery,
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RetryAuthorityEntryKind {
+        FullStageRetry => "full_stage_retry",
+        TargetedAgentRetry => "targeted_agent_retry",
+        HistoricalOrphanRecovery => "historical_orphan_recovery",
+    }
+    parse_error("Unknown RetryAuthorityEntryKind: ");
 }
 
 crate::enum_text::impl_text_codec! {
-    RetryAuthorityEntryKind, "Unknown RetryAuthorityEntryKind: ";
-    FullStageRetry => "full_stage_retry",
-    TargetedAgentRetry => "targeted_agent_retry",
-    HistoricalOrphanRecovery => "historical_orphan_recovery",
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RetryAuthorityState {
-    Active,
-    Terminalized,
-    Superseded,
-    RecoveredOrphan,
-    Invalid,
-}
-
-crate::enum_text::impl_text_codec! {
-    RetryAuthorityState, "Unknown RetryAuthorityState: ";
-    Active => "active",
-    Terminalized => "terminalized",
-    Superseded => "superseded",
-    RecoveredOrphan => "recovered_orphan",
-    Invalid => "invalid",
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RetryAuthorityState {
+        Active => "active",
+        Terminalized => "terminalized",
+        Superseded => "superseded",
+        RecoveredOrphan => "recovered_orphan",
+        Invalid => "invalid",
+    }
+    parse_error("Unknown RetryAuthorityState: ");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,47 +183,19 @@ pub enum AdvanceRunTargetMode {
     TargetedRetry,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AdvanceRunEnqueueReason {
-    NormalAdvance,
-    RetryStage,
-    TargetedAgentRetry,
-    PostInvokeCompletion,
-    PostInvokeFailure,
-    StartupRecovery,
-    AbandonedAdvanceRequeue,
-}
-
-impl std::fmt::Display for AdvanceRunEnqueueReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NormalAdvance => write!(f, "normal_advance"),
-            Self::RetryStage => write!(f, "retry_stage"),
-            Self::TargetedAgentRetry => write!(f, "targeted_agent_retry"),
-            Self::PostInvokeCompletion => write!(f, "post_invoke_completion"),
-            Self::PostInvokeFailure => write!(f, "post_invoke_failure"),
-            Self::StartupRecovery => write!(f, "startup_recovery"),
-            Self::AbandonedAdvanceRequeue => write!(f, "abandoned_advance_requeue"),
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AdvanceRunEnqueueReason {
+        NormalAdvance => "normal_advance",
+        RetryStage => "retry_stage",
+        TargetedAgentRetry => "targeted_agent_retry",
+        PostInvokeCompletion => "post_invoke_completion",
+        PostInvokeFailure => "post_invoke_failure",
+        StartupRecovery => "startup_recovery",
+        AbandonedAdvanceRequeue => "abandoned_advance_requeue",
     }
-}
-
-impl std::str::FromStr for AdvanceRunEnqueueReason {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "normal_advance" => Ok(Self::NormalAdvance),
-            "retry_stage" => Ok(Self::RetryStage),
-            "targeted_agent_retry" => Ok(Self::TargetedAgentRetry),
-            "post_invoke_completion" => Ok(Self::PostInvokeCompletion),
-            "post_invoke_failure" => Ok(Self::PostInvokeFailure),
-            "startup_recovery" => Ok(Self::StartupRecovery),
-            "abandoned_advance_requeue" => Ok(Self::AbandonedAdvanceRequeue),
-            other => Err(format!("Unknown AdvanceRunEnqueueReason: {other}")),
-        }
-    }
+    parse_error("Unknown AdvanceRunEnqueueReason: ");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

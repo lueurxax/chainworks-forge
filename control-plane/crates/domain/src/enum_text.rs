@@ -1,21 +1,62 @@
-// Keep the persisted spelling and parse error stable when adding a domain variant.
+// Keep a domain enum and its persisted spellings together. Serde retains the
+// declaration's own attributes, including historical aliases and variant names.
 macro_rules! impl_text_codec {
-    ($name:ident, $error_prefix:literal; $($variant:ident => $wire:literal,)+) => {
-        impl std::fmt::Display for $name {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str(match self {
+    (
+        $(#[$enum_attr:meta])*
+        $visibility:vis enum $name:ident {
+            $($(#[$variant_attr:meta])* $variant:ident => $wire:literal,)+
+        }
+        $(as_str $receiver:tt;)?
+        $(parse_error($prefix:literal);)?
+    ) => {
+        $(#[$enum_attr])*
+        $visibility enum $name {
+            $($(#[$variant_attr])* $variant,)+
+        }
+
+        impl $name {
+            fn wire_text(&self) -> &'static str {
+                match self {
                     $(Self::$variant => $wire,)+
-                })
+                }
             }
         }
 
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.wire_text())
+            }
+        }
+
+        $crate::enum_text::impl_text_codec!(@accessor $name $($receiver)?);
+        $crate::enum_text::impl_text_codec!(@parser $name { $($variant => $wire,)+ } $($prefix)?);
+    };
+
+    (@accessor $name:ident) => {};
+    (@accessor $name:ident (&self)) => {
+        impl $name {
+            pub fn as_str(&self) -> &'static str {
+                self.wire_text()
+            }
+        }
+    };
+    (@accessor $name:ident (self)) => {
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                self.wire_text()
+            }
+        }
+    };
+
+    (@parser $name:ident $variants:tt) => {};
+    (@parser $name:ident { $($variant:ident => $wire:literal,)+ } $prefix:literal) => {
         impl std::str::FromStr for $name {
             type Err = String;
 
             fn from_str(input: &str) -> Result<Self, Self::Err> {
                 match input {
                     $($wire => Ok(Self::$variant),)+
-                    other => Err(format!("{}{other}", $error_prefix)),
+                    other => Err(format!("{}{other}", $prefix)),
                 }
             }
         }

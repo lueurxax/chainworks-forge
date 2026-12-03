@@ -44,21 +44,13 @@ impl std::str::FromStr for RetryInstructionScopeKind {
 
 // ── Delivery status ───────────────────────────────────────────────────
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RetryInstructionDeliveryStatus {
-    Pending,
-    Delivered,
-    Failed,
-}
-
-impl std::fmt::Display for RetryInstructionDeliveryStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Pending => write!(f, "pending"),
-            Self::Delivered => write!(f, "delivered"),
-            Self::Failed => write!(f, "failed"),
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RetryInstructionDeliveryStatus {
+        Pending => "pending",
+        Delivered => "delivered",
+        Failed => "failed",
     }
 }
 

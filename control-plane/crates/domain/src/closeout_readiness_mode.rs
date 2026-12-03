@@ -11,21 +11,17 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CloseoutReadinessMode {
-    Advisory,
-    Enforcement,
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CloseoutReadinessMode {
+        Advisory => "advisory",
+        Enforcement => "enforcement",
+    }
+    as_str(&self);
 }
 
 impl CloseoutReadinessMode {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            CloseoutReadinessMode::Advisory => "advisory",
-            CloseoutReadinessMode::Enforcement => "enforcement",
-        }
-    }
-
     /// Advisory mode has no transition side effects (diagnostic-only).
     pub fn is_advisory(&self) -> bool {
         matches!(self, CloseoutReadinessMode::Advisory)
@@ -34,12 +30,6 @@ impl CloseoutReadinessMode {
     /// Enforcement mode requires a governed enter_manual_release decision.
     pub fn is_enforcement(&self) -> bool {
         matches!(self, CloseoutReadinessMode::Enforcement)
-    }
-}
-
-impl std::fmt::Display for CloseoutReadinessMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.as_str())
     }
 }
 
