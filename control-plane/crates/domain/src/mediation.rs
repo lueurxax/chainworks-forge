@@ -8,22 +8,15 @@ use serde::{Deserialize, Serialize};
 
 // ── Owner-aware execution identity ─────────────────────────────────────
 
-/// Execution ownership discriminator. Every persistence, quota, retry,
-/// source-generation, transcript, runtime-facts, and readback path must
-/// key off durable owner identity.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OwnerKind {
-    StageExecution,
-    LeadConflictMediation,
-}
-
-impl std::fmt::Display for OwnerKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            OwnerKind::StageExecution => "stage_execution",
-            OwnerKind::LeadConflictMediation => "lead_conflict_mediation",
-        })
+crate::enum_text::impl_text_codec! {
+    /// Execution ownership discriminator. Every persistence, quota, retry,
+    /// source-generation, transcript, runtime-facts, and readback path must
+    /// key off durable owner identity.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum OwnerKind {
+        StageExecution => "stage_execution",
+        LeadConflictMediation => "lead_conflict_mediation",
     }
 }
 
@@ -41,34 +34,20 @@ impl std::str::FromStr for OwnerKind {
 
 // ── Lead conflict mediation lifecycle ──────────────────────────────────
 
-/// Status enum for the `lead_conflict_mediations` table.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LeadMediationStatus {
-    Pending,
-    Queued,
-    Running,
-    AwaitingOutputValidation,
-    OperatorConfirmationRequired,
-    Settled,
-    TerminalUnverifiable,
-    Canceled,
-    Superseded,
-}
-
-impl std::fmt::Display for LeadMediationStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            LeadMediationStatus::Pending => "pending",
-            LeadMediationStatus::Queued => "queued",
-            LeadMediationStatus::Running => "running",
-            LeadMediationStatus::AwaitingOutputValidation => "awaiting_output_validation",
-            LeadMediationStatus::OperatorConfirmationRequired => "operator_confirmation_required",
-            LeadMediationStatus::Settled => "settled",
-            LeadMediationStatus::TerminalUnverifiable => "terminal_unverifiable",
-            LeadMediationStatus::Canceled => "canceled",
-            LeadMediationStatus::Superseded => "superseded",
-        })
+crate::enum_text::impl_text_codec! {
+    /// Status enum for the `lead_conflict_mediations` table.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum LeadMediationStatus {
+        Pending => "pending",
+        Queued => "queued",
+        Running => "running",
+        AwaitingOutputValidation => "awaiting_output_validation",
+        OperatorConfirmationRequired => "operator_confirmation_required",
+        Settled => "settled",
+        TerminalUnverifiable => "terminal_unverifiable",
+        Canceled => "canceled",
+        Superseded => "superseded",
     }
 }
 
@@ -146,26 +125,16 @@ pub struct LeadConflictMediationRecord {
 
 // ── Operator confirmation for mediation ────────────────────────────────
 
-/// Status enum for the `lead_mediation_confirmations` table.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MediationConfirmationStatus {
-    Pending,
-    Resolved,
-    Superseded,
-    Expired,
-    Canceled,
-}
-
-impl std::fmt::Display for MediationConfirmationStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            MediationConfirmationStatus::Pending => "pending",
-            MediationConfirmationStatus::Resolved => "resolved",
-            MediationConfirmationStatus::Superseded => "superseded",
-            MediationConfirmationStatus::Expired => "expired",
-            MediationConfirmationStatus::Canceled => "canceled",
-        })
+crate::enum_text::impl_text_codec! {
+    /// Status enum for the `lead_mediation_confirmations` table.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum MediationConfirmationStatus {
+        Pending => "pending",
+        Resolved => "resolved",
+        Superseded => "superseded",
+        Expired => "expired",
+        Canceled => "canceled",
     }
 }
 
@@ -206,21 +175,14 @@ pub struct LeadMediationConfirmation {
 
 // ── Mediation confirmation decision codes ──────────────────────────────
 
-/// Decision codes for resolving a lead mediation confirmation via
-/// `approvals.resolve` with `subject_kind=lead_mediation_confirmation`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MediationConfirmationDecision {
-    Confirm,
-    ManualFallback,
-}
-
-impl std::fmt::Display for MediationConfirmationDecision {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            MediationConfirmationDecision::Confirm => "confirm",
-            MediationConfirmationDecision::ManualFallback => "manual_fallback",
-        })
+crate::enum_text::impl_text_codec! {
+    /// Decision codes for resolving a lead mediation confirmation via
+    /// `approvals.resolve` with `subject_kind=lead_mediation_confirmation`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum MediationConfirmationDecision {
+        Confirm => "confirm",
+        ManualFallback => "manual_fallback",
     }
 }
 
@@ -238,21 +200,14 @@ impl std::str::FromStr for MediationConfirmationDecision {
 
 // ── MCP inbox union types ──────────────────────────────────────────────
 
-/// Subject kind discriminator for the mixed approval inbox returned by
-/// `approvals.list`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalSubjectKind {
-    StageApproval,
-    LeadMediationConfirmation,
-}
-
-impl std::fmt::Display for ApprovalSubjectKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            ApprovalSubjectKind::StageApproval => "stage_approval",
-            ApprovalSubjectKind::LeadMediationConfirmation => "lead_mediation_confirmation",
-        })
+crate::enum_text::impl_text_codec! {
+    /// Subject kind discriminator for the mixed approval inbox returned by
+    /// `approvals.list`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ApprovalSubjectKind {
+        StageApproval => "stage_approval",
+        LeadMediationConfirmation => "lead_mediation_confirmation",
     }
 }
 
@@ -279,29 +234,18 @@ pub struct ApprovalInboxItem {
 
 // ── Resolution mode for readback ───────────────────────────────────────
 
-/// Resolution mode exposed in mediation readback. Describes how the
-/// mediation was or will be resolved.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MediationResolutionMode {
-    SystemLead,
-    OperatorConfirmation,
-    AutoSettled,
-    Expired,
-    Superseded,
-    Canceled,
-}
-
-impl std::fmt::Display for MediationResolutionMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            MediationResolutionMode::SystemLead => "system_lead",
-            MediationResolutionMode::OperatorConfirmation => "operator_confirmation",
-            MediationResolutionMode::AutoSettled => "auto_settled",
-            MediationResolutionMode::Expired => "expired",
-            MediationResolutionMode::Superseded => "superseded",
-            MediationResolutionMode::Canceled => "canceled",
-        })
+crate::enum_text::impl_text_codec! {
+    /// Resolution mode exposed in mediation readback. Describes how the
+    /// mediation was or will be resolved.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum MediationResolutionMode {
+        SystemLead => "system_lead",
+        OperatorConfirmation => "operator_confirmation",
+        AutoSettled => "auto_settled",
+        Expired => "expired",
+        Superseded => "superseded",
+        Canceled => "canceled",
     }
 }
 

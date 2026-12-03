@@ -33,18 +33,15 @@ impl std::str::FromStr for ContinuationMode {
     }
 }
 
-/// P086: What initiated this continuation turn.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContinuationTriggerKind {
-    OperatorMcp,
-    LeadAuto,
-}
-
 crate::enum_text::impl_text_codec! {
-    ContinuationTriggerKind, "unknown ContinuationTriggerKind: ";
-    OperatorMcp => "operator_mcp",
-    LeadAuto => "lead_auto",
+    /// P086: What initiated this continuation turn.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ContinuationTriggerKind {
+        OperatorMcp => "operator_mcp",
+        LeadAuto => "lead_auto",
+    }
+    parse_error("unknown ContinuationTriggerKind: ");
 }
 
 /// P086: Lifecycle status of a continuation row.
@@ -131,23 +128,26 @@ impl std::str::FromStr for ContinuationStatus {
     }
 }
 
-/// P086: provider-session resurrection substate.
-///
-/// This is intentionally separate from `ContinuationStatus`: status remains the
-/// generic lifecycle, while resurrection phase tracks the attach/replay boundary.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ResurrectionPhase {
-    Admitted,
-    Launching,
-    Launched,
-    Attaching,
-    AttachedUnprompted,
-    Prompting,
-    Settling,
-    Cancelling,
-    Completed,
-    FailedClosed,
+crate::enum_text::impl_text_codec! {
+    /// P086: provider-session resurrection substate.
+    ///
+    /// This is intentionally separate from `ContinuationStatus`: status remains the
+    /// generic lifecycle, while resurrection phase tracks the attach/replay boundary.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ResurrectionPhase {
+        Admitted => "admitted",
+        Launching => "launching",
+        Launched => "launched",
+        Attaching => "attaching",
+        AttachedUnprompted => "attached_unprompted",
+        Prompting => "prompting",
+        Settling => "settling",
+        Cancelling => "cancelling",
+        Completed => "completed",
+        FailedClosed => "failed_closed",
+    }
+    parse_error("unknown ResurrectionPhase: ");
 }
 
 impl ResurrectionPhase {
@@ -156,44 +156,6 @@ impl ResurrectionPhase {
             self,
             ResurrectionPhase::Completed | ResurrectionPhase::FailedClosed
         )
-    }
-}
-
-impl std::fmt::Display for ResurrectionPhase {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            ResurrectionPhase::Admitted => "admitted",
-            ResurrectionPhase::Launching => "launching",
-            ResurrectionPhase::Launched => "launched",
-            ResurrectionPhase::Attaching => "attaching",
-            ResurrectionPhase::AttachedUnprompted => "attached_unprompted",
-            ResurrectionPhase::Prompting => "prompting",
-            ResurrectionPhase::Settling => "settling",
-            ResurrectionPhase::Cancelling => "cancelling",
-            ResurrectionPhase::Completed => "completed",
-            ResurrectionPhase::FailedClosed => "failed_closed",
-        };
-        write!(f, "{s}")
-    }
-}
-
-impl std::str::FromStr for ResurrectionPhase {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "admitted" => Ok(ResurrectionPhase::Admitted),
-            "launching" => Ok(ResurrectionPhase::Launching),
-            "launched" => Ok(ResurrectionPhase::Launched),
-            "attaching" => Ok(ResurrectionPhase::Attaching),
-            "attached_unprompted" => Ok(ResurrectionPhase::AttachedUnprompted),
-            "prompting" => Ok(ResurrectionPhase::Prompting),
-            "settling" => Ok(ResurrectionPhase::Settling),
-            "cancelling" => Ok(ResurrectionPhase::Cancelling),
-            "completed" => Ok(ResurrectionPhase::Completed),
-            "failed_closed" => Ok(ResurrectionPhase::FailedClosed),
-            other => Err(format!("unknown ResurrectionPhase: {other}")),
-        }
     }
 }
 

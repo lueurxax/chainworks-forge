@@ -245,7 +245,7 @@ Reading both requested Rust source files together with the extracted repair modu
 
 The executor and orchestrator module trees occupy 47,625 physical lines including inline tests, child modules and fixture helpers. A scan for shared GraphQL/MCP setup across eight-line substantive blocks in their Rust src directories found 1,544 gross repeated physical lines with literals preserved, or 333 after excluding test-only code. This count precedes the cost of extracting shared code.
 
-## GraphQL, MCP and SQLite fixture ownership, December 3
+## Boundary, SQLite and domain cleanup, December 3
 
 | Change | Commit | Physical lines | Lines removed |
 | --- | --- | ---: | ---: |
@@ -253,12 +253,18 @@ The executor and orchestrator module trees occupy 47,625 physical lines includin
 | Share boundary fixtures for validation, rollout, workflow conflicts and parity | `8c9c28572` | 633,465 | 1,217 |
 | Share test-only SQLite execution and scalar reads across four crates | `7f5e64724` | 632,380 | 1,085 |
 | Share operator, session and recovery request scenarios | `dc6eac303` | 631,281 | 1,099 |
-| Archive 16 September reports, including this audit | this revision | 629,277 | 2,004 |
+| Archive 16 September reports, including this audit | `d701fe27d` | 629,277 | 2,004 |
+| Share carry-forward repository and reservation setup | `21c620cbe` | 628,823 | 454 |
+| Declare domain variants and their wire spellings together, including this audit | this revision | 627,821 | 1,002 |
 
 Both boundary suites passed all 779 tests with one ignored doctest. The fixture changes preserved all 3,135 ordered test assertions and panic checks. A comparison of 13 executable scenarios matched 102 SQLite rows and 1,633 normalized values. The scenario builders preserve 173 GraphQL requests, 61 P080 payloads with their principals, and 72 session inserts. LLVM recorded the same 4,933 of 11,001 GraphQL production lines and 10,266 of 16,538 MCP production lines in the unit suites.
 
 The SQL fixture crate is a development dependency. All 483 applications preserve query text, output type, executor and 606 ordered bind expressions. Across 43 affected engine and DB targets, 1,873 tests passed, one was ignored and the same 15 engine tests failed on the starting revision. LLVM unit coverage retained every previously executed production line in both engine (23,932 of 57,859) and DB (12,969 of 37,870).
 
+The carry-forward fixtures preserve 1,306 assertion and panic expressions, five preview inputs, eight reservations and 24 ordered database writes. The P039 suites passed 78 DB and 154 engine tests. The one headless native-consent failure had the same expected and actual output at the original revision. The full workspace compiled with all targets.
+
+For 79 domain enums and 417 variants, both implementations emitted identical bytes on 4,097 serialization, parsing and formatting cases. Rustdoc retained all 52 public methods of these enums. All 394 domain tests passed.
+
 At `dc6eac303`, all 498 tracked Rust files have a static inclusion path from one of 138 Cargo targets across supported configurations. All 123 Swift files belong to Xcode targets. One 3,406-line headless example exposes a developer CLI and 37 named tests.
 
-The September report index retains the original Git objects and SHA-256 digests. Both raw Xcode protocol captures remain directly readable. Across this round the repository shrank by 5,405 physical lines. The cumulative reduction from 704,994 is 75,717 (10.74%). Another 135,782 lines would reach 493,495.
+The September report index retains the original Git objects and SHA-256 digests. Both raw Xcode protocol captures remain directly readable. Across this round the repository shrank by 6,861 physical lines. The cumulative reduction from 704,994 is 77,173 (10.95%). Another 134,326 lines would reach 493,495.

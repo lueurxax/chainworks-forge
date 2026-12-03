@@ -10,43 +10,17 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RiskClassification {
-    Low,
-    Medium,
-    High,
-    Critical,
-}
-
-impl RiskClassification {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            RiskClassification::Low => "low",
-            RiskClassification::Medium => "medium",
-            RiskClassification::High => "high",
-            RiskClassification::Critical => "critical",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RiskClassification {
+        Low => "low",
+        Medium => "medium",
+        High => "high",
+        Critical => "critical",
     }
-}
-
-impl std::fmt::Display for RiskClassification {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.as_str())
-    }
-}
-
-impl std::str::FromStr for RiskClassification {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "low" => Ok(RiskClassification::Low),
-            "medium" => Ok(RiskClassification::Medium),
-            "high" => Ok(RiskClassification::High),
-            "critical" => Ok(RiskClassification::Critical),
-            other => Err(format!("unknown RiskClassification: {other}")),
-        }
-    }
+    as_str(&self);
+    parse_error("unknown RiskClassification: ");
 }
 
 /// Source of a risk acceptance — only governed sources satisfy enter_manual_release.

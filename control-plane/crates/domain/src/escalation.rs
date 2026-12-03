@@ -3,23 +3,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{AgentExecutionId, RunId};
 
-/// Stable tier kind vocabulary for escalation_policy_v1.
-/// Raw strings are authoritative for wire/readback; this enum provides typed helpers.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EscalationTierKind {
-    SameBackendRetry,
-    BackendProfile,
-    LeadMediation,
-    Pause,
-}
-
 crate::enum_text::impl_text_codec! {
-    EscalationTierKind, "Unknown EscalationTierKind: ";
-    SameBackendRetry => "same_backend_retry",
-    BackendProfile => "backend_profile",
-    LeadMediation => "lead_mediation",
-    Pause => "pause",
+    /// Stable tier kind vocabulary for escalation_policy_v1.
+    /// Raw strings are authoritative for wire/readback; this enum provides typed helpers.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum EscalationTierKind {
+        SameBackendRetry => "same_backend_retry",
+        BackendProfile => "backend_profile",
+        LeadMediation => "lead_mediation",
+        Pause => "pause",
+    }
+    parse_error("Unknown EscalationTierKind: ");
 }
 
 /// Stable trigger vocabulary for escalation_policy_v1.

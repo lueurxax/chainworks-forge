@@ -77,92 +77,45 @@ impl std::fmt::Display for ByteCountStringError {
 
 // ── Closed-vocabulary enums ───────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InventoryStatus {
-    Complete,
-    Partial,
-    Timeout,
-    Cancelled,
-    Error,
-    Disabled,
-    ResourceExhausted,
-    Unknown,
-}
-
-impl InventoryStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Complete => "complete",
-            Self::Partial => "partial",
-            Self::Timeout => "timeout",
-            Self::Cancelled => "cancelled",
-            Self::Error => "error",
-            Self::Disabled => "disabled",
-            Self::ResourceExhausted => "resource_exhausted",
-            Self::Unknown => "unknown",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum InventoryStatus {
+        Complete => "complete",
+        Partial => "partial",
+        Timeout => "timeout",
+        Cancelled => "cancelled",
+        Error => "error",
+        Disabled => "disabled",
+        ResourceExhausted => "resource_exhausted",
+        Unknown => "unknown",
     }
+    as_str(self);
 }
 
-impl std::fmt::Display for InventoryStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum EnabledState {
+        Enabled => "enabled",
+        Disabled => "disabled",
+        Unknown => "unknown",
     }
+    as_str(self);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EnabledState {
-    Enabled,
-    Disabled,
-    Unknown,
-}
-
-impl EnabledState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Enabled => "enabled",
-            Self::Disabled => "disabled",
-            Self::Unknown => "unknown",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum LifecycleClassification {
+        ActiveOrRecent => "active_or_recent",
+        TerminalCandidate => "terminal_candidate",
+        OrphanCandidate => "orphan_candidate",
+        LegacyUnmanaged => "legacy_unmanaged",
+        ScanError => "scan_error",
+        Unknown => "unknown",
     }
-}
-
-impl std::fmt::Display for EnabledState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LifecycleClassification {
-    ActiveOrRecent,
-    TerminalCandidate,
-    OrphanCandidate,
-    LegacyUnmanaged,
-    ScanError,
-    Unknown,
-}
-
-impl LifecycleClassification {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ActiveOrRecent => "active_or_recent",
-            Self::TerminalCandidate => "terminal_candidate",
-            Self::OrphanCandidate => "orphan_candidate",
-            Self::LegacyUnmanaged => "legacy_unmanaged",
-            Self::ScanError => "scan_error",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-impl std::fmt::Display for LifecycleClassification {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
+    as_str(self);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,122 +154,67 @@ impl std::fmt::Display for DryRunRecommendation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MutationGuardStatus {
-    Pass,
-    Fail,
-    Skipped,
-    Unknown,
-}
-
-impl MutationGuardStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pass => "pass",
-            Self::Fail => "fail",
-            Self::Skipped => "skipped",
-            Self::Unknown => "unknown",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum MutationGuardStatus {
+        Pass => "pass",
+        Fail => "fail",
+        Skipped => "skipped",
+        Unknown => "unknown",
     }
+    as_str(self);
 }
 
-impl std::fmt::Display for MutationGuardStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RootKind {
+        RunMetaRoot => "run_meta_root",
+        ControlPlaneCache => "control_plane_cache",
+        ProviderHomeCopy => "provider_home_copy",
+        LegacyChainworksTmp => "legacy_chainworks_tmp",
+        DiagnosticTestRoot => "diagnostic_test_root",
+        Unknown => "unknown",
     }
+    as_str(self);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RootKind {
-    RunMetaRoot,
-    ControlPlaneCache,
-    ProviderHomeCopy,
-    LegacyChainworksTmp,
-    DiagnosticTestRoot,
-    Unknown,
-}
-
-impl RootKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::RunMetaRoot => "run_meta_root",
-            Self::ControlPlaneCache => "control_plane_cache",
-            Self::ProviderHomeCopy => "provider_home_copy",
-            Self::LegacyChainworksTmp => "legacy_chainworks_tmp",
-            Self::DiagnosticTestRoot => "diagnostic_test_root",
-            Self::Unknown => "unknown",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum InventoryErrorCode {
+        InvalidRootOverride => "invalid_root_override",
+        RootUnreadable => "root_unreadable",
+        ManifestParseFailed => "manifest_parse_failed",
+        SizeEstimationFailed => "size_estimation_failed",
+        DeadlineExceeded => "deadline_exceeded",
+        Cancelled => "cancelled",
+        InternalError => "internal_error",
+        MutationGuardFailed => "mutation_guard_failed",
+        ResourceExhausted => "resource_exhausted",
+        Unknown => "unknown",
     }
+    as_str(self);
 }
 
-impl std::fmt::Display for RootKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+crate::enum_text::impl_text_codec! {
+    /// Backend mode sourced from daemon process-start env
+    /// CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum InventoryMode {
+        /// All lanes expose disabled or unavailable readback; no root scan occurs.
+        Disabled => "disabled",
+        /// Backend APIs expose inventory for tests/automation; packaged app hides surface.
+        HiddenReadback => "hidden_readback",
+        /// Backend and packaged app surface are visible when CFPreferences key is true.
+        OperatorVisible => "operator_visible",
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InventoryErrorCode {
-    InvalidRootOverride,
-    RootUnreadable,
-    ManifestParseFailed,
-    SizeEstimationFailed,
-    DeadlineExceeded,
-    Cancelled,
-    InternalError,
-    MutationGuardFailed,
-    ResourceExhausted,
-    Unknown,
-}
-
-impl InventoryErrorCode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::InvalidRootOverride => "invalid_root_override",
-            Self::RootUnreadable => "root_unreadable",
-            Self::ManifestParseFailed => "manifest_parse_failed",
-            Self::SizeEstimationFailed => "size_estimation_failed",
-            Self::DeadlineExceeded => "deadline_exceeded",
-            Self::Cancelled => "cancelled",
-            Self::InternalError => "internal_error",
-            Self::MutationGuardFailed => "mutation_guard_failed",
-            Self::ResourceExhausted => "resource_exhausted",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-impl std::fmt::Display for InventoryErrorCode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// Backend mode sourced from daemon process-start env
-/// CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InventoryMode {
-    /// All lanes expose disabled or unavailable readback; no root scan occurs.
-    Disabled,
-    /// Backend APIs expose inventory for tests/automation; packaged app hides surface.
-    HiddenReadback,
-    /// Backend and packaged app surface are visible when CFPreferences key is true.
-    OperatorVisible,
+    as_str(self);
 }
 
 impl InventoryMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::HiddenReadback => "hidden_readback",
-            Self::OperatorVisible => "operator_visible",
-        }
-    }
-
     pub fn from_env_str(s: &str) -> Option<Self> {
         match s {
             "disabled" => Some(Self::Disabled),
@@ -324,12 +222,6 @@ impl InventoryMode {
             "operator_visible" => Some(Self::OperatorVisible),
             _ => None,
         }
-    }
-}
-
-impl std::fmt::Display for InventoryMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 

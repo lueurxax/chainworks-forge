@@ -1,38 +1,28 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StewardAnalysisStatus {
-    Running,
-    Completed,
-    Inconclusive,
-    Failed,
-    Superseded,
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum StewardAnalysisStatus {
+        Running => "running",
+        Completed => "completed",
+        Inconclusive => "inconclusive",
+        Failed => "failed",
+        Superseded => "superseded",
+    }
+    parse_error("Unknown StewardAnalysisStatus: ");
 }
 
 crate::enum_text::impl_text_codec! {
-    StewardAnalysisStatus, "Unknown StewardAnalysisStatus: ";
-    Running => "running",
-    Completed => "completed",
-    Inconclusive => "inconclusive",
-    Failed => "failed",
-    Superseded => "superseded",
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CohortQuality {
-    Strong,
-    Acceptable,
-    Weak,
-}
-
-crate::enum_text::impl_text_codec! {
-    CohortQuality, "Unknown CohortQuality: ";
-    Strong => "strong",
-    Acceptable => "acceptable",
-    Weak => "weak",
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CohortQuality {
+        Strong => "strong",
+        Acceptable => "acceptable",
+        Weak => "weak",
+    }
+    parse_error("Unknown CohortQuality: ");
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
