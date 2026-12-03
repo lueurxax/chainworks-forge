@@ -1,8 +1,11 @@
+#[path = "support/operator.rs"]
+mod operator_fixture;
+use operator_fixture::operator_request;
+
 #[path = "support/schema.rs"]
 mod schema_fixture;
 use schema_fixture::make_schema;
 
-use async_graphql::Request;
 use chrono::Utc;
 use db::repos::{
     agent_execution_discovery_diagnostics, agent_execution_runtime_facts,
@@ -70,10 +73,10 @@ async fn proposal_058_agent_execution_exposes_runtime_facts_and_session_provenan
         .unwrap();
 
     let schema = make_schema(pool);
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                     stage(id: "{}") {{
                         id
                         executions {{
@@ -112,14 +115,10 @@ async fn proposal_058_agent_execution_exposes_runtime_facts_and_session_provenan
                         }}
                     }}
                 }}"#,
-                stage_execution_id
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+            stage_execution_id
+        ),
+    )
+    .await;
 
     assert!(
         response.errors.is_empty(),
@@ -226,10 +225,10 @@ async fn proposal_053_agent_execution_projects_discovery_reconciliation_pending(
         .unwrap();
 
     let schema = make_schema(pool);
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                     stage(id: "{}") {{
                         executions {{
                             runtimeFacts {{
@@ -240,14 +239,10 @@ async fn proposal_053_agent_execution_projects_discovery_reconciliation_pending(
                         }}
                     }}
                 }}"#,
-                stage_execution_id
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+            stage_execution_id
+        ),
+    )
+    .await;
 
     assert!(
         response.errors.is_empty(),
@@ -300,10 +295,10 @@ async fn proposal_058_runtime_facts_exposes_operator_debug_on_operator_read_surf
         .unwrap();
 
     let schema = make_schema(pool);
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                     stage(id: "{}") {{
                         executions {{
                             runtimeFacts {{
@@ -315,14 +310,10 @@ async fn proposal_058_runtime_facts_exposes_operator_debug_on_operator_read_surf
                         }}
                     }}
                 }}"#,
-                stage_execution_id
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+            stage_execution_id
+        ),
+    )
+    .await;
 
     assert!(
         response.errors.is_empty(),
@@ -345,10 +336,10 @@ async fn proposal_058_runtime_facts_exposes_operator_debug_on_operator_read_surf
         "MISSING_REQUIRED_OUTPUTS"
     );
 
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                     agentExecutions(stageExecutionId: "{}") {{
                         runtimeFacts {{
                             failureKind
@@ -357,14 +348,10 @@ async fn proposal_058_runtime_facts_exposes_operator_debug_on_operator_read_surf
                         }}
                     }}
                 }}"#,
-                stage_execution_id
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+            stage_execution_id
+        ),
+    )
+    .await;
 
     assert!(
         response.errors.is_empty(),
@@ -485,10 +472,10 @@ async fn proposal_058_graphql_run_escalation_readback_exposes_live_parity_fields
     .unwrap();
 
     let schema = make_schema(pool);
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                     runEscalationReadback(runId: "{}") {{
                         runId
                         hasActiveEscalation
@@ -506,14 +493,10 @@ async fn proposal_058_graphql_run_escalation_readback_exposes_live_parity_fields
                         }}
                     }}
                 }}"#,
-                run_id
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+            run_id
+        ),
+    )
+    .await;
 
     assert!(
         response.errors.is_empty(),
@@ -571,10 +554,10 @@ async fn proposal_058_runtime_facts_marks_fresh_after_budget_as_fresh_process() 
         .unwrap();
 
     let schema = make_schema(pool);
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                     stage(id: "{}") {{
                         executions {{
                             sessionReuseDisposition
@@ -584,14 +567,10 @@ async fn proposal_058_runtime_facts_marks_fresh_after_budget_as_fresh_process() 
                         }}
                     }}
                 }}"#,
-                stage_execution_id
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+            stage_execution_id
+        ),
+    )
+    .await;
 
     assert!(
         response.errors.is_empty(),
@@ -664,10 +643,10 @@ async fn proposal_058_artifact_projection_populates_source_generation_fields() {
     .unwrap();
 
     let schema = make_schema(pool);
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                     artifacts(runId: "{}") {{
                         artifactGenerationId
                         sourceAgentExecutionId
@@ -679,14 +658,10 @@ async fn proposal_058_artifact_projection_populates_source_generation_fields() {
                         sourceGenerationVerified
                     }}
                 }}"#,
-                run_id
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+            run_id
+        ),
+    )
+    .await;
 
     assert!(
         response.errors.is_empty(),

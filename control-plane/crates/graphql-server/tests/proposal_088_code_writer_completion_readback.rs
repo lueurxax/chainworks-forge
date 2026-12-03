@@ -1,10 +1,13 @@
+#[path = "support/operator.rs"]
+mod operator_fixture;
+use operator_fixture::operator_request;
+
 #[path = "support/schema.rs"]
 mod schema_fixture;
 use schema_fixture::make_schema;
 
 use std::sync::Arc;
 
-use async_graphql::Request;
 use chrono::Utc;
 use db::pool::create_pool;
 use db::repos::work_items;
@@ -214,10 +217,10 @@ async fn proposal_088_targeted_retry_recovery_carries_preserved_evidence_to_acti
     );
 
     let schema = make_schema(pool);
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                     run(id: "{run_id}") {{
                         implementationCompletion {{
                             activationSource
@@ -234,13 +237,9 @@ async fn proposal_088_targeted_retry_recovery_carries_preserved_evidence_to_acti
                         }}
                     }}
                 }}"#
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+        ),
+    )
+    .await;
     assert!(
         response.errors.is_empty(),
         "graphql errors: {:?}",
@@ -284,10 +283,10 @@ async fn proposal_088_graphql_exposes_code_writer_completion_receipts_by_run_and
     let (run_id, stage_execution_id, agent_execution_id, receipt_id) = seed_receipt(&pool).await;
     let schema = make_schema(pool);
 
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                     run(id: "{run_id}") {{
                         implementationCompletion {{
                             status {{ value raw known }}
@@ -385,13 +384,9 @@ async fn proposal_088_graphql_exposes_code_writer_completion_receipts_by_run_and
                         }}
                     }}
                 }}"#
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+        ),
+    )
+    .await;
 
     assert!(
         response.errors.is_empty(),

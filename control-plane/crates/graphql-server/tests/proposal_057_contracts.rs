@@ -1,8 +1,11 @@
+#[path = "support/operator.rs"]
+mod operator_fixture;
+use operator_fixture::operator_request;
+
 #[path = "support/schema.rs"]
 mod schema_fixture;
 use schema_fixture::make_schema;
 
-use async_graphql::Request;
 use domain::ids::RunId;
 
 #[path = "../../../test-support/northbound/contracts.rs"]
@@ -21,18 +24,10 @@ async fn proposal_057_graphql_run_detail_exposes_canonical_artifact_contract_tru
     fixtures::seed_audit_override(&pool, run_id, "journal-1").await;
 
     let schema = make_schema(pool);
-    let response = schema
-        .execute(
-            Request::new(format!(
+    let response = operator_request(&schema, format!(
                 r#"{{ run(id: "{}") {{ activeArtifactIndexJson runStateProjectionJson operatorOverridesJson }} }}"#,
                 run_id
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+            )).await;
     assert!(
         response.errors.is_empty(),
         "graphql errors: {:?}",
@@ -63,18 +58,14 @@ async fn proposal_094_graphql_run_detail_exposes_boundary_readback() {
     seed_p094_boundary_status(&pool, run_id).await;
 
     let schema = make_schema(pool);
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{ run(id: "{}") {{ p094BoundaryReadbackJson }} }}"#,
-                run_id
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{ run(id: "{}") {{ p094BoundaryReadbackJson }} }}"#,
+            run_id
+        ),
+    )
+    .await;
     assert!(
         response.errors.is_empty(),
         "graphql errors: {:?}",

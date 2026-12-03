@@ -2090,6 +2090,56 @@ fn p080_error_detail(
 mod tests {
     use super::*;
 
+    async fn seeded_pool() -> sqlx::SqlitePool {
+        let pool = db::pool::create_pool("sqlite::memory:")
+            .await
+            .expect("in-memory pool");
+        db::repos::p080::seed_rollout_control_if_absent(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    struct RolloutClient<'a> {
+        pool: &'a sqlx::SqlitePool,
+        principal: auth::Principal,
+    }
+
+    impl<'a> RolloutClient<'a> {
+        fn new(pool: &'a sqlx::SqlitePool, principal: auth::Principal) -> Self {
+            Self { pool, principal }
+        }
+
+        fn operator(pool: &'a sqlx::SqlitePool) -> Self {
+            Self::new(
+                pool,
+                auth::Principal::new("test-operator", auth::PrincipalClass::Operator),
+            )
+        }
+
+        async fn call(&self, tool: &str, params: serde_json::Value) -> serde_json::Value {
+            execute(tool, params, self.pool, &self.principal)
+                .await
+                .unwrap()
+        }
+
+        async fn diagnostics(&self, params: serde_json::Value) -> serde_json::Value {
+            self.call("p080.diagnostics.get.v1", params).await
+        }
+
+        async fn reconcile(&self, params: serde_json::Value) -> serde_json::Value {
+            self.call("p080.reconcile.request.v1", params).await
+        }
+
+        async fn clear_hold(&self, params: serde_json::Value) -> serde_json::Value {
+            self.call("p080.clear_permanent_hold.v1", params).await
+        }
+    }
+
+    fn acp_startup_target(run_id: &str, stage_id: &str, work_item_id: &str) -> serde_json::Value {
+        serde_json::json!({ "run_id": run_id, "stage_id": stage_id, "work_item_id": work_item_id, "stale_class": "acp_startup_stale" })
+    }
+
     fn p080_test_predicate_hash(run_id: &str, stage_id: &str, work_item_id: &str) -> String {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(format!(
@@ -2112,17 +2162,12 @@ mod tests {
             .await
             .expect("in-memory pool");
         // Note: no seed — live_disable row intentionally absent.
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let client = RolloutClient::operator(&pool);
 
         // diagnostics.get: provide valid schema_version to reach the live_disable check.
-        let diag = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let diag = client
+            .diagnostics(serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}))
+            .await;
         assert_eq!(
             diag["schema_version"], "p080_error_response_v1",
             "diagnostics.get: absent live_disable must return error response"
@@ -2138,21 +2183,13 @@ mod tests {
 
         // reconcile.request: provide schema_version + diagnose_only action so the Operator
         // principal passes auth checks and reaches the live_disable gate.
-        let recon = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let recon = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "r", "stage_id": "s", "work_item_id": "w",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("r", "s", "w"),
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(
             recon["schema_version"], "p080_error_response_v1",
             "reconcile.request: absent live_disable must return error response"
@@ -2169,14 +2206,7 @@ mod tests {
         // clear_permanent_hold: DEFECT-003 fix — schema_version is validated FIRST.
         // Missing schema_version → unsupported_version (not live_disabled), because the
         // version check runs before the rollout gate per proposal ordering lines 131-139.
-        let cph_no_schema = execute(
-            "p080.clear_permanent_hold.v1",
-            serde_json::json!({}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let cph_no_schema = client.clear_hold(serde_json::json!({})).await;
         assert_eq!(
             cph_no_schema["schema_version"], "p080_error_response_v1",
             "clear_permanent_hold: missing schema_version must return error response"
@@ -2185,14 +2215,11 @@ mod tests {
             "clear_permanent_hold: missing schema_version must return unsupported_version before live_disable");
 
         // clear_permanent_hold with valid schema_version → reaches live_disable gate.
-        let cph = execute(
-            "p080.clear_permanent_hold.v1",
-            serde_json::json!({"schema_version": "p080_clear_permanent_hold_request_v1"}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let cph = client
+            .clear_hold(
+                serde_json::json!({"schema_version": "p080_clear_permanent_hold_request_v1"}),
+            )
+            .await;
         assert_eq!(
             cph["schema_version"], "p080_error_response_v1",
             "clear_permanent_hold: absent live_disable must return error response"
@@ -2210,27 +2237,17 @@ mod tests {
     /// Deleted live_disable row after initial seeding → must still fail closed.
     #[tokio::test]
     async fn p080_deleted_live_disable_row_fails_closed() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seed then delete the live_disable row to simulate runtime deletion.
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         sqlx::query("DELETE FROM p080_rollout_control_v1 WHERE class = 'live_disable'")
             .execute(&pool)
             .await
             .unwrap();
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .diagnostics(serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}))
+            .await;
         // Error code is live_disabled per proposal line 610 (not rollout_disabled).
         assert_eq!(result["code"], "live_disabled");
         assert_eq!(result["detail"]["rollout_disablement"], "live_disabled");
@@ -2242,23 +2259,13 @@ mod tests {
     /// reached. Without seeding, live_disable is absent → live_disabled (different code).
     #[tokio::test]
     async fn p080_diagnostics_get_returns_rollout_disabled_in_phase_0() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seed all rollout control rows (live_disable disabled by default).
         // detection_only is also seeded as disabled — this is Phase 0.
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let pool = seeded_pool().await;
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .diagnostics(serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}))
+            .await;
         // live_disable passes (disabled) → detection_only not enabled → rollout_disabled.
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "rollout_disabled");
@@ -2267,13 +2274,8 @@ mod tests {
     /// When detection_only is enabled, diagnostics.get returns an empty page (no stale rows).
     #[tokio::test]
     async fn p080_diagnostics_get_returns_empty_page_when_detection_only_enabled() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seed all classes including live_disable (disabled) first.
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // Then enable detection_only.
         sqlite_fixture::execute!(
             &pool,
@@ -2281,15 +2283,10 @@ mod tests {
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason) \
              VALUES ('detection_only', 1, 'phase_1', 1, '2026-01-01T00:00:00Z', 'system', 'startup_seed')",
         );
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .diagnostics(serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}))
+            .await;
         assert_eq!(result["schema_version"], "p080_diagnostics_get_response_v1");
         // No stale rows yet → empty items; empty is valid, not stale.
         assert_eq!(result["items"].as_array().unwrap().len(), 0);
@@ -2304,57 +2301,33 @@ mod tests {
     /// request_total_count=true returns exact count; false/absent returns null.
     #[tokio::test]
     async fn p080_diagnostics_get_total_count_honors_request_flag() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         sqlite_fixture::execute!(
             &pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1 \
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason) \
              VALUES ('detection_only', 1, 'phase_1', 1, '2026-01-01T00:00:00Z', 'system', 'startup_seed')",
         );
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let client = RolloutClient::operator(&pool);
 
         // request_total_count absent → null
-        let r1 = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let r1 = client
+            .diagnostics(serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}))
+            .await;
         assert!(
             r1["page_info"]["total_count_exact"].is_null(),
             "absent → null"
         );
 
         // request_total_count=false → null
-        let r2 = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1", "request_total_count": false}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let r2 = client.diagnostics(serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1", "request_total_count": false})).await;
         assert!(
             r2["page_info"]["total_count_exact"].is_null(),
             "false → null"
         );
 
         // request_total_count=true → numeric count (0 here, no rows)
-        let r3 = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1", "request_total_count": true}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let r3 = client.diagnostics(serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1", "request_total_count": true})).await;
         assert_eq!(
             r3["page_info"]["total_count_exact"], 0,
             "true → exact count"
@@ -2365,14 +2338,8 @@ mod tests {
     /// or modify rows in p080_readback_heartbeats_v1, even when detection_only is enabled.
     #[tokio::test]
     async fn p080_diagnostics_get_is_read_only() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-
         // Seed all classes including live_disable (disabled) first.
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // Enable detection_only rollout control — this previously triggered writes.
         sqlite_fixture::execute!(
             &pool,
@@ -2395,15 +2362,10 @@ mod tests {
             &now_str,
         );
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .diagnostics(serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}))
+            .await;
         assert_eq!(result["schema_version"], "p080_diagnostics_get_response_v1");
 
         // Verify the readback row projection_generation was NOT incremented.
@@ -2417,54 +2379,29 @@ mod tests {
 
     #[tokio::test]
     async fn p080_schema_version_required_returns_error() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seed live_disable as disabled so tests reach schema validation.
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let pool = seeded_pool().await;
+        let client = RolloutClient::operator(&pool);
 
         // Missing schema_version on diagnostics.get must return unsupported_version.
-        let diag = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let diag = client.diagnostics(serde_json::json!({})).await;
         assert_eq!(diag["schema_version"], "p080_error_response_v1");
         assert_eq!(diag["code"], "unsupported_version");
 
         // Missing schema_version on reconcile.request must return unsupported_version.
-        let recon = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
-                "target": {
-                    "run_id": "r", "stage_id": "s", "work_item_id": "w",
-                    "stale_class": "acp_startup_stale"
-                },
+        let recon = client
+            .reconcile(serde_json::json!({
+                "target": acp_startup_target("r", "s", "w"),
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(recon["schema_version"], "p080_error_response_v1");
         assert_eq!(recon["code"], "unsupported_version");
     }
 
     #[tokio::test]
     async fn p080_reconcile_diagnose_only_returns_diagnosed() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // DEFECT-5 fix: diagnose_only now respects the detection_only rollout gate,
         // so the test must promote detection_only to enabled before exercising the
         // success path.
@@ -2477,24 +2414,18 @@ mod tests {
         )
         .await
         .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "00000000-0000-0000-0000-000000000001",
-                    "stage_id": "stage-001",
-                    "work_item_id": "00000000-0000-0000-0000-000000000002",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target(
+                    "00000000-0000-0000-0000-000000000001",
+                    "stage-001",
+                    "00000000-0000-0000-0000-000000000002",
+                ),
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["decision"], "diagnosed");
     }
@@ -2503,31 +2434,20 @@ mod tests {
     /// returning rollout_disabled with class_disabled disablement detail.
     #[tokio::test]
     async fn p080_reconcile_diagnose_only_gated_by_detection_only() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seeded rollout control leaves detection_only=disabled by default.
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let pool = seeded_pool().await;
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "00000000-0000-0000-0000-000000000001",
-                    "stage_id": "stage-001",
-                    "work_item_id": "00000000-0000-0000-0000-000000000002",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target(
+                    "00000000-0000-0000-0000-000000000001",
+                    "stage-001",
+                    "00000000-0000-0000-0000-000000000002",
+                ),
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(
             result["schema_version"], "p080_error_response_v1",
             "diagnose_only must return error when detection_only is disabled"
@@ -2545,32 +2465,17 @@ mod tests {
     /// Phase 1: repair_if_safe always returns action_disabled_in_phase regardless of rollout.
     #[tokio::test]
     async fn p080_reconcile_repair_if_safe_returns_rollout_disabled() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seed live_disable (disabled) so dispatch proceeds past the kill switch.
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let pool = seeded_pool().await;
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-001",
-                    "stage_id": "stage-001",
-                    "work_item_id": "wi-001",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-001", "stage-001", "wi-001"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-key-001"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         // acp_startup_stale is seeded with enabled=false → class_disabled.
         assert_eq!(result["code"], "class_disabled");
@@ -2579,92 +2484,49 @@ mod tests {
 
     #[tokio::test]
     async fn p080_diagnose_only_rejects_dedup_key() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let pool = seeded_pool().await;
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-001",
-                    "stage_id": "stage-001",
-                    "work_item_id": "wi-001",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-001", "stage-001", "wi-001"),
                 "requested_action": "diagnose_only",
                 "operator_request_dedup_key": "should-be-rejected"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "invalid_field");
     }
 
     #[tokio::test]
     async fn p080_clear_permanent_hold_returns_action_disabled() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.clear_permanent_hold.v1",
-            serde_json::json!({
+        let pool = seeded_pool().await;
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .clear_hold(serde_json::json!({
                 "schema_version": "p080_clear_permanent_hold_request_v1",
-                "target": {
-                    "run_id": "run-001",
-                    "stage_id": "stage-001",
-                    "work_item_id": "wi-001",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-001", "stage-001", "wi-001"),
                 "operator_request_dedup_key": "dedup-key-001"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "action_disabled_in_phase");
     }
 
     #[tokio::test]
     async fn p080_clear_permanent_hold_rechecks_principal_locally() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal =
-            auth::Principal::new("test-readonly", auth::PrincipalClass::ReadOnlyOperator);
-        let result = execute(
-            "p080.clear_permanent_hold.v1",
-            serde_json::json!({
-                "schema_version": "p080_clear_permanent_hold_request_v1",
-                "target": {
-                    "run_id": "run-001",
-                    "stage_id": "stage-001",
-                    "work_item_id": "wi-001",
-                    "stale_class": "acp_startup_stale"
-                },
-                "operator_request_dedup_key": "dedup-key-001"
-            }),
+        let pool = seeded_pool().await;
+        let client = RolloutClient::new(
             &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            auth::Principal::new("test-readonly", auth::PrincipalClass::ReadOnlyOperator),
+        );
+        let result = client
+            .clear_hold(serde_json::json!({
+                "schema_version": "p080_clear_permanent_hold_request_v1",
+                "target": acp_startup_target("run-001", "stage-001", "wi-001"),
+                "operator_request_dedup_key": "dedup-key-001"
+            }))
+            .await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "unauthorized_missing_capability");
         assert_eq!(
@@ -2678,13 +2540,8 @@ mod tests {
     /// diagnose_only must redact a readback containing a bearer token.
     #[tokio::test]
     async fn p080_diagnose_only_redacts_bearer_token_in_readback() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seed live_disable (disabled) so dispatch proceeds.
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // DEFECT-5 fix: diagnose_only now requires detection_only=enabled.
         db::repos::p080::set_rollout_control(
             &pool,
@@ -2727,24 +2584,18 @@ mod tests {
             &now_str,
         );
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "00000000-0000-0000-0000-000000000003",
-                    "stage_id": "s-secret",
-                    "work_item_id": "00000000-0000-0000-0000-000000000004",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target(
+                    "00000000-0000-0000-0000-000000000003",
+                    "s-secret",
+                    "00000000-0000-0000-0000-000000000004",
+                ),
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         // operator_message must be redacted — must not contain the bearer token.
         let op_msg = result["readback"]["operator_message"]
@@ -2757,12 +2608,7 @@ mod tests {
     /// diagnose_only must strip forbidden keys not in the allow-list.
     #[tokio::test]
     async fn p080_diagnose_only_strips_forbidden_keys() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // DEFECT-5 fix: diagnose_only now requires detection_only=enabled.
         db::repos::p080::set_rollout_control(
             &pool,
@@ -2806,23 +2652,18 @@ mod tests {
             &now_str,
         );
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "00000000-0000-0000-0000-000000000005", "stage_id": "s-key",
-                    "work_item_id": "00000000-0000-0000-0000-000000000006",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target(
+                    "00000000-0000-0000-0000-000000000005",
+                    "s-key",
+                    "00000000-0000-0000-0000-000000000006",
+                ),
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         let readback = &result["readback"];
         assert!(
@@ -2837,12 +2678,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_diagnose_only_preserves_public_safe_hash_and_repair_key() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         db::repos::p080::set_rollout_control(
             &pool,
             "detection_only",
@@ -2886,24 +2722,18 @@ mod tests {
             &now_str,
         );
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "00000000-0000-0000-0000-000000000105",
-                    "stage_id": "s-public-safe",
-                    "work_item_id": "00000000-0000-0000-0000-000000000106",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target(
+                    "00000000-0000-0000-0000-000000000105",
+                    "s-public-safe",
+                    "00000000-0000-0000-0000-000000000106",
+                ),
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["readback"]["evidence_marker_hash"], marker_hash);
@@ -2919,12 +2749,7 @@ mod tests {
     /// any non-scalar value in an allowed field triggers a tamper-detected sentinel.
     #[tokio::test]
     async fn p080_diagnostics_get_rejects_nested_object_in_allowed_field() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         sqlite_fixture::execute!(
             &pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1 \
@@ -2961,15 +2786,10 @@ mod tests {
             &now_str,
         );
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .diagnostics(serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}))
+            .await;
         assert_eq!(result["schema_version"], "p080_diagnostics_get_response_v1");
         let items = result["items"].as_array().unwrap();
         assert_eq!(items.len(), 1);
@@ -3003,13 +2823,8 @@ mod tests {
     /// whose run_scope includes the target run_id.
     #[tokio::test]
     async fn p080_read_only_operator_can_call_diagnose_only() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seed all rollout control rows (including live_disable as disabled).
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // Also enable detection_only so diagnostics route proceeds.
         sqlite_fixture::execute!(
             &pool,
@@ -3018,26 +2833,22 @@ mod tests {
              VALUES ('detection_only', 1, 'phase_1', 1, '2026-01-01T00:00:00Z', 'system', 'startup_seed')",
         );
         // Scoped principal: run_scope includes the target run_id (SEC-P080-001).
-        let mut principal =
-            auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator);
-        principal.run_scope = Some(vec!["00000000-0000-0000-0000-000000000007".to_string()]);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
-                "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "00000000-0000-0000-0000-000000000007",
-                    "stage_id": "stage-ro-01",
-                    "work_item_id": "00000000-0000-0000-0000-000000000008",
-                    "stale_class": "acp_startup_stale"
-                },
-                "requested_action": "diagnose_only"
-            }),
+        let mut client = RolloutClient::new(
             &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator),
+        );
+        client.principal.run_scope = Some(vec!["00000000-0000-0000-0000-000000000007".to_string()]);
+        let result = client
+            .reconcile(serde_json::json!({
+                "schema_version": "p080_reconcile_request_v1",
+                "target": acp_startup_target(
+                    "00000000-0000-0000-0000-000000000007",
+                    "stage-ro-01",
+                    "00000000-0000-0000-0000-000000000008",
+                ),
+                "requested_action": "diagnose_only"
+            }))
+            .await;
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["decision"], "diagnosed");
     }
@@ -3046,32 +2857,20 @@ mod tests {
     /// phase check — auth precedence fix (DEFECT-2).
     #[tokio::test]
     async fn p080_read_only_operator_rejected_for_repair_if_safe() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seed live_disable (disabled) so dispatch proceeds to auth check.
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let pool = seeded_pool().await;
+        let client = RolloutClient::new(
+            &pool,
+            auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator),
+        );
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-ro-02",
-                    "stage_id": "stage-ro-02",
-                    "work_item_id": "wi-ro-02",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-ro-02", "stage-ro-02", "wi-ro-02"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-ro-02"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         // Approved vocabulary: non-Operator calling repair_if_safe → unauthorized_missing_capability.
         assert_eq!(result["code"], "unauthorized_missing_capability");
@@ -3084,37 +2883,25 @@ mod tests {
     /// error code returned to an action-unauthorized caller.
     #[tokio::test]
     async fn p080_read_only_operator_cannot_infer_live_disable_state() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seed rollout control, then enable live_disable (active kill switch).
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         sqlx::query("UPDATE p080_rollout_control_v1 SET enabled = 1 WHERE class = 'live_disable'")
             .execute(&pool)
             .await
             .unwrap();
 
-        let principal = auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::new(
+            &pool,
+            auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator),
+        );
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-ro-sec002",
-                    "stage_id": "stage-ro-sec002",
-                    "work_item_id": "wi-ro-sec002",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-ro-sec002", "stage-ro-sec002", "wi-ro-sec002"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-ro-sec002"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         // Must get auth error, NOT live_disabled — rollout state must not leak.
         assert_eq!(result["code"], "unauthorized_missing_capability",
             "ReadOnlyOperator+repair_if_safe must return auth error regardless of live_disable state");
@@ -3129,40 +2916,27 @@ mod tests {
     /// live_disabled — live_disable state must not leak before run_scope is verified.
     #[tokio::test]
     async fn p080_scoped_read_only_operator_diagnose_only_unauthorized_run_id_hides_live_disable() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // Enable live_disable (global kill-switch) — unauthorized callers must NOT learn this.
         sqlx::query("UPDATE p080_rollout_control_v1 SET enabled = 1 WHERE class = 'live_disable'")
             .execute(&pool)
             .await
             .unwrap();
 
-        let mut principal =
-            auth::Principal::new("ro-operator-scoped", auth::PrincipalClass::ReadOnlyOperator);
-        // Scope only allows "run-authorized"; request targets "run-unauthorized".
-        principal.run_scope = Some(vec!["run-authorized".to_string()]);
-
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
-                "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-unauthorized",
-                    "stage_id": "stage-sec",
-                    "work_item_id": "wi-sec",
-                    "stale_class": "acp_startup_stale"
-                },
-                "requested_action": "diagnose_only"
-            }),
+        let mut client = RolloutClient::new(
             &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            auth::Principal::new("ro-operator-scoped", auth::PrincipalClass::ReadOnlyOperator),
+        );
+        // Scope only allows "run-authorized"; request targets "run-unauthorized".
+        client.principal.run_scope = Some(vec!["run-authorized".to_string()]);
+
+        let result = client
+            .reconcile(serde_json::json!({
+                "schema_version": "p080_reconcile_request_v1",
+                "target": acp_startup_target("run-unauthorized", "stage-sec", "wi-sec"),
+                "requested_action": "diagnose_only"
+            }))
+            .await;
 
         assert_eq!(
             result["code"],
@@ -3180,24 +2954,21 @@ mod tests {
     #[tokio::test]
     async fn p080_scoped_read_only_operator_diagnose_only_unauthorized_run_id_hides_detection_state(
     ) {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // detection_only is seeded as disabled; live_disable is disabled too.
         // Unauthorized callers must not infer detection_only state.
 
-        let mut principal = auth::Principal::new(
-            "ro-operator-scoped2",
-            auth::PrincipalClass::ReadOnlyOperator,
+        let mut client = RolloutClient::new(
+            &pool,
+            auth::Principal::new(
+                "ro-operator-scoped2",
+                auth::PrincipalClass::ReadOnlyOperator,
+            ),
         );
-        principal.run_scope = Some(vec!["run-authorized".to_string()]);
+        client.principal.run_scope = Some(vec!["run-authorized".to_string()]);
 
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-unauthorized",
@@ -3206,12 +2977,8 @@ mod tests {
                     "stale_class": "warmup_pending"
                 },
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(
             result["code"],
@@ -3229,12 +2996,7 @@ mod tests {
     /// diagnose_only with missing target.run_id must return invalid_field.
     #[tokio::test]
     async fn p080_diagnose_only_missing_run_id_returns_invalid_field() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // DEFECT-5 fix: enable detection_only so the field-validation path is reached.
         db::repos::p080::set_rollout_control(
             &pool,
@@ -3245,10 +3007,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "stage_id": "stage-001",
@@ -3256,12 +3017,8 @@ mod tests {
                     "stale_class": "acp_startup_stale"
                 },
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(result["code"], "invalid_field");
         assert_eq!(result["detail"]["field_path"], "target.run_id");
     }
@@ -3269,12 +3026,7 @@ mod tests {
     /// diagnose_only with unknown stale_class must return invalid_field.
     #[tokio::test]
     async fn p080_diagnose_only_unknown_stale_class_returns_invalid_field() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // DEFECT-5 fix: enable detection_only so the field-validation path is reached.
         db::repos::p080::set_rollout_control(
             &pool,
@@ -3285,10 +3037,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "00000000-0000-0000-0000-000000000001",
@@ -3297,12 +3048,8 @@ mod tests {
                     "stale_class": "not_a_valid_class"
                 },
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(result["code"], "invalid_field");
         assert_eq!(result["detail"]["field_path"], "target.stale_class");
     }
@@ -3312,32 +3059,17 @@ mod tests {
     /// Phase 1: repair_if_safe returns action_disabled_in_phase even when rollout disabled.
     #[tokio::test]
     async fn p080_repair_if_safe_rollout_disabled_returns_rollout_disabled() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seed with enabled=0 (default).
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let pool = seeded_pool().await;
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-p2-01",
-                    "stage_id": "stage-p2-01",
-                    "work_item_id": "wi-p2-01",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-p2-01", "stage-p2-01", "wi-p2-01"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-p2-01"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         // acp_startup_stale is seeded with enabled=false → class_disabled.
         assert_eq!(result["code"], "class_disabled");
@@ -3495,28 +3227,18 @@ mod tests {
 
     #[tokio::test]
     async fn p080_diagnostics_get_cursor_pages_forward() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_stale_readback(&pool, "run-page-01", "stage-page-01", "wi-page-01").await;
         insert_stale_readback(&pool, "run-page-02", "stage-page-02", "wi-page-02").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let first = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let first = client
+            .diagnostics(serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "page_size": 1
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(first["items"].as_array().unwrap().len(), 1);
         assert_eq!(first["page_info"]["has_next_page"], true);
@@ -3525,18 +3247,13 @@ mod tests {
             .expect("next cursor")
             .to_string();
 
-        let second = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let second = client
+            .diagnostics(serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "page_size": 1,
                 "cursor": cursor
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(second["items"].as_array().unwrap().len(), 1);
         assert_eq!(second["page_info"]["has_next_page"], false);
@@ -3550,26 +3267,16 @@ mod tests {
     /// (cursor_reason: malformed replaces the prior unsupported_cursor_version vocabulary)
     #[tokio::test]
     async fn p080_diagnostics_get_rejects_malformed_cursor() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .diagnostics(serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "cursor": "not-valid-hex"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "invalid_cursor");
@@ -3581,12 +3288,7 @@ mod tests {
     async fn p080_diagnostics_get_rejects_cross_surface_cursor_with_filter_changed() {
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
         use base64::Engine;
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
 
         // Build a cursor with cursor_scope="graphql" (wrong surface).
@@ -3601,18 +3303,13 @@ mod tests {
         });
         let cross_surface_cursor = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .diagnostics(serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "cursor": cross_surface_cursor
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "invalid_cursor");
@@ -3627,12 +3324,7 @@ mod tests {
     async fn p080_diagnostics_get_rejects_wrong_tool_cursor_with_filter_changed() {
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
         use base64::Engine;
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
 
         // Build a cursor with wrong tool_name.
@@ -3647,18 +3339,13 @@ mod tests {
         });
         let wrong_tool_cursor = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .diagnostics(serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "cursor": wrong_tool_cursor
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "invalid_cursor");
@@ -3673,36 +3360,21 @@ mod tests {
     /// settles as race_aborted rather than a phase-denial.
     #[tokio::test]
     async fn p080_repair_if_safe_rollout_enabled_stale_returns_diagnosed() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
         // Seed all classes including live_disable (disabled) first.
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "acp_startup_stale").await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_stale_readback(&pool, "run-p2-02", "stage-p2-02", "wi-p2-02").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-p2-02",
-                    "stage_id": "stage-p2-02",
-                    "work_item_id": "wi-p2-02",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-p2-02", "stage-p2-02", "wi-p2-02"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-p2-02"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["decision"], "race_aborted");
@@ -3710,12 +3382,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_repair_if_safe_phase2_requeues_acp_startup_stale() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         sqlite_fixture::execute!(
             &pool,
@@ -3774,25 +3441,15 @@ mod tests {
         )
         .await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-p080-mcp-repair",
-                    "stage_id": "stage-p080-mcp-repair",
-                    "work_item_id": "work-p080-mcp-repair",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-p080-mcp-repair", "stage-p080-mcp-repair", "work-p080-mcp-repair"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-p080-mcp-repair"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["decision"], "repaired");
@@ -3880,38 +3537,24 @@ mod tests {
     /// response before it can mutate the already-repaired work item again.
     #[tokio::test]
     async fn p080_repair_if_safe_dedup_replay_returns_same_response() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_2", 2).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair(&pool, "run-p2-03", "stage-p2-03", "wi-p2-03").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let client = RolloutClient::operator(&pool);
         let req = serde_json::json!({
             "schema_version": "p080_reconcile_request_v1",
-            "target": {
-                "run_id": "run-p2-03",
-                "stage_id": "stage-p2-03",
-                "work_item_id": "wi-p2-03",
-                "stale_class": "acp_startup_stale"
-            },
+            "target": acp_startup_target("run-p2-03", "stage-p2-03", "wi-p2-03"),
             "requested_action": "repair_if_safe",
             "operator_request_dedup_key": "dedup-p2-03"
         });
 
-        let first = execute("p080.reconcile.request.v1", req.clone(), &pool, &principal)
-            .await
-            .unwrap();
+        let first = client.reconcile(req.clone()).await;
         assert_eq!(first["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(first["decision"], "repaired");
 
-        let second = execute("p080.reconcile.request.v1", req.clone(), &pool, &principal)
-            .await
-            .unwrap();
+        let second = client.reconcile(req.clone()).await;
         assert_eq!(second, first);
 
         let repaired_events: i64 = sqlite_fixture::scalar!(
@@ -3927,12 +3570,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_diagnose_only_populates_repair_predicate_hash_for_stale_row() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair_class(
             &pool,
@@ -3943,10 +3581,9 @@ mod tests {
         )
         .await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "00000000-0000-0000-0000-000000080201",
@@ -3955,12 +3592,8 @@ mod tests {
                     "stale_class": "scheduler_ownership_drift"
                 },
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["decision"], "diagnosed");
         let marker = result["readback"]["evidence_marker_hash"]
@@ -3982,12 +3615,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_repair_if_safe_scheduler_ownership_drift_requeues_in_phase3() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "scheduler_ownership_drift", "phase_3", 3).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair_class(
@@ -3999,7 +3627,7 @@ mod tests {
         )
         .await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let client = RolloutClient::operator(&pool);
         let predicate_hash = db::repos::p080::compute_repair_predicate_hash(
             &pool,
             "run-sched-01",
@@ -4009,9 +3637,8 @@ mod tests {
         )
         .await
         .unwrap();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-sched-01",
@@ -4022,12 +3649,8 @@ mod tests {
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-sched-01",
                 "expected_predicate_hash": predicate_hash
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["decision"], "repaired");
@@ -4071,12 +3694,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_repair_if_safe_scheduler_ownership_drift_phase2_rejects_before_mutation() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "scheduler_ownership_drift", "phase_2", 2).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair_class(
@@ -4088,10 +3706,9 @@ mod tests {
         )
         .await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-sched-02",
@@ -4101,12 +3718,8 @@ mod tests {
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-sched-02"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "rollout_disabled");
@@ -4128,12 +3741,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_repair_if_safe_predicate_hash_changes_when_work_item_witness_changes() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "scheduler_ownership_drift", "phase_3", 3).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair_class(
@@ -4158,10 +3766,9 @@ mod tests {
             "UPDATE work_items SET status = 'pending' WHERE id = 'wi-predicate-witness-01'",
         );
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let client = RolloutClient::operator(&pool);
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-predicate-witness-01",
@@ -4172,12 +3779,8 @@ mod tests {
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-predicate-witness-01",
                 "expected_predicate_hash": stale_hash
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "predicate_revalidation_failed");
@@ -4192,57 +3795,32 @@ mod tests {
 
     #[tokio::test]
     async fn p080_repair_if_safe_dedup_conflict_returns_idempotency_conflict() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_2", 2).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair(&pool, "run-fp-01", "stage-fp-01", "wi-fp-01").await;
         insert_running_invoke_agent_for_repair(&pool, "run-fp-02", "stage-fp-02", "wi-fp-02").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let client = RolloutClient::operator(&pool);
         let dedup_key = "dedup-fp-conflict-01";
-        let first = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let first = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-fp-01",
-                    "stage_id": "stage-fp-01",
-                    "work_item_id": "wi-fp-01",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-fp-01", "stage-fp-01", "wi-fp-01"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(first["decision"], "repaired");
 
-        let second = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let second = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-fp-02",
-                    "stage_id": "stage-fp-02",
-                    "work_item_id": "wi-fp-02",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-fp-02", "stage-fp-02", "wi-fp-02"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(second["schema_version"], "p080_error_response_v1");
         assert_eq!(second["code"], "idempotency_conflict");
 
@@ -4256,12 +3834,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_repair_if_safe_expected_predicate_hash_mismatch_rejects_before_mutation() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_2", 2).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair(
@@ -4272,31 +3845,21 @@ mod tests {
         )
         .await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let client = RolloutClient::operator(&pool);
         let wrong_hash = p080_test_predicate_hash(
             "run-predicate-01",
             "stage-predicate-01",
             "different-work-item",
         );
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-predicate-01",
-                    "stage_id": "stage-predicate-01",
-                    "work_item_id": "wi-predicate-01",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-predicate-01", "stage-predicate-01", "wi-predicate-01"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-predicate-mismatch-01",
                 "expected_predicate_hash": wrong_hash
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "predicate_revalidation_failed");
@@ -4326,61 +3889,36 @@ mod tests {
     /// when the class is enabled. Fingerprint-conflict behavior (idempotency_conflict) is Phase 2+ only.
     #[tokio::test]
     async fn p080_dedup_repair_phase1_returns_rollout_disabled() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_1", 1).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_stale_readback(&pool, "run-fp-01", "stage-fp-01", "wi-fp-01").await;
         insert_stale_readback(&pool, "run-fp-02", "stage-fp-02", "wi-fp-02").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let client = RolloutClient::operator(&pool);
         let dedup_key = "dedup-fp-conflict-01";
 
         // Phase 1: every repair_if_safe returns action_disabled_in_phase.
-        let first = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let first = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-fp-01",
-                    "stage_id": "stage-fp-01",
-                    "work_item_id": "wi-fp-01",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-fp-01", "stage-fp-01", "wi-fp-01"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(first["code"], "rollout_disabled");
 
         // Same dedup_key, different run_id — still returns rollout_disabled
         // because the Phase 1 gate fires before any dedup logic.
-        let second = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let second = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-fp-02",
-                    "stage_id": "stage-fp-02",
-                    "work_item_id": "wi-fp-02",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-fp-02", "stage-fp-02", "wi-fp-02"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(second["schema_version"], "p080_error_response_v1");
         // Phase 1 gate fires before any dedup or fingerprint check.
         assert_eq!(second["code"], "rollout_disabled");
@@ -4391,61 +3929,36 @@ mod tests {
     /// is Phase 2+ behavior and is NOT tested here.
     #[tokio::test]
     async fn p080_repair_if_safe_phase1_rollout_disabled_before_dedup_replay() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_1", 1).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_stale_readback(&pool, "run-fp-01", "stage-fp-01", "wi-fp-01").await;
         insert_stale_readback(&pool, "run-fp-02", "stage-fp-02", "wi-fp-02").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let client = RolloutClient::operator(&pool);
         let dedup_key = "dedup-fp-conflict-01";
 
         // Phase 1: every repair_if_safe returns rollout_disabled.
-        let first = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let first = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-fp-01",
-                    "stage_id": "stage-fp-01",
-                    "work_item_id": "wi-fp-01",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-fp-01", "stage-fp-01", "wi-fp-01"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(first["code"], "rollout_disabled");
 
         // Same dedup_key, different run_id — still returns rollout_disabled
         // because the Phase 1 gate fires before any dedup or fingerprint check.
-        let second = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let second = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-fp-02",
-                    "stage_id": "stage-fp-02",
-                    "work_item_id": "wi-fp-02",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-fp-02", "stage-fp-02", "wi-fp-02"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(second["schema_version"], "p080_error_response_v1");
         // Phase 1 gate fires before any dedup or fingerprint check.
         assert_eq!(second["code"], "rollout_disabled");
@@ -4469,27 +3982,17 @@ mod tests {
         );
         insert_stale_readback(&pool, "run-ld-01", "stage-ld-01", "wi-ld-01").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let client = RolloutClient::operator(&pool);
         let dedup_key = "dedup-ld-fence-01";
 
-        let first = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let first = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-ld-01",
-                    "stage_id": "stage-ld-01",
-                    "work_item_id": "wi-ld-01",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-ld-01", "stage-ld-01", "wi-ld-01"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         // acp_startup_stale enabled, repair phase not reached → rollout_disabled.
         assert_eq!(first["code"], "rollout_disabled");
 
@@ -4498,24 +4001,14 @@ mod tests {
             .await
             .unwrap();
 
-        let second = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let second = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
-                "target": {
-                    "run_id": "run-ld-01",
-                    "stage_id": "stage-ld-01",
-                    "work_item_id": "wi-ld-01",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("run-ld-01", "stage-ld-01", "wi-ld-01"),
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         // Rollout gate fires before any fence check — live_disable fence is Phase 2+ only.
         assert_eq!(second["code"], "rollout_disabled");
     }
@@ -4529,27 +4022,20 @@ mod tests {
     /// proceed past the scope check and return an empty page.
     #[tokio::test]
     async fn sec_p080_med_001_read_only_operator_scoped_diagnostics_get_proceeds() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         // Scoped principal: run_scope includes the target run_id.
-        let mut principal = auth::Principal::new("ro-test", auth::PrincipalClass::ReadOnlyOperator);
-        principal.run_scope = Some(vec!["run-scope-01".to_string()]);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let mut client = RolloutClient::new(
+            &pool,
+            auth::Principal::new("ro-test", auth::PrincipalClass::ReadOnlyOperator),
+        );
+        client.principal.run_scope = Some(vec!["run-scope-01".to_string()]);
+        let result = client
+            .diagnostics(serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "filter": { "run_id": "run-scope-01" }
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(result["schema_version"], "p080_diagnostics_get_response_v1");
         assert_eq!(result["items"].as_array().unwrap().len(), 0);
     }
@@ -4558,36 +4044,24 @@ mod tests {
     /// whether a run_id filter is supplied — SEC-P080-001 fail-closed behavior.
     #[tokio::test]
     async fn sec_p080_high_001_read_only_operator_unscoped_diagnostics_get_rejected() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
-        let principal = auth::Principal::new("ro-test", auth::PrincipalClass::ReadOnlyOperator);
+        let client = RolloutClient::new(
+            &pool,
+            auth::Principal::new("ro-test", auth::PrincipalClass::ReadOnlyOperator),
+        );
         // With run_id: still rejected — no run_scope configured.
-        let with_run_id = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let with_run_id = client
+            .diagnostics(serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "filter": { "run_id": "run-scope-01" }
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(with_run_id["code"], "unauthorized_missing_capability");
         // Without run_id: also rejected.
-        let without_run_id = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({ "schema_version": "p080_diagnostics_get_request_v1" }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+        let without_run_id = client
+            .diagnostics(serde_json::json!({ "schema_version": "p080_diagnostics_get_request_v1" }))
+            .await;
         assert_eq!(without_run_id["code"], "unauthorized_missing_capability");
     }
 
@@ -4595,25 +4069,18 @@ mod tests {
 
     #[tokio::test]
     async fn p080_diagnostics_get_rejects_unknown_top_level_field() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
-        let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let client = RolloutClient::new(
+            &pool,
+            auth::Principal::new("op", auth::PrincipalClass::Operator),
+        );
+        let result = client
+            .diagnostics(serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "unknown_key": "value"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(
             result["code"], "unknown_field",
             "diagnostics.get must reject unknown top-level fields"
@@ -4623,31 +4090,19 @@ mod tests {
 
     #[tokio::test]
     async fn p080_reconcile_request_rejects_unknown_top_level_field() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let pool = seeded_pool().await;
+        let client = RolloutClient::new(
+            &pool,
+            auth::Principal::new("op", auth::PrincipalClass::Operator),
+        );
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "requested_action": "diagnose_only",
-                "target": {
-                    "run_id": "r1",
-                    "stage_id": "s1",
-                    "work_item_id": "w1",
-                    "stale_class": "acp_startup_stale"
-                },
+                "target": acp_startup_target("r1", "s1", "w1"),
                 "injected_extra": "bad"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
         assert_eq!(
             result["code"], "unknown_field",
             "reconcile.request must reject unknown top-level fields"
@@ -4657,29 +4112,22 @@ mod tests {
 
     #[tokio::test]
     async fn p080_diagnostics_get_rejects_unknown_nested_filter_field() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
-        let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
+        let client = RolloutClient::new(
+            &pool,
+            auth::Principal::new("op", auth::PrincipalClass::Operator),
+        );
 
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let result = client
+            .diagnostics(serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "filter": {
                     "run_id": "run-1",
                     "unexpected_nested": "bad"
                 }
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["code"], "unknown_field");
         assert_eq!(result["detail"]["field_path"], "filter.unexpected_nested");
@@ -4687,17 +4135,14 @@ mod tests {
 
     #[tokio::test]
     async fn p080_reconcile_request_rejects_unknown_nested_target_field() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
+        let pool = seeded_pool().await;
+        let client = RolloutClient::new(
+            &pool,
+            auth::Principal::new("op", auth::PrincipalClass::Operator),
+        );
 
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = client
+            .reconcile(serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "requested_action": "diagnose_only",
                 "target": {
@@ -4707,12 +4152,8 @@ mod tests {
                     "stale_class": "acp_startup_stale",
                     "unexpected_nested": "bad"
                 }
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["code"], "unknown_field");
         assert_eq!(result["detail"]["field_path"], "target.unexpected_nested");
@@ -4720,28 +4161,21 @@ mod tests {
 
     #[tokio::test]
     async fn p080_diagnostics_get_rejects_invalid_filter_instead_of_broadening() {
-        let pool = db::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
-        let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
+        let client = RolloutClient::new(
+            &pool,
+            auth::Principal::new("op", auth::PrincipalClass::Operator),
+        );
 
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let result = client
+            .diagnostics(serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "filter": {
                     "run_id": ""
                 }
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }))
+            .await;
 
         assert_eq!(result["code"], "invalid_field");
         assert_eq!(result["detail"]["field_path"], "filter.run_id");

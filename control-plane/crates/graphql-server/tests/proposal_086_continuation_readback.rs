@@ -1,3 +1,7 @@
+#[path = "support/operator.rs"]
+mod operator_fixture;
+use operator_fixture::operator_request;
+
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
@@ -353,10 +357,10 @@ async fn p086_graphql_continuation_readback_exposes_terminal_fields_without_muta
         "P086 must remain read-only over GraphQL; continuation mutation leaked into SDL"
     );
 
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                   continuationStatus(agentExecutionId: "{agent_execution_id}") {{
                     freshnessState
                     active {{ id }}
@@ -436,13 +440,9 @@ async fn p086_graphql_continuation_readback_exposes_terminal_fields_without_muta
                     continuationReportArtifactId
                   }}
                 }}"#
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+        ),
+    )
+    .await;
 
     assert!(
         response.errors.is_empty(),
@@ -555,19 +555,13 @@ async fn p086_graphql_attach_receipt_requires_run_id_for_raw_readback_scope() {
         "P086 SEC-001: providerSessionAttachReceipt must require runId for run-scoped raw receipt access"
     );
 
-    let response = schema
-        .execute(
-            Request::new(
-                r#"{
+    let response = operator_request(
+        &schema,
+        r#"{
                   providerSessionAttachReceipt(continuationId: "p086-continuation-readback")
                 }"#,
-            )
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+    )
+    .await;
 
     assert!(
         !response.errors.is_empty(),
