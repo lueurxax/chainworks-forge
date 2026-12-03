@@ -2426,10 +2426,7 @@ mod tests {
             .execute(&mut **tx)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO p075_registered_tx_probe (id) VALUES (1)")
-            .execute(&mut **tx)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&mut **tx, "INSERT INTO p075_registered_tx_probe (id) VALUES (1)");
         tx.commit().await.unwrap();
 
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM p075_registered_tx_probe")

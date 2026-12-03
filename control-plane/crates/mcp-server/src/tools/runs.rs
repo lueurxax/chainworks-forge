@@ -3433,20 +3433,18 @@ mod tests {
         for index in 0..120 {
             let run = make_run(RunId::new(), idea_id);
             runs::insert(&pool, &run).await.unwrap();
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 r#"INSERT INTO run_summaries
                    (run_id, idea_id, workflow_title, status, total_stages, completed_stages,
                     failed_stages, pending_approvals, started_at, updated_at)
                    VALUES (?1, ?2, ?3, 'ready', ?4, 0, 0, 0, ?5, ?5)"#,
-            )
-            .bind(run.id.to_string())
-            .bind(idea_id.to_string())
-            .bind(format!("Workflow {index}"))
-            .bind((index % 4) as i64)
-            .bind(&now)
-            .execute(&pool)
-            .await
-            .unwrap();
+                run.id.to_string(),
+                idea_id.to_string(),
+                format!("Workflow {index}"),
+                (index % 4) as i64,
+                &now,
+            );
         }
 
         let handler = make_command_handler(pool.clone());

@@ -87,7 +87,8 @@ pub(super) async fn check_escalation_pause(
     stages::insert(pool, &stage).await.unwrap();
 
     let failed_exec_id = AgentExecutionId::new();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         r#"INSERT INTO agent_executions
                (id, stage_execution_id, agent_id, provider, provider_family, model, status,
                 started_at, completed_at, owner_kind, owner_id,
@@ -98,20 +99,17 @@ pub(super) async fn check_escalation_pause(
                        'reviewer_escalation', ?9, 'primary_retry',
                        'same_backend_retry', 'contract_output_failure',
                        'escalation_blocker_digest_v1', ?10)"#,
-    )
-    .bind(failed_exec_id.to_string())
-    .bind(stage_id.to_string())
-    .bind("proposal_reviewer_product_owner")
-    .bind("claude_acp")
-    .bind("claude")
-    .bind("sonnet")
-    .bind(Utc::now().to_rfc3339())
-    .bind(Utc::now().to_rfc3339())
-    .bind(&policy_hash)
-    .bind(&ledger_id)
-    .execute(pool)
-    .await
-    .unwrap();
+        failed_exec_id.to_string(),
+        stage_id.to_string(),
+        "proposal_reviewer_product_owner",
+        "claude_acp",
+        "claude",
+        "sonnet",
+        Utc::now().to_rfc3339(),
+        Utc::now().to_rfc3339(),
+        &policy_hash,
+        &ledger_id,
+    );
 
     let now = Utc::now();
     let fixed_time = case

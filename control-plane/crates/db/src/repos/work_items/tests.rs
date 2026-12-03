@@ -492,13 +492,11 @@ async fn complete_running_invoke_repairs_valid_required_outputs_from_verified_ge
 
     let item = find_by_id(&pool, work_item_id).await.unwrap().unwrap();
     assert_eq!(item.status, WorkItemStatus::Completed);
-    let valid_required_outputs: i64 = sqlx::query_scalar(
+    let valid_required_outputs: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT valid_required_outputs FROM agent_execution_runtime_facts WHERE agent_execution_id = ?1",
-    )
-    .bind(agent_execution_id.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        agent_execution_id.to_string(),
+    );
     assert_eq!(valid_required_outputs, 1);
 }
 
@@ -1188,24 +1186,22 @@ async fn watchdog_requeues_stale_legacy_and_targeted_advance_items() {
         &stale.to_rfc3339(),
     )
     .await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO retry_stage_execution_authorities
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, authority_state, created_at, updated_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
-    )
-    .bind("auth-watchdog-targeted")
-    .bind(run_id.to_string())
-    .bind("implement")
-    .bind(target.to_string())
-    .bind("targeted_agent_retry")
-    .bind("invoke-watchdog-targeted")
-    .bind("active")
-    .bind(stale.to_rfc3339())
-    .bind(stale.to_rfc3339())
-    .execute(&pool)
-    .await
-    .unwrap();
+        "auth-watchdog-targeted",
+        run_id.to_string(),
+        "implement",
+        target.to_string(),
+        "targeted_agent_retry",
+        "invoke-watchdog-targeted",
+        "active",
+        stale.to_rfc3339(),
+        stale.to_rfc3339(),
+    );
 
     for item in [
         WorkItem {
@@ -1512,24 +1508,22 @@ async fn seed_watchdog_targeted_retry_run(
         &now.to_rfc3339(),
     )
     .await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         r#"INSERT INTO retry_stage_execution_authorities
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, authority_state, created_at, updated_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
-    )
-    .bind("auth-watchdog-targeted")
-    .bind(run_id.to_string())
-    .bind("implement")
-    .bind(target.to_string())
-    .bind("full_stage_retry")
-    .bind("invoke-watchdog-targeted")
-    .bind("active")
-    .bind(now.to_rfc3339())
-    .bind(now.to_rfc3339())
-    .execute(pool)
-    .await
-    .unwrap();
+        "auth-watchdog-targeted",
+        run_id.to_string(),
+        "implement",
+        target.to_string(),
+        "full_stage_retry",
+        "invoke-watchdog-targeted",
+        "active",
+        now.to_rfc3339(),
+        now.to_rfc3339(),
+    );
 }
 
 async fn seed_p091_post_invoke_rows(
@@ -1558,38 +1552,34 @@ async fn seed_p091_post_invoke_rows(
         &now,
     )
     .await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         r#"INSERT INTO retry_stage_execution_authorities
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, authority_state, created_at, updated_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
-    )
-    .bind("auth-post-invoke")
-    .bind(run_id.to_string())
-    .bind("implement")
-    .bind(target.to_string())
-    .bind("targeted_agent_retry")
-    .bind(source_invoke_work_item_id)
-    .bind("active")
-    .bind(&now)
-    .bind(&now)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
+        "auth-post-invoke",
+        run_id.to_string(),
+        "implement",
+        target.to_string(),
+        "targeted_agent_retry",
+        source_invoke_work_item_id,
+        "active",
+        &now,
+        &now,
+    );
+    sqlite_fixture::execute!(
+        pool,
         r#"INSERT INTO agent_executions
            (id, stage_execution_id, agent_id, provider, status, started_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6)"#,
-    )
-    .bind(agent_execution_id.to_string())
-    .bind(target.to_string())
-    .bind("code_writer")
-    .bind("junie")
-    .bind("completed")
-    .bind(&now)
-    .execute(pool)
-    .await
-    .unwrap();
+        agent_execution_id.to_string(),
+        target.to_string(),
+        "code_writer",
+        "junie",
+        "completed",
+        &now,
+    );
 }
 
 #[tokio::test]

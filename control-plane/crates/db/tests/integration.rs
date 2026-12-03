@@ -937,14 +937,12 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
         Some("lease-1")
     );
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "UPDATE agent_executions SET actual_xcode_runtime_observation_json = ? WHERE id = ?",
-    )
-    .bind("{not-json")
-    .bind(execution.id.to_string())
-    .execute(&pool)
-    .await
-    .unwrap();
+        "{not-json",
+        execution.id.to_string(),
+    );
 
     agent_executions::append_xcode_runtime_observation(
         &pool,

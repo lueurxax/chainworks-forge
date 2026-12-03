@@ -76,10 +76,7 @@ async fn p039_graphql_scoped_links_and_old_rows_are_null_without_disclosure() {
         response.data.into_json().unwrap()["run"],
         json!({"continuedFromRunId":null,"continuedAsRunId":null,"carryForwardReadback":null})
     );
-    sqlx::query("DELETE FROM run_continuations")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&pool, "DELETE FROM run_continuations");
     let response = schema.execute(Request::new(query).data(principal())).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(

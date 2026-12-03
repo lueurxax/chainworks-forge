@@ -266,10 +266,7 @@ async fn preparation_failures_preserve_phase_without_raw_error_and_keep_unknown_
             assert_eq!(f.holds().await, 0);
         } else {
             let recorded_attempt: String =
-                sqlx::query_scalar("SELECT attempt_id FROM xcode_effect_attempts")
-                    .fetch_one(&f.pool)
-                    .await
-                    .unwrap();
+                sqlite_fixture::scalar!(&f.pool, "SELECT attempt_id FROM xcode_effect_attempts");
             assert_eq!(
                 failure.effect_attempt_id.unwrap().to_string(),
                 recorded_attempt
@@ -872,10 +869,7 @@ impl Fixture {
     }
 
     async fn holds(&self) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds")
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
+        sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
     }
 
     async fn close(self) {

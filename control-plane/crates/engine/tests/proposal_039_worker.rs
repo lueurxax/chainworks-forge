@@ -138,13 +138,11 @@ impl Fixture {
         let idea = Uuid::new_v4().to_string();
         let source = Uuid::new_v4().to_string();
         let id = Uuid::new_v4().to_string();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &self.pool,
             "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Expired','Body','2020-01-01')",
-        )
-        .bind(&idea)
-        .execute(&self.pool)
-        .await
-        .unwrap();
+            &idea,
+        );
         sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow','/fixture','/meta','2020-01-01')").bind(&source).bind(&idea).execute(&self.pool).await.unwrap();
         sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2020-01-01')").bind(&id).execute(&self.pool).await.unwrap();
         sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,'fixture',?,?,'implementation_restart_v1','plan',?,'target',?,?,'2020-01-01T00:00:00Z','2020-01-01T00:00:00Z','2020-01-01T00:15:00Z')")
@@ -399,14 +397,13 @@ async fn every_git_copy_and_manifest_boundary_retains_evidence_and_never_replays
             pin
         );
         assert_eq!(
-            sqlx::query_scalar::<_, String>(
-                "SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key=?"
-            )
-            .bind(&op.operation_id)
-            .bind(step)
-            .fetch_one(&reopened)
-            .await
-            .unwrap(),
+            sqlite_fixture::scalar!(
+                String;
+                &reopened,
+                "SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key=?",
+                &op.operation_id,
+                step,
+            ),
             "unknown"
         );
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?").bind(&op.operation_id).fetch_one(&reopened).await.unwrap(), 1);
@@ -808,13 +805,12 @@ async fn queued_jobs_after_unknown_owner_are_durably_held_without_effects() {
             .bind(&op.operation_id).fetch_one(&f.pool).await.unwrap();
         assert_eq!(queue, ("cancelled".into(), 0));
         assert_eq!(
-            sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=?"
-            )
-            .bind(&op.operation_id)
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+            sqlite_fixture::scalar!(
+                i64;
+                &f.pool,
+                "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=?",
+                &op.operation_id,
+            ),
             0
         );
     }
@@ -852,13 +848,12 @@ async fn dropped_lane_durably_holds_queued_job_without_claiming_or_copying() {
         .bind(&queued.operation_id).fetch_one(&f.pool).await.unwrap();
     assert_eq!(queue, ("cancelled".into(), 0));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=?"
-        )
-        .bind(&queued.operation_id)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=?",
+            &queued.operation_id,
+        ),
         0
     );
 }
@@ -886,17 +881,11 @@ async fn new_reservation_is_rejected_while_global_unknown_worker_retains_claim()
         .to_string()
         .contains("effect_outcome_unknown"));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuations")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations"),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_execution_fences")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_execution_fences"),
         1
     );
 }
@@ -957,19 +946,15 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
         .to_string()
         .contains("continuation_capacity"));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_execution_fences")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_execution_fences"),
         4
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM run_continuations WHERE worker_claimed=1"
-        )
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM run_continuations WHERE worker_claimed=1",
+        ),
         1
     );
     let idea = Uuid::new_v4().to_string();
@@ -1048,10 +1033,7 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND status='pending'")
         .bind(run.to_string()).fetch_one(&f.pool).await.unwrap(), 1);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM provider_sessions")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM provider_sessions"),
         0
     );
     assert!(

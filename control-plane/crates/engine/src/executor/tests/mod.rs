@@ -116,36 +116,30 @@ async fn proposal_065_operator_retry_instruction_reaches_prompt_and_delivery_rea
     let retry_stage_execution_id = domain::ids::StageExecutionId::new();
     let agent_execution_id = domain::ids::AgentExecutionId::new();
     let now = chrono::Utc::now();
-    sqlx::query(
-            "INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-p065-executor','idea','body','active',?)",
-        )
-        .bind(now.to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-            "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root) VALUES (?,'idea-p065-executor','running','wf','Workflow','/tmp/ws','/tmp/art',?,'/tmp/cw-run')",
-        )
-        .bind(run_id.to_string())
-        .bind(now.to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(
+        &pool,
+        "INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-p065-executor','idea','body','active',?)",
+        now.to_rfc3339(),
+    );
+    sqlite_fixture::execute!(
+        &pool,
+        "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root) VALUES (?,'idea-p065-executor','running','wf','Workflow','/tmp/ws','/tmp/art',?,'/tmp/cw-run')",
+        run_id.to_string(),
+        now.to_rfc3339(),
+    );
     for (id, status, attempt) in [
         (source_stage_execution_id, "failed", 1_i64),
         (retry_stage_execution_id, "running", 2_i64),
     ] {
-        sqlx::query(
-                "INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,'proposal_refined','Proposal refined',?,1,?,?)",
-            )
-            .bind(id.to_string())
-            .bind(run_id.to_string())
-            .bind(status)
-            .bind(attempt)
-            .bind(now.to_rfc3339())
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(
+            &pool,
+            "INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,'proposal_refined','Proposal refined',?,1,?,?)",
+            id.to_string(),
+            run_id.to_string(),
+            status,
+            attempt,
+            now.to_rfc3339(),
+        );
     }
     let journal_id = uuid::Uuid::new_v4().to_string();
     db::repos::command_journal::record(
@@ -372,23 +366,19 @@ async fn seed_retry_ledger_run(
     now: chrono::DateTime<chrono::Utc>,
 ) {
     let idea_id = domain::ids::IdeaId::new();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         "INSERT INTO ideas (id,title,body,status,created_at) VALUES (?,'idea','body','active',?)",
-    )
-    .bind(idea_id.to_string())
-    .bind(now.to_rfc3339())
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
+        idea_id.to_string(),
+        now.to_rfc3339(),
+    );
+    sqlite_fixture::execute!(
+        pool,
         "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root) VALUES (?,?,'running','wf','Workflow','/tmp/ws','/tmp/art',?,'/tmp/cw-run')",
-    )
-    .bind(run_id.to_string())
-    .bind(idea_id.to_string())
-    .bind(now.to_rfc3339())
-    .execute(pool)
-    .await
-    .unwrap();
+        run_id.to_string(),
+        idea_id.to_string(),
+        now.to_rfc3339(),
+    );
 }
 
 #[tokio::test]
@@ -734,40 +724,32 @@ async fn prompt_sent_persists_provider_session_before_terminal_result() {
     let run_id = RunId::new();
     let agent_execution_id = domain::ids::AgentExecutionId::new();
 
-    sqlx::query(
-            "INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-1','idea','body','active',?)",
-        )
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-            "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root)
+    sqlite_fixture::execute!(
+        &pool,
+        "INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-1','idea','body','active',?)",
+        now,
+    );
+    sqlite_fixture::execute!(
+        &pool,
+        "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root)
              VALUES (?,'idea-1','running','wf','Workflow','/tmp/ws','/tmp/art',?,'/tmp/cw-run')",
-        )
-        .bind(run_id.to_string())
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-            "INSERT INTO session_lineages (id,run_id,agent_id,lineage_id,session_reuse_scope,created_at)
+        run_id.to_string(),
+        now,
+    );
+    sqlite_fixture::execute!(
+        &pool,
+        "INSERT INTO session_lineages (id,run_id,agent_id,lineage_id,session_reuse_scope,created_at)
              VALUES ('lineage-1',?,'security_checker','lineage-key','stage',?)",
-        )
-        .bind(run_id.to_string())
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-            "INSERT INTO session_generations
+        run_id.to_string(),
+        now,
+    );
+    sqlite_fixture::execute!(
+        &pool,
+        "INSERT INTO session_generations
                 (id,lineage_id,generation,invocation_owner_key,binding_fingerprint,working_directory,workspace_mode,runtime_provider,runtime_model,status,turn_count,created_at)
              VALUES ('generation-1','lineage-1',1,'owner-1','binding-1','/tmp/ws','shared','codex','gpt-5.5','active',3,?)",
-        )
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
+        now,
+    );
 
     let update = acp::AcpPromptProgressUpdate {
         run_id,
@@ -1184,31 +1166,25 @@ async fn p086_resurrection_launch_observer_persists_process_before_attaching() {
             .execute(&pool)
             .await
             .unwrap();
-    sqlx::query(
-            "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root)
+    sqlite_fixture::execute!(
+        &pool,
+        "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root)
              VALUES ('run-1','idea-1','running','wf','Workflow','/tmp/ws','/tmp/art',?,'/tmp/cw-run')",
-        )
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
+        now,
+    );
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at)
              VALUES ('stage-exec-1','run-1','state_1','Stage','completed',?)",
-    )
-    .bind(now)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-            "INSERT INTO agent_executions (id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id)
+        now,
+    );
+    sqlite_fixture::execute!(
+        &pool,
+        "INSERT INTO agent_executions (id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id)
              VALUES ('agent-exec-1','stage-exec-1','code_writer','claude','completed',?,?,'stage_execution','stage-exec-1')",
-        )
-        .bind(now)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
+        now,
+        now,
+    );
     let admission = db::repos::agent_work_continuations::ContinuationAdmission {
         continuation_id: "cont-launch".to_string(),
         command_journal_id: "cmd-cont-launch".to_string(),
@@ -5053,21 +5029,17 @@ async fn proposal_090_committed_repair_rows_publish_only_accepted_active_artifac
         .await
         .unwrap();
 
-    let tests_active: String = sqlx::query_scalar(
-            "SELECT generation_id FROM active_artifact_contracts WHERE run_id = ?1 AND contract_id = 'tests_result_v1'",
-        )
-        .bind(run_id.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let self_active: String = sqlx::query_scalar(
-            "SELECT generation_id FROM active_artifact_contracts WHERE run_id = ?1 AND contract_id = ?2",
-        )
-        .bind(run_id.to_string())
-        .bind(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let tests_active: String = sqlite_fixture::scalar!(
+        &pool,
+        "SELECT generation_id FROM active_artifact_contracts WHERE run_id = ?1 AND contract_id = 'tests_result_v1'",
+        run_id.to_string(),
+    );
+    let self_active: String = sqlite_fixture::scalar!(
+        &pool,
+        "SELECT generation_id FROM active_artifact_contracts WHERE run_id = ?1 AND contract_id = ?2",
+        run_id.to_string(),
+        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
+    );
 
     assert_eq!(tests_active, "new-tests-generation");
     assert_eq!(self_active, "old-self-assessment-generation");

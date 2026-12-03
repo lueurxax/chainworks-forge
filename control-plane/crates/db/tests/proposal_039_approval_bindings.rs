@@ -222,12 +222,11 @@ async fn later_gate_supersedes_binding_without_rewriting_historical_decision() {
     );
     tx.rollback().await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM run_continuation_approval_bindings WHERE status='current'"
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &pool,
+            "SELECT COUNT(*) FROM run_continuation_approval_bindings WHERE status='current'",
+        ),
         1
     );
 }
@@ -422,11 +421,7 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
         .is_err(),
         "PromptSent requires exact prior admission"
     );
-    sqlx::query("UPDATE artifacts SET is_pinned=0 WHERE id=?")
-        .bind(&snapshot)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&pool, "UPDATE artifacts SET is_pinned=0 WHERE id=?", &snapshot);
     assert!(
         b::admit_execution(
             &pool,
@@ -441,11 +436,7 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
         .is_err(),
         "snapshot metadata changed after preflight must fail at admission commit"
     );
-    sqlx::query("UPDATE artifacts SET is_pinned=1 WHERE id=?")
-        .bind(&snapshot)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&pool, "UPDATE artifacts SET is_pinned=1 WHERE id=?", &snapshot);
     b::admit_execution(
         &pool,
         approval.id,

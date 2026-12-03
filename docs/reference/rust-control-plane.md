@@ -45,7 +45,7 @@ It does not cover the SwiftUI operator shell or the implemented thin-client read
 
 ## Architecture
 
-The daemon is a single Rust binary built from a 9-crate workspace at `control-plane/`.
+The `control-plane/` workspace contains nine production crates and a test-only SQLite fixture crate. It builds a single daemon binary.
 
 ```text
                    GraphQL clients           MCP clients

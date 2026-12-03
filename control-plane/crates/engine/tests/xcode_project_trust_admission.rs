@@ -234,10 +234,7 @@ async fn assert_trust_admission(cancel_during_check: bool, fail_open: bool) {
         );
         assert_eq!(provider_prepare_calls.load(Ordering::SeqCst), 0);
         assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM xcode_project_holds")
-                .fetch_one(&pool)
-                .await
-                .unwrap(),
+            sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM xcode_project_holds"),
             1
         );
         drop((executor, runtime));

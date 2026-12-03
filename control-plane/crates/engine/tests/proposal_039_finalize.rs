@@ -189,10 +189,7 @@ async fn complete_manifest_survives_restart_without_installing_rows_or_historica
         ("SELECT COUNT(*) FROM approvals", 1),
     ] {
         assert_eq!(
-            sqlx::query_scalar::<_, i64>(query)
-                .fetch_one(&f.pool)
-                .await
-                .unwrap(),
+            sqlite_fixture::scalar!(i64; &f.pool, query),
             expected,
             "{query}"
         );
@@ -366,19 +363,15 @@ async fn service_rejects_changed_missing_or_corrupt_successor_index_without_repa
             product
         );
         assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-                .fetch_one(&f.pool)
-                .await
-                .unwrap(),
+            sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM runs"),
             1
         );
         assert_eq!(
-            sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM work_items WHERE kind='advance_run'"
-            )
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+            sqlite_fixture::scalar!(
+                i64;
+                &f.pool,
+                "SELECT COUNT(*) FROM work_items WHERE kind='advance_run'",
+            ),
             0
         );
         assert!(
@@ -664,17 +657,11 @@ async fn input_and_complete_manifest_checkpoints_hold_on_restart_without_recopyi
         );
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?").bind(&op.operation_id).fetch_one(&reopened).await.unwrap(), 1);
         assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-                .fetch_one(&reopened)
-                .await
-                .unwrap(),
+            sqlite_fixture::scalar!(i64; &reopened, "SELECT COUNT(*) FROM runs"),
             1
         );
         assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuation_inputs")
-                .fetch_one(&reopened)
-                .await
-                .unwrap(),
+            sqlite_fixture::scalar!(i64; &reopened, "SELECT COUNT(*) FROM run_continuation_inputs"),
             0
         );
         reopened.close().await;
@@ -918,20 +905,16 @@ async fn service_roundtrip_prepares_pages_activates_and_replays_without_second_a
             .contains("source_continued")
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            "SELECT disposition FROM run_execution_fences WHERE source_run_id=?"
-        )
-        .bind(&op.source_run_id)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            String;
+            &f.pool,
+            "SELECT disposition FROM run_execution_fences WHERE source_run_id=?",
+            &op.source_run_id,
+        ),
         "historical"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM runs"),
         2
     );
     let seed =
@@ -954,24 +937,15 @@ async fn service_roundtrip_prepares_pages_activates_and_replays_without_second_a
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts"),
         2
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM approvals")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM approvals"),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM provider_sessions")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM provider_sessions"),
         0
     );
     // Simulate later canonical progress without dispatching providers or inventing review outputs.
@@ -1009,23 +983,21 @@ async fn service_roundtrip_prepares_pages_activates_and_replays_without_second_a
         );
     }
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=?"
-        )
-        .bind(successor.to_string())
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=?",
+            successor.to_string(),
+        ),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=?"
-        )
-        .bind(&op.source_run_id)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=?",
+            &op.source_run_id,
+        ),
         0
     );
 }
@@ -1110,10 +1082,7 @@ async fn service_reconcile_verified_material_restores_prepared_without_effects_t
         ("SELECT COUNT(*) FROM provider_sessions", 0),
     ] {
         assert_eq!(
-            sqlx::query_scalar::<_, i64>(query)
-                .fetch_one(&f.pool)
-                .await
-                .unwrap(),
+            sqlite_fixture::scalar!(i64; &f.pool, query),
             expected,
             "{query}"
         );
@@ -1144,20 +1113,16 @@ async fn service_reconcile_verified_material_restores_prepared_without_effects_t
     .unwrap()
     .is_some());
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM runs"),
         2
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=?"
-        )
-        .bind(successor.to_string())
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=?",
+            successor.to_string(),
+        ),
         1
     );
 }
@@ -1238,10 +1203,7 @@ async fn service_reconcile_complete_manifest_with_unknown_step_stays_held_withou
         ),
     ] {
         assert_eq!(
-            sqlx::query_scalar::<_, i64>(query)
-                .fetch_one(&f.pool)
-                .await
-                .unwrap(),
+            sqlite_fixture::scalar!(i64; &f.pool, query),
             expected,
             "{query}"
         );
@@ -1285,17 +1247,11 @@ async fn service_tamper_denies_activation_and_reconciles_to_hold_without_success
             .is_err()
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuation_inputs")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuation_inputs"),
         0
     );
     assert_eq!(

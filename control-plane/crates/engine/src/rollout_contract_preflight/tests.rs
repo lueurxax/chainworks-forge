@@ -193,19 +193,17 @@ fn apply_enforce_policy(run: &mut Run) {
 }
 
 async fn insert_test_command_journal(pool: &SqlitePool, id: &str, principal_id: &str) {
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         r#"INSERT INTO command_journal
            (id, command_type, payload_json, result_status, run_id, created_at,
             caller_surface, caller_principal_id, caller_principal_class, caller_tool, request_id)
            VALUES (?1, 'StartRun', '{}', 'completed', NULL, ?2,
                    'test', ?3, 'operator', 'test', NULL)"#,
-    )
-    .bind(id)
-    .bind(Utc::now().to_rfc3339())
-    .bind(principal_id)
-    .execute(pool)
-    .await
-    .unwrap();
+        id,
+        Utc::now().to_rfc3339(),
+        principal_id,
+    );
 }
 
 async fn test_pool(dir: &TempDir) -> SqlitePool {
@@ -1126,19 +1124,17 @@ async fn policy_record_requires_operator_start_run_journal_entry() {
     let pool = test_pool(&dir).await;
     let principal_id = "operator:test";
     let audit_event_id = Uuid::new_v4().to_string();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO command_journal
            (id, command_type, payload_json, result_status, run_id, created_at,
             caller_surface, caller_principal_id, caller_principal_class, caller_tool, request_id)
            VALUES (?1, 'RetryStage', '{}', 'completed', NULL, ?2,
                    'test', ?3, 'agent', 'test', NULL)"#,
-    )
-    .bind(&audit_event_id)
-    .bind(Utc::now().to_rfc3339())
-    .bind(principal_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+        &audit_event_id,
+        Utc::now().to_rfc3339(),
+        principal_id,
+    );
     let mut record =
         audited_policy_record(Some("permissive"), Utc::now() + chrono::Duration::hours(1));
     record["principal_id"] = serde_json::json!(principal_id);
@@ -1317,13 +1313,11 @@ async fn concurrent_preflight_reuses_same_terminal_record() {
     assert_eq!(first.action, RolloutContractPreflightAction::Allow);
     assert_eq!(second.action, RolloutContractPreflightAction::Allow);
     assert_eq!(first.check.id, second.check.id);
-    let terminal_count: i64 = sqlx::query_scalar(
+    let terminal_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM rollout_contract_checks WHERE run_id = ?1 AND lifecycle_state = 'terminal'",
-    )
-    .bind(run.id.inner().to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        run.id.inner().to_string(),
+    );
     assert_eq!(terminal_count, 1);
 }
 

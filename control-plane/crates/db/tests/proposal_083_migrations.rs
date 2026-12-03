@@ -39,10 +39,7 @@ async fn p083_h003_artifact_lineage_migration_is_create_table_posture() {
 #[tokio::test]
 async fn p083_h003_supported_store_has_no_preexisting_artifact_lineage_rows() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artifact_lineage")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM artifact_lineage");
     assert_eq!(
         count, 0,
         "P083-HARDEN-003 supported stores start with no artifact_lineage rows before P083 enforcement"
@@ -142,12 +139,10 @@ async fn artifact_lineage_active_report_kind_unique_per_run() {
     sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-al6','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-al6','idea-al6','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO artifact_lineage (artifact_id,run_id,artifact_role,active,report_kind,created_at) VALUES ('art-6a','run-al6','report',1,'run_report','2026-06-01T00:00:00Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    );
 
     // Second active run_report for the same run should violate the unique index
     let result = sqlx::query(
@@ -191,12 +186,10 @@ async fn command_idempotency_invalid_lease_state_rejected() {
 #[tokio::test]
 async fn command_idempotency_unique_active_per_request() {
     let pool = test_pool().await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO command_idempotency (principal_id,request_id,command,intent_hash,lease_generation,lease_state,acquired_at,expires_at) VALUES ('p1','r1','runs.cancel','h1',1,'pending','2026-06-01T00:00:00Z','2026-06-01T00:02:00Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    );
 
     // Second pending row with the same (principal_id, request_id) must fail
     let result = sqlx::query(
@@ -289,12 +282,10 @@ async fn shutdown_signal_side_effects_table_exists() {
 #[tokio::test]
 async fn shutdown_signal_side_effects_unique_generation_per_session_epoch_kind() {
     let pool = test_pool().await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,shutdown_epoch,process_id,process_start_identity,signal_kind,generation,intent_state) VALUES ('sse-1','sess-1',1,12345,'hash-abc','graceful',1,'planned')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    );
 
     let result = sqlx::query(
         "INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,shutdown_epoch,process_id,process_start_identity,signal_kind,generation,intent_state) VALUES ('sse-2','sess-1',1,12345,'hash-abc','graceful',1,'issued')",
@@ -311,12 +302,10 @@ async fn shutdown_signal_side_effects_unique_generation_per_session_epoch_kind()
 async fn shutdown_signal_side_effects_preserve_baseline_sample_id() {
     use db::repos::shutdown_receipts;
     let pool = test_pool().await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at) VALUES ('baseline-signal-1','boot-signal',1,'baseline',0,'2026-06-01T00:00:00Z','2026-06-01T00:00:00Z',0,'2026-06-01T00:00:00Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    );
 
     shutdown_receipts::insert_signal_planned(
         &pool,
@@ -354,12 +343,10 @@ async fn cancel_late_output_overflow_table_exists() {
 #[tokio::test]
 async fn cancel_late_output_overflow_unique_latch_key() {
     let pool = test_pool().await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO cancel_late_output_overflow (overflow_id,scope,run_id,provider_session_id,cancellation_epoch,overflow_kind,latched_at,updated_at) VALUES ('ov-1','session','run-x','sess-x',1,'message_count','2026-06-01T00:00:00Z','2026-06-01T00:00:00Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    );
 
     // Same latch key (scope+run+session+epoch+kind) must be rejected
     let result = sqlx::query(
@@ -376,12 +363,10 @@ async fn cancel_late_output_overflow_unique_latch_key() {
 #[tokio::test]
 async fn cancel_late_output_overflow_normalized_columns_are_generated() {
     let pool = test_pool().await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO cancel_late_output_overflow (overflow_id,scope,run_id,provider_session_id,cancellation_epoch,overflow_kind,latched_at,updated_at) VALUES ('ov-3','run','Run-Upper ','Sess-UPPER ',2,'run_bytes','2026-06-01T00:00:00Z','2026-06-01T00:00:00Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    );
 
     let row = sqlx::query(
         "SELECT normalized_run_id, normalized_provider_session_id FROM cancel_late_output_overflow WHERE overflow_id='ov-3'",
@@ -465,12 +450,10 @@ async fn cancel_late_output_overflow_concurrent_writers_accumulate_one_latch_key
 #[tokio::test]
 async fn p083_enforcement_mode_state_table_exists() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='p083_enforcement_mode_state'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(count, 1);
 }
 
@@ -563,12 +546,10 @@ async fn durable_monotonic_clock_baseline_sample_accepted() {
 #[tokio::test]
 async fn durable_monotonic_clock_baseline_generation_unique_per_boot() {
     let pool = test_pool().await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at) VALUES ('smp-gen-1','boot-uniq',1,'baseline',0,'2026-06-01T00:00:00Z','2026-06-01T00:00:00Z',0,'2026-06-01T00:00:00Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    );
 
     let duplicate = sqlx::query(
         "INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at) VALUES ('smp-gen-2','boot-uniq',1,'baseline',1,'2026-06-01T00:00:01Z','2026-06-01T00:00:01Z',0,'2026-06-01T00:00:01Z')",
@@ -610,19 +591,15 @@ async fn provider_sessions_default_process_fate_is_running() {
     sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-ps2','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-ps2','idea-ps2','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO provider_sessions (provider_session_id,run_id,provider,created_at,updated_at) VALUES ('psess-2','run-ps2','codex','2026-06-01T00:00:00Z','2026-06-01T00:00:00Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    );
 
-    let fate: String = sqlx::query_scalar(
+    let fate: String = sqlite_fixture::scalar!(
+        &pool,
         "SELECT process_fate FROM provider_sessions WHERE provider_session_id='psess-2'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(fate, "running");
 }
 
@@ -662,12 +639,10 @@ async fn provider_cancellation_intents_held_state_accepted() {
 async fn provider_cancellation_intents_preserve_baseline_sample_id() {
     use db::repos::provider_sessions;
     let pool = test_pool().await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at) VALUES ('baseline-cancel-1','boot-cancel',1,'baseline',0,'2026-06-01T00:00:00Z','2026-06-01T00:00:00Z',0,'2026-06-01T00:00:00Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    );
 
     provider_sessions::insert_cancellation_intent(
         &pool,
@@ -699,12 +674,10 @@ async fn v1_verification_query_returns_zero_rows() {
     // V1: SELECT artifact_id FROM artifact_lineage WHERE artifact_role = 'report'
     //     AND active = 1 AND (report_kind IS NULL OR report_kind NOT IN (...))
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM artifact_lineage WHERE artifact_role = 'report' AND active = 1 AND (report_kind IS NULL OR report_kind NOT IN ('proposal_current','proposal_revision_summary','proposal_feedback_coverage','review_summary','run_report','release_receipt','evidence_pack'))",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(
         count, 0,
         "V1 verification query must return zero rows on fresh DB"
@@ -716,12 +689,10 @@ async fn v2_verification_query_returns_zero_rows() {
     // V2: SELECT principal_id, request_id, lease_generation, COUNT(*) FROM command_idempotency
     //     GROUP BY ... HAVING COUNT(*) > 1
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM (SELECT principal_id, request_id, lease_generation, COUNT(*) as cnt FROM command_idempotency GROUP BY principal_id, request_id, lease_generation HAVING cnt > 1)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(
         count, 0,
         "V2 verification query must return zero rows on fresh DB"
@@ -734,12 +705,10 @@ async fn v3_verification_query_returns_zero_rows() {
     //     (interrupted_state = 'queued_no_signal' AND queue_rank IS NULL)
     //     OR (interrupted_state <> 'queued_no_signal' AND queue_rank IS NOT NULL)
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM shutdown_interrupted_receipts WHERE (interrupted_state = 'queued_no_signal' AND queue_rank IS NULL) OR (interrupted_state <> 'queued_no_signal' AND queue_rank IS NOT NULL)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(
         count, 0,
         "V3 verification query must return zero rows on fresh DB"
@@ -750,12 +719,10 @@ async fn v3_verification_query_returns_zero_rows() {
 async fn v4_verification_query_returns_zero_rows() {
     // V4: duplicate latch key check
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM (SELECT scope, normalized_run_id, normalized_provider_session_id, cancellation_epoch, overflow_kind, COUNT(*) as cnt FROM cancel_late_output_overflow GROUP BY scope, normalized_run_id, normalized_provider_session_id, cancellation_epoch, overflow_kind HAVING cnt > 1)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(
         count, 0,
         "V4 verification query must return zero rows on fresh DB"
@@ -767,12 +734,10 @@ async fn v5_verification_query_returns_zero_rows() {
     // V5: SELECT COUNT(*) FROM p083_enforcement_mode_transition_journal
     //     WHERE transition_state = 'transitioning' AND commit_marker IS NOT NULL
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM p083_enforcement_mode_transition_journal WHERE transition_state = 'transitioning' AND commit_marker IS NOT NULL",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(
         count, 0,
         "V5 verification query must return zero rows on fresh DB"
@@ -784,12 +749,10 @@ async fn v7_verification_query_returns_zero_rows() {
     // V7: SELECT provider_session_id FROM provider_cancellation_intents
     //     WHERE intent_state IN ('shutdown_started','settled') AND shutdown_epoch IS NULL
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM provider_cancellation_intents WHERE intent_state IN ('shutdown_started','settled') AND shutdown_epoch IS NULL",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(
         count, 0,
         "V7 verification query must return zero rows on fresh DB"

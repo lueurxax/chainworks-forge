@@ -259,7 +259,8 @@ async fn proposal_057_repairs_legacy_invalid_contract_statuses_after_vocab_expan
     let (run_id, _) = seed_run(&pool).await;
     let now = Utc::now().to_rfc3339();
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO artifact_contract_generations
            (generation_id, run_id, artifact_id, contract_id, canonical_path, raw_path, raw_status,
             canonical_status, source_agent_execution_id, source_stage_execution_id,
@@ -267,31 +268,28 @@ async fn proposal_057_repairs_legacy_invalid_contract_statuses_after_vocab_expan
             output_settlement, source_generation_verified, valid, partial, warnings_json,
             validation_errors_json, canonical_dimensions_json, created_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"#,
-    )
-    .bind("gen-docs-aligned")
-    .bind(run_id.to_string())
-    .bind(ArtifactId::new().to_string())
-    .bind("docs_report_v1")
-    .bind("docs/report.json")
-    .bind("docs/report.json")
-    .bind("aligned")
-    .bind("invalid")
-    .bind("agent-docs")
-    .bind("stage-review")
-    .bind("session-1")
-    .bind("work-1")
-    .bind(Option::<String>::None)
-    .bind("valid_outputs_from_completed_execution")
-    .bind(1_i64)
-    .bind(0_i64)
-    .bind(0_i64)
-    .bind("[]")
-    .bind(r#"["unknown status value: aligned"]"#)
-    .bind("{}")
-    .bind(&now)
-    .execute(&pool)
-    .await
-    .unwrap();
+        "gen-docs-aligned",
+        run_id.to_string(),
+        ArtifactId::new().to_string(),
+        "docs_report_v1",
+        "docs/report.json",
+        "docs/report.json",
+        "aligned",
+        "invalid",
+        "agent-docs",
+        "stage-review",
+        "session-1",
+        "work-1",
+        Option::<String>::None,
+        "valid_outputs_from_completed_execution",
+        1_i64,
+        0_i64,
+        0_i64,
+        "[]",
+        r#"["unknown status value: aligned"]"#,
+        "{}",
+        &now,
+    );
 
     let before =
         artifact_contracts::canonical_contract_field(&pool, run_id, "docs_report", "status")

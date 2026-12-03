@@ -168,17 +168,11 @@ impl Fixture {
     }
 
     async fn holds(&self) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds")
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
+        sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
     }
 
     async fn attempts(&self) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM xcode_effect_attempts")
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
+        sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_effect_attempts")
     }
 
     async fn dispatched(&self) -> StoredAttempt {

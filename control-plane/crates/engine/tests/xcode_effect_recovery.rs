@@ -84,10 +84,7 @@ impl Fixture {
     }
 
     async fn holds(&self) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds")
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
+        sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
     }
 
     async fn close(self) {
@@ -231,10 +228,7 @@ async fn startup_xcode_recovery_resumes_after_a_later_batch_failure_without_revi
     let mut tx = begin_repository_transaction(&f.pool, "test_xcode_recovery_fault_removed")
         .await
         .unwrap();
-    sqlx::query("DROP TRIGGER reject_later_recovery")
-        .execute(&mut **tx)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&mut **tx, "DROP TRIGGER reject_later_recovery");
     tx.commit().await.unwrap();
     assert_eq!(
         f.recovery

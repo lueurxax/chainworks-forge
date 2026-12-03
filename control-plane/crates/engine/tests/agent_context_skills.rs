@@ -2926,18 +2926,9 @@ async fn assert_start_run_catalog_text_mutation_is_write_free(
         "{case_name}: {error}"
     );
 
-    let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    let stage_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stage_executions")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let run_count: i64 = sqlite_fixture::scalar!(pool, "SELECT COUNT(*) FROM runs");
+    let stage_count: i64 = sqlite_fixture::scalar!(pool, "SELECT COUNT(*) FROM stage_executions");
+    let work_count: i64 = sqlite_fixture::scalar!(pool, "SELECT COUNT(*) FROM work_items");
     assert_eq!(
         (run_count, stage_count, work_count),
         (0, 0, 0),
@@ -2988,10 +2979,7 @@ async fn production_start_run_rejects_missing_or_oversized_idea_before_run_and_w
         .unwrap()
         .is_empty());
 
-    let work_items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let work_items: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
     assert_eq!(work_items, 0, "failed preflight must enqueue no work");
 }
 

@@ -275,13 +275,11 @@ impl ContinuationService for DenyService {
 }
 
 async fn seed(pool: &sqlx::SqlitePool, activated: bool) {
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20')",
-    )
-    .bind(SOURCE)
-    .execute(pool)
-    .await
-    .unwrap();
+        SOURCE,
+    );
     for run in [SOURCE, SUCCESSOR] {
         sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,?,'w','Workflow','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
             .bind(run).bind(SOURCE).bind(if run == SOURCE { "blocked" } else { "completed" }).execute(pool).await.unwrap();
@@ -404,13 +402,11 @@ async fn p039_resources_preserve_middle_chain_parity_scope_and_abort() {
     let (mcp, pool) = server().await;
     let p = auth::Principal::new("resource-reader", auth::PrincipalClass::Operator);
     let outgoing = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20')",
-    )
-    .bind(SOURCE)
-    .execute(&pool)
-    .await
-    .unwrap();
+        SOURCE,
+    );
     for (id, status) in [(SOURCE, "completed"), (SUCCESSOR, "blocked")] {
         sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,?,'w','W','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
             .bind(id).bind(SOURCE).bind(status).execute(&pool).await.unwrap();
@@ -664,24 +660,15 @@ async fn p039_explicit_v4_mutations_delegate_canonical_name_but_never_fake_accep
     }
     drop(calls);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_journal")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM command_journal"),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM run_continuation_commands")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM run_continuation_commands"),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM work_items"),
         0
     );
 }
@@ -965,13 +952,11 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
 
     for prepared in [false, true] {
         let (mcp, pool) = server().await;
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20')",
-        )
-        .bind(SOURCE)
-        .execute(&pool)
-        .await
-        .unwrap();
+            SOURCE,
+        );
         sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','w','Workflow','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
             .bind(SOURCE).bind(SOURCE).execute(&pool).await.unwrap();
         let mut op = operations::reserve(
@@ -1052,13 +1037,11 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
             assert_eq!(denied["denial"]["code"], code);
             assert_eq!(denied["operation"]["phase"], op.phase);
             assert_eq!(denied["operation"]["version"], op.version);
-            let stored: String = sqlx::query_scalar(
+            let stored: String = sqlite_fixture::scalar!(
+                &pool,
                 "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=?",
-            )
-            .bind(args["caller_request_id"].as_str().unwrap())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+                args["caller_request_id"].as_str().unwrap(),
+            );
             assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), denied);
             let mut expected_replay = denied;
             expected_replay["status"] = json!("replayed");
@@ -1089,13 +1072,11 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
         assert_eq!(accepted["operation"]["version"], op.version + 2);
         assert!(accepted["operation"]["successor_run_id"].is_null());
         assert!(accepted["journal_id"].is_string());
-        let stored: String = sqlx::query_scalar(
+        let stored: String = sqlite_fixture::scalar!(
+            &pool,
             "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=?",
-        )
-        .bind(args["caller_request_id"].as_str().unwrap())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            args["caller_request_id"].as_str().unwrap(),
+        );
         assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), accepted);
         let mut expected_replay = accepted;
         expected_replay["status"] = json!("replayed");
@@ -1106,12 +1087,10 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
         );
         let final_counts = (baseline.0 + 3, baseline.1 + 1, baseline.2);
         assert_eq!(counts(&pool).await, final_counts);
-        let work_status: String = sqlx::query_scalar(
+        let work_status: String = sqlite_fixture::scalar!(
+            &pool,
             "SELECT status FROM work_items WHERE kind='prepare_run_continuation'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(
             work_status,
             if prepared { "completed" } else { "cancelled" }
@@ -1466,13 +1445,11 @@ mod activation_lost_ack {
             "code":"command_outcome_unknown","next_action":"replay_same_request"})
         );
         let committed = service.committed.lock().unwrap().clone().unwrap();
-        let stored: String = sqlx::query_scalar(
+        let stored: String = sqlite_fixture::scalar!(
+            &fixture.pool,
             "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=?",
-        )
-        .bind(activation["caller_request_id"].as_str().unwrap())
-        .fetch_one(&fixture.pool)
-        .await
-        .unwrap();
+            activation["caller_request_id"].as_str().unwrap(),
+        );
         assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), committed);
         assert_eq!(
             committed["operation"]["successor_run_id"],
@@ -1520,13 +1497,11 @@ mod activation_lost_ack {
             assert_eq!(replay, expected);
             assert_eq!(durable_counts(&pool).await, (1, 1, 1, 2, 0));
         }
-        let reopened: String = sqlx::query_scalar(
+        let reopened: String = sqlite_fixture::scalar!(
+            &pool,
             "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=?",
-        )
-        .bind(activation["caller_request_id"].as_str().unwrap())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            activation["caller_request_id"].as_str().unwrap(),
+        );
         assert_eq!(
             reopened, stored,
             "original receipt bytes must not be rewritten for replay"

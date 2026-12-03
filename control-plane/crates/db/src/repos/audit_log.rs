@@ -1076,15 +1076,13 @@ mod tests {
         let mut safe_mode = make_entry("entry-budget-recover", "req-budget-recover");
         safe_mode.payload = &safe_payload;
         append(&pool, &safe_mode).await.unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "UPDATE audit_log \
              SET checkpoint_id = 'cp-recover', created_at_ms = ?1 \
              WHERE id = 'entry-budget-recover'",
-        )
-        .bind(chrono::Utc::now().timestamp_millis() - RETENTION_MIN_MS - 1_000)
-        .execute(&pool)
-        .await
-        .unwrap();
+            chrono::Utc::now().timestamp_millis() - RETENTION_MIN_MS - 1_000,
+        );
 
         let safe_snap = health_snapshot(&pool).await.unwrap();
         assert_eq!(safe_snap.payload_budget_state, "read_only_safe_mode");
@@ -1257,13 +1255,11 @@ mod tests {
         append(&pool, &entry).await.unwrap();
 
         // Use SQL IS NULL check since sqlx cannot decode a NULL column as String.
-        let is_null: i64 = sqlx::query_scalar(
+        let is_null: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT CASE WHEN prev_hash IS NULL THEN 1 ELSE 0 END \
              FROM audit_log WHERE id = 'first-row'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(is_null, 1, "first row prev_hash must be NULL");
     }
 
@@ -1282,10 +1278,7 @@ mod tests {
             "append must reject action_attempted containing 0x1F delimiter byte"
         );
         // DB must remain clean — no row inserted.
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM audit_log");
         assert_eq!(
             count, 0,
             "no row should be inserted when field contains delimiter"
@@ -1451,13 +1444,11 @@ mod tests {
         // Simulate payload tampering: directly update the payload column WITHOUT
         // updating row_hash or payload_sha256. This is the attack scenario where
         // the attacker modifies an audit decision record in the DB.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "UPDATE audit_log SET payload = '{\"event\":\"tampered\",\"decision\":\"allow\"}' \
              WHERE id = 'tamper-entry-001'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         // After tampering, verify must detect TamperSuspected because the re-derived
         // row_hash (from the new payload) will not match the stored row_hash.

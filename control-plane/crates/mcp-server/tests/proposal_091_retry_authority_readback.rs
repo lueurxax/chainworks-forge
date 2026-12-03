@@ -165,29 +165,25 @@ async fn seed_retry_authority(pool: &sqlx::SqlitePool) -> (RunId, String) {
     .await
     .unwrap();
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         r#"INSERT INTO p091_orphan_repair_passes
            (id, mode, disabled, run_id, candidates_total, excluded_total,
             would_repair_total, repaired_total, disabled_total,
             bounded_samples_json, created_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
-    )
-    .bind("p091-readback-pass")
-    .bind("diagnostic")
-    .bind(0_i64)
-    .bind(run_id.to_string())
-    .bind(2_i64)
-    .bind(1_i64)
-    .bind(1_i64)
-    .bind(0_i64)
-    .bind(0_i64)
-    .bind(
+        "p091-readback-pass",
+        "diagnostic",
+        0_i64,
+        run_id.to_string(),
+        2_i64,
+        1_i64,
+        1_i64,
+        0_i64,
+        0_i64,
         r#"[{"stage_execution_id":"sample","reason":"settled_sibling_without_live_retry_driver"}]"#,
-    )
-    .bind(now.to_rfc3339())
-    .execute(pool)
-    .await
-    .unwrap();
+        now.to_rfc3339(),
+    );
 
     (run_id, "p091-active-authority".into())
 }

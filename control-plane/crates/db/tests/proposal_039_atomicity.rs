@@ -115,24 +115,15 @@ async fn assert_uncommitted(pool: &SqlitePool, op: &c::Continuation) {
     assert_eq!(now.version, op.version);
     assert!(now.successor_run_id.is_none());
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT disposition FROM run_execution_fences")
-            .fetch_one(pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; pool, "SELECT disposition FROM run_execution_fences"),
         "reserved"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuation_inputs")
-            .fetch_one(pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; pool, "SELECT COUNT(*) FROM run_continuation_inputs"),
         0
     );
     assert_eq!(
@@ -143,17 +134,11 @@ async fn assert_uncommitted(pool: &SqlitePool, op: &c::Continuation) {
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuation_commands")
-            .fetch_one(pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; pool, "SELECT COUNT(*) FROM run_continuation_commands"),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM command_journal")
-            .fetch_one(pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; pool, "SELECT COUNT(*) FROM command_journal"),
         1
     );
 }
@@ -196,10 +181,7 @@ async fn activation_rolls_back_every_durable_boundary_before_commit() {
     .await
     .unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         2
     );
 }
@@ -258,10 +240,7 @@ async fn lost_activation_response_replays_after_database_reopen_without_ttl_or_n
         .unwrap();
     assert_eq!(original, committed);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         2
     );
     assert_eq!(
@@ -272,19 +251,15 @@ async fn lost_activation_response_replays_after_database_reopen_without_ttl_or_n
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM run_continuation_inputs WHERE installed=1"
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &pool,
+            "SELECT COUNT(*) FROM run_continuation_inputs WHERE installed=1",
+        ),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT disposition FROM run_execution_fences")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
         "historical"
     );
     pool.close().await;
@@ -341,10 +316,7 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
     assert_eq!(incoming.operation_id, op.operation_id);
     assert_eq!(incoming.phase, "activated");
     assert_eq!(outgoing.successor_run_id, Some(run.id.to_string()));
-    sqlx::query("DROP TRIGGER p039_projection_failure")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&pool, "DROP TRIGGER p039_projection_failure");
     db::repos::projections::rebuild_run_summary(&pool, run.id)
         .await
         .unwrap();
@@ -368,10 +340,7 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
     assert_eq!(accepted.operation, replay.operation);
     assert_eq!(accepted.journal_id, replay.journal_id);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         2
     );
     assert_eq!(
@@ -382,10 +351,7 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT disposition FROM run_execution_fences")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
         "historical"
     );
     pool.close().await;
@@ -442,19 +408,15 @@ async fn concurrent_operators_with_new_keys_create_one_live_reservation() {
     }
     assert_eq!(accepted, 1);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM run_continuations WHERE phase<>'aborted'"
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &pool,
+            "SELECT COUNT(*) FROM run_continuations WHERE phase<>'aborted'",
+        ),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_execution_fences")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_execution_fences"),
         1
     );
     assert_eq!(
@@ -465,10 +427,7 @@ async fn concurrent_operators_with_new_keys_create_one_live_reservation() {
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
 }
@@ -555,26 +514,19 @@ async fn explicit_reconciliation_restores_only_settled_hash_bound_complete_mater
     assert_eq!(current.generation, op.generation);
     assert!(!current.worker_claimed);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')"
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &pool,
+            "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')",
+        ),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT disposition FROM run_execution_fences")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
         "reserved"
     );
 }

@@ -2275,14 +2275,12 @@ mod tests {
             .await
             .unwrap();
         // Then enable detection_only.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1 \
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason) \
              VALUES ('detection_only', 1, 'phase_1', 1, '2026-01-01T00:00:00Z', 'system', 'startup_seed')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
         let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
         let result = execute(
             "p080.diagnostics.get.v1",
@@ -2312,14 +2310,12 @@ mod tests {
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
             .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1 \
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason) \
              VALUES ('detection_only', 1, 'phase_1', 1, '2026-01-01T00:00:00Z', 'system', 'startup_seed')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
         let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
 
         // request_total_count absent → null
@@ -2378,30 +2374,26 @@ mod tests {
             .await
             .unwrap();
         // Enable detection_only rollout control — this previously triggered writes.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1 \
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason) \
              VALUES ('detection_only', 1, 'phase_1', 1, '2026-01-01T00:00:00Z', 'system', 'startup_seed')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         // Pre-seed a readback row with projection_generation=1.
         let now_str = chrono::Utc::now().to_rfc3339();
         let readback_json = r#"{"schema_version":"p080_readback_v1","run_id":"r","stage_id":"s","work_item_id":"w","stale_class":"acp_startup_stale","running_truth":"stale_suspected"}"#;
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_readback_heartbeats_v1 \
              (run_id, stage_id, work_item_id, stale_class, projection_generation, \
               projection_updated_at, projection_integrity, readback_json, updated_at) \
              VALUES ('r', 's', 'w', 'acp_startup_stale', 1, ?1, 'valid', ?2, ?3)",
-        )
-        .bind(&now_str)
-        .bind(readback_json)
-        .bind(&now_str)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now_str,
+            readback_json,
+            &now_str,
+        );
 
         let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
         let result = execute(
@@ -2416,12 +2408,10 @@ mod tests {
 
         // Verify the readback row projection_generation was NOT incremented.
         // An increment would indicate the classifier wrote to the table, violating read-only.
-        let gen: i64 = sqlx::query_scalar(
+        let gen: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT projection_generation FROM p080_readback_heartbeats_v1 WHERE run_id='r'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(gen, 1, "diagnostics.get must not modify the readback table");
     }
 
@@ -2724,20 +2714,18 @@ mod tests {
             "repair_idempotency_key": null
         }))
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES ('00000000-0000-0000-0000-000000000003', 's-secret',
                      '00000000-0000-0000-0000-000000000004', 'acp_startup_stale', 1,
                      ?1, 'valid', ?2, ?3)",
-        )
-        .bind(&now_str)
-        .bind(&poisoned_json)
-        .bind(&now_str)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now_str,
+            &poisoned_json,
+            &now_str,
+        );
 
         let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
         let result = execute(
@@ -2805,20 +2793,18 @@ mod tests {
             "repair_idempotency_key": null
         }))
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES ('00000000-0000-0000-0000-000000000005', 's-key',
                      '00000000-0000-0000-0000-000000000006', 'acp_startup_stale', 1,
                      ?1, 'valid', ?2, ?3)",
-        )
-        .bind(&now_str)
-        .bind(&poisoned_json)
-        .bind(&now_str)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now_str,
+            &poisoned_json,
+            &now_str,
+        );
 
         let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
         let result = execute(
@@ -2887,20 +2873,18 @@ mod tests {
             "repair_idempotency_key": repair_key
         }))
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES ('00000000-0000-0000-0000-000000000105', 's-public-safe',
                      '00000000-0000-0000-0000-000000000106', 'acp_startup_stale', 1,
                      ?1, 'valid', ?2, ?3)",
-        )
-        .bind(&now_str)
-        .bind(&readback_json)
-        .bind(&now_str)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now_str,
+            &readback_json,
+            &now_str,
+        );
 
         let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
         let result = execute(
@@ -2941,14 +2925,12 @@ mod tests {
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
             .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1 \
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason) \
              VALUES ('detection_only', 1, 'phase_1', 1, '2026-01-01T00:00:00Z', 'system', 'operator_change')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         let now_str = chrono::Utc::now().to_rfc3339();
         // Inject a tampered row: operator_message holds an Object (not a string).
@@ -2967,19 +2949,17 @@ mod tests {
             "repair_idempotency_key": null
         }))
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES ('r-tamper', 's-tamper', 'w-tamper', 'acp_startup_stale', 1,
                      ?1, 'valid', ?2, ?3)",
-        )
-        .bind(&now_str)
-        .bind(&tampered_json)
-        .bind(&now_str)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now_str,
+            &tampered_json,
+            &now_str,
+        );
 
         let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
         let result = execute(
@@ -3031,14 +3011,12 @@ mod tests {
             .await
             .unwrap();
         // Also enable detection_only so diagnostics route proceeds.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1 \
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason) \
              VALUES ('detection_only', 1, 'phase_1', 1, '2026-01-01T00:00:00Z', 'system', 'startup_seed')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
         // Scoped principal: run_scope includes the target run_id (SEC-P080-001).
         let mut principal =
             auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator);
@@ -3376,17 +3354,15 @@ mod tests {
         phase: &str,
         generation: i64,
     ) {
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason)
              VALUES (?1, 1, ?2, ?3, '2026-01-01T00:00:00Z', 'system', 'operator_change')",
-        )
-        .bind(class)
-        .bind(phase)
-        .bind(generation)
-        .execute(pool)
-        .await
-        .unwrap();
+            class,
+            phase,
+            generation,
+        );
     }
 
     async fn insert_stale_readback(
@@ -3419,22 +3395,20 @@ mod tests {
             "evidence_marker_hash": null, "repair_idempotency_key": null
         }))
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES (?1, ?2, ?3, ?4, 1, ?5, 'valid', ?6, ?7)",
-        )
-        .bind(run_id)
-        .bind(stage_id)
-        .bind(work_item_id)
-        .bind(stale_class)
-        .bind(&now_str)
-        .bind(&readback_json)
-        .bind(&now_str)
-        .execute(pool)
-        .await
-        .unwrap();
+            run_id,
+            stage_id,
+            work_item_id,
+            stale_class,
+            &now_str,
+            &readback_json,
+            &now_str,
+        );
     }
 
     async fn insert_running_invoke_agent_for_repair(
@@ -3464,56 +3438,47 @@ mod tests {
         let idea_id = format!("idea-{work_item_id}");
         let stage_execution_id = format!("stage-exec-{work_item_id}");
         let agent_execution_id = format!("agent-exec-{work_item_id}");
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO ideas (id, title, body, status, created_at)
              VALUES (?1, 'P080 repair', 'body', 'draft', ?2)",
-        )
-        .bind(&idea_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &idea_id,
+            &now,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO runs
              (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
              VALUES (?1, ?2, 'running', 'wf', 'Workflow', '/tmp/ws', '/tmp/artifacts', ?3)",
-        )
-        .bind(run_id)
-        .bind(&idea_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            run_id,
+            &idea_id,
+            &now,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO stage_executions
              (id, run_id, stage_id, label, status, started_at)
              VALUES (?1, ?2, ?3, 'Stage', 'running', ?4)",
-        )
-        .bind(&stage_execution_id)
-        .bind(run_id)
-        .bind(stage_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &stage_execution_id,
+            run_id,
+            stage_id,
+            &now,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO agent_executions
              (id, stage_execution_id, agent_id, provider, model, status, started_at)
              VALUES (?1, ?2, 'agent', 'codex', 'model', 'running', ?3)",
-        )
-        .bind(&agent_execution_id)
-        .bind(&stage_execution_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &agent_execution_id,
+            &stage_execution_id,
+            &now,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO work_items
              (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at)
              VALUES (?1, 'invoke_agent', ?2, 'running', ?3, ?4, ?5, ?5, ?5)",
-        )
-        .bind(work_item_id)
-        .bind(
+            work_item_id,
             serde_json::json!({
                 "stage_execution_id": stage_execution_id,
                 "p058_claimed": {
@@ -3521,13 +3486,10 @@ mod tests {
                 }
             })
             .to_string(),
-        )
-        .bind(run_id)
-        .bind(stage_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
+            run_id,
+            stage_id,
+            &now,
+        );
         insert_stale_readback_for_class(pool, run_id, stage_id, work_item_id, stale_class).await;
     }
 
@@ -3755,57 +3717,46 @@ mod tests {
             .await
             .unwrap();
         enable_rollout_class(&pool, "detection_only").await;
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason)
              VALUES ('acp_startup_stale', 1, 'phase_2', 2, '2026-01-01T00:00:00Z', 'system', 'phase_promotion')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         let now = chrono::Utc::now().to_rfc3339();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO ideas (id, title, body, status, created_at)
              VALUES ('idea-p080-mcp-repair', 'P080 repair', 'body', 'draft', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO runs
              (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
              VALUES ('run-p080-mcp-repair', 'idea-p080-mcp-repair', 'running', 'wf', 'Workflow', '/tmp/ws', '/tmp/artifacts', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO stage_executions
              (id, run_id, stage_id, label, status, started_at)
              VALUES ('stage-exec-p080-mcp-repair', 'run-p080-mcp-repair', 'stage-p080-mcp-repair', 'Stage', 'running', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO agent_executions
              (id, stage_execution_id, agent_id, provider, model, status, started_at)
              VALUES ('agent-exec-p080-mcp-repair', 'stage-exec-p080-mcp-repair', 'agent', 'codex', 'model', 'running', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO work_items
              (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at)
              VALUES ('work-p080-mcp-repair', 'invoke_agent', ?1, 'running', 'run-p080-mcp-repair', 'stage-p080-mcp-repair', ?2, ?2, ?2)",
-        )
-        .bind(
             serde_json::json!({
                 "stage_execution_id": "stage-exec-p080-mcp-repair",
                 "p058_claimed": {
@@ -3813,11 +3764,8 @@ mod tests {
                 }
             })
             .to_string(),
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now,
+        );
         insert_stale_readback(
             &pool,
             "run-p080-mcp-repair",
@@ -3857,22 +3805,18 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(work_status, "pending");
-        let agent_status: String = sqlx::query_scalar(
+        let agent_status: String = sqlite_fixture::scalar!(
+            &pool,
             "SELECT status FROM agent_executions WHERE id = 'agent-exec-p080-mcp-repair'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(agent_status, "cancelled");
 
-        let dedup_count: i64 = sqlx::query_scalar(
+        let dedup_count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p080_operator_request_dedup_v1
              WHERE operator_request_dedup_key = 'dedup-p080-mcp-repair'
                AND response_json LIKE '%\"decision\":\"repaired\"%'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(
             dedup_count, 1,
             "repair mutation and replay response must commit atomically"
@@ -3970,13 +3914,11 @@ mod tests {
             .unwrap();
         assert_eq!(second, first);
 
-        let repaired_events: i64 = sqlx::query_scalar(
+        let repaired_events: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p080_reconciliation_events_v1
              WHERE run_id='run-p2-03' AND work_item_id='wi-p2-03' AND decision='repaired'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(
             repaired_events, 1,
             "dedup replay must not write a second repair event"
@@ -4176,13 +4118,11 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(status, "running");
-        let dedup_count: i64 = sqlx::query_scalar(
+        let dedup_count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p080_operator_request_dedup_v1
              WHERE operator_request_dedup_key = 'dedup-sched-02'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(dedup_count, 0);
     }
 
@@ -4213,12 +4153,10 @@ mod tests {
         )
         .await
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "UPDATE work_items SET status = 'pending' WHERE id = 'wi-predicate-witness-01'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
         let result = execute(
@@ -4244,13 +4182,11 @@ mod tests {
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "predicate_revalidation_failed");
         assert_ne!(result["detail"]["actual_predicate_hash"], stale_hash);
-        let dedup_count: i64 = sqlx::query_scalar(
+        let dedup_count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p080_operator_request_dedup_v1
              WHERE operator_request_dedup_key = 'dedup-predicate-witness-01'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(dedup_count, 0);
     }
 
@@ -4311,10 +4247,7 @@ mod tests {
         assert_eq!(second["code"], "idempotency_conflict");
 
         let second_work_status: String =
-            sqlx::query_scalar("SELECT status FROM work_items WHERE id = 'wi-fp-02'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            sqlite_fixture::scalar!(&pool, "SELECT status FROM work_items WHERE id = 'wi-fp-02'");
         assert_eq!(
             second_work_status, "running",
             "conflicting dedup key must fail before mutating the second target"
@@ -4378,13 +4311,11 @@ mod tests {
             "stale predicate mismatch must reject before requeue mutation"
         );
 
-        let dedup_count: i64 = sqlx::query_scalar(
+        let dedup_count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p080_operator_request_dedup_v1
              WHERE operator_request_dedup_key = 'dedup-predicate-mismatch-01'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(
             dedup_count, 0,
             "failed predicate revalidation must not consume the operator dedup key"
@@ -4530,14 +4461,12 @@ mod tests {
             .expect("in-memory pool");
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_1", 1).await;
         enable_rollout_class(&pool, "detection_only").await;
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1 \
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason) \
              VALUES ('live_disable', 0, 'phase_0', 1, '2026-01-01T00:00:00Z', 'system', 'startup_seed')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
         insert_stale_readback(&pool, "run-ld-01", "stage-ld-01", "wi-ld-01").await;
 
         let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);

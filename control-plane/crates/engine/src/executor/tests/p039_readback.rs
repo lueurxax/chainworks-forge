@@ -341,10 +341,7 @@ async fn p039_nonempty_report_and_receipt_persist_middle_chain_provenance() {
     assert_eq!(std::fs::read(receipt_path).unwrap(), before_receipt);
     assert_eq!(artifacts::list_by_run(&pool, b).await.unwrap().len(), 2);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agent_executions")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM agent_executions"),
         0
     );
     pool.close().await;

@@ -10311,23 +10311,21 @@ mod tests {
         stages::insert(pool, &stage).await.unwrap();
 
         let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             r#"INSERT INTO agent_executions
                (id, stage_execution_id, agent_id, provider, provider_family, model, status,
                 started_at, completed_at, owner_kind, owner_id)
                VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2)"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind(failed.agent_id)
-        .bind(failed.provider)
-        .bind(failed.family)
-        .bind(failed.model)
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(pool)
-        .await
-        .unwrap();
+            failed_exec_id.to_string(),
+            stage_id.to_string(),
+            failed.agent_id,
+            failed.provider,
+            failed.family,
+            failed.model,
+            Utc::now().to_rfc3339(),
+            Utc::now().to_rfc3339(),
+        );
         let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
         facts.failure_kind = Some(failed.failure);
         facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
@@ -10612,23 +10610,21 @@ mod tests {
         .await;
 
         let codex_quota_exec_id = AgentExecutionId::new();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO agent_executions
                (id, stage_execution_id, agent_id, provider, provider_family, model, status,
                 started_at, completed_at, owner_kind, owner_id)
                VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2)"#,
-        )
-        .bind(codex_quota_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("codex_acp")
-        .bind("codex")
-        .bind("gpt-5.6")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+            codex_quota_exec_id.to_string(),
+            stage_id.to_string(),
+            "proposal_reviewer_product_owner",
+            "codex_acp",
+            "codex",
+            "gpt-5.6",
+            Utc::now().to_rfc3339(),
+            Utc::now().to_rfc3339(),
+        );
         agent_retry_budget_ledger::upsert_quota_failure(
             &pool,
             run_id,
@@ -10896,23 +10892,21 @@ mod tests {
         stages::insert(&pool, &stage).await.unwrap();
 
         let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO agent_executions
                (id, stage_execution_id, agent_id, provider, provider_family, model, status,
                 started_at, completed_at, owner_kind, owner_id)
                VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2)"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("sonnet")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+            failed_exec_id.to_string(),
+            stage_id.to_string(),
+            "proposal_reviewer_product_owner",
+            "claude_acp",
+            "claude",
+            "sonnet",
+            Utc::now().to_rfc3339(),
+            Utc::now().to_rfc3339(),
+        );
         let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
         facts.failure_kind = Some(AgentFailureKind::MissingRequiredOutputs);
         facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
@@ -11065,23 +11059,21 @@ mod tests {
         );
 
         let retry_exec_id = AgentExecutionId::new();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO agent_executions
                (id, stage_execution_id, agent_id, provider, provider_family, model, status,
                 started_at, completed_at, owner_kind, owner_id)
                VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'completed', ?7, ?8, 'stage_execution', ?2)"#,
-        )
-        .bind(retry_exec_id.to_string())
-        .bind(retry_stage.id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("codex_acp")
-        .bind("codex")
-        .bind("gpt-5.6")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+            retry_exec_id.to_string(),
+            retry_stage.id.to_string(),
+            "proposal_reviewer_product_owner",
+            "codex_acp",
+            "codex",
+            "gpt-5.6",
+            Utc::now().to_rfc3339(),
+            Utc::now().to_rfc3339(),
+        );
         let mut retry_facts = AgentExecutionRuntimeFacts::defaults_for(retry_exec_id, Utc::now());
         retry_facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
         retry_facts.valid_required_outputs = true;
@@ -11120,16 +11112,14 @@ mod tests {
             "agent_execution_id": retry_exec_id.to_string(),
             "artifact_claim_key": claim_key,
         });
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"UPDATE work_items
                SET status = 'running', payload_json = ?1
                WHERE id = ?2"#,
-        )
-        .bind(serde_json::to_string(&retry_payload).unwrap())
-        .bind(&retry_invokes[0].id)
-        .execute(&pool)
-        .await
-        .unwrap();
+            serde_json::to_string(&retry_payload).unwrap(),
+            &retry_invokes[0].id,
+        );
 
         db::repos::work_items::complete(&pool, &retry_invokes[0].id)
             .await
@@ -11344,7 +11334,8 @@ mod tests {
         stages::insert(&pool, &stage).await.unwrap();
 
         let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO agent_executions
                (id, stage_execution_id, agent_id, provider, provider_family, model, status,
                 started_at, completed_at, owner_kind, owner_id,
@@ -11355,18 +11346,15 @@ mod tests {
                        'reviewer_escalation', 'sha256:p058-test', 'primary_retry',
                        'same_backend_retry', 'contract_output_failure',
                        'escalation_blocker_digest_v1', 'ledger-p058-scheduler')"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("sonnet")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+            failed_exec_id.to_string(),
+            stage_id.to_string(),
+            "proposal_reviewer_product_owner",
+            "claude_acp",
+            "claude",
+            "sonnet",
+            Utc::now().to_rfc3339(),
+            Utc::now().to_rfc3339(),
+        );
         let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
         facts.failure_kind = Some(AgentFailureKind::MissingRequiredOutputs);
         facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
@@ -11884,7 +11872,8 @@ mod tests {
         stages::insert(&pool, &stage).await.unwrap();
 
         let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO agent_executions
                (id, stage_execution_id, agent_id, provider, provider_family, model, status,
                 started_at, completed_at, owner_kind, owner_id,
@@ -11895,18 +11884,15 @@ mod tests {
                        'reviewer_escalation', 'sha256:p058-pause', 'human_pause',
                        'pause', 'contract_output_failure',
                        'escalation_blocker_digest_v1', 'ledger-p058-pause')"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("sonnet")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+            failed_exec_id.to_string(),
+            stage_id.to_string(),
+            "proposal_reviewer_product_owner",
+            "claude_acp",
+            "claude",
+            "sonnet",
+            Utc::now().to_rfc3339(),
+            Utc::now().to_rfc3339(),
+        );
         let now = Utc::now();
         escalation::insert_ledger(
             &pool,
@@ -12265,10 +12251,7 @@ mod tests {
             .expect_err("V1 owner prompt without mission context must fail")
             .to_string();
         assert!(error.contains("exactly one"));
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let work_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
         assert_eq!(work_count, 0);
     }
 
@@ -12293,10 +12276,7 @@ mod tests {
             .expect_err("corrupted frozen snapshot must fail before stage/provider work")
             .to_string();
         assert!(error.contains("stored snapshot digest mismatch"));
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let work_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
         assert_eq!(work_count, 0);
     }
 
@@ -12342,15 +12322,9 @@ mod tests {
             .await
             .expect("dynamic finalizer failure must settle durably");
         assert_eq!(enqueued, 0);
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let work_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
         let materialization_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM dynamic_materialization_records")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM dynamic_materialization_records");
         assert_eq!(work_count, 0);
         assert_eq!(materialization_count, 0);
         let persisted_stage = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
@@ -12405,15 +12379,9 @@ mod tests {
             .validation_failure_json
             .as_deref()
             .is_some_and(|failure| failure.contains("mission_context_source_missing")));
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let work_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
         let materialization_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM dynamic_materialization_records")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM dynamic_materialization_records");
         assert_eq!(work_count, 0);
         assert_eq!(materialization_count, 0);
     }
@@ -12451,10 +12419,7 @@ mod tests {
         runs::insert(&pool, &run).await.unwrap();
         stages::insert(&pool, &stage).await.unwrap();
         let mut connection = pool.acquire().await.unwrap();
-        sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&mut *connection, "PRAGMA foreign_keys = OFF");
         sqlx::query("DELETE FROM ideas WHERE id = ?1")
             .bind(run.idea_id.to_string())
             .execute(&mut *connection)
@@ -12474,10 +12439,7 @@ mod tests {
             .as_deref()
             .is_some_and(|failure| failure.contains("mission_context_source_missing")));
         assert_eq!(persisted_run.status, RunStatus::Blocked);
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let work_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
         assert_eq!(work_count, 0);
     }
 
@@ -12534,15 +12496,9 @@ mod tests {
             .await
             .expect("late finalizer failure must settle the complete fan-out");
         assert_eq!(enqueued, 0);
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let work_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
         let materialization_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM dynamic_materialization_records")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM dynamic_materialization_records");
         assert_eq!(work_count, 0, "no earlier reviewer may escape");
         assert_eq!(materialization_count, 0, "no partial marker may escape");
         assert_eq!(
@@ -12583,13 +12539,11 @@ mod tests {
         ideas::insert(&pool, &retry_idea).await.unwrap();
         runs::insert(&pool, &retry_run).await.unwrap();
         stages::insert(&pool, &retry_stage).await.unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "CREATE TRIGGER fail_second_dynamic_work BEFORE INSERT ON work_items \
              WHEN NEW.id LIKE '%:1' BEGIN SELECT RAISE(ABORT, 'dynamic work failpoint'); END",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         let error = orchestrator
             .materialize_dynamic_parallel(
@@ -12609,13 +12563,11 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        let retry_materialization_count: i64 = sqlx::query_scalar(
+        let retry_materialization_count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM dynamic_materialization_records WHERE run_id = ?1",
-        )
-        .bind(retry_run_id.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            retry_run_id.to_string(),
+        );
         assert_eq!(retry_work_count, 0);
         assert_eq!(retry_materialization_count, 0);
         assert_eq!(
@@ -12627,10 +12579,7 @@ mod tests {
             StageStatus::Running
         );
 
-        sqlx::query("DROP TRIGGER fail_second_dynamic_work")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "DROP TRIGGER fail_second_dynamic_work");
         assert_eq!(
             orchestrator
                 .materialize_dynamic_parallel(
@@ -12666,13 +12615,11 @@ mod tests {
         ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
         stages::insert(&pool, &stage).await.unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "CREATE TRIGGER fail_dynamic_run_block BEFORE UPDATE OF status ON runs \
              WHEN NEW.status = 'blocked' BEGIN SELECT RAISE(ABORT, 'settlement failpoint'); END",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         let error = orchestrator
             .block_dynamic_prompt_finalization_failure(
@@ -12695,10 +12642,7 @@ mod tests {
             RunStatus::Running
         );
 
-        sqlx::query("DROP TRIGGER fail_dynamic_run_block")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "DROP TRIGGER fail_dynamic_run_block");
         orchestrator
             .block_dynamic_prompt_finalization_failure(
                 run_id,
@@ -12772,14 +12716,8 @@ mod tests {
             .to_string();
         assert!(error.contains("mission_context_input_too_large"));
         let mediation_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM lead_conflict_mediations")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM lead_conflict_mediations");
+        let work_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
         let (status, mediation_record_id): (String, Option<String>) = sqlx::query_as(
             "SELECT status, mediation_record_id FROM workflow_conflicts WHERE conflict_id = ?1",
         )
@@ -15291,10 +15229,7 @@ permission_profiles:
                             .status,
                         RunStatus::Running
                     );
-                    sqlx::query("DROP TRIGGER retry_settlement_failpoint")
-                        .execute(&pool)
-                        .await
-                        .unwrap();
+                    sqlite_fixture::execute!(&pool, "DROP TRIGGER retry_settlement_failpoint");
                 } else {
                     let stage_status = if tamper == Some("cancelled") {
                         StageStatus::Skipped

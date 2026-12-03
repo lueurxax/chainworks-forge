@@ -11,13 +11,11 @@ async fn fixture() -> (sqlx::SqlitePool, RunId, Principal, tempfile::TempDir) {
         .unwrap();
     let source = RunId::new();
     let idea = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'I','B','2026-09-20T00:00:00Z')",
-    )
-    .bind(&idea)
-    .execute(&pool)
-    .await
-    .unwrap();
+        &idea,
+    );
     sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','w','W','/repo','/meta','2026-09-20T00:00:00Z')").bind(source.to_string()).bind(&idea).execute(&pool).await.unwrap();
     let mut operator = Principal::new("p039-operator", PrincipalClass::Operator);
     operator.tool_capabilities.extend([
@@ -124,10 +122,7 @@ async fn service_preview_returns_typed_hold_without_a_write_or_invented_plan() {
     assert_eq!(result["source_run_id"], source.to_string());
     assert!(result.get("plan_sha256").is_none());
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuation_commands")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuation_commands"),
         0
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -253,10 +248,7 @@ async fn missing_prepared_material_is_a_readback_hold_not_internal_or_repair() {
         .await
         .is_err());
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -322,12 +314,11 @@ async fn disabled_service_can_abort_queued_work_and_replay_after_fence_release()
         "blocked"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')"
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &pool,
+            "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')",
+        ),
         0
     );
 }
@@ -371,10 +362,7 @@ async fn scoped_identity_cannot_read_foreign_operations_or_mutate_even_with_exac
         );
     }
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuation_commands")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuation_commands"),
         0
     );
 }

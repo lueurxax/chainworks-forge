@@ -141,26 +141,19 @@ async fn stopped_lane_denies_service_prepare_without_a_reservation_or_fence() {
     );
     assert_eq!(result["denial"]["code"], "continuation_capacity");
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuations")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_execution_fences")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_execution_fences"),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE kind='prepare_run_continuation'"
-        )
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM work_items WHERE kind='prepare_run_continuation'",
+        ),
         0
     );
     assert_eq!(std::fs::read_dir(&f.owned).unwrap().count(), 0);
@@ -192,13 +185,12 @@ async fn durable_reservation_denials_release_every_preacquired_lane_permit() {
     drop(permits);
     assert!(service.lane.try_reserve().is_ok());
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM run_continuations WHERE source_run_id=?"
-        )
-        .bind(f.input.source_run_id.to_string())
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM run_continuations WHERE source_run_id=?",
+            f.input.source_run_id.to_string(),
+        ),
         0
     );
     assert!(
@@ -300,10 +292,7 @@ async fn service_reconcile_completes_settled_abort_and_replays_original_results(
         "blocked"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(
@@ -366,13 +355,12 @@ async fn service_reconcile_keeps_settled_unknown_abort_effects_fenced() {
     assert!(!current.worker_claimed);
     assert_eq!(current.phase, "aborting");
     assert!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=? AND status='unknown'"
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=? AND status='unknown'",
+            &op.operation_id,
         )
-        .bind(&op.operation_id)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap()
             > 0
     );
     let root = f.owned.join(&op.operation_id);
