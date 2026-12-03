@@ -42,6 +42,8 @@ Earlier revisions remain available in Git.
 For offline lookup, take the commit and original path from an archive link and
 run `git show '<commit>:<path>'` from the repository.
 
+The [September engineering reports](evidence/september-2026-engineering-reports.md) index the original Xcode, run-triage and recovery verification records.
+
 ## Features
 
 The [reference index](reference/README.md) lists implemented subsystems and their contracts. Use these entry points for a particular task.
