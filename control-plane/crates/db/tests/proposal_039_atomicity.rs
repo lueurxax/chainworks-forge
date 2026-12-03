@@ -1,3 +1,6 @@
+#[path = "../../../test-support/carry-forward/storage.rs"]
+#[allow(dead_code)]
+mod continuation_fixture;
 use db::repos::{
     run_continuation_commands::{self as commands, CommandIdentity},
     run_continuation_inputs::PreparedInput,
@@ -55,34 +58,14 @@ async fn prepared(pool: &SqlitePool) -> (c::Continuation, Run, PreparedInput) {
         .await
         .unwrap()
         .unwrap();
-    c::begin_step(
+    let op = continuation_fixture::finish_preparation(
         pool,
         &op.operation_id,
         claim.generation,
         "selected_inputs_and_target",
-        "{}",
-        "owned",
-    )
-    .await
-    .unwrap();
-    c::finish_step(
-        pool,
-        &op.operation_id,
-        claim.generation,
-        "selected_inputs_and_target",
-        &"d".repeat(64),
-    )
-    .await
-    .unwrap();
-    let op = c::mark_prepared(
-        pool,
-        &op.operation_id,
-        claim.generation,
         "manifest.json",
-        &"d".repeat(64),
     )
-    .await
-    .unwrap();
+    .await;
     let mut successor = db::repos::runs::find_by_id(pool, source)
         .await
         .unwrap()

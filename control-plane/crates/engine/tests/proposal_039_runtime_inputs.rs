@@ -634,11 +634,7 @@ async fn valid_successor_output_wins_but_newer_invalid_output_does_not_gain_auth
         output_for_predicate, resolve_task_inputs, InputOrigin, OutputResolution,
     };
     let (f, m, run) = activated().await;
-    let seed = m
-        .inputs
-        .iter()
-        .find(|i| i.role == EntryRole::ExecutionSeed)
-        .unwrap();
+    let seed = p039_fixture::input_by_role(&m, EntryRole::ExecutionSeed);
     let path = m.workspace.metadata_root.join(&seed.target_relative_path);
     let fresh = b"# Fresh proposal\nCurrent successor output.\n";
     fs::write(&path, fresh).unwrap();
@@ -693,11 +689,7 @@ async fn installed_input_tamper_and_reference_alias_cannot_become_normal_input()
     use engine::run_carry_forward::inputs::resolve_task_inputs;
     let (f, m, run) = activated().await;
     let task = &m.target.plan.states["state_4_proposal_reviewed"].tasks[0];
-    let reference = m
-        .inputs
-        .iter()
-        .find(|i| i.role == EntryRole::ReferenceOnly)
-        .unwrap();
+    let reference = p039_fixture::input_by_role(&m, EntryRole::ReferenceOnly);
     sqlx::query("UPDATE run_continuation_inputs SET target_relative_path='proposals/current/proposal.md' WHERE input_id=?")
         .bind(reference.input_id.to_string()).execute(&f.pool).await.expect_err("unique operation path");
     sqlx::query("UPDATE run_continuation_inputs SET source_schema='unknown' WHERE input_id=?")
@@ -714,11 +706,7 @@ async fn installed_input_tamper_and_reference_alias_cannot_become_normal_input()
 async fn missing_uninstalled_changed_and_symlinked_seed_fail_closed() {
     use engine::run_carry_forward::inputs::{resolve_execution_input, InputOrigin};
     let (f, m, run) = activated().await;
-    let seed = m
-        .inputs
-        .iter()
-        .find(|i| i.role == EntryRole::ExecutionSeed)
-        .unwrap();
+    let seed = p039_fixture::input_by_role(&m, EntryRole::ExecutionSeed);
     let path = m.workspace.metadata_root.join(&seed.target_relative_path);
     let original = fs::read(&path).unwrap();
     let selected = resolve_execution_input(&f.pool, &run, &m.target.plan, "proposal_current")
@@ -806,11 +794,7 @@ async fn mandatory_reference_content_is_hash_bound_and_never_silently_omitted() 
     use engine::run_carry_forward::inputs::resolve_task_inputs;
     let (f, m, run) = activated().await;
     let task = &m.target.plan.states["state_4_proposal_reviewed"].tasks[0];
-    let reference = m
-        .inputs
-        .iter()
-        .find(|i| i.role == EntryRole::ReferenceOnly)
-        .unwrap();
+    let reference = p039_fixture::input_by_role(&m, EntryRole::ReferenceOnly);
     fs::write(
         m.workspace
             .metadata_root

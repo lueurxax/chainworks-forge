@@ -1,3 +1,9 @@
+#[path = "../../../test-support/carry-forward/storage.rs"]
+#[allow(dead_code)]
+mod continuation_fixture;
+#[path = "fixtures/registered_pool.rs"]
+mod registered_pool;
+
 use db::repos::{
     run_continuation_inputs::{self as inputs, PreparedInput},
     run_continuations as c,
@@ -9,13 +15,7 @@ use domain::{
 
 #[tokio::test]
 async fn prepared_inputs_validate_immediate_source_without_fabricating_outputs() {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+    let pool = registered_pool::registered_pool().await;
     let source = RunId::new();
     let idea = uuid::Uuid::new_v4();
     let artifact = ArtifactId::new();
@@ -35,17 +35,7 @@ async fn prepared_inputs_validate_immediate_source_without_fabricating_outputs()
     }
     let op = c::reserve(
         &pool,
-        &c::Reservation {
-            source_run_id: source.to_string(),
-            caller_fingerprint: "operator".into(),
-            caller_request_id: uuid::Uuid::new_v4().to_string(),
-            intent_sha256: "a".repeat(64),
-            plan_ref: "plan.json".into(),
-            plan_sha256: "b".repeat(64),
-            target_ref: "target.json".into(),
-            source_witness_sha256: "c".repeat(64),
-            reason: "test".into(),
-        },
+        &continuation_fixture::reservation(source.to_string(), "test"),
     )
     .await
     .unwrap();
@@ -53,34 +43,14 @@ async fn prepared_inputs_validate_immediate_source_without_fabricating_outputs()
         .await
         .unwrap()
         .unwrap();
-    c::begin_step(
+    let op = continuation_fixture::finish_preparation(
         &pool,
         &op.operation_id,
         claim.generation,
         "manifest",
-        "{}",
-        "owned",
-    )
-    .await
-    .unwrap();
-    c::finish_step(
-        &pool,
-        &op.operation_id,
-        claim.generation,
-        "manifest",
-        &"d".repeat(64),
-    )
-    .await
-    .unwrap();
-    let op = c::mark_prepared(
-        &pool,
-        &op.operation_id,
-        claim.generation,
         "manifest.json",
-        &"d".repeat(64),
     )
-    .await
-    .unwrap();
+    .await;
     let input = PreparedInput {
         input_id: uuid::Uuid::new_v4(),
         ordinal: 0,

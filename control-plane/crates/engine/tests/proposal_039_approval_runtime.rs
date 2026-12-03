@@ -1,5 +1,11 @@
 //! Provider-free ordinary approval integration against a real DB and Git checkout.
 
+#[path = "p039_fixture/repository.rs"]
+#[allow(dead_code)]
+mod repository;
+#[path = "p039_fixture/successor.rs"]
+mod successor;
+
 use chrono::Utc;
 use db::repos::{
     approvals, run_continuation_approvals as bindings, run_continuations as continuations, runs,
@@ -13,15 +19,12 @@ use domain::{
     run_carry_forward::ContentDigest,
 };
 use engine::run_carry_forward::{
-    preview::{
-        preview, InputReference, PreviewInput, PreviewOutcome, PreviewSelection, PreviewTarget,
-    },
-    read_verified_manifest, CarryForwardFinalizer, PreparationJob, PreparationLane,
+    preview::{self as preview_types, preview, InputReference, PreviewOutcome},
+    read_verified_manifest,
 };
 use engine::{command_handler::CommandHandler, orchestrator::Orchestrator, work_queue::WorkQueue};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command as Process,
@@ -32,39 +35,6 @@ use uuid::Uuid;
 const REVIEW: &str = "state_4_proposal_reviewed";
 const GATE: &str = "state_6_implementation_approval";
 const PREPARE: &str = "state_7_implementation_started";
-
-fn git(root: &Path, args: &[&str]) {
-    let output = Process::new("/usr/bin/git")
-        .current_dir(root)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-fn copy_tree(source: &Path, destination: &Path) {
-    fs::create_dir_all(destination).unwrap();
-    for item in fs::read_dir(source).unwrap() {
-        let item = item.unwrap();
-        if item.file_type().unwrap().is_dir() {
-            copy_tree(&item.path(), &destination.join(item.file_name()));
-        } else {
-            fs::copy(item.path(), destination.join(item.file_name())).unwrap();
-        }
-    }
-}
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -243,7 +213,7 @@ for line in sys.stdin:
         fs::create_dir_all(&root).unwrap();
         fs::create_dir(&owned).unwrap();
         let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        copy_tree(
+        repository::copy_tree(
             &repository.join("examples/agents"),
             &root.join("examples/agents"),
         );
@@ -273,20 +243,7 @@ for line in sys.stdin:
             fs::create_dir_all(root.join(&path).parent().unwrap()).unwrap();
             fs::copy(repository.join(&path), root.join(path)).unwrap();
         }
-        git(&root, &["init", "-q"]);
-        git(&root, &["add", "."]);
-        git(
-            &root,
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "commit",
-                "-qm",
-                "fixture base",
-            ],
-        );
+        repository::commit_fixture_base(&root, "fixture base");
         let pool = db::pool::create_pool(&format!(
             "sqlite://{}?mode=rwc",
             base.join("fixture.db").display()
@@ -350,25 +307,12 @@ for line in sys.stdin:
             .bind(ContentDigest::of(&seed).as_str().trim_start_matches("sha256:")).bind(seed.len() as i64).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
         let preview = preview(
             &pool,
-            PreviewInput {
-                source_run_id: source,
-                target: PreviewTarget {
-                    workflow_yaml_path: "examples/workflows/current.yaml".into(),
-                    agent_catalog_yaml_path: "examples/agents/agents.yaml".into(),
-                    expected_workflow_snapshot_hash: None,
-                    expected_catalog_snapshot_hash: None,
-                    delivery_configuration_json: serde_json::to_string(&delivery).unwrap(),
-                },
-                selection: PreviewSelection {
-                    proposal_input: InputReference::Artifact { id: seed_id },
-                    reference_inputs: vec![],
-                    include_dirty_work: true,
-                    excluded_workspace_paths: BTreeMap::new(),
-                },
-                profile: "implementation_restart_v1".into(),
-                cursor: None,
-                limit: None,
-            },
+            repository::preview_input(
+                source,
+                serde_json::to_string(&delivery).unwrap(),
+                InputReference::Artifact { id: seed_id },
+                None,
+            ),
         )
         .await
         .unwrap();
@@ -376,67 +320,11 @@ for line in sys.stdin:
             PreviewOutcome::Page { prepared, .. } => prepared,
             other => panic!("{other:?}"),
         };
-        let op = continuations::reserve_checked(
-            &pool,
-            &continuations::Reservation {
-                source_run_id: source.to_string(),
-                caller_fingerprint: "approval-test".into(),
-                caller_request_id: Uuid::new_v4().to_string(),
-                intent_sha256: "a".repeat(64),
-                plan_ref: "plan.json".into(),
-                plan_sha256: prepared
-                    .plan()
-                    .plan_sha256
-                    .as_str()
-                    .trim_start_matches("sha256:")
-                    .into(),
-                target_ref: "target.json".into(),
-                source_witness_sha256: prepared
-                    .source_witness()
-                    .semantic_sha256
-                    .as_str()
-                    .trim_start_matches("sha256:")
-                    .into(),
-                reason: "fixture".into(),
-            },
-            &owned,
-        )
-        .await
-        .unwrap();
-        let finalizer = Arc::new(CarryForwardFinalizer::new(prepared).unwrap());
-        let lane = PreparationLane::new(pool.clone());
-        let op = lane
-            .try_submit(PreparationJob::new(
-                Uuid::parse_str(&op.operation_id).unwrap(),
-                finalizer.workspace(),
-                owned,
-                finalizer,
-            ))
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
-        lane.shutdown().await.unwrap();
+        let op =
+            successor::prepare(&pool, source, prepared, owned, "approval-test", "fixture").await;
         assert_eq!(op.phase, "prepared", "{op:?}");
         let manifest = read_verified_manifest(&op).await.unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        db::repos::run_continuation_inputs::insert_tx(&mut tx, &op, &manifest.inputs)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        continuations::activate(
-            &pool,
-            &op.operation_id,
-            op.version,
-            op.manifest_sha256.as_deref().unwrap(),
-            &manifest.successor,
-        )
-        .await
-        .unwrap();
-        let run = runs::find_by_id(&pool, manifest.successor.id)
-            .await
-            .unwrap()
-            .unwrap();
+        let run = successor::activate(&pool, &op, &manifest).await;
         let events = engine::event_bus::new_bus(128);
         Self {
             _temp: temp,
@@ -1298,27 +1186,14 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
     let before: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT COUNT(*) FROM artifacts");
     let result = preview(
         &f.pool,
-        PreviewInput {
-            source_run_id: run.id,
-            target: PreviewTarget {
-                workflow_yaml_path: "examples/workflows/current.yaml".into(),
-                agent_catalog_yaml_path: "examples/agents/agents.yaml".into(),
-                expected_workflow_snapshot_hash: None,
-                expected_catalog_snapshot_hash: None,
-                delivery_configuration_json: run.delivery_configuration_json.clone().unwrap(),
+        repository::preview_input(
+            run.id,
+            run.delivery_configuration_json.clone().unwrap(),
+            InputReference::CarriedInput {
+                id: Uuid::parse_str(&seed.input_id).unwrap(),
             },
-            selection: PreviewSelection {
-                proposal_input: InputReference::CarriedInput {
-                    id: Uuid::parse_str(&seed.input_id).unwrap(),
-                },
-                reference_inputs: vec![],
-                include_dirty_work: true,
-                excluded_workspace_paths: BTreeMap::new(),
-            },
-            profile: "implementation_restart_v1".into(),
-            cursor: None,
-            limit: None,
-        },
+            None,
+        ),
     )
     .await
     .unwrap();

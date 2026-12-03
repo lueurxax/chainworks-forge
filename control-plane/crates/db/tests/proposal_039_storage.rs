@@ -1,13 +1,13 @@
+#[path = "../../../test-support/carry-forward/storage.rs"]
+#[allow(dead_code)]
+mod continuation_fixture;
+#[path = "fixtures/registered_pool.rs"]
+mod registered_pool;
+
 use sqlx::SqlitePool;
 
 async fn pool() -> SqlitePool {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+    let pool = registered_pool::registered_pool().await;
     sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ('00000000-0000-4000-8000-000000000039','Idea','Body','2026-09-20')").execute(&pool).await.unwrap();
     insert_run(&pool, "source", "blocked").await.unwrap();
     pool
@@ -139,19 +139,9 @@ async fn stale_step_generation_and_unknown_effects_cannot_authorize_abort() {
 
 #[tokio::test]
 async fn reservation_is_atomic_replays_original_identity_and_never_creates_a_run() {
-    use db::repos::run_continuations::{reserve, Reservation};
+    use db::repos::run_continuations::reserve;
     let pool = pool().await;
-    let request = Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "current policy".into(),
-    };
+    let request = reservation();
     let first = reserve(&pool, &request).await.unwrap();
     let replay = reserve(&pool, &request).await.unwrap();
     assert_eq!(first.operation_id, replay.operation_id);
@@ -250,20 +240,10 @@ async fn abort_command_replays_original_outcome_without_releasing_active_worker(
 
 #[tokio::test]
 async fn canonical_busy_work_prevents_reservation_without_partial_rows() {
-    use db::repos::run_continuations::{reserve, Reservation};
+    use db::repos::run_continuations::reserve;
     let pool = pool().await;
     sqlx::query("INSERT INTO work_items(id,kind,payload_json,run_id,created_at,scheduled_at) VALUES ('work','advance_run','{}','source','now','later')").execute(&pool).await.unwrap();
-    let request = Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "current policy".into(),
-    };
+    let request = reservation();
     assert!(reserve(&pool, &request)
         .await
         .unwrap_err()
@@ -283,17 +263,7 @@ async fn canonical_busy_work_prevents_reservation_without_partial_rows() {
 async fn preparation_claim_is_single_flight_and_restart_never_repeats_dispatched_step() {
     use db::repos::run_continuations as c;
     let pool = pool().await;
-    let request = c::Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "current policy".into(),
-    };
+    let request = reservation();
     let op = c::reserve(&pool, &request).await.unwrap();
     assert!(c::claim_preparation_for(&pool, "missing")
         .await
@@ -339,17 +309,7 @@ async fn preparation_claim_is_single_flight_and_restart_never_repeats_dispatched
 async fn abort_revokes_worker_generation_before_any_fence_release() {
     use db::repos::run_continuations as c;
     let pool = pool().await;
-    let request = c::Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "current policy".into(),
-    };
+    let request = reservation();
     let op = c::reserve(&pool, &request).await.unwrap();
     let claim = c::claim_preparation(&pool).await.unwrap().unwrap();
     let abort = c::begin_abort(&pool, &op.operation_id, claim.version)
@@ -385,17 +345,7 @@ async fn abort_revokes_worker_generation_before_any_fence_release() {
 }
 
 fn reservation() -> db::repos::run_continuations::Reservation {
-    db::repos::run_continuations::Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "current policy".into(),
-    }
+    continuation_fixture::reservation("source".into(), "current policy")
 }
 
 #[tokio::test]
@@ -500,34 +450,14 @@ async fn activation_creates_exactly_one_successor_and_advance_with_historical_so
     )
     .await
     .is_err());
-    c::begin_step(
+    let prepared = continuation_fixture::finish_preparation(
         &pool,
         &op.operation_id,
         claim.generation,
         "materialize",
-        "{}",
-        "owned",
-    )
-    .await
-    .unwrap();
-    c::finish_step(
-        &pool,
-        &op.operation_id,
-        claim.generation,
-        "materialize",
-        &"d".repeat(64),
-    )
-    .await
-    .unwrap();
-    let prepared = c::mark_prepared(
-        &pool,
-        &op.operation_id,
-        claim.generation,
         "manifest.json",
-        &"d".repeat(64),
     )
-    .await
-    .unwrap();
+    .await;
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "e".repeat(64);
     let identity = db::repos::run_continuation_commands::CommandIdentity {

@@ -1,3 +1,6 @@
+#[path = "../../../test-support/carry-forward/storage.rs"]
+#[allow(dead_code)]
+mod continuation_fixture;
 use auth::{Principal, PrincipalClass};
 use domain::{ids::RunId, CapabilityToolId};
 use engine::run_carry_forward::{CarryForwardService, ServiceConfig, ServiceError};
@@ -29,6 +32,20 @@ async fn fixture() -> (sqlx::SqlitePool, RunId, Principal, tempfile::TempDir) {
     (pool, source, operator, tempfile::tempdir().unwrap())
 }
 
+fn fixture_service(
+    pool: &sqlx::SqlitePool,
+    dir: &tempfile::TempDir,
+    enabled: bool,
+) -> CarryForwardService {
+    CarryForwardService::new(
+        pool.clone(),
+        ServiceConfig {
+            enabled,
+            owned_parent: dir.path().into(),
+        },
+    )
+}
+
 fn request(source: RunId) -> Value {
     json!({"run_id":source,"target":{
     "workflow_yaml_path":"/repo/workflow.yaml","agent_catalog_yaml_path":"/repo/agents.yaml",
@@ -41,13 +58,7 @@ fn request(source: RunId) -> Value {
 #[tokio::test]
 async fn disabled_admission_has_durable_original_denial_and_no_fence_or_files() {
     let (pool, source, operator, dir) = fixture().await;
-    let service = CarryForwardService::new(
-        pool.clone(),
-        ServiceConfig {
-            enabled: false,
-            owned_parent: dir.path().into(),
-        },
-    );
+    let service = fixture_service(&pool, &dir, false);
     let request = request(source);
     let denied = service
         .call("runs.continue_blocked", &operator, request.clone())
@@ -99,13 +110,7 @@ async fn disabled_admission_has_durable_original_denial_and_no_fence_or_files() 
 #[tokio::test]
 async fn service_preview_returns_typed_hold_without_a_write_or_invented_plan() {
     let (pool, source, operator, dir) = fixture().await;
-    let service = CarryForwardService::new(
-        pool.clone(),
-        ServiceConfig {
-            enabled: false,
-            owned_parent: dir.path().into(),
-        },
-    );
+    let service = fixture_service(&pool, &dir, false);
     let mut request = request(source);
     let map = request.as_object_mut().unwrap();
     for key in ["expected_plan_sha256", "caller_request_id", "reason"] {
@@ -152,45 +157,19 @@ async fn missing_prepared_material_is_a_readback_hold_not_internal_or_repair() {
         .await
         .unwrap()
         .unwrap();
-    c::begin_step(
+    let prepared = continuation_fixture::finish_preparation(
         &pool,
         &op.operation_id,
         claimed.generation,
         "manifest",
-        "{}",
-        "owned",
-    )
-    .await
-    .unwrap();
-    c::finish_step(
-        &pool,
-        &op.operation_id,
-        claimed.generation,
-        "manifest",
-        &"d".repeat(64),
-    )
-    .await
-    .unwrap();
-    let prepared = c::mark_prepared(
-        &pool,
-        &op.operation_id,
-        claimed.generation,
         dir.path()
             .join(&op.operation_id)
             .join("manifest.json")
             .to_str()
             .unwrap(),
-        &"d".repeat(64),
     )
-    .await
-    .unwrap();
-    let service = CarryForwardService::new(
-        pool.clone(),
-        ServiceConfig {
-            enabled: false,
-            owned_parent: dir.path().into(),
-        },
-    );
+    .await;
+    let service = fixture_service(&pool, &dir, false);
     let reply = service
         .call(
             "runs.continuation_get",
@@ -274,13 +253,7 @@ async fn disabled_service_can_abort_queued_work_and_replay_after_fence_release()
     )
     .await
     .unwrap();
-    let service = CarryForwardService::new(
-        pool.clone(),
-        ServiceConfig {
-            enabled: false,
-            owned_parent: dir.path().into(),
-        },
-    );
+    let service = fixture_service(&pool, &dir, false);
     let request = json!({"operation_id":op.operation_id,"expected_version":op.version,"caller_request_id":uuid::Uuid::new_v4(),"reason":"Stop queued preparation"});
     let accepted = service
         .call("runs.continuation_abort", &operator, request.clone())
@@ -326,13 +299,7 @@ async fn disabled_service_can_abort_queued_work_and_replay_after_fence_release()
 #[tokio::test]
 async fn scoped_identity_cannot_read_foreign_operations_or_mutate_even_with_exact_capability() {
     let (pool, source, operator, dir) = fixture().await;
-    let service = CarryForwardService::new(
-        pool.clone(),
-        ServiceConfig {
-            enabled: false,
-            owned_parent: dir.path().into(),
-        },
-    );
+    let service = fixture_service(&pool, &dir, false);
     for scope in [
         vec![],
         vec![source.to_string()],
