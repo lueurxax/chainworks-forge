@@ -1589,12 +1589,10 @@ async fn proposal_078_targeted_release_retry_records_failed_journal_entry() {
         err.to_string().contains("requires_effect_reconciliation"),
         "targeted release retry must be guarded: {err}"
     );
-    let failed_journal_count: i64 = sqlx::query_scalar(
+    let failed_journal_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM command_journal WHERE command_type = 'RetryStage' AND result_status = 'failed' AND error LIKE '%requires_effect_reconciliation%'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(
         failed_journal_count, 1,
         "targeted release retry denial must leave a failed command journal entry"
@@ -2199,7 +2197,8 @@ async fn p058_startup_recovery_force_detaches_running_escalation_execution() {
         execution_before.escalation_ledger_id.is_some(),
         "claim must stamp escalation ledger before recovery"
     );
-    let recoverable_count: i64 = sqlx::query_scalar(
+    let recoverable_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         r#"SELECT COUNT(*)
            FROM agent_executions ae
            INNER JOIN stage_executions se ON se.id = ae.stage_execution_id
@@ -2208,11 +2207,8 @@ async fn p058_startup_recovery_force_detaches_running_escalation_execution() {
              AND se.status = 'running'
              AND ae.status = 'running'
              AND ae.escalation_ledger_id IS NOT NULL"#,
-    )
-    .bind(run_id.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        run_id.to_string(),
+    );
     assert_eq!(recoverable_count, 1);
 
     let recovery = recovery_service(&pool);

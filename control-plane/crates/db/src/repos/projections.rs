@@ -1423,12 +1423,10 @@ mod tests {
                 .unwrap();
         assert_eq!(summary_count, 1);
 
-        let pending: i64 = sqlx::query_scalar(
+        let pending: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM projection_invalidation_log WHERE is_consumed = 0",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(pending, 0);
     }
 
@@ -1455,25 +1453,21 @@ mod tests {
             ))
         );
 
-        let poisoned: i64 = sqlx::query_scalar(
+        let poisoned: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT is_poisoned FROM projection_cursors WHERE projection_name = 'unknown_projection' AND source_name = 'unknown_source'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(poisoned, 1);
     }
 
     #[tokio::test]
     async fn stage_summary_artifact_lookup_has_run_stage_index() {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
-        let index_exists: i64 = sqlx::query_scalar(
+        let index_exists: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM sqlite_master \
              WHERE type = 'index' AND name = 'idx_artifacts_run_stage_id'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
 
         assert_eq!(
             index_exists, 1,

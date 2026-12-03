@@ -77,12 +77,10 @@ async fn test_retry_stage_legacy_discovery_override_validation_failure_leaves_no
         "unexpected retry validation error: {error}"
     );
 
-    let journal_count: i64 = sqlx::query_scalar(
+    let journal_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM command_journal WHERE command_type = 'RetryStage'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(
         journal_count, 0,
         "failed retry override validation must not leave a dangling command journal row"
@@ -340,12 +338,10 @@ async fn test_override_legacy_discovery_policy_rolls_back_journal_on_duplicate_f
         "unexpected duplicate override error: {duplicate}"
     );
 
-    let journal_count: i64 = sqlx::query_scalar(
+    let journal_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM command_journal WHERE command_type = 'OverrideLegacyDiscoveryPolicy'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(
         journal_count, 1,
         "failed duplicate override must not leave a dangling command journal row"
@@ -1955,13 +1951,11 @@ async fn retry_run_rejects_settled_cancelled_run_even_when_status_regressed() {
         err.to_string().contains("RUN_NOT_RETRIABLE"),
         "unexpected error: {err}"
     );
-    let queued_count: i64 = sqlx::query_scalar(
+    let queued_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM work_items WHERE run_id = ?1 AND kind = 'advance_run'",
-    )
-    .bind(run_id.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        run_id.to_string(),
+    );
     assert_eq!(
         queued_count, 0,
         "rejected run retry must not enqueue advance_run"

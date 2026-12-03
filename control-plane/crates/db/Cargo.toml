@@ -22,5 +22,6 @@ rand = "0.10"
 base64 = "0.22"
 
 [dev-dependencies]
+sqlite-fixture = { path = "../../test-support/sqlite-fixture" }
 tokio = { version = "1", features = ["full", "test-util"] }
 tempfile = "3"

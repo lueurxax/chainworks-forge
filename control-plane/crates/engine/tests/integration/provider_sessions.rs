@@ -904,21 +904,17 @@ sys.exit(0)
         .unwrap()
         .expect("active generation should exist");
     assert_eq!(generation.turn_count, 2);
-    let repair_started_count: i64 = sqlx::query_scalar(
+    let repair_started_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM session_events WHERE generation_id = ?1 AND event_type = 'output_contract_repair_started'",
-    )
-    .bind(&generation.id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        &generation.id,
+    );
     assert_eq!(repair_started_count, 1);
-    let repair_succeeded_count: i64 = sqlx::query_scalar(
+    let repair_succeeded_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM session_events WHERE generation_id = ?1 AND event_type = 'output_contract_repair_succeeded'",
-    )
-    .bind(&generation.id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        &generation.id,
+    );
     assert_eq!(repair_succeeded_count, 1);
     acp.close_session(&generation.id).await.unwrap();
 }
@@ -1257,34 +1253,30 @@ async fn p082_r04_startup_repair_invalidates_duplicate_active_session_owner() {
     for index in 1..=2 {
         let lineage_id = format!("p082-r04-engine-lineage-{index}");
         let generation_id = format!("p082-r04-engine-generation-{index}");
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO session_lineages
                (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
                 active_generation_id, created_at, closed_at)
                VALUES (?1, ?2, 'agent-r04', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-        )
-        .bind(&lineage_id)
-        .bind(run_id.to_string())
-        .bind(&generation_id)
-        .bind(now.to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &lineage_id,
+            run_id.to_string(),
+            &generation_id,
+            now.to_rfc3339(),
+        );
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO session_generations
                (id, lineage_id, generation, invocation_owner_key, provider_session_id,
                 binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
                 workspace_mode, runtime_provider, runtime_model, status, created_at)
                VALUES (?1, ?2, ?3, 'duplicate-owner-r04-engine', NULL, 'binding-r04', NULL, '/',
                        'read_write', 'codex', 'gpt-test', 'active', ?4)"#,
-        )
-        .bind(&generation_id)
-        .bind(&lineage_id)
-        .bind(index)
-        .bind((now + chrono::Duration::seconds(index)).to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+            &generation_id,
+            &lineage_id,
+            index,
+            (now + chrono::Duration::seconds(index)).to_rfc3339(),
+        );
     }
 
     let events = event_bus::new_bus(64);
@@ -1292,30 +1284,26 @@ async fn p082_r04_startup_repair_invalidates_duplicate_active_session_owner() {
     let recovery = RecoveryService::new(pool.clone(), work_queue, events);
     recovery.run_startup_repair().await.unwrap();
 
-    let active_count: i64 = sqlx::query_scalar(
+    let active_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         r#"SELECT COUNT(*)
            FROM session_generations
            WHERE invocation_owner_key = 'duplicate-owner-r04-engine'
              AND status = 'active'"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(
         active_count, 1,
         "P082-R04 startup repair must leave one active session owner"
     );
 
-    let invalidated_count: i64 = sqlx::query_scalar(
+    let invalidated_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         r#"SELECT COUNT(*)
            FROM session_generations
            WHERE invocation_owner_key = 'duplicate-owner-r04-engine'
              AND status = 'invalidated'
              AND end_reason = 'p082_duplicate_owner_repaired'"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(
         invalidated_count, 1,
         "P082-R04 startup repair must terminalize duplicate evidence"

@@ -98,7 +98,8 @@ async fn test_cancel_run_marks_active_continuations_cancelling() {
 
     let now = Utc::now().to_rfc3339();
     for status in ["accepted", "queued", "starting"] {
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO agent_work_continuations
                (id, run_id, stage_execution_id, agent_execution_id,
                 mode, trigger_kind, status, idempotency_scope, idempotency_key,
@@ -108,18 +109,15 @@ async fn test_cancel_run_marks_active_continuations_cancelling() {
                        ?6, ?7,
                        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
                        ?8, ?8)"#,
-        )
-        .bind(format!("cont-{status}"))
-        .bind(run_id.to_string())
-        .bind(stage_exec_id.to_string())
-        .bind(agent_execution_id.to_string())
-        .bind(status)
-        .bind(format!("scope-{status}"))
-        .bind(format!("key-{status}"))
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            format!("cont-{status}"),
+            run_id.to_string(),
+            stage_exec_id.to_string(),
+            agent_execution_id.to_string(),
+            status,
+            format!("scope-{status}"),
+            format!("key-{status}"),
+            &now,
+        );
     }
 
     let handler = make_command_handler(pool.clone());
@@ -1346,13 +1344,12 @@ async fn assert_successful_import_respects_host_fence(host_fenced: bool) {
             AgentStatus::Running
         );
         assert_eq!(
-            sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM artifact_contract_generations WHERE run_id = ?1"
-            )
-            .bind(run_id.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+            sqlite_fixture::scalar!(
+                i64;
+                &pool,
+                "SELECT COUNT(*) FROM artifact_contract_generations WHERE run_id = ?1",
+                run_id.to_string(),
+            ),
             0
         );
         assert_eq!(

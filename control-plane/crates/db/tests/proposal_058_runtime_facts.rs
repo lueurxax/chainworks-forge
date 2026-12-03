@@ -491,7 +491,8 @@ async fn proposal_058_unknown_failure_kind_backfills_raw_debug_from_stored_value
     let pool = test_pool().await;
     let (_run_id, _stage_id, agent_execution_id, _work_item_id) = seed_execution(&pool).await;
     let now = Utc::now().to_rfc3339();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO agent_execution_runtime_facts
            (agent_execution_id, failure_kind, failure_kind_raw_debug, failure_kind_version,
             failure_message_redacted, failure_message_redaction_version, retry_after,
@@ -501,12 +502,9 @@ async fn proposal_058_unknown_failure_kind_backfills_raw_debug_from_stored_value
             quota_ledger_id, created_at, updated_at)
            VALUES (?1, 'future_provider_shape', NULL, 1, NULL, 1, NULL, NULL,
                    NULL, NULL, NULL, 'none', 0, 0, 0, NULL, NULL, ?2, ?2)"#,
-    )
-    .bind(agent_execution_id.to_string())
-    .bind(now)
-    .execute(&pool)
-    .await
-    .unwrap();
+        agent_execution_id.to_string(),
+        now,
+    );
 
     let read = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_execution_id)
         .await

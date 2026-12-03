@@ -981,17 +981,15 @@ mod tests {
         let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
         let principal = auth::Principal::new("test-op", auth::PrincipalClass::Operator);
         let now = chrono::Utc::now().timestamp_millis();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO maintenance_operations \
              (id, operation_kind, status, idempotency_key, slot_generation, metadata_json, created_at_ms, updated_at_ms) \
              VALUES ('p087-sensitive-target-op', 'projection_rebuild', 'completed', \
                      'target-secret-idempotency-key', 7, '{\"internal\":\"metadata\"}', ?, ?)",
-        )
-        .bind(now)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            now,
+            now,
+        );
 
         let result = execute(
             "storage.maintenance.repair_slot",

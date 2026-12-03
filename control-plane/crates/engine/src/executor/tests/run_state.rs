@@ -154,10 +154,7 @@ async fn unchanged_run_state_is_db_owned_across_codex_claude_and_no_manifest() {
         );
     }
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM artifact_contract_generations")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM artifact_contract_generations"),
         0
     );
     writer.shutdown().await;

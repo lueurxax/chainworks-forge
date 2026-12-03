@@ -261,19 +261,17 @@ async fn class_d_rollup_producer_persists_bounded_snapshot_and_purges_retention(
 
     for idx in 0..300 {
         let old = chrono::Utc::now() - chrono::Duration::hours(25) + chrono::Duration::seconds(idx);
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO storage_write_pressure_snapshots
                (id, window_start, window_end, payload_json, created_at)
                VALUES (?1, ?2, ?3, ?4, ?5)"#,
-        )
-        .bind(format!("old-pressure-{idx}"))
-        .bind((old - chrono::Duration::minutes(5)).to_rfc3339())
-        .bind(old.to_rfc3339())
-        .bind(serde_json::json!({"legacy": idx}).to_string())
-        .bind(old.to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+            format!("old-pressure-{idx}"),
+            (old - chrono::Duration::minutes(5)).to_rfc3339(),
+            old.to_rfc3339(),
+            serde_json::json!({"legacy": idx}).to_string(),
+            old.to_rfc3339(),
+        );
     }
 
     let snapshot = storage_health::record_live_write_pressure_rollup(&pool, &writer.heartbeat)
@@ -387,14 +385,12 @@ async fn class_d_duplicate_window_rollups_merge_counters_and_max_gauges() {
     .await
     .unwrap();
 
-    let row_count: i64 = sqlx::query_scalar(
+    let row_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM storage_write_pressure_snapshots WHERE window_start = ?1 AND window_end = ?2",
-    )
-    .bind(window_start.to_rfc3339())
-    .bind(window_end.to_rfc3339())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        window_start.to_rfc3339(),
+        window_end.to_rfc3339(),
+    );
     assert_eq!(
         row_count, 1,
         "duplicate Class D windows must merge into one row"

@@ -122,26 +122,19 @@ async fn prepared_inputs_validate_immediate_source_without_fabricating_outputs()
     inputs::insert_tx(&mut tx, &op, &all).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM run_continuation_inputs WHERE installed=0"
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &pool,
+            "SELECT COUNT(*) FROM run_continuation_inputs WHERE installed=0",
+        ),
         3
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM artifacts"),
         3
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM active_artifact_contracts")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM active_artifact_contracts"),
         0
     );
     assert!(inputs::execution_seed(&pool, source, "proposal_current")

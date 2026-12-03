@@ -674,10 +674,7 @@ async fn cf18_exact_successor_grant_admits_carried_root_and_read_not_source_or_m
         intent["project_key"],
         serde_json::to_value(f.successor_project.key()).unwrap()
     );
-    let holds: i64 = sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+    let holds: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT count(*) FROM xcode_project_holds");
     assert_eq!(holds, 0);
     assert_eq!(
         f.trust.check(&f.source_project).await.unwrap(),

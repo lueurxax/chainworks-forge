@@ -8776,26 +8776,24 @@ mod tests {
                 "sha256:not-the-content",
             ),
         ] {
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 r#"
                 INSERT INTO timeline_raw_details
                     (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
                      raw_detail, raw_detail_bytes, raw_detail_digest, status)
                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                 "#,
-            )
-            .bind(handle)
-            .bind(run_id.to_string())
-            .bind(&agent_execution_id)
-            .bind("session-code_writer")
-            .bind(format!("rte_{handle}"))
-            .bind(detail)
-            .bind(detail.len() as i64)
-            .bind(digest_override)
-            .bind(status)
-            .execute(&pool)
-            .await
-            .unwrap();
+                handle,
+                run_id.to_string(),
+                &agent_execution_id,
+                "session-code_writer",
+                format!("rte_{handle}"),
+                detail,
+                detail.len() as i64,
+                digest_override,
+                status,
+            );
         }
 
         let response = schema
@@ -8897,87 +8895,79 @@ mod tests {
 
         let raw = "full scoped raw detail";
         let digest = sha256_digest(raw);
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"
             INSERT INTO timeline_raw_details
                 (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
                  raw_detail, raw_detail_bytes, raw_detail_digest, status, expires_at)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available', ?9)
             "#,
-        )
-        .bind("trd_scoped")
-        .bind(run_id.to_string())
-        .bind(&agent_execution_id)
-        .bind("session-code_writer")
-        .bind("rte_scoped")
-        .bind(raw)
-        .bind(raw.len() as i64)
-        .bind(&digest)
-        .bind((Utc::now() + chrono::Duration::minutes(5)).to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+            "trd_scoped",
+            run_id.to_string(),
+            &agent_execution_id,
+            "session-code_writer",
+            "rte_scoped",
+            raw,
+            raw.len() as i64,
+            &digest,
+            (Utc::now() + chrono::Duration::minutes(5)).to_rfc3339(),
+        );
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"
             INSERT INTO timeline_raw_details
                 (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
                  raw_detail, raw_detail_bytes, raw_detail_digest, status, expires_at)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available', ?9)
             "#,
-        )
-        .bind("trd_expired")
-        .bind(run_id.to_string())
-        .bind(&agent_execution_id)
-        .bind("session-code_writer")
-        .bind("rte_expired")
-        .bind(raw)
-        .bind(raw.len() as i64)
-        .bind(&digest)
-        .bind((Utc::now() - chrono::Duration::minutes(5)).to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+            "trd_expired",
+            run_id.to_string(),
+            &agent_execution_id,
+            "session-code_writer",
+            "rte_expired",
+            raw,
+            raw.len() as i64,
+            &digest,
+            (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339(),
+        );
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"
             INSERT INTO timeline_raw_details
                 (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
                  raw_detail, raw_detail_bytes, raw_detail_digest, status)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available')
             "#,
-        )
-        .bind("trd_wrong_session")
-        .bind(run_id.to_string())
-        .bind(&agent_execution_id)
-        .bind("session-other")
-        .bind("rte_wrong_session")
-        .bind(raw)
-        .bind(raw.len() as i64)
-        .bind(&digest)
-        .execute(&pool)
-        .await
-        .unwrap();
+            "trd_wrong_session",
+            run_id.to_string(),
+            &agent_execution_id,
+            "session-other",
+            "rte_wrong_session",
+            raw,
+            raw.len() as i64,
+            &digest,
+        );
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"
             INSERT INTO timeline_raw_details
                 (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
                  raw_detail, raw_detail_bytes, raw_detail_digest, status)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available')
             "#,
-        )
-        .bind("trd_wrong_run")
-        .bind(RunId::new().to_string())
-        .bind(&agent_execution_id)
-        .bind("session-code_writer")
-        .bind("rte_wrong_run")
-        .bind(raw)
-        .bind(raw.len() as i64)
-        .bind(&digest)
-        .execute(&pool)
-        .await
-        .unwrap();
+            "trd_wrong_run",
+            RunId::new().to_string(),
+            &agent_execution_id,
+            "session-code_writer",
+            "rte_wrong_run",
+            raw,
+            raw.len() as i64,
+            &digest,
+        );
 
         let schema = test_schema(&pool);
         let response = schema
@@ -9299,7 +9289,8 @@ mod tests {
         last_event_at_ms: i64,
     ) {
         let now = Utc::now().to_rfc3339();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             r#"
             INSERT INTO agent_execution_runtime_receipts
                 (runtime_receipt_id, agent_execution_id, prompt_kind, turn_index,
@@ -9307,17 +9298,14 @@ mod tests {
                  last_event_at_ms, receipt_json, created_at, updated_at)
             VALUES (?1, ?2, 'original', 0, ?3, 'acp', 'running', ?4, 'text_chunk', ?5, '{}', ?6, ?7)
             "#,
-        )
-        .bind(format!("{agent_execution_id}:original:0"))
-        .bind(agent_execution_id)
-        .bind(provider)
-        .bind(event_count)
-        .bind(last_event_at_ms)
-        .bind(&now)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
+            format!("{agent_execution_id}:original:0"),
+            agent_execution_id,
+            provider,
+            event_count,
+            last_event_at_ms,
+            &now,
+            &now,
+        );
     }
 
     fn make_workflow_conflict(run_id: RunId) -> WorkflowConflictRecord {
@@ -9391,34 +9379,30 @@ mod tests {
         let (_, run_id) = seed_run(&pool, make_run).await;
 
         let now = Utc::now().to_rfc3339();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO main_sync_attempts (id, run_id, idempotency_key, trigger_reason, status, conflict_count, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        )
-        .bind("attempt-1")
-        .bind(run_id.to_string())
-        .bind("before-review-1")
-        .bind("before_review")
-        .bind("waiting_for_barrier")
-        .bind(0_i64)
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            "attempt-1",
+            run_id.to_string(),
+            "before-review-1",
+            "before_review",
+            "waiting_for_barrier",
+            0_i64,
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO worktree_mutation_barriers (id, run_id, worktree_resource_key, owner_id, owner_kind, status, reason, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        )
-        .bind("barrier-1")
-        .bind(run_id.to_string())
-        .bind(format!("run-worktree:{run_id}"))
-        .bind("main-sync")
-        .bind("main_sync")
-        .bind("pending")
-        .bind("active reader")
-        .bind(&now)
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            "barrier-1",
+            run_id.to_string(),
+            format!("run-worktree:{run_id}"),
+            "main-sync",
+            "main_sync",
+            "pending",
+            "active reader",
+            &now,
+            &now,
+        );
         let run_id_string = run_id.to_string();
         db::repos::command_journal::record(
             &pool,
@@ -12815,24 +12799,20 @@ mod tests {
         )
         .await
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO p091_orphan_repair_passes
                (id, mode, disabled, run_id, candidates_total, excluded_total,
                 would_repair_total, repaired_total, disabled_total,
                 bounded_samples_json, created_at)
                VALUES ('pass-1', 'diagnostic', 0, ?1, 2, 1, 1, 0, 0, ?2, ?3)"#,
-        )
-        .bind(run_id.to_string())
-        .bind(
+            run_id.to_string(),
             serde_json::json!([
                 {"stage_execution_id": stage_execution_id.to_string(), "reason": "pending_approval"}
             ])
             .to_string(),
-        )
-        .bind(now.to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+            now.to_rfc3339(),
+        );
 
         let schema = test_schema(&pool);
         let response = schema
@@ -14208,12 +14188,10 @@ mod tests {
                 "{label} must not see removed startRun GraphQL mutation: {response:?}"
             );
 
-            let count: i64 = sqlx::query_scalar(
+            let count: i64 = sqlite_fixture::scalar!(
+                &pool,
                 "SELECT COUNT(*) FROM command_journal WHERE command_type = 'StartRun'",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+            );
             assert_eq!(
                 count, 0,
                 "{label} denial must not create a command_journal row"

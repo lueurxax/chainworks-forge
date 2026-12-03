@@ -49,10 +49,7 @@ async fn installed_seed_and_human_findings_reach_review_and_planner_without_outp
     let (f, m, run) = activated().await;
     let mut task = m.target.plan.states["state_4_proposal_reviewed"].tasks[0].clone();
     task.inputs = vec!["proposal_current".into(), "audit_report".into()];
-    let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artifacts")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+    let before: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT COUNT(*) FROM artifacts");
     let context = resolve_task_inputs(&f.pool, &run, &m.target.plan, &task)
         .await
         .unwrap()
@@ -113,10 +110,7 @@ async fn installed_seed_and_human_findings_reach_review_and_planner_without_outp
     assert!(prompt.contains("scope undecided"));
     assert_eq!(
         before,
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap()
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts")
     );
 }
 
@@ -768,13 +762,11 @@ async fn missing_uninstalled_changed_and_symlinked_seed_fail_closed() {
     );
     fs::remove_file(&path).unwrap();
     fs::write(&path, &original).unwrap();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &f.pool,
         "UPDATE run_continuation_inputs SET installed=0,successor_run_id=NULL WHERE input_id=?",
-    )
-    .bind(seed.input_id.to_string())
-    .execute(&f.pool)
-    .await
-    .unwrap();
+        seed.input_id.to_string(),
+    );
     assert!(
         resolve_execution_input(&f.pool, &run, &m.target.plan, "proposal_current")
             .await

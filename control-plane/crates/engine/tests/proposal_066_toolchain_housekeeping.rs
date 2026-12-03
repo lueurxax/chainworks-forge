@@ -25,26 +25,22 @@ async fn test_pool() -> sqlx::SqlitePool {
 
 async fn insert_run(pool: &sqlx::SqlitePool, status: &str) -> String {
     let idea_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         "INSERT INTO ideas (id, title, body, status, created_at) VALUES (?1, 'T', 'B', 'draft', ?2)",
-    )
-    .bind(&idea_id)
-    .bind(Utc::now().to_rfc3339())
-    .execute(pool)
-    .await
-    .unwrap();
+        &idea_id,
+        Utc::now().to_rfc3339(),
+    );
 
     let run_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES (?1, ?2, ?3, 'wf', 'W', '/ws', '/art', ?4)",
-    )
-    .bind(&run_id)
-    .bind(&idea_id)
-    .bind(status)
-    .bind(Utc::now().to_rfc3339())
-    .execute(pool)
-    .await
-    .unwrap();
+        &run_id,
+        &idea_id,
+        status,
+        Utc::now().to_rfc3339(),
+    );
 
     run_id
 }

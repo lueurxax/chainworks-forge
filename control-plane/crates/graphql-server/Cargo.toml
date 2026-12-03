@@ -29,5 +29,6 @@ base64 = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
+sqlite-fixture = { path = "../../test-support/sqlite-fixture" }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

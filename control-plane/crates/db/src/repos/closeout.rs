@@ -957,37 +957,33 @@ mod tests {
         let generation_id = format!("gen-{}", Uuid::new_v4());
         let artifact_id = format!("art-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             r#"INSERT INTO artifact_contract_generations
                 (generation_id, run_id, artifact_id, contract_id, canonical_path, raw_path,
                  raw_status, canonical_status, valid, partial, warnings_json, validation_errors_json,
                  created_at)
                VALUES (?1, ?2, ?3, ?4, '/canonical', '/raw', ?5, ?5, 1, 0, '[]', '[]', ?6)"#,
-        )
-        .bind(&generation_id)
-        .bind(run_id)
-        .bind(&artifact_id)
-        .bind(contract_id)
-        .bind(canonical_status)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
+            &generation_id,
+            run_id,
+            &artifact_id,
+            contract_id,
+            canonical_status,
+            &now,
+        );
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             r#"INSERT INTO active_artifact_contracts (run_id, contract_id, generation_id, updated_at)
                VALUES (?1, ?2, ?3, ?4)
                ON CONFLICT(run_id, contract_id) DO UPDATE SET
                  generation_id = excluded.generation_id,
                  updated_at = excluded.updated_at"#,
-        )
-        .bind(run_id)
-        .bind(contract_id)
-        .bind(&generation_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
+            run_id,
+            contract_id,
+            &generation_id,
+            &now,
+        );
     }
 
     #[tokio::test]

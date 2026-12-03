@@ -614,6 +614,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlite-fixture",
  "sqlx",
  "tempfile",
  "thiserror",
@@ -770,6 +771,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2 0.10.9",
+ "sqlite-fixture",
  "sqlx",
  "syn 2.0.119",
  "tempfile",
@@ -1048,6 +1050,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlite-fixture",
  "sqlx",
  "tempfile",
  "tokio",
@@ -1482,6 +1485,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlite-fixture",
  "sqlx",
  "tempfile",
  "tokio",
@@ -2100,6 +2104,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
  "lock_api",
+]
+
+[[package]]
+name = "sqlite-fixture"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
 ]
 
 [[package]]

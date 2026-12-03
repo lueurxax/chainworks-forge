@@ -4460,10 +4460,7 @@ mod tests {
         let data = error.data.expect("policy denial data");
         assert_eq!(data["reason_code"], "AUDIT_BUDGET_EXHAUSTED");
         assert_eq!(data["row_id"], "p081.audit_budget.safe_mode");
-        let ideas: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ideas")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let ideas: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM ideas");
         assert_eq!(ideas, 0, "denied MCP call must not mutate domain state");
     }
 

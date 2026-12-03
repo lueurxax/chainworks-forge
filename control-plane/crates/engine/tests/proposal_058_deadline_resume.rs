@@ -280,20 +280,18 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
     .unwrap();
 
     let source_agent_execution_id = AgentExecutionId::new();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO agent_executions
            (id, stage_execution_id, agent_id, provider, provider_family, model, status,
             started_at, completed_at, owner_kind, owner_id)
            VALUES (?1, ?2, 'proposal_writer', 'claude_acp', 'claude', 'opus', 'failed',
                    ?3, ?4, 'stage_execution', ?2)"#,
-    )
-    .bind(source_agent_execution_id.to_string())
-    .bind(source_stage_execution_id.to_string())
-    .bind((now - Duration::minutes(5)).to_rfc3339())
-    .bind((now - Duration::minutes(1)).to_rfc3339())
-    .execute(&pool)
-    .await
-    .unwrap();
+        source_agent_execution_id.to_string(),
+        source_stage_execution_id.to_string(),
+        (now - Duration::minutes(5)).to_rfc3339(),
+        (now - Duration::minutes(1)).to_rfc3339(),
+    );
 
     let plan = engine::command_handler::compile_run_plan_from_snapshot(&run)
         .unwrap()
@@ -423,15 +421,13 @@ async fn enable_v1_catalog_snapshot(fixture: &Fixture) {
     );
     let catalog_snapshot = serde_json::to_string(&catalog).unwrap();
     let catalog_snapshot_hash = snapshot_hash(&catalog_snapshot);
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &fixture.pool,
         "UPDATE runs SET catalog_snapshot_json = ?1, catalog_snapshot_hash = ?2 WHERE id = ?3",
-    )
-    .bind(catalog_snapshot)
-    .bind(catalog_snapshot_hash)
-    .bind(fixture.run_id.to_string())
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
+        catalog_snapshot,
+        catalog_snapshot_hash,
+        fixture.run_id.to_string(),
+    );
 }
 
 fn operator_caller() -> CallerContext {
@@ -479,28 +475,22 @@ async fn p095_targeted_retry_rehydrates_current_proposal_backlog_before_enqueue(
 #[tokio::test]
 async fn p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_profile() {
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &fixture.pool,
         "UPDATE escalation_ledger SET status_raw = 'active', stage_execution_id = 'prior-p058-resume', current_tier_id = ?1, current_tier_kind_raw = 'backend_profile' WHERE id = ?2",
-    )
-    .bind(CURRENT_TIER_ID)
-    .bind(LEDGER_ID)
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
-    sqlx::query(
+        CURRENT_TIER_ID,
+        LEDGER_ID,
+    );
+    sqlite_fixture::execute!(
+        &fixture.pool,
         "UPDATE work_items SET payload_json = json_set(payload_json, '$.targeted_retry.escalation', json(?1)) WHERE id = 'p058-deadline-source-invoke'",
-    )
-    .bind(
         serde_json::json!({
             "ledger_id": LEDGER_ID,
             "tier_id": "claude_writer_fallback",
             "tier_kind_raw": "backend_profile"
         })
         .to_string(),
-    )
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
+    );
 
     fixture
         .retry_source_stage()
@@ -520,14 +510,12 @@ async fn p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_pro
         Some(CURRENT_TIER_ID)
     );
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &fixture.pool,
         "UPDATE work_items SET payload_json = json_set(payload_json, '$.session_reuse_scope', 'per_execution'), scheduled_at = ?1 WHERE id = ?2",
-    )
-    .bind("2000-01-01T00:00:00Z")
-    .bind(&pending.id)
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
+        "2000-01-01T00:00:00Z",
+        &pending.id,
+    );
 
     let claim = engine::executor::claim_next_invoke_agent_with_start(&fixture.pool)
         .await
@@ -597,7 +585,8 @@ async fn p058_operator_resume_rejects_malformed_v1_source_prompt_without_mutatio
 
 async fn setup_exhausted_chain_fixture() -> Fixture {
     let fixture = setup_fixture("escalation_chain_exhausted").await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &fixture.pool,
         r#"UPDATE escalation_ledger
            SET current_tier_id = 'human_pause',
                current_tier_kind_raw = 'pause',
@@ -605,11 +594,8 @@ async fn setup_exhausted_chain_fixture() -> Fixture {
                operator_action_hint = 'Operator recovery required',
                runbook_anchor = 'escalation/chain-exhausted'
            WHERE id = ?1"#,
-    )
-    .bind(LEDGER_ID)
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
+        LEDGER_ID,
+    );
     fixture
 }
 
@@ -889,31 +875,25 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
             > prompt.rfind("review_pass_id: `stale-review-pass`")
     );
 
-    let authority_count: i64 = sqlx::query_scalar(
+    let authority_count: i64 = sqlite_fixture::scalar!(
+        &fixture.pool,
         "SELECT COUNT(*) FROM retry_stage_execution_authorities WHERE target_stage_execution_id = ?1 AND authority_state = 'active'",
-    )
-    .bind(retry_stage_execution_id.to_string())
-    .fetch_one(&fixture.pool)
-    .await
-    .unwrap();
+        retry_stage_execution_id.to_string(),
+    );
     assert_eq!(authority_count, 1);
 
-    let instruction_binding_count: i64 = sqlx::query_scalar(
+    let instruction_binding_count: i64 = sqlite_fixture::scalar!(
+        &fixture.pool,
         "SELECT COUNT(*) FROM retry_operator_instruction_bindings WHERE retry_stage_execution_id = ?1 AND instruction_text = ?2",
-    )
-    .bind(retry_stage_execution_id.to_string())
-    .bind("Remove only fields rejected by the rollout contract validator.")
-    .fetch_one(&fixture.pool)
-    .await
-    .unwrap();
+        retry_stage_execution_id.to_string(),
+        "Remove only fields rejected by the rollout contract validator.",
+    );
     assert_eq!(instruction_binding_count, 1);
-    let instruction_delivery_count: i64 = sqlx::query_scalar(
+    let instruction_delivery_count: i64 = sqlite_fixture::scalar!(
+        &fixture.pool,
         "SELECT COUNT(*) FROM retry_operator_instruction_deliveries WHERE work_item_id = ?1 AND status = 'pending'",
-    )
-    .bind(&work_item_id)
-    .fetch_one(&fixture.pool)
-    .await
-    .unwrap();
+        &work_item_id,
+    );
     assert_eq!(instruction_delivery_count, 1);
 
     let events = escalation_repo::find_events_by_ledger(&fixture.pool, LEDGER_ID)

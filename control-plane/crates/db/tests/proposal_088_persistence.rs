@@ -271,14 +271,12 @@ async fn set_completion_link_updated_at(
     receipt_id: &str,
     updated_at: chrono::DateTime<Utc>,
 ) {
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         "UPDATE code_writer_completion_receipt_links SET updated_at = ?1 WHERE receipt_id = ?2",
-    )
-    .bind(updated_at.to_rfc3339())
-    .bind(receipt_id)
-    .execute(pool)
-    .await
-    .unwrap();
+        updated_at.to_rfc3339(),
+        receipt_id,
+    );
 }
 
 #[tokio::test]

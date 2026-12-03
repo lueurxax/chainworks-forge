@@ -395,16 +395,14 @@ async fn p091_startup_orphan_repair_preserves_legitimate_waits() {
         .unwrap();
 
     let (_snapshot_run, snapshot_stage) = seed_p091_orphan_candidate(&pool, "snapshot").await;
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"UPDATE stage_executions
            SET recovery_snapshot_json = ?1
            WHERE id = ?2"#,
-    )
-    .bind(r#"{"recovery_action":"wait_until_retry_after"}"#)
-    .bind(snapshot_stage.to_string())
-    .execute(&pool)
-    .await
-    .unwrap();
+        r#"{"recovery_action":"wait_until_retry_after"}"#,
+        snapshot_stage.to_string(),
+    );
 
     let recovery = test_recovery_service(&pool, 8);
     recovery.run_startup_repair().await.unwrap();
@@ -552,20 +550,18 @@ async fn auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invok
     let mut stage = make_stage(stage_id, run_id, StageStatus::Running);
     stage.retry_reason = Some("auto_contract_output_retry:security_checker".into());
     stages::insert(&pool, &stage).await.unwrap();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO agent_executions
            (id, stage_execution_id, agent_id, provider, provider_family, model, status,
             started_at, completed_at, owner_kind, owner_id)
            VALUES (?1, ?2, 'security_checker', 'claude_acp', 'claude', 'sonnet',
                    'completed', ?3, ?4, 'stage_execution', ?2)"#,
-    )
-    .bind(retry_exec_id.to_string())
-    .bind(stage_id.to_string())
-    .bind(Utc::now().to_rfc3339())
-    .bind(Utc::now().to_rfc3339())
-    .execute(&pool)
-    .await
-    .unwrap();
+        retry_exec_id.to_string(),
+        stage_id.to_string(),
+        Utc::now().to_rfc3339(),
+        Utc::now().to_rfc3339(),
+    );
     seed_valid_output_facts(&pool, retry_exec_id, Utc::now()).await;
 
     work_items::enqueue(
@@ -680,20 +676,18 @@ async fn check_stale_authority_recovery(has_source_claim: bool) {
     )
     .await;
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO agent_executions
            (id, stage_execution_id, agent_id, provider, provider_family, model, status,
             started_at, completed_at, owner_kind, owner_id)
            VALUES (?1, ?2, 'proposal_implementation_auditor', 'codex', 'codex', 'gpt-5.6',
                    'completed', ?3, ?4, 'stage_execution', ?2)"#,
-    )
-    .bind(agent_execution_id.to_string())
-    .bind(stage_id.to_string())
-    .bind(now.to_rfc3339())
-    .bind(now.to_rfc3339())
-    .execute(&pool)
-    .await
-    .unwrap();
+        agent_execution_id.to_string(),
+        stage_id.to_string(),
+        now.to_rfc3339(),
+        now.to_rfc3339(),
+    );
     work_items::enqueue(
         &pool,
         &db::work_item::WorkItem {
@@ -1097,24 +1091,22 @@ async fn insert_p091_authority_row(
     source_invoke_work_item_id: Option<&str>,
 ) {
     let now = Utc::now().to_rfc3339();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         r#"INSERT INTO retry_stage_execution_authorities
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, authority_state, created_at, updated_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
-    )
-    .bind(authority_id)
-    .bind(run_id.to_string())
-    .bind(stage_id)
-    .bind(target_stage_execution_id.to_string())
-    .bind(entry_kind)
-    .bind(source_invoke_work_item_id)
-    .bind(authority_state)
-    .bind(&now)
-    .bind(&now)
-    .execute(pool)
-    .await
-    .unwrap();
+        authority_id,
+        run_id.to_string(),
+        stage_id,
+        target_stage_execution_id.to_string(),
+        entry_kind,
+        source_invoke_work_item_id,
+        authority_state,
+        &now,
+        &now,
+    );
 }
 
 fn p091_advance_payload(

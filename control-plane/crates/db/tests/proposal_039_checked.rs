@@ -152,18 +152,12 @@ async fn reservation_holds_preexisting_unknown_queue_owners_without_fencing() {
     ] {
         queue_owner(&pool, None, serde_json::json!({key:"missing"}), "running").await;
         assert_busy_without_reservation(&pool, &request).await;
-        sqlx::query("DELETE FROM work_items")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "DELETE FROM work_items");
     }
     for run in [None, Some("missing")] {
         queue_owner(&pool, run, serde_json::json!({}), "running").await;
         assert_busy_without_reservation(&pool, &request).await;
-        sqlx::query("DELETE FROM work_items")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "DELETE FROM work_items");
     }
     queue_owner(
         &pool,
@@ -172,10 +166,7 @@ async fn reservation_holds_preexisting_unknown_queue_owners_without_fencing() {
         "completed",
     )
     .await;
-    sqlx::query("UPDATE work_items SET id='historical-unknown'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&pool, "UPDATE work_items SET id='historical-unknown'");
     queue_owner(
         &pool,
         Some(&other),
@@ -185,12 +176,11 @@ async fn reservation_holds_preexisting_unknown_queue_owners_without_fencing() {
     .await;
     c::reserve(&pool, &request).await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM work_items WHERE id IN ('historical-unknown','queued-owner')"
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &pool,
+            "SELECT count(*) FROM work_items WHERE id IN ('historical-unknown','queued-owner')",
+        ),
         2
     );
     pool.close().await;
@@ -212,10 +202,7 @@ async fn reservation_resolves_preexisting_mediation_and_continuation_queue_owner
         )
         .await;
         assert_busy_without_reservation(&pool, &request).await;
-        sqlx::query("DELETE FROM work_items")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "DELETE FROM work_items");
     }
     queue_owner(
         &pool,
@@ -256,27 +243,17 @@ async fn reservation_checks_source_witness_in_its_writer_transaction() {
         source_witness_sha256: hash.as_str().strip_prefix("sha256:").unwrap().into(),
         reason: "checked".into(),
     };
-    sqlx::query("UPDATE ideas SET body='Changed' WHERE id=?")
-        .bind(&idea)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&pool, "UPDATE ideas SET body='Changed' WHERE id=?", &idea);
     let error = c::reserve_checked(&pool, &request, std::path::Path::new("/owned"))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("source_changed"), "{error}");
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuations")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM command_journal")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
         0
     );
     let denial_request = uuid::Uuid::new_v4().to_string();
@@ -310,10 +287,7 @@ async fn reservation_checks_source_witness_in_its_writer_transaction() {
         Some(domain::run_carry_forward_api::ReplayOf::Denied)
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuations")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
     let hash = witness::observe(&mut pool.acquire().await.unwrap(), run, None)
@@ -408,10 +382,7 @@ async fn reservation_checks_source_witness_in_its_writer_transaction() {
     .unwrap_err();
     assert!(error.to_string().contains("source_changed"), "{error}");
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(

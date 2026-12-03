@@ -3389,14 +3389,12 @@ mod tests {
         let pool = setup_db().await;
         // Insert one row manually to simulate partial corruption.
         // Use a valid reason value ('startup_seed') — the table has a CHECK constraint.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_rollout_control_v1
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason)
              VALUES ('live_disable', 0, 'phase_0', 1, '2026-01-01T00:00:00Z', 'system', 'startup_seed')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
         // seed must return Err when partial rows exist.
         let result = seed_rollout_control_if_absent(&pool).await;
         assert!(
@@ -3454,62 +3452,52 @@ mod tests {
         let agent_execution_id = format!("agent-exec-p080-classifier-{suffix}");
         let work_item_id = format!("work-p080-classifier-{suffix}");
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO ideas (id, title, body, status, created_at)
              VALUES (?1, ?2, 'body', 'draft', ?3)",
-        )
-        .bind(&idea_id)
-        .bind(format!("P080 classifier {suffix}"))
-        .bind(started_at)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &idea_id,
+            format!("P080 classifier {suffix}"),
+            started_at,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO runs
              (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
              VALUES (?1, ?2, 'running', 'wf', 'Workflow', '/tmp/ws', '/tmp/artifacts', ?3)",
-        )
-        .bind(&run_id)
-        .bind(&idea_id)
-        .bind(started_at)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &run_id,
+            &idea_id,
+            started_at,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO stage_executions
              (id, run_id, stage_id, label, status, started_at)
              VALUES (?1, ?2, ?3, 'Stage', 'running', ?4)",
-        )
-        .bind(&stage_execution_id)
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(started_at)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &stage_execution_id,
+            &run_id,
+            &stage_id,
+            started_at,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO agent_executions
              (id, stage_execution_id, agent_id, provider, model, status, started_at)
              VALUES (?1, ?2, 'agent', 'codex', 'model', 'running', ?3)",
-        )
-        .bind(&agent_execution_id)
-        .bind(&stage_execution_id)
-        .bind(started_at)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &agent_execution_id,
+            &stage_execution_id,
+            started_at,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO work_items
              (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at)
              VALUES (?1, 'invoke_agent', '{}', 'running', ?2, ?3, ?4, ?4, ?4)",
-        )
-        .bind(&work_item_id)
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(started_at)
-        .execute(pool)
-        .await
-        .unwrap();
+            &work_item_id,
+            &run_id,
+            &stage_id,
+            started_at,
+        );
 
         (
             run_id,
@@ -3527,16 +3515,14 @@ mod tests {
         let (run_id, stage_id, _, agent_execution_id, work_item_id) =
             insert_running_classifier_fixture(&pool, "prompt", &started_at).await;
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO agent_execution_runtime_facts
              (agent_execution_id, supervision_classification, created_at, updated_at)
              VALUES (?1, 'acp_prompt_stale', ?2, ?2)",
-        )
-        .bind(&agent_execution_id)
-        .bind(&started_at)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &agent_execution_id,
+            &started_at,
+        );
 
         let counts = classify_and_upsert_running_executions(&pool).await.unwrap();
         assert_eq!(counts.acp_prompt_stale, 1);
@@ -3557,21 +3543,20 @@ mod tests {
         let (run_id, stage_id, stage_execution_id, agent_execution_id, work_item_id) =
             insert_running_classifier_fixture(&pool, "se", &started_at).await;
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO side_effects
              (id, run_id, stage_execution_id, agent_execution_id, effect_kind, target_key,
               idempotency_key, request_fingerprint, status, created_at, updated_at)
              VALUES ('side-effect-p080-classifier', ?1, ?2, NULL, 'git_push', 'target-p080-side-effect',
                      'idem-p080-side-effect', 'fingerprint-p080-side-effect', 'needs_reconciliation', ?3, ?3)",
-        )
-        .bind(&run_id)
-        .bind(&stage_execution_id)
-        .bind(&started_at)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &run_id,
+            &stage_execution_id,
+            &started_at,
+        );
 
-        let visible_to_classifier: i64 = sqlx::query_scalar(
+        let visible_to_classifier: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*)
              FROM side_effects side
              JOIN stage_executions se ON side.stage_execution_id = se.id
@@ -3583,12 +3568,9 @@ mod tests {
                     'needs_reconciliation','conflict','unrecoverable'
                )
                AND (side.agent_execution_id IS NULL OR side.agent_execution_id = ae.id)",
-        )
-        .bind(&stage_execution_id)
-        .bind(&agent_execution_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            &stage_execution_id,
+            &agent_execution_id,
+        );
         assert_eq!(
             visible_to_classifier, 1,
             "unresolved side-effect fixture must be visible to the classifier ownership join"
@@ -3621,23 +3603,21 @@ mod tests {
         let (run_id, stage_id, _, agent_execution_id, work_item_id) =
             insert_running_classifier_fixture(&pool, "helper", &started_at).await;
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_helper_leases_v1
              (id, run_id, stage_id, work_item_id, helper_kind, process_group_id,
               owner_process_id, process_start_boottime_nanos, acquired_at, created_at, updated_at,
               agent_execution_id, expires_at)
              VALUES ('helper-lease-p080-classifier', ?1, ?2, ?3, 'provider_helper', 4242,
                      4242, 100, ?4, ?4, ?4, ?5, ?6)",
-        )
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(&work_item_id)
-        .bind(&started_at)
-        .bind(&agent_execution_id)
-        .bind(&expired_at)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &run_id,
+            &stage_id,
+            &work_item_id,
+            &started_at,
+            &agent_execution_id,
+            &expired_at,
+        );
 
         let counts = classify_and_upsert_running_executions(&pool).await.unwrap();
         assert_eq!(counts.helper_orphan_drift, 1);
@@ -3870,57 +3850,47 @@ mod tests {
         seed_rollout_control_if_absent(&pool).await.unwrap();
 
         let now = Utc::now().to_rfc3339();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO ideas (id, title, body, status, created_at)
              VALUES ('idea-p080-repair', 'P080 repair', 'body', 'draft', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO runs
              (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
              VALUES ('run-p080-repair', 'idea-p080-repair', 'running', 'wf', 'Workflow', '/tmp/ws', '/tmp/artifacts', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO stage_executions
              (id, run_id, stage_id, label, status, started_at)
              VALUES ('stage-exec-p080-repair', 'run-p080-repair', 'stage-p080-repair', 'Stage', 'running', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO agent_executions
              (id, stage_execution_id, agent_id, provider, model, status, started_at)
              VALUES ('agent-exec-p080-repair', 'stage-exec-p080-repair', 'agent', 'codex', 'model', 'running', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now,
+        );
         let payload = serde_json::json!({
             "stage_execution_id": "stage-exec-p080-repair",
             "p058_claimed": {
                 "agent_execution_id": "agent-exec-p080-repair"
             }
         });
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO work_items
              (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at)
              VALUES ('work-p080-repair', 'invoke_agent', ?1, 'running', 'run-p080-repair', 'stage-p080-repair', ?2, ?2, ?2)",
-        )
-        .bind(payload.to_string())
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            payload.to_string(),
+            &now,
+        );
         let stale_json = serde_json::json!({
             "schema_version": "p080_readback_v1",
             "run_id": "run-p080-repair",
@@ -3931,18 +3901,16 @@ mod tests {
             "repair_action": "diagnose_only",
             "hold_reason": "rollout_disabled"
         });
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES ('run-p080-repair', 'stage-p080-repair', 'work-p080-repair',
                      'acp_startup_stale', 1, ?1, 'valid', ?2, ?1)",
-        )
-        .bind(&now)
-        .bind(stale_json.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now,
+            stale_json.to_string(),
+        );
 
         let outcome = repair_acp_startup_stale_requeue_invoke_agent(
             &pool,
@@ -3977,20 +3945,16 @@ mod tests {
             "acp_startup_stale"
         );
 
-        let agent_status: String = sqlx::query_scalar(
+        let agent_status: String = sqlite_fixture::scalar!(
+            &pool,
             "SELECT status FROM agent_executions WHERE id = 'agent-exec-p080-repair'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(agent_status, "cancelled");
 
-        let repaired_events: i64 = sqlx::query_scalar(
+        let repaired_events: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p080_reconciliation_events_v1 WHERE decision = 'repaired'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(repaired_events, 1);
     }
 
@@ -4007,69 +3971,59 @@ mod tests {
         let agent_execution_id = format!("agent-exec-p080-auto-{suffix}");
         let work_item_id = format!("work-p080-auto-{suffix}");
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO ideas (id, title, body, status, created_at)
              VALUES (?1, ?2, 'body', 'draft', ?3)",
-        )
-        .bind(&idea_id)
-        .bind(format!("P080 auto {suffix}"))
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &idea_id,
+            format!("P080 auto {suffix}"),
+            &now,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO runs
              (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
              VALUES (?1, ?2, 'running', 'wf', 'Workflow', '/tmp/ws', '/tmp/artifacts', ?3)",
-        )
-        .bind(&run_id)
-        .bind(&idea_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &run_id,
+            &idea_id,
+            &now,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO stage_executions
              (id, run_id, stage_id, label, status, started_at)
              VALUES (?1, ?2, ?3, 'Stage', 'running', ?4)",
-        )
-        .bind(&stage_execution_id)
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &stage_execution_id,
+            &run_id,
+            &stage_id,
+            &now,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO agent_executions
              (id, stage_execution_id, agent_id, provider, model, status, started_at)
              VALUES (?1, ?2, 'agent', 'codex', 'model', 'running', ?3)",
-        )
-        .bind(&agent_execution_id)
-        .bind(&stage_execution_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
+            &agent_execution_id,
+            &stage_execution_id,
+            &now,
+        );
         let payload = serde_json::json!({
             "stage_execution_id": stage_execution_id,
             "p058_claimed": {
                 "agent_execution_id": agent_execution_id
             }
         });
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO work_items
              (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at)
              VALUES (?1, 'invoke_agent', ?2, 'running', ?3, ?4, ?5, ?5, ?5)",
-        )
-        .bind(&work_item_id)
-        .bind(payload.to_string())
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
+            &work_item_id,
+            payload.to_string(),
+            &run_id,
+            &stage_id,
+            &now,
+        );
         let stale_json = serde_json::json!({
             "schema_version": "p080_readback_v1",
             "run_id": run_id,
@@ -4080,21 +4034,19 @@ mod tests {
             "repair_action": "diagnose_only",
             "hold_reason": "rollout_disabled"
         });
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES (?1, ?2, ?3, ?4, 1, ?5, 'valid', ?6, ?5)",
-        )
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(&work_item_id)
-        .bind(stale_class)
-        .bind(&now)
-        .bind(stale_json.to_string())
-        .execute(pool)
-        .await
-        .unwrap();
+            &run_id,
+            &stage_id,
+            &work_item_id,
+            stale_class,
+            &now,
+            stale_json.to_string(),
+        );
 
         (run_id, stage_id, work_item_id)
     }
@@ -4134,12 +4086,10 @@ mod tests {
         )
         .await
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "UPDATE p080_rollout_control_v1 SET phase = 'phase_3' WHERE class = 'scheduler_ownership_drift'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         let acp = insert_running_repair_fixture(&pool, "acp", "acp_startup_stale").await;
         let scheduler =
@@ -4153,13 +4103,11 @@ mod tests {
         assert_eq!(counts.race_aborted, 0);
         assert_eq!(counts.failed, 0);
 
-        let live_loop_events: i64 = sqlx::query_scalar(
+        let live_loop_events: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p080_reconciliation_events_v1
              WHERE event_source = 'live_loop' AND decision = 'repaired'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(live_loop_events, 2);
 
         let acp_readback = get_readback(&pool, &acp.0, &acp.1, &acp.2, "acp_startup_stale")
@@ -4226,14 +4174,12 @@ mod tests {
         let pool = setup_db().await;
 
         // Enable acp_startup_stale class.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason)
              VALUES ('acp_startup_stale', 1, 'phase_2', 1, '2026-01-01T00:00:00Z', 'system', 'operator_change')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         // Insert a stale_suspected readback row.
         let now_str = Utc::now().to_rfc3339();
@@ -4244,19 +4190,17 @@ mod tests {
             "repair_action": "diagnose_only", "hold_reason": "rollout_disabled",
         }))
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES ('run-ll-01', 'stage-ll-01', 'wi-ll-01', 'acp_startup_stale', 1,
                      ?1, 'valid', ?2, ?3)",
-        )
-        .bind(&now_str)
-        .bind(&stale_json)
-        .bind(&now_str)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now_str,
+            &stale_json,
+            &now_str,
+        );
 
         // Confirm rollout is enabled.
         let rollout = get_rollout_control(&pool, "acp_startup_stale")
@@ -4332,12 +4276,10 @@ mod tests {
         .unwrap();
 
         // Assert reconciliation event recorded.
-        let event_count: i64 = sqlx::query_scalar(
+        let event_count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p080_reconciliation_events_v1 WHERE event_source = 'live_loop'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(
             event_count, 1,
             "live_loop reconciliation event must be recorded"
@@ -4383,10 +4325,7 @@ mod tests {
 
         // Capture seed audit row count (seed writes one row per class per proposal §5.7).
         let seed_audit_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM p080_rollout_control_audit_v1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM p080_rollout_control_audit_v1");
 
         let updated = set_rollout_control(
             &pool,
@@ -4405,10 +4344,7 @@ mod tests {
 
         // Exactly one new audit row written by set (seed rows are separate).
         let audit_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM p080_rollout_control_audit_v1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM p080_rollout_control_audit_v1");
         assert_eq!(
             audit_count - seed_audit_count,
             1,
@@ -4430,10 +4366,7 @@ mod tests {
 
         // Two set operations → two new audit rows beyond seed.
         let audit_count2: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM p080_rollout_control_audit_v1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM p080_rollout_control_audit_v1");
         assert_eq!(
             audit_count2 - seed_audit_count,
             2,
@@ -4534,17 +4467,15 @@ mod tests {
             "absolutePath": "/tmp/secret",
             "rawPayload": "token=should-not-leak"
         });
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO p080_readback_heartbeats_v1
                (run_id, stage_id, work_item_id, stale_class, projection_generation,
                 projection_updated_at, projection_integrity, readback_json, updated_at)
                VALUES ('run-secret', 'stage-secret', 'work-secret', 'acp_startup_stale', 1,
                        '2026-01-01T00:00:00Z', 'valid', ?1, '2026-01-01T00:00:00Z')"#,
-        )
-        .bind(readback.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
+            readback.to_string(),
+        );
 
         let summary = p080_run_report_section_for_report(&pool, "run-secret").await;
         let row = &summary["rows"][0];

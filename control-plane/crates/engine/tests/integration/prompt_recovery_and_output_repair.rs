@@ -685,13 +685,12 @@ async fn assert_host_interruption_prompt_result(
             AgentStatus::Cancelled
         );
         assert_eq!(
-            sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM active_artifact_contracts WHERE run_id = ?1"
-            )
-            .bind(run_id.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+            sqlite_fixture::scalar!(
+                i64;
+                &pool,
+                "SELECT COUNT(*) FROM active_artifact_contracts WHERE run_id = ?1",
+                run_id.to_string(),
+            ),
             0
         );
         return;
@@ -726,12 +725,10 @@ async fn assert_host_interruption_prompt_result(
             }
         }).await.unwrap();
         if fail_diagnostic_read {
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 "ALTER TABLE host_interruption_affected_executions RENAME TO fixture_host_evidence",
-            )
-            .execute(&pool)
-            .await
-            .unwrap();
+            );
         }
         adapter.return_closed.notify_one();
         old_outcome = Some(
@@ -744,12 +741,10 @@ async fn assert_host_interruption_prompt_result(
             .unwrap(),
         );
         if fail_diagnostic_read {
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 "ALTER TABLE fixture_host_evidence RENAME TO host_interruption_affected_executions",
-            )
-            .execute(&pool)
-            .await
-            .unwrap();
+            );
         }
         let before_settlement = stored_work_item(&pool, &running[0].id).await;
         let before_execution = stored_agent_execution(&pool, execution.id).await;
@@ -763,13 +758,11 @@ async fn assert_host_interruption_prompt_result(
         );
         assert!(epochs[0].affected_executions[0].retry_enqueued_at.is_none());
         if complete_old_prompt {
-            let active_generations: i64 = sqlx::query_scalar(
+            let active_generations: i64 = sqlite_fixture::scalar!(
+                &pool,
                 "SELECT COUNT(*) FROM active_artifact_contracts a JOIN artifact_contract_generations g ON g.generation_id = a.generation_id WHERE g.source_agent_execution_id = ?1",
-            )
-            .bind(execution.id.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+                execution.id.to_string(),
+            );
             let source_claim = artifact_contracts::load_source_generation_claim(&pool, &claim_key)
                 .await
                 .unwrap()
@@ -917,12 +910,10 @@ async fn assert_host_interruption_prompt_result(
         let held = stored_work_item(&pool, &running[0].id).await;
         assert_eq!(held.status, WorkItemStatus::Running);
         if fail_diagnostic_read {
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 "ALTER TABLE host_interruption_affected_executions RENAME TO fixture_host_evidence",
-            )
-            .execute(&pool)
-            .await
-            .unwrap();
+            );
         }
         let outcome = if let Some(outcome) = old_outcome.take() {
             outcome
@@ -937,12 +928,10 @@ async fn assert_host_interruption_prompt_result(
             .unwrap()
         };
         if fail_diagnostic_read {
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 "ALTER TABLE fixture_host_evidence RENAME TO host_interruption_affected_executions",
-            )
-            .execute(&pool)
-            .await
-            .unwrap();
+            );
             assert!(format!("{:#}", outcome.unwrap_err()).contains("no such table"));
         } else {
             assert!(outcome.unwrap());
@@ -1086,12 +1075,10 @@ async fn assert_host_interruption_prompt_result(
     if fail_diagnostic_read {
         // Force the old worker's generic error finalizer after host ownership
         // transferred, without a production-only test hook or live DB access.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "ALTER TABLE host_interruption_affected_executions RENAME TO fixture_host_evidence",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
     }
 
     // The host transaction has committed before the old prompt can return.
@@ -1108,12 +1095,10 @@ async fn assert_host_interruption_prompt_result(
         .unwrap()
     };
     if fail_diagnostic_read {
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "ALTER TABLE fixture_host_evidence RENAME TO host_interruption_affected_executions",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
     }
     let after = work_items::list_by_run(&pool, run_id).await.unwrap();
     let retry = after.iter().find(|item| item.id == pending.id).unwrap();

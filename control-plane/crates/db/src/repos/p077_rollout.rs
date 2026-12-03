@@ -340,14 +340,12 @@ mod tests {
         .await
         .unwrap();
 
-        let metric_count: i64 = sqlx::query_scalar(
+        let metric_count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p077_rollout_metric_events WHERE id = ?1 AND run_id = ?2",
-        )
-        .bind(metric_id)
-        .bind(&run_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            metric_id,
+            &run_id,
+        );
         assert_eq!(metric_count, 1);
 
         let decision = record_decision(&pool, decision_input("continue_advisory"))
@@ -400,13 +398,11 @@ mod tests {
             assert_eq!(mode.as_deref(), Some("advisory"));
         }
 
-        let migration_count: i64 = sqlx::query_scalar(
+        let migration_count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p077_rollout_advisory_migrations WHERE decision_id = ?1",
-        )
-        .bind(&decision.decision_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            &decision.decision_id,
+        );
         assert_eq!(migration_count, 2);
     }
 

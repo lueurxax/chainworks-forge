@@ -267,22 +267,21 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
     }
 
     let now = Utc::now().to_rfc3339();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO side_effects
            (id, run_id, stage_execution_id, effect_kind, target_key, idempotency_key,
             request_fingerprint, status, created_at, updated_at)
            VALUES (?1, ?2, ?3, 'git_commit', 'p087-restart-target', ?4,
                    'sha256:p087-restart', 'prepared', ?5, ?5)"#,
-    )
-    .bind(uuid::Uuid::new_v4().to_string())
-    .bind(run_id.to_string())
-    .bind(stage_id.to_string())
-    .bind(format!("p087-restart-{}", uuid::Uuid::new_v4()))
-    .bind(&now)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
+        uuid::Uuid::new_v4().to_string(),
+        run_id.to_string(),
+        stage_id.to_string(),
+        format!("p087-restart-{}", uuid::Uuid::new_v4()),
+        &now,
+    );
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO agent_work_continuations
            (id, run_id, stage_execution_id, agent_execution_id,
             mode, trigger_kind, status, idempotency_scope, idempotency_key,
@@ -292,31 +291,27 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
                    'p087-runtime-health-test', ?5,
                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
                    ?6, ?6)"#,
-    )
-    .bind(uuid::Uuid::new_v4().to_string())
-    .bind(run_id.to_string())
-    .bind(stage_id.to_string())
-    .bind(continuation_agent_id.to_string())
-    .bind(format!(
+        uuid::Uuid::new_v4().to_string(),
+        run_id.to_string(),
+        stage_id.to_string(),
+        continuation_agent_id.to_string(),
+        format!(
         "p087-restart-continuation-{}",
         uuid::Uuid::new_v4()
-    ))
-    .bind(now.clone())
-    .execute(&pool)
-    .await
-    .unwrap();
+    ),
+        now.clone(),
+    );
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT OR REPLACE INTO artifact_noise_summary
            (run_id, artifact_count, superseded_count, duplicate_candidate_count,
             archive_eligible_count, updated_at_ms)
            VALUES (?1, 0, 0, 0, 0, 1)"#,
-    )
-    .bind(run_id.to_string())
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
+        run_id.to_string(),
+    );
+    sqlite_fixture::execute!(
+        &pool,
         r#"UPDATE runtime_health_summary
            SET active_sessions = 0,
                open_hot_read_circuits = 0,
@@ -325,10 +320,7 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
                runtime_families_json = '[]',
                updated_at_ms = 1
            WHERE id = 1"#,
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    );
 
     let recovery = test_recovery_service(&pool, 64);
     let summary = recovery.run_startup_repair().await.unwrap();

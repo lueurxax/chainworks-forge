@@ -1919,17 +1919,15 @@ mod tests {
     async fn proposal_087_storage_health_reports_poisoned_projection_throttle() {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
         let now = Utc::now().timestamp_millis();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO projection_cursors \
              (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) \
              VALUES ('runs_home', 'runs', ?, 1, 'projection_invalidation_backlog_exceeded', ?, ?)",
-        )
-        .bind(now - 10_000)
-        .bind(now)
-        .bind(now + 60_000)
-        .execute(&pool)
-        .await
-        .unwrap();
+            now - 10_000,
+            now,
+            now + 60_000,
+        );
 
         let health = storage_health(&pool).await.unwrap();
         let freshness = health["projectionFreshness"].as_array().unwrap();
@@ -1963,17 +1961,15 @@ mod tests {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
         let now = Utc::now().timestamp_millis();
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO maintenance_operations \
              (id, operation_kind, status, idempotency_key, error, created_at_ms, updated_at_ms) \
              VALUES ('raw-maintenance-operation-id', 'repair_slot', 'failed', \
                      'operator-provided-idempotency-key', '/Users/user/private/db.sqlite: boom', ?, ?)",
-        )
-        .bind(now)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            now,
+            now,
+        );
 
         let health = storage_health(&pool).await.unwrap();
         let operations = health["maintenanceOperations"].as_array().unwrap();
@@ -2003,16 +1999,14 @@ mod tests {
     async fn proposal_087_storage_health_redacts_projection_cursor_errors() {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
         let now = Utc::now().timestamp_millis();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO projection_cursors \
              (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) \
              VALUES ('runs_home', 'runs', ?, 1, '/Users/user/private/projection.log: stack', ?, NULL)",
-        )
-        .bind(now - 10_000)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            now - 10_000,
+            now,
+        );
 
         let health = storage_health(&pool).await.unwrap();
         let freshness = health["projectionFreshness"].as_array().unwrap();
@@ -2027,27 +2021,23 @@ mod tests {
     async fn proposal_087_storage_health_redacts_token_like_public_error_values() {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
         let now = Utc::now().timestamp_millis();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO projection_cursors \
              (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) \
              VALUES ('runs_home', 'runs', ?, 1, 'github_pat_secretvalue', ?, NULL)",
-        )
-        .bind(now - 10_000)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            now - 10_000,
+            now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO maintenance_operations \
              (id, operation_kind, status, idempotency_key, error, created_at_ms, updated_at_ms) \
              VALUES ('raw-maintenance-operation-id', 'repair_slot', 'failed', \
                      'principal_token_fragment', 'internal-hostname-prod-db', ?, ?)",
-        )
-        .bind(now)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            now,
+            now,
+        );
 
         let health = storage_health(&pool).await.unwrap();
         let row = health["projectionFreshness"]
@@ -2073,34 +2063,28 @@ mod tests {
     async fn proposal_087_artifact_noise_projection_is_bounded() {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
         let now = Utc::now().timestamp_millis();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO ideas (id, title, body, status, created_at) \
              VALUES ('idea-artifact-noise', 'Artifact noise', 'body', 'draft', '2026-05-18T00:00:00Z')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
         for idx in 0..125 {
             let run_id = format!("run-{idx:03}");
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 "INSERT INTO runs \
                  (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) \
                  VALUES (?, 'idea-artifact-noise', 'running', 'wf', 'Workflow', '/tmp', '/tmp/artifacts', '2026-05-18T00:00:00Z')",
-            )
-            .bind(&run_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-            sqlx::query(
+                &run_id,
+            );
+            sqlite_fixture::execute!(
+                &pool,
                 "INSERT INTO artifact_noise_summary \
                  (run_id, artifact_count, superseded_count, duplicate_candidate_count, archive_eligible_count, updated_at_ms) \
                  VALUES (?, 1, 0, 0, 0, ?)",
-            )
-            .bind(run_id)
-            .bind(now)
-            .execute(&pool)
-            .await
-            .unwrap();
+                run_id,
+                now,
+            );
         }
 
         let health = storage_health(&pool).await.unwrap();
@@ -2114,10 +2098,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_087_storage_health_marks_subquery_failures_degraded() {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
-        sqlx::query("DROP TABLE artifact_noise_summary")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "DROP TABLE artifact_noise_summary");
 
         let health = storage_health(&pool).await.unwrap();
         assert_eq!(health["readbackDiagnostics"]["partial"], true);
@@ -2137,17 +2118,15 @@ mod tests {
     async fn proposal_087_storage_health_redacts_legacy_raw_hot_read_violation_kind() {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
         let now = Utc::now().timestamp_millis();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO hot_read_circuit_states \
              (governed_surface, circuit_status, consecutive_successes, consecutive_failures, \
               last_violation_kind, would_open, updated_at_ms) \
              VALUES ('storage.health', 'open', 0, 3, \
                      'timeout opening /Users/user/private/control-plane.db with token sk-secret', 1, ?)",
-        )
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            now,
+        );
 
         let health = storage_health(&pool).await.unwrap();
         let guards = health["hotReadGuards"].as_array().unwrap();
@@ -2345,19 +2324,17 @@ mod tests {
 
         // Insert passing rows for only 2 of 6 canonical surfaces
         for surface in ["runs.list", "tools.list"] {
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 "INSERT OR REPLACE INTO hot_read_circuit_states
                  (governed_surface, circuit_status, consecutive_successes, consecutive_failures,
                   last_opened_at_ms, retry_after_ms, would_open, updated_at_ms,
                   total_requests, total_would_open, last_state_change_at_ms, first_observed_at_ms)
                  VALUES (?, 'closed', 0, 0, NULL, NULL, 0, ?, 500, 0, NULL, ?)",
-            )
-            .bind(surface)
-            .bind(now_ms)
-            .bind(old_enough)
-            .execute(&pool)
-            .await
-            .unwrap();
+                surface,
+                now_ms,
+                old_enough,
+            );
         }
 
         let budget = compute_promotion_budget(&pool).await.unwrap();
@@ -2490,20 +2467,18 @@ mod tests {
         // Insert passing rows for all canonical surfaces but with one circuit open.
         for (i, &surface) in CANONICAL_HOT_READ_SURFACES.iter().enumerate() {
             let circuit = if i == 0 { "open" } else { "closed" };
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 "INSERT OR REPLACE INTO hot_read_circuit_states
                  (governed_surface, circuit_status, consecutive_successes, consecutive_failures,
                   last_opened_at_ms, retry_after_ms, would_open, updated_at_ms,
                   total_requests, total_would_open, last_state_change_at_ms, first_observed_at_ms)
                  VALUES (?, ?, 0, 0, NULL, NULL, 0, ?, 500, 0, NULL, ?)",
-            )
-            .bind(surface)
-            .bind(circuit)
-            .bind(now_ms)
-            .bind(old_enough)
-            .execute(&pool)
-            .await
-            .unwrap();
+                surface,
+                circuit,
+                now_ms,
+                old_enough,
+            );
         }
 
         let budget = compute_promotion_budget(&pool).await.unwrap();
@@ -2543,18 +2518,16 @@ mod tests {
         let now_ms = Utc::now().timestamp_millis();
 
         // Insert an open circuit for one surface.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT OR REPLACE INTO hot_read_circuit_states
              (governed_surface, circuit_status, consecutive_successes, consecutive_failures,
               last_opened_at_ms, retry_after_ms, would_open, updated_at_ms,
               total_requests, total_would_open, last_state_change_at_ms, first_observed_at_ms)
              VALUES ('runs.list', 'open', 0, 3, NULL, NULL, 0, ?, 10, 0, NULL, ?)",
-        )
-        .bind(now_ms)
-        .bind(now_ms)
-        .execute(&pool)
-        .await
-        .unwrap();
+            now_ms,
+            now_ms,
+        );
 
         let fields = p087_rollout_readback_fields(&pool).await;
         assert_eq!(
@@ -2574,17 +2547,15 @@ mod tests {
 
         // Insert a cursor with first_healthy_at_ms set to only 1 hour ago (< 48h window).
         let one_hour_ago = now_ms - 60 * 60 * 1000;
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO projection_cursors
              (projection_name, source_name, watermark_ms, is_poisoned, updated_at_ms, first_healthy_at_ms)
              VALUES ('run_summaries', 'runs', ?, 0, ?, ?)",
-        )
-        .bind(now_ms)
-        .bind(now_ms)
-        .bind(one_hour_ago)
-        .execute(&pool)
-        .await
-        .unwrap();
+            now_ms,
+            now_ms,
+            one_hour_ago,
+        );
 
         let fields = p087_rollout_readback_fields(&pool).await;
 
@@ -2614,16 +2585,14 @@ mod tests {
         let now_ms = Utc::now().timestamp_millis();
 
         // Insert a cursor with first_healthy_at_ms = NULL (never achieved healthy state).
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO projection_cursors
              (projection_name, source_name, watermark_ms, is_poisoned, updated_at_ms)
              VALUES ('run_summaries', 'runs', ?, 0, ?)",
-        )
-        .bind(now_ms)
-        .bind(now_ms)
-        .execute(&pool)
-        .await
-        .unwrap();
+            now_ms,
+            now_ms,
+        );
 
         let fields = p087_rollout_readback_fields(&pool).await;
 

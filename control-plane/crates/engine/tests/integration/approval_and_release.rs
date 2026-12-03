@@ -849,25 +849,23 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
         .await
         .unwrap();
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO retry_stage_execution_authorities
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, source_agent_execution_id, authority_state, created_at, updated_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"#,
-    )
-    .bind(&retry_authority_id)
-    .bind(run_id.to_string())
-    .bind("implementation_review")
-    .bind(stage_exec_id.to_string())
-    .bind(RetryAuthorityEntryKind::TargetedAgentRetry.to_string())
-    .bind("p058-targeted-retry:source-invoke")
-    .bind(agent_exec_id.to_string())
-    .bind(RetryAuthorityState::Active.to_string())
-    .bind(now.to_rfc3339())
-    .bind(now.to_rfc3339())
-    .execute(&pool)
-    .await
-    .unwrap();
+        &retry_authority_id,
+        run_id.to_string(),
+        "implementation_review",
+        stage_exec_id.to_string(),
+        RetryAuthorityEntryKind::TargetedAgentRetry.to_string(),
+        "p058-targeted-retry:source-invoke",
+        agent_exec_id.to_string(),
+        RetryAuthorityState::Active.to_string(),
+        now.to_rfc3339(),
+        now.to_rfc3339(),
+    );
 
     work_items::enqueue(
         &pool,

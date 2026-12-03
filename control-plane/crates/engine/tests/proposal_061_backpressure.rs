@@ -884,16 +884,10 @@ async fn startup_repair_blocks_stale_running_stage_enqueues_wake_and_scheduler_r
         "startup repair must enqueue AdvanceRun inside the repair write unit"
     );
 
-    let repair_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let repair_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM startup_repairs");
     assert_eq!(repair_count, 1);
     let recommendation_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM recovery_recommendations")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM recovery_recommendations");
     assert_eq!(recommendation_count, 1);
     assert!(
         scheduler::latest_health_snapshot(&pool)
@@ -1083,14 +1077,12 @@ async fn startup_repair_requeues_stale_acp_startup_without_provider_session() {
         Some("stale_acp_startup_without_provider_session")
     );
 
-    let event_count: i64 = sqlx::query_scalar(
+    let event_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM session_events WHERE generation_id = ?1 AND event_type = ?2",
-    )
-    .bind(&generation_id)
-    .bind("invalidated")
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        &generation_id,
+        "invalidated",
+    );
     assert_eq!(event_count, 1);
 }
 
@@ -1385,17 +1377,15 @@ async fn retry_stage_injected_crashes_roll_back_and_startup_repair_clears_stale_
         let recovery = recovery_service(&pool);
         recovery.run_startup_repair().await.unwrap();
 
-        let running_execution_count: i64 = sqlx::query_scalar(
+        let running_execution_count: i64 = sqlite_fixture::scalar!(
+            &pool,
             r#"SELECT COUNT(*)
                FROM agent_executions ae
                INNER JOIN stage_executions se ON se.id = ae.stage_execution_id
                WHERE se.run_id = ?1 AND ae.status = ?2"#,
-        )
-        .bind(run_id.to_string())
-        .bind(AgentStatus::Running.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            run_id.to_string(),
+            AgentStatus::Running.to_string(),
+        );
         assert_eq!(
             running_execution_count, 0,
             "startup repair should clear stale Running executions after RetryStage crash point {failpoint}"
@@ -2202,13 +2192,11 @@ async fn network_migration_records_epoch_without_cancelling_active_prompt() {
         "network migration must leave the active work item running"
     );
 
-    let affected_count: i64 = sqlx::query_scalar(
+    let affected_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM host_interruption_affected_executions WHERE epoch_id = ?1",
-    )
-    .bind(&summary.epoch_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        &summary.epoch_id,
+    );
     assert_eq!(affected_count, 0);
 
     let epoch_kind: String =
@@ -2604,14 +2592,12 @@ async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_ov
         SourceGenerationImportDecision::IgnoredLateOutputs
     );
 
-    let active_generation_id: String = sqlx::query_scalar(
+    let active_generation_id: String = sqlite_fixture::scalar!(
+        &pool,
         "SELECT generation_id FROM active_artifact_contracts WHERE run_id = ?1 AND contract_id = ?2",
-    )
-    .bind(run_id.to_string())
-    .bind("prepush_review_v1")
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        run_id.to_string(),
+        "prepush_review_v1",
+    );
     assert_eq!(
         active_generation_id, "new-retry-generation",
         "late output from the host-interrupted attempt must not replace the retry generation"
@@ -2748,14 +2734,12 @@ async fn host_interruption_retry_does_not_consume_provider_quota_budget() {
     assert_eq!(summary.affected_executions, 1);
     assert_eq!(summary.retries_enqueued, 1);
 
-    let quota_rows: i64 = sqlx::query_scalar(
+    let quota_rows: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM agent_retry_budget_ledger WHERE run_id = ?1 AND stage_execution_id = ?2",
-    )
-    .bind(run_id.to_string())
-    .bind(stage_execution_id.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        run_id.to_string(),
+        stage_execution_id.to_string(),
+    );
     assert_eq!(
         quota_rows, 0,
         "host-interruption retries must not create or consume provider quota retry-budget rows"
@@ -2828,10 +2812,7 @@ async fn transient_persistence_contention_requeues_running_work_without_failure_
     );
 
     let failed_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE status = 'failed'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items WHERE status = 'failed'");
     assert_eq!(
         failed_count, 0,
         "transient SQLite contention must not create failed work truth"

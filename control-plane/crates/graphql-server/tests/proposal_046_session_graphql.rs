@@ -2736,16 +2736,14 @@ async fn proposal_046_emit_lag_metric_is_recorded_on_subscription_delivery() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     // Seed an actual event row so the DB lookup finds something.
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO session_events (id, lineage_id, generation_id, event_type, recorded_at) \
          VALUES (?1, ?2, ?3, 'created', datetime('now'))",
-    )
-    .bind("evt-lag-001")
-    .bind(lineage_id)
-    .bind(gen_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+        "evt-lag-001",
+        lineage_id,
+        gen_id,
+    );
 
     // Emit a session event to trigger a subscription delivery.
     let run_id_parsed: RunId = run_id.parse().unwrap();
@@ -3767,42 +3765,36 @@ async fn proposal_046_health_generation_without_lineage_detected() {
 
     // 1. Insert a stage_execution for this run.
     let stage_exec_id = "stage-exec-orphan-test";
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO stage_executions (id, run_id, stage_id, label, status, iteration,
            attempt_number, settlement_kind, started_at, completed_at)
            VALUES (?1, ?2, 'stage-1', 'stage-1', 'running', 0, 1, NULL, '2026-01-01T00:00:00Z', NULL)"#,
-    )
-    .bind(stage_exec_id)
-    .bind(run_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+        stage_exec_id,
+        run_id,
+    );
 
     // 2. Insert an agent_execution referencing the stage and an orphan lineage_id.
     let orphan_lineage_id = "orphan-lineage-id-health-test";
     let agent_exec_id = "agent-exec-orphan-test";
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO agent_executions
            (id, stage_execution_id, agent_id, provider, model, status, started_at,
             session_lineage_id, invocation_owner_key, session_reuse_scope)
            VALUES (?1, ?2, 'agent-a', 'codex', 'gpt-5', 'completed', '2026-01-01T00:00:00Z',
                    ?3, 'stage:test-key', 'run')"#,
-    )
-    .bind(agent_exec_id)
-    .bind(stage_exec_id)
-    .bind(orphan_lineage_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+        agent_exec_id,
+        stage_exec_id,
+        orphan_lineage_id,
+    );
 
     // 3. Insert a session_generation referencing the orphan lineage_id.
     //    There is NO session_lineage row for orphan_lineage_id — disable FK enforcement
     //    for this insert to simulate the integrity anomaly the health check must detect.
-    sqlx::query("PRAGMA foreign_keys = OFF")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
+    sqlite_fixture::execute!(&pool, "PRAGMA foreign_keys = OFF");
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO session_generations
            (id, lineage_id, generation, invocation_owner_key, provider_session_id,
             binding_fingerprint, working_directory, workspace_mode, runtime_provider, runtime_model,
@@ -3810,16 +3802,10 @@ async fn proposal_046_health_generation_without_lineage_detected() {
             created_at)
            VALUES (?1, ?2, 1, 'stage:test-key', NULL, 'bp-fingerprint', '/ws', 'worktree',
                    'codex', 'gpt-5', 'active', 0, 0, 0, 0, '2026-01-01T00:00:00Z')"#,
-    )
-    .bind("orphan-generation-id")
-    .bind(orphan_lineage_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .unwrap();
+        "orphan-generation-id",
+        orphan_lineage_id,
+    );
+    sqlite_fixture::execute!(&pool, "PRAGMA foreign_keys = ON");
 
     let schema = make_schema_with_p046(pool);
     let query = format!(

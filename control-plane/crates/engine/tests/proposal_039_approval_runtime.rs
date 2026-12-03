@@ -125,13 +125,11 @@ impl Fixture {
     async fn execute_preparation(&self, fail_session_new: bool) -> PathBuf {
         // Prior transitions were driven through advance_run. Drain only their
         // redundant wakeups so process_next_item claims the ordinary InvokeAgent.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &self.pool,
             "UPDATE work_items SET status='completed' WHERE run_id=? AND kind='advance_run'",
-        )
-        .bind(self.run.id.to_string())
-        .execute(&self.pool)
-        .await
-        .unwrap();
+            self.run.id.to_string(),
+        );
         let provider: String = sqlx::query_scalar("SELECT json_extract(payload_json,'$.provider') FROM work_items WHERE run_id=? AND kind='invoke_agent' AND status='pending' ORDER BY created_at LIMIT 1")
             .bind(self.run.id.to_string()).fetch_one(&self.pool).await.unwrap();
         let provider = domain::provider::ProviderFamily::canonicalize_known_alias(&provider)
@@ -603,10 +601,7 @@ async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
         .find(|s| s.stage_id == GATE)
         .unwrap();
     assert_eq!(waiting.status, domain::stage::StageStatus::WaitingApproval);
-    sqlx::query("DROP TRIGGER fail_approval_binding")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "DROP TRIGGER fail_approval_binding");
     let restarted = f.restarted_orchestrator().await;
     restarted.advance_run(f.run.id).await.unwrap();
     let approvals = approvals::list_by_run(&f.pool, f.run.id).await.unwrap();
@@ -640,13 +635,12 @@ async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
         .consumed_transition_id
         .is_some());
     assert!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'"
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'",
+            f.run.id.to_string(),
         )
-        .bind(f.run.id.to_string())
-        .fetch_one(&f.pool)
-        .await
-        .unwrap()
             > 0
     );
 }
@@ -715,23 +709,21 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
     fs::write(&snapshot_path, b"unregistered approved proposal").unwrap();
     assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal'"
-        )
-        .bind(f.run.id.to_string())
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal'",
+            f.run.id.to_string(),
+        ),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'"
-        )
-        .bind(f.run.id.to_string())
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'",
+            f.run.id.to_string(),
+        ),
         0
     );
     fs::remove_file(&snapshot_path).unwrap();
@@ -777,14 +769,12 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
             .unwrap()
             .is_some()
     );
-    let queued: i64 = sqlx::query_scalar(
+    let queued: i64 = sqlite_fixture::scalar!(
+        &f.pool,
         "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND stage_id=?",
-    )
-    .bind(f.run.id.to_string())
-    .bind(PREPARE)
-    .fetch_one(&f.pool)
-    .await
-    .unwrap();
+        f.run.id.to_string(),
+        PREPARE,
+    );
     assert!(
         queued > 0,
         "ordinary dispatch missing: rollout={:?}; stages={:?}",
@@ -988,10 +978,7 @@ async fn prompt_sink_failure_does_not_turn_admission_into_started_authority() {
         "actual executor must persist admission"
     );
     assert!(binding.first_execution_started_at.is_none());
-    sqlx::query("DROP TRIGGER fail_started_evidence")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "DROP TRIGGER fail_started_evidence");
     fs::write(
         Path::new(f.run.worktree_root.as_deref().unwrap()).join("product.txt"),
         "changed without durable PromptSent",
@@ -1031,13 +1018,12 @@ async fn failed_snapshot_publication_then_restart_does_not_spend_code_freshness(
         "failed snapshot authorization must not exempt code drift"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'"
-        )
-        .bind(f.run.id.to_string())
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'",
+            f.run.id.to_string(),
+        ),
         0
     );
 }
@@ -1090,14 +1076,12 @@ async fn changed_code_after_transition_cannot_authorize_first_dispatch() {
     )
     .unwrap();
     let _ = f.orchestrator.advance_run(f.run.id).await;
-    let queued: i64 = sqlx::query_scalar(
+    let queued: i64 = sqlite_fixture::scalar!(
+        &f.pool,
         "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND stage_id=?",
-    )
-    .bind(f.run.id.to_string())
-    .bind(PREPARE)
-    .fetch_one(&f.pool)
-    .await
-    .unwrap();
+        f.run.id.to_string(),
+        PREPARE,
+    );
     assert_eq!(queued, 0);
     assert!(bindings::current(&f.pool, f.run.id, GATE)
         .await
@@ -1159,13 +1143,12 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
         Some(GATE)
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'"
-        )
-        .bind(f.run.id.to_string())
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'",
+            f.run.id.to_string(),
+        ),
         0
     );
     let previous = bindings::current(&f.pool, f.run.id, GATE)
@@ -1212,10 +1195,7 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
             .approval_id,
         previous.approval_id
     );
-    sqlx::query("DROP TRIGGER fail_later_binding")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "DROP TRIGGER fail_later_binding");
     let restarted = f.restarted_orchestrator().await;
     Box::pin(restarted.advance_run(f.run.id)).await.unwrap();
     Box::pin(restarted.advance_run(f.run.id)).await.unwrap();
@@ -1226,13 +1206,12 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
         .find(|a| a.decision == ApprovalDecision::Requested)
         .unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM approvals WHERE run_id=? AND decision='requested'"
-        )
-        .bind(f.run.id.to_string())
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM approvals WHERE run_id=? AND decision='requested'",
+            f.run.id.to_string(),
+        ),
         1
     );
     let current = bindings::current(&f.pool, f.run.id, GATE)
@@ -1279,13 +1258,12 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     assert!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'"
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'",
+            f.run.id.to_string(),
         )
-        .bind(f.run.id.to_string())
-        .fetch_one(&f.pool)
-        .await
-        .unwrap()
             > 0,
         "linear-fork fixture must first admit real ordinary successor work"
     );
@@ -1317,10 +1295,7 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
     runs::update_status(&f.pool, run.id, domain::run::RunStatus::Blocked)
         .await
         .unwrap();
-    let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artifacts")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+    let before: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT COUNT(*) FROM artifacts");
     let result = preview(
         &f.pool,
         PreviewInput {
@@ -1371,10 +1346,7 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
     );
     assert_eq!(
         before,
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap()
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts")
     );
     assert!(
         continuations::links(&f.pool, &run.id.to_string())

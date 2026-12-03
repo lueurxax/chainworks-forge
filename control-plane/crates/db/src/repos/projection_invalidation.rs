@@ -501,13 +501,11 @@ mod tests {
         .await
         .expect("projection invalidation writes must be registered and executable");
 
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM projection_invalidation_log \
              WHERE projection_name = 'runs_home' AND source_name = 'runs'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(count, 1);
 
         clear_backlog(
@@ -523,13 +521,11 @@ mod tests {
         )
         .await
         .expect("projection invalidation clear must be registered and executable");
-        let count_after_clear: i64 = sqlx::query_scalar(
+        let count_after_clear: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM projection_invalidation_log \
              WHERE projection_name = 'runs_home' AND source_name = 'runs'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(count_after_clear, 0);
     }
 
@@ -592,12 +588,10 @@ mod tests {
             .await
             .unwrap();
 
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM projection_invalidation_log WHERE is_consumed = 0",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(count, 1);
 
         // 2. Mark consumed
@@ -607,19 +601,15 @@ mod tests {
             .unwrap();
         tx.commit().await.unwrap();
 
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM projection_invalidation_log WHERE is_consumed = 0",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(count, 0);
-        let count_consumed: i64 = sqlx::query_scalar(
+        let count_consumed: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM projection_invalidation_log WHERE is_consumed = 1",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(count_consumed, 1);
     }
 
@@ -627,16 +617,14 @@ mod tests {
     async fn proposal_087_projection_invalidation_coalesces_same_key_before_capacity_check() {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
         for idx in 0..MAX_INVALIDATION_ROWS {
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 "INSERT INTO projection_invalidation_log \
                  (projection_name, source_name, primary_key, invalidation_kind, size_bytes, created_at_ms) \
                  VALUES ('runs_home', 'runs', ?, 'upsert', 1, ?)",
-            )
-            .bind(format!("run-{idx}"))
-            .bind(idx)
-            .execute(&pool)
-            .await
-            .unwrap();
+                format!("run-{idx}"),
+                idx,
+            );
         }
 
         record_invalidation(
@@ -650,13 +638,11 @@ mod tests {
         .await
         .expect("same-key update at row cap must coalesce before capacity check");
 
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM projection_invalidation_log \
              WHERE projection_name = 'runs_home' AND source_name = 'runs'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(count, MAX_INVALIDATION_ROWS);
     }
 
@@ -706,23 +692,19 @@ mod tests {
 
         // Insert rows for two (projection, source) pairs with distinct ages.
         // "slow_proj" has an older entry (created_at_ms = 100) than "fast_proj" (1000).
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO projection_invalidation_log
              (projection_name, source_name, primary_key, invalidation_kind, size_bytes, created_at_ms)
              VALUES ('slow_proj', 's1', 'k1', 'upsert', 1, 100)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO projection_invalidation_log
              (projection_name, source_name, primary_key, invalidation_kind, size_bytes, created_at_ms)
              VALUES ('fast_proj', 's1', 'k1', 'upsert', 1, 1000)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         let queue = get_drain_priority_queue(&pool).await.unwrap();
         assert_eq!(queue.len(), 2);
@@ -738,14 +720,12 @@ mod tests {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
 
         // Consumed row must not appear in the drain queue.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO projection_invalidation_log
              (projection_name, source_name, primary_key, invalidation_kind, size_bytes, created_at_ms, is_consumed)
              VALUES ('p1', 's1', 'k1', 'upsert', 1, 1, 1)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         let queue = get_drain_priority_queue(&pool).await.unwrap();
         assert!(
@@ -786,16 +766,14 @@ mod tests {
 
         // Fill to row cap
         for idx in 0..MAX_INVALIDATION_ROWS {
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 "INSERT INTO projection_invalidation_log \
                  (projection_name, source_name, primary_key, invalidation_kind, size_bytes, created_at_ms) \
                  VALUES ('run_summaries', 'runs', ?, 'upsert', 1, ?)",
-            )
-            .bind(format!("run-{idx}"))
-            .bind(idx)
-            .execute(&pool)
-            .await
-            .unwrap();
+                format!("run-{idx}"),
+                idx,
+            );
         }
 
         // Now call invalidate_projections_terminal via a transaction.
@@ -810,13 +788,11 @@ mod tests {
         tx.commit().await.unwrap();
 
         // The cursor watermark must have been written despite the backlog being full.
-        let cursor_count: i64 = sqlx::query_scalar(
+        let cursor_count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM projection_cursors \
              WHERE projection_name = 'run_summaries' AND source_name = 'runs'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(
             cursor_count, 1,
             "cursor watermark must be written even when invalidation backlog is full"

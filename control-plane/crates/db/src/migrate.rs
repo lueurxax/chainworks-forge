@@ -814,18 +814,9 @@ mod tests {
         let (dir, path, url) = new_tmp_db().await;
         let pool = open_pool(&url).await.unwrap();
         let mut conn = pool.acquire().await.unwrap();
-        sqlx::query("PRAGMA wal_autocheckpoint=0")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE preservation (value TEXT NOT NULL)")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&mut *conn, "PRAGMA wal_autocheckpoint=0");
+        sqlite_fixture::execute!(&mut *conn, "CREATE TABLE preservation (value TEXT NOT NULL)");
+        sqlite_fixture::execute!(&mut *conn, "PRAGMA wal_checkpoint(TRUNCATE)");
         sqlx::query("INSERT INTO preservation VALUES ('committed-only-in-wal')")
             .execute(&mut *conn)
             .await
@@ -854,10 +845,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(value.as_deref(), Some("committed-only-in-wal"));
-        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
-            .fetch_one(&restored)
-            .await
-            .unwrap();
+        let integrity: String = sqlite_fixture::scalar!(&restored, "PRAGMA integrity_check");
         assert_eq!(integrity, "ok");
         restored.close().await;
         drop(conn);
@@ -870,22 +858,13 @@ mod tests {
 
         let (dir, _path, url) = new_tmp_db().await;
         let pool = open_pool(&url).await.unwrap();
-        sqlx::query("CREATE TABLE preservation (value TEXT NOT NULL)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO preservation VALUES ('first snapshot')")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "CREATE TABLE preservation (value TEXT NOT NULL)");
+        sqlite_fixture::execute!(&pool, "INSERT INTO preservation VALUES ('first snapshot')");
         let first = write_backup(&url, 100, 101, Some(dir.path()))
             .await
             .unwrap();
         let first_bytes = std::fs::read(&first).unwrap();
-        sqlx::query("INSERT INTO preservation VALUES ('second snapshot')")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "INSERT INTO preservation VALUES ('second snapshot')");
         let second = write_backup(&url, 100, 101, Some(dir.path()))
             .await
             .unwrap();
@@ -940,10 +919,7 @@ mod tests {
         let (_dir, path, url) = new_tmp_db().await;
         // Manually create a SQLite DB with a random table — no `_sqlx_migrations`.
         let pool = open_pool(&url).await.unwrap();
-        sqlx::query("CREATE TABLE foo (id INTEGER PRIMARY KEY)")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "CREATE TABLE foo (id INTEGER PRIMARY KEY)");
         pool.close().await;
         assert!(path.exists());
         let state = classify_db_state(&url).await.unwrap();
@@ -991,10 +967,7 @@ mod tests {
     async fn run_preflight_existing_db_without_tracker_fails_closed() {
         let (_dir, path, url) = new_tmp_db().await;
         let pool = open_pool(&url).await.unwrap();
-        sqlx::query("CREATE TABLE foo (id INTEGER PRIMARY KEY)")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "CREATE TABLE foo (id INTEGER PRIMARY KEY)");
         pool.close().await;
         let size_before = std::fs::metadata(&path).unwrap().len();
         assert!(size_before > 0);
@@ -1139,15 +1112,13 @@ mod tests {
         run_preflight(&url, None).await.unwrap();
         // Insert a fake "future" version into _sqlx_migrations.
         let pool = open_pool(&url).await.unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO _sqlx_migrations (version, description, installed_on, success, checksum, execution_time) \
              VALUES (?, ?, CURRENT_TIMESTAMP, 1, randomblob(20), 0)",
-        )
-        .bind(99_999_i64)
-        .bind("future_migration")
-        .execute(&pool)
-        .await
-        .unwrap();
+            99_999_i64,
+            "future_migration",
+        );
         pool.close().await;
         let size_before = std::fs::metadata(&path).unwrap().len();
 
@@ -1178,18 +1149,12 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM _sqlx_migrations WHERE version = ?")
-            .bind(min_v)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(&pool, "DELETE FROM _sqlx_migrations WHERE version = ?", min_v);
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO _sqlx_migrations (version, description, installed_on, success, checksum, execution_time) \
              VALUES (88_888, 'future_interleaved', CURRENT_TIMESTAMP, 1, randomblob(20), 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
         pool.close().await;
 
         let err = run_preflight(&url, None).await.unwrap_err();
