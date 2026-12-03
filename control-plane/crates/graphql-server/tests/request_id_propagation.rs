@@ -16,11 +16,14 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
+#[path = "../../../test-support/northbound/pool.rs"]
+mod pool_fixture;
+use pool_fixture::test_pool;
+
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use axum::Router;
 
-use db::pool::create_pool;
 use db::repos::{approvals, ideas, runs, stages};
 use domain::approval::{Approval, ApprovalDecision};
 use domain::idea::{Idea, IdeaStatus};
@@ -36,14 +39,6 @@ use sqlx::{Row, SqlitePool};
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid;
-
-async fn test_pool() -> SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
 
 async fn make_idea(pool: &SqlitePool, id: IdeaId) {
     let idea = Idea {

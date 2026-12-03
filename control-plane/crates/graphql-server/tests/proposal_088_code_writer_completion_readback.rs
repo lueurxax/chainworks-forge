@@ -1,3 +1,7 @@
+#[path = "support/schema.rs"]
+mod schema_fixture;
+use schema_fixture::make_schema;
+
 use std::sync::Arc;
 
 use async_graphql::Request;
@@ -10,9 +14,7 @@ use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 use domain::PrincipalClass;
 use engine::command_handler::{CommandHandler, CommandResult};
 use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
 use engine::work_queue::WorkQueue;
-use graphql_server::schema::build_schema;
 
 #[path = "../../../test-support/northbound/completion.rs"]
 mod fixtures;
@@ -95,22 +97,6 @@ async fn seed_p088_source_invoke_work_item(
     )
     .await
     .unwrap();
-}
-
-fn make_schema(pool: sqlx::SqlitePool) -> graphql_server::schema::AppSchema {
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events),
-    )
 }
 
 #[tokio::test]

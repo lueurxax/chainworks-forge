@@ -10,11 +10,14 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
+#[path = "../../../test-support/northbound/pool.rs"]
+mod pool_fixture;
+use pool_fixture::test_pool;
+
 use std::sync::Arc;
 
 use async_graphql::Request;
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{agent_executions, ideas, runs, stages};
 use domain::agent::{AgentExecution, AgentStatus};
 use domain::idea::{Idea, IdeaStatus};
@@ -27,14 +30,6 @@ use engine::event_bus;
 use engine::lifecycle_reporter::LifecycleReporter;
 use engine::work_queue::WorkQueue;
 use graphql_server::schema::build_schema;
-
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
 
 // ── Seeding helpers ───────────────────────────────────────────────────────────
 

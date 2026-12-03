@@ -1,6 +1,7 @@
 use chrono::Utc;
-use db::repos::artifact_contracts;
-use domain::artifact_contracts::ActiveArtifactGenerationInput;
+use db::repos::{artifact_contracts, ideas, runs};
+use domain::artifact_contracts::{ActiveArtifactGenerationInput, ArtifactContractOverrideInput};
+use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{ArtifactId, IdeaId, RunId};
 use domain::run::{Run, RunStatus};
 
@@ -128,6 +129,79 @@ pub(crate) async fn seed_p094_boundary_status(
                 domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
             partial: false,
             warnings: vec![],
+        },
+    )
+    .await
+    .unwrap();
+}
+
+pub(crate) async fn seed_run(pool: &sqlx::SqlitePool, boundary_root_prefix: Option<&str>) -> RunId {
+    let idea_id = IdeaId::new();
+    let run_id = RunId::new();
+    ideas::insert(
+        pool,
+        &Idea {
+            id: idea_id,
+            title: "Idea".into(),
+            body: "Body".into(),
+            workspace_root_path: None,
+            project_key: None,
+            status: IdeaStatus::Active,
+            created_at: Utc::now(),
+            archived_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut run = make_run(run_id, idea_id);
+    if let Some(prefix) = boundary_root_prefix {
+        let boundary_root = std::env::temp_dir().join(format!("{prefix}-{run_id}"));
+        run.chainworks_meta_root = Some(boundary_root.to_string_lossy().into_owned());
+        run.artifact_root = boundary_root.to_string_lossy().into_owned();
+    }
+    runs::insert(pool, &run).await.unwrap();
+    run_id
+}
+
+pub(crate) async fn seed_prepush_generation(pool: &sqlx::SqlitePool, run_id: RunId) {
+    artifact_contracts::upsert_generation_and_rebuild(
+        pool,
+        ActiveArtifactGenerationInput {
+            run_id,
+            artifact_id: ArtifactId::new(),
+            contract_id: "prepush_review_v1".into(),
+            canonical_path: "review/prepush.json".into(),
+            raw_path: "review/prepush.json".into(),
+            raw_status: "PASS_WITH_NOTES".into(),
+            generation_id: "gen-1".into(),
+            source_agent_execution_id: None,
+            source_stage_execution_id: None,
+            source_session_generation_id: None,
+            source_work_item_id: None,
+            supersedes_generation_id: None,
+            output_settlement: domain::agent::AgentOutputSettlement::None,
+            partial: false,
+            warnings: vec![],
+        },
+    )
+    .await
+    .unwrap();
+}
+
+pub(crate) async fn seed_audit_override(pool: &sqlx::SqlitePool, run_id: RunId, journal_id: &str) {
+    artifact_contracts::create_override_and_rebuild(
+        pool,
+        ArtifactContractOverrideInput {
+            run_id,
+            contract_id: "audit_report_v1".into(),
+            override_type: "implementation_status".into(),
+            from_status: "needs_code_fixes".into(),
+            to_status: "implemented".into(),
+            reason: "operator verified".into(),
+            owner: "operator".into(),
+            source_artifacts: vec![],
+            expires_at_stage: "state_11_manual_release".into(),
+            journal_id: journal_id.into(),
         },
     )
     .await
