@@ -8,10 +8,11 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
-use std::sync::Arc;
+#[path = "../../../test-support/northbound/pool.rs"]
+mod pool_fixture;
+use pool_fixture::test_pool;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{artifact_contracts, artifacts, ideas, runs, startup_repairs};
 use domain::artifact::{Artifact, ArtifactFormat};
 use domain::artifact_contracts::{ActiveArtifactGenerationInput, ArtifactContractOverrideInput};
@@ -22,14 +23,6 @@ use engine::command_handler::CommandHandler;
 use engine::event_bus;
 use engine::work_queue::WorkQueue;
 use mcp_server::tools::{reports, runs as mcp_runs};
-
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
 
 fn command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
     let events = event_bus::new_bus(64);

@@ -1,11 +1,18 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
+#[path = "../../../test-support/northbound/pool.rs"]
+mod pool_fixture;
+#[path = "support/schema.rs"]
+mod schema_fixture;
+
+use pool_fixture::test_pool;
+use schema_fixture::make_schema;
+
 use std::sync::Arc;
 
 use async_graphql::{futures_util::StreamExt, Request};
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use db::pool::create_pool;
 use db::repos::{ideas, runs};
 use domain::events::DomainEvent;
 use domain::idea::{Idea, IdeaStatus};
@@ -19,34 +26,10 @@ use engine::event_bus;
 use engine::lifecycle_reporter::LifecycleReporter;
 use engine::work_queue::WorkQueue;
 use graphql_server::schema::{
-    build_schema, build_schema_with_p046_config, build_schema_with_session_observability,
+    build_schema_with_p046_config, build_schema_with_session_observability,
     build_schema_with_session_observability_and_live_handle, AppSchema,
 };
 use graphql_server::types::session::{derive_scoped_ref_with_salt, P046Config, P046LiveCredential};
-
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
-
-fn make_schema(pool: sqlx::SqlitePool) -> AppSchema {
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events),
-    )
-}
 
 fn make_schema_with_p046(pool: sqlx::SqlitePool) -> AppSchema {
     let events = event_bus::new_bus(16);

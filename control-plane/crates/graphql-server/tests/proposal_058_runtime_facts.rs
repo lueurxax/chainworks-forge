@@ -1,4 +1,6 @@
-use std::sync::Arc;
+#[path = "support/schema.rs"]
+mod schema_fixture;
+use schema_fixture::make_schema;
 
 use async_graphql::Request;
 use chrono::Utc;
@@ -12,11 +14,6 @@ use domain::artifact_contracts::ActiveArtifactGenerationInput;
 use domain::discovery::AgentExecutionDiscoveryDiagnostics;
 use domain::escalation::{EscalationEvent, EscalationExecutionMetadata, EscalationLedger};
 use domain::ids::{AgentExecutionId, ArtifactId, RunId, StageExecutionId};
-use engine::command_handler::CommandHandler;
-use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
-use engine::work_queue::WorkQueue;
-use graphql_server::schema::build_schema;
 
 #[path = "../../../test-support/northbound/runtime_facts.rs"]
 mod fixtures;
@@ -34,22 +31,6 @@ async fn seed_execution(
         stage,
         agent,
         artifact.expect("GraphQL fixture requests an artifact ID"),
-    )
-}
-
-fn make_schema(pool: sqlx::SqlitePool) -> graphql_server::schema::AppSchema {
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events),
     )
 }
 

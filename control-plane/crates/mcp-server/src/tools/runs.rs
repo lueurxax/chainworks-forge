@@ -2807,45 +2807,20 @@ async fn attach_escalation_readback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::artifact_readback::{
+        persist_blocked_implementation_summary, persist_rollout_contract_readback, RolloutFixture,
+    };
+    use crate::test_fixtures::pool::test_pool;
+    use crate::test_fixtures::run::make_idea;
 
     use chrono::Utc;
-    use db::pool::create_pool;
-    use db::repos::{artifact_contracts, artifacts, ideas, rollout_contract_checks, runs};
-    use domain::artifact::{Artifact, ArtifactFormat};
-    use domain::artifact_contracts::{
-        parse_implementation_self_assessment_v2, ContractParseContext,
-        IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
-        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-    };
-    use domain::idea::{Idea, IdeaStatus};
-    use domain::ids::{ArtifactId, IdeaId, RunId};
+
+    use db::repos::{ideas, runs};
+
+    use domain::ids::{IdeaId, RunId};
     use domain::run::{Run, RunStatus};
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
-    fn make_idea(id: IdeaId) -> Idea {
-        Idea {
-            id,
-            title: "Test idea".into(),
-            body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        }
-    }
-
-    async fn test_pool() -> sqlx::SqlitePool {
-        let pool = create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool failed");
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
-    }
-
     fn make_run(id: RunId, idea_id: IdeaId) -> Run {
         Run {
             id,
@@ -2980,105 +2955,6 @@ mod tests {
             serde_json::json!("additional_properties_rejected")
         );
         assert_eq!(command_journal_count(&pool).await, 0);
-    }
-
-    async fn persist_blocked_implementation_summary(pool: &SqlitePool, run_id: RunId) {
-        let artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
-            stage_id: "state_8_implementation_continued".into(),
-            agent_id: "code_writer".into(),
-            name: "implementation_self_assessment".into(),
-            contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
-            format: ArtifactFormat::Json,
-            file_path: "/tmp/implementation/self-assessment.json".into(),
-            checksum_sha256: None,
-            size_bytes: None,
-            provider: "test".into(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
-        artifacts::insert(pool, &artifact).await.unwrap();
-        let raw = serde_json::json!({
-            "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-            "implementation_complete": true,
-            "verification_green": false,
-            "remaining_code_tasks": [],
-            "handoff_tasks": [],
-            "known_risks": ["verification blocked by environment"],
-            "tests_run": ["cargo test: blocked"],
-            "docs_impacted": []
-        });
-        let summary = parse_implementation_self_assessment_v2(
-            &raw,
-            ContractParseContext {
-                run_id: run_id.to_string(),
-                run_age: None,
-                declared_contract_id: Some(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into()),
-                canonical_artifact_path: IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.into(),
-                raw_artifact_path: Some(artifact.file_path.clone()),
-                source_generation_id: None,
-                artifact_created_at: Some(artifact.created_at),
-                v2_generation_seen_for_run: true,
-                legacy_v1_generation_available: false,
-            },
-        );
-        artifact_contracts::persist_implementation_self_assessment_summary(
-            pool,
-            run_id,
-            artifact.id,
-            &artifact.contract_id,
-            &summary,
-            artifact.created_at,
-        )
-        .await
-        .unwrap();
-    }
-
-    async fn persist_rollout_contract_readback(pool: &SqlitePool, run_id: RunId) {
-        use rollout_contract_checks::{
-            ProjectionIntegrity, RolloutContractDecision, RolloutContractEnforcementMode,
-            RolloutContractLifecycleState, RolloutContractStatus, UpsertRolloutContractCheck,
-        };
-
-        let now = Utc::now();
-        rollout_contract_checks::upsert_rollout_contract_check(
-            pool,
-            &UpsertRolloutContractCheck {
-                id: uuid::Uuid::new_v4(),
-                run_id: run_id.inner(),
-                proposal_id: "proposal-084".into(),
-                proposal_revision_id: "p084-r5".into(),
-                proposal_content_hash: "sha256:proposal".into(),
-                contract_object_hash: "sha256:contract".into(),
-                content_snapshot_id: "snapshot-1".into(),
-                checker_version: "p084-lint-1".into(),
-                status: RolloutContractStatus::Pass,
-                decision: RolloutContractDecision::Release,
-                lifecycle_state: RolloutContractLifecycleState::Terminal,
-                enforcement_mode: RolloutContractEnforcementMode::Enforce,
-                failure_reasons: vec![],
-                diagnostics: vec![],
-                waiver: None,
-                rollback_disposition: serde_json::json!({
-                    "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-                    "data_loss_risk": "none",
-                    "steps": ["Move enforcement mode through an audited mutation."]
-                }),
-                projection_integrity: ProjectionIntegrity::Valid,
-                cutover_policy_revision: Some("p084-cutover-v1".into()),
-                redaction_state: "partial".into(),
-                retry_count: 0,
-                preflight_timeout_seconds: 45,
-            },
-            now,
-        )
-        .await
-        .unwrap();
     }
 
     #[test]
@@ -3360,8 +3236,14 @@ mod tests {
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
         let run = make_run(RunId::new(), idea_id);
         runs::insert(&pool, &run).await.unwrap();
-        persist_blocked_implementation_summary(&pool, run.id).await;
-        persist_rollout_contract_readback(&pool, run.id).await;
+        persist_blocked_implementation_summary(
+            &pool,
+            run.id,
+            "verification blocked by environment",
+            "cargo test: blocked",
+        )
+        .await;
+        persist_rollout_contract_readback(&pool, run.id, RolloutFixture::Released).await;
 
         let handler = make_command_handler(pool.clone());
         let result = execute(
@@ -3477,7 +3359,13 @@ mod tests {
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
         let run = make_run(RunId::new(), idea_id);
         runs::insert(&pool, &run).await.unwrap();
-        persist_blocked_implementation_summary(&pool, run.id).await;
+        persist_blocked_implementation_summary(
+            &pool,
+            run.id,
+            "verification blocked by environment",
+            "cargo test: blocked",
+        )
+        .await;
         db::repos::projections::rebuild_all_for_run(&pool, run.id)
             .await
             .unwrap();

@@ -1,11 +1,16 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
-use std::sync::Arc;
+#[path = "../../../test-support/northbound/pool.rs"]
+mod pool_fixture;
+#[path = "support/schema.rs"]
+mod schema_fixture;
+
+use pool_fixture::test_pool;
+use schema_fixture::make_schema;
 
 use async_graphql::Request;
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{agent_work_continuations, ideas, runs, sessions, stages};
 use domain::agent::{AgentExecution, AgentStatus};
 use domain::continuation::ResurrectionPhase;
@@ -14,19 +19,6 @@ use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::run::{Run, RunStatus};
 use domain::session::{SessionGeneration, SessionGenerationStatus, SessionLineage};
 use domain::stage::{StageExecution, StageStatus};
-use engine::command_handler::CommandHandler;
-use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
-use engine::work_queue::WorkQueue;
-use graphql_server::schema::build_schema;
-
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
@@ -353,19 +345,7 @@ async fn p086_graphql_continuation_readback_exposes_terminal_fields_without_muta
     let pool = test_pool().await;
     let (run_id, _stage_execution_id, agent_execution_id, continuation_id) =
         seed_continuation_readback(&pool).await;
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    let schema = build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events.clone()),
-    );
+    let schema = make_schema(pool);
 
     let sdl = schema.sdl();
     assert!(
@@ -567,19 +547,7 @@ async fn p086_graphql_continuation_readback_exposes_terminal_fields_without_muta
 #[tokio::test]
 async fn p086_graphql_attach_receipt_requires_run_id_for_raw_readback_scope() {
     let pool = test_pool().await;
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    let schema = build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events.clone()),
-    );
+    let schema = make_schema(pool);
 
     let sdl = schema.sdl();
     assert!(
@@ -612,19 +580,7 @@ async fn p086_graphql_attach_receipt_wrong_run_rejects_non_operator_projections(
     let pool = test_pool().await;
     let (_run_id, _stage_execution_id, _agent_execution_id, continuation_id) =
         seed_continuation_readback(&pool).await;
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    let schema = build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events.clone()),
-    );
+    let schema = make_schema(pool);
 
     for principal_class in [
         auth::PrincipalClass::Observer,

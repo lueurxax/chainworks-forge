@@ -125,9 +125,10 @@ async fn analysis_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::pool::test_pool;
 
     use chrono::Utc;
-    use db::pool::create_pool;
+
     use db::repos::{ideas, runs, steward, work_items};
     use domain::idea::{Idea, IdeaStatus};
     use domain::ids::{IdeaId, RunId};
@@ -138,17 +139,6 @@ mod tests {
     };
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
-
-    async fn test_pool() -> sqlx::SqlitePool {
-        let pool = create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool failed");
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
-    }
 
     fn make_command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
         let events = event_bus::new_bus(64);

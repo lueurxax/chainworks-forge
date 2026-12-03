@@ -5,15 +5,12 @@
 /// - Post-migration row with stored JSON → fields exposed correctly (active, disabled_by_policy)
 /// - policy_source is always runplan_snapshot or synthesized_legacy (never agent_catalog)
 /// - Absolute paths are not exposed on the northbound surface
-use std::sync::Arc;
+#[path = "support/schema.rs"]
+mod schema_fixture;
+use schema_fixture::make_schema;
 
 use async_graphql::Request;
 use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
-use engine::command_handler::CommandHandler;
-use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
-use engine::work_queue::WorkQueue;
-use graphql_server::schema::build_schema;
 
 #[path = "../../../test-support/northbound/toolchain_mapping.rs"]
 mod fixtures;
@@ -31,22 +28,6 @@ async fn seed_execution(
         "P066 test idea",
     )
     .await
-}
-
-fn make_schema(pool: sqlx::SqlitePool) -> graphql_server::schema::AppSchema {
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events),
-    )
 }
 
 static TOOLCHAIN_DIAGNOSTICS_QUERY: &str = r#"

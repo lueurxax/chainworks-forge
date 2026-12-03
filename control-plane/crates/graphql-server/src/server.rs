@@ -551,10 +551,11 @@ pub(crate) fn build_router_with_live_principal_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::pool::test_pool;
 
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
-    use db::pool::create_pool;
+
     use db::repos::{approvals, ideas, runs, stages};
     use domain::approval::{Approval, ApprovalDecision};
     use domain::idea::{Idea, IdeaStatus};
@@ -1168,17 +1169,6 @@ mod tests {
     fn proposal_081_websocket_policy_reload_close_contract_is_explicit() {
         assert_eq!(GRAPHQL_WS_POLICY_RELOAD_CLOSE_CODE, 4408);
         assert_eq!(GRAPHQL_WS_POLICY_RELOAD_CLOSE_REASON, "POLICY_RELOAD");
-    }
-
-    async fn test_pool() -> sqlx::SqlitePool {
-        let pool = create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool failed");
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
     }
 
     fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {
