@@ -126,6 +126,24 @@ impl Fixture {
         )
     }
 
+    async fn pause_preparation(
+        &self,
+        op: &Continuation,
+        checkpoint: &'static str,
+    ) -> (
+        PreparationLane,
+        Arc<Pause>,
+        engine::run_carry_forward::PreparationTicket,
+    ) {
+        let lane = PreparationLane::new(self.pool.clone());
+        let pause = Pause::at(checkpoint);
+        let ticket = lane
+            .try_submit(self.job(op).with_observer(pause.clone()))
+            .unwrap();
+        pause.reached().await;
+        (lane, pause, ticket)
+    }
+
     async fn read(&self, op: &Continuation) -> Continuation {
         continuations::find(&self.pool, &op.operation_id)
             .await
@@ -523,12 +541,9 @@ async fn workspace_only_receipt_cannot_be_promoted_by_finalizer() {
 async fn abort_after_finalizer_wait_cannot_publish_manifest_or_prepared() {
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("publish_ready:complete-manifest.json");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f
+        .pause_preparation(&op, "publish_ready:complete-manifest.json")
+        .await;
     continuations::begin_abort(&f.pool, &op.operation_id, f.read(&op).await.version)
         .await
         .unwrap();
@@ -554,12 +569,7 @@ async fn abort_after_finalizer_wait_cannot_publish_manifest_or_prepared() {
 async fn crash_after_real_git_effect_retains_pin_and_unknown_without_replay() {
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("git:worktree_added");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "git:worktree_added").await;
     let branch = format!("carry-forward-{}", op.operation_id);
     assert!(!git(f.preview.source(), &["branch", "--list", &branch]).is_empty());
     continuations::recover_preparations(&f.pool).await.unwrap();
@@ -584,12 +594,7 @@ async fn crash_after_real_git_effect_retains_pin_and_unknown_without_replay() {
 async fn cooperative_cancellation_does_not_release_source_or_allow_next_effect() {
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("copy:archive:code.txt");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "copy:archive:code.txt").await;
     ticket.cancel();
     pause.resume();
     assert!(ticket
@@ -894,12 +899,7 @@ async fn new_reservation_is_rejected_while_global_unknown_worker_retains_claim()
 async fn manifest_change_during_prepared_publication_wait_is_rejected() {
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("prepared:publish");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "prepared:publish").await;
     fs::write(
         f.root
             .path()
@@ -1072,12 +1072,7 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
 async fn abort_during_copy_revokes_next_effect_and_cannot_publish() {
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("copy:archive:code.txt");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "copy:archive:code.txt").await;
     continuations::begin_abort(&f.pool, &op.operation_id, f.read(&op).await.version)
         .await
         .unwrap();
@@ -1122,12 +1117,7 @@ async fn abort_between_verified_git_steps_prevents_next_git_effect_and_keeps_evi
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
     let index = fs::read(f.preview.source().join(".git/index")).unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("git:read_tree");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "git:read_tree").await;
     let completed: String = sqlx::query_scalar("SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key='git_worktree'")
         .bind(&op.operation_id).fetch_one(&f.pool).await.unwrap();
     assert_eq!(completed, "verified");
@@ -1187,12 +1177,7 @@ async fn intent_is_durable_before_git_and_restart_never_repeats_unknown_effects(
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
     let queued = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("git:worktree_add");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "git:worktree_add").await;
     let queued_ticket = lane.try_submit(f.job(&queued)).unwrap();
     let step: (String, String) = sqlx::query_as("SELECT status,intent_json FROM run_continuation_steps WHERE operation_id=? AND step_key='git_worktree'")
         .bind(&op.operation_id).fetch_one(&f.pool).await.unwrap();

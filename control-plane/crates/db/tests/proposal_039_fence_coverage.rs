@@ -1,3 +1,9 @@
+#[path = "../../../test-support/carry-forward/storage.rs"]
+#[allow(dead_code)]
+mod continuation_fixture;
+#[path = "fixtures/registered_pool.rs"]
+mod registered_pool;
+
 use db::repos::run_continuations::{self as c, Reservation};
 use sqlx::{AssertSqlSafe, SqlitePool};
 
@@ -10,13 +16,7 @@ async fn execute(pool: &SqlitePool, sql: &str) {
 }
 
 async fn pool() -> SqlitePool {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+    let pool = registered_pool::registered_pool().await;
     for id in ["source", "other"] {
         sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?, 'Idea','Body','now')")
             .bind(format!("idea-{id}"))
@@ -66,27 +66,11 @@ fn other(sql: &str) -> String {
 }
 
 fn request() -> Reservation {
-    Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "policy".into(),
-    }
+    continuation_fixture::reservation("source".into(), "policy")
 }
 
 async fn idea_guard_fixture() -> (SqlitePool, domain::run::Run) {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+    let pool = registered_pool::registered_pool().await;
     let idea = domain::ids::IdeaId::new();
     sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20T00:00:00Z')")
         .bind(idea.to_string()).execute(&pool).await.unwrap();
@@ -236,34 +220,14 @@ async fn idea_guard_activated_successor_is_the_only_runnable_head() {
         .await
         .unwrap();
     let claim = c::claim_preparation(&pool).await.unwrap().unwrap();
-    c::begin_step(
+    let prepared = continuation_fixture::finish_preparation(
         &pool,
         &op.operation_id,
         claim.generation,
         "materialize",
-        "{}",
-        "owned",
-    )
-    .await
-    .unwrap();
-    c::finish_step(
-        &pool,
-        &op.operation_id,
-        claim.generation,
-        "materialize",
-        &"d".repeat(64),
-    )
-    .await
-    .unwrap();
-    let prepared = c::mark_prepared(
-        &pool,
-        &op.operation_id,
-        claim.generation,
         "manifest.json",
-        &"d".repeat(64),
     )
-    .await
-    .unwrap();
+    .await;
     let mut successor = source.clone();
     successor.id = RunId(uuid::Uuid::parse_str(&op.reserved_successor_run_id).unwrap());
     successor.status = RunStatus::Pending;

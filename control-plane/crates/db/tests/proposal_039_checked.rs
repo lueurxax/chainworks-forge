@@ -1,14 +1,14 @@
+#[path = "../../../test-support/carry-forward/storage.rs"]
+#[allow(dead_code)]
+mod continuation_fixture;
+#[path = "fixtures/registered_pool.rs"]
+mod registered_pool;
+
 use db::repos::{run_continuation_witness as witness, run_continuations as c};
 use domain::ids::RunId;
 
 async fn admission_fixture() -> (sqlx::SqlitePool, c::Reservation, String) {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+    let pool = registered_pool::registered_pool().await;
     let source = RunId::new().to_string();
     let other = RunId::new().to_string();
     for run in [&source, &other] {
@@ -217,13 +217,7 @@ async fn reservation_resolves_preexisting_mediation_and_continuation_queue_owner
 
 #[tokio::test]
 async fn reservation_checks_source_witness_in_its_writer_transaction() {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+    let pool = registered_pool::registered_pool().await;
     let run = RunId::new();
     let idea = uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Original','2026-09-20T00:00:00Z')").bind(&idea).execute(&pool).await.unwrap();
@@ -323,34 +317,14 @@ async fn reservation_checks_source_witness_in_its_writer_transaction() {
         .await
         .unwrap()
         .unwrap();
-    c::begin_step(
+    let prepared = continuation_fixture::finish_preparation(
         &pool,
         &op.operation_id,
         claim.generation,
         "manifest",
-        "{}",
-        "owned",
-    )
-    .await
-    .unwrap();
-    c::finish_step(
-        &pool,
-        &op.operation_id,
-        claim.generation,
-        "manifest",
-        &"d".repeat(64),
-    )
-    .await
-    .unwrap();
-    let prepared = c::mark_prepared(
-        &pool,
-        &op.operation_id,
-        claim.generation,
         "manifest.json",
-        &"d".repeat(64),
     )
-    .await
-    .unwrap();
+    .await;
     let mut successor = db::repos::runs::find_by_id(&pool, run)
         .await
         .unwrap()

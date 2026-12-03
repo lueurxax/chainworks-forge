@@ -1,7 +1,10 @@
+#[path = "p039_fixture/repository.rs"]
+#[allow(dead_code)]
+mod repository;
+
 use domain::{ids::RunId, run::DeliveryConfiguration, run_carry_forward::EntryRole};
 use engine::run_carry_forward::preview::{
-    preview, InputReference, PreviewError, PreviewInput, PreviewOutcome, PreviewSelection,
-    PreviewTarget,
+    self as preview_types, preview, InputReference, PreviewError, PreviewInput, PreviewOutcome,
 };
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -149,18 +152,6 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
-fn copy_tree(source: &Path, target: &Path) {
-    fs::create_dir_all(target).unwrap();
-    for item in fs::read_dir(source).unwrap() {
-        let item = item.unwrap();
-        if item.file_type().unwrap().is_dir() {
-            copy_tree(&item.path(), &target.join(item.file_name()));
-        } else {
-            fs::copy(item.path(), target.join(item.file_name())).unwrap();
-        }
-    }
-}
-
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -177,27 +168,7 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(temp.path()).unwrap().join("repo");
         fs::create_dir(&root).unwrap();
-        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        copy_tree(&repo.join("examples/agents"), &root.join("examples/agents"));
-        fs::create_dir_all(root.join("examples/workflows")).unwrap();
-        let original = fs::read_to_string(repo.join("examples/workflows/workflow.yaml")).unwrap();
-        let workflow = root.join("examples/workflows/current.yaml");
-        fs::write(&workflow, &original).unwrap();
-        let catalog = root.join("examples/agents/agents.yaml");
-        let old = workflow::compiler::compile_for_new_run_v1(
-            workflow.to_str().unwrap(),
-            catalog.to_str().unwrap(),
-        )
-        .unwrap()
-        .into_plan();
-        let mut current: Value = serde_yaml::from_str(&original).unwrap();
-        current["blocked_run_continuation"] = json!({
-            "schema_version":"blocked_run_continuation_profile_v1", "profile":"implementation_restart_v1",
-            "review_state":"state_4_proposal_reviewed", "approval_state":"state_6_implementation_approval",
-            "preparation_state":PREPARE, "proposal_input":"proposal_current",
-            "preparation_task":"freeze_approved_proposal_and_prepare_worktree"
-        });
-        fs::write(&workflow, serde_yaml::to_string(&current).unwrap()).unwrap();
+        let (old, catalog) = repository::install_restart_workflow(&root);
         fs::write(root.join(".gitignore"), ".chainworks/\n").unwrap();
         fs::write(root.join("product.txt"), "base\n").unwrap();
         git(&root, &["init", "-q"]);
@@ -268,25 +239,12 @@ impl Fixture {
         sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_6_implementation_approval','granted','2026-09-19T00:00:00Z','2026-09-19T01:00:00Z')")
             .bind(uuid::Uuid::new_v4().to_string()).bind(run.to_string()).execute(&pool).await.unwrap();
         let proposal_id = uuid::Uuid::new_v4();
-        let input = PreviewInput {
-            source_run_id: run,
-            target: PreviewTarget {
-                workflow_yaml_path: "examples/workflows/current.yaml".into(),
-                agent_catalog_yaml_path: "examples/agents/agents.yaml".into(),
-                expected_workflow_snapshot_hash: None,
-                expected_catalog_snapshot_hash: None,
-                delivery_configuration_json: serde_json::to_string(&delivery).unwrap(),
-            },
-            selection: PreviewSelection {
-                proposal_input: InputReference::Artifact { id: proposal_id },
-                reference_inputs: vec![],
-                include_dirty_work: true,
-                excluded_workspace_paths: BTreeMap::new(),
-            },
-            profile: "implementation_restart_v1".into(),
-            cursor: None,
-            limit: Some(2),
-        };
+        let input = repository::preview_input(
+            run,
+            serde_json::to_string(&delivery).unwrap(),
+            InputReference::Artifact { id: proposal_id },
+            Some(2),
+        );
         let fixture = Self {
             _temp: temp,
             root,

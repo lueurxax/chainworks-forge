@@ -80,10 +80,7 @@ async fn queued_abort_cannot_turn_lane_overload_into_a_new_service_fence() {
         );
         sources.push(source);
     }
-    let op = operations::find(&f.pool, &queued[0])
-        .await
-        .unwrap()
-        .unwrap();
+    let op = f.operation(&queued[0]).await;
     let abort = service.call("runs.continuation_abort", &principal, json!({
         "operation_id":op.operation_id, "expected_version":op.version, "caller_request_id":Uuid::new_v4(),
         "reason":"Abort a queued reservation before lane dequeue"
@@ -216,10 +213,7 @@ async fn service_reconcile_completes_settled_abort_and_replays_original_results(
         )
         .unwrap();
     pause.reached().await;
-    let current = operations::find(&f.pool, &op.operation_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let current = f.operation(&op.operation_id).await;
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=? AND status<>'verified'")
         .bind(&op.operation_id).fetch_one(&f.pool).await.unwrap(), 0);
     let abort_request = json!({"operation_id":op.operation_id, "expected_version":current.version,
@@ -229,10 +223,7 @@ async fn service_reconcile_completes_settled_abort_and_replays_original_results(
         .await
         .unwrap();
     assert_eq!(abort["status"], "accepted");
-    let aborting = operations::find(&f.pool, &op.operation_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let aborting = f.operation(&op.operation_id).await;
     assert_eq!(aborting.phase, "aborting");
     assert!(aborting.worker_claimed);
     let live = service
@@ -252,10 +243,7 @@ async fn service_reconcile_completes_settled_abort_and_replays_original_results(
         .is_err());
     pause.resume.notify_one();
     assert!(ticket.wait().await.is_err());
-    let settled = operations::find(&f.pool, &op.operation_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let settled = f.operation(&op.operation_id).await;
     assert!(!settled.worker_claimed);
     assert_eq!(settled.phase, "aborting");
     let root = f.owned.join(&op.operation_id);
@@ -271,10 +259,7 @@ async fn service_reconcile_completes_settled_abort_and_replays_original_results(
         .await
         .unwrap();
     assert_eq!(reconciled["status"], "accepted", "{reconciled:#}");
-    let finished = operations::find(&f.pool, &op.operation_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let finished = f.operation(&op.operation_id).await;
     assert_eq!(finished.phase, "aborted", "settled abort never completed");
     assert_eq!(finished.holds_json, "[]");
     assert!(!finished.worker_claimed);
@@ -331,10 +316,7 @@ async fn service_reconcile_keeps_settled_unknown_abort_effects_fenced() {
         )
         .unwrap();
     pause.reached().await;
-    let current = operations::find(&f.pool, &op.operation_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let current = f.operation(&op.operation_id).await;
     service
         .call(
             "runs.continuation_abort",
@@ -348,10 +330,7 @@ async fn service_reconcile_keeps_settled_unknown_abort_effects_fenced() {
         .unwrap();
     pause.resume.notify_one();
     assert!(ticket.wait().await.is_err());
-    let current = operations::find(&f.pool, &op.operation_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let current = f.operation(&op.operation_id).await;
     assert!(!current.worker_claimed);
     assert_eq!(current.phase, "aborting");
     assert!(
@@ -370,10 +349,7 @@ async fn service_reconcile_keeps_settled_unknown_abort_effects_fenced() {
         "caller_request_id":Uuid::new_v4(), "reason":"Retain unknown effects despite settled owner"
     })).await.unwrap();
     assert_eq!(result["status"], "accepted");
-    let held = operations::find(&f.pool, &op.operation_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let held = f.operation(&op.operation_id).await;
     assert_eq!(held.phase, "aborting");
     assert!(held.holds_json.contains("effect_outcome_unknown"));
     assert!(operations::check_source_guard(&f.pool, &op.source_run_id)
