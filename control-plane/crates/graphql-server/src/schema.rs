@@ -8510,10 +8510,10 @@ mod tests {
         );
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P083IdentityHoldSessions {{
                       p083IdentityHoldSessions(runId: "{run_id}") {{
                         providerSessionId
@@ -8528,10 +8528,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -8708,20 +8707,19 @@ mod tests {
             .as_str()
             .expect("over-budget live event should expose daemon raw-detail handle");
 
-        let resolver_response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let resolver_response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       timelineRawDetail(handle: "{handle}") {{
                         status rawDetail rawDetailBytes rawDetailDigest errorReason
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             resolver_response.errors.is_empty(),
             "stored live raw detail handle should resolve: {resolver_response:?}"
@@ -8796,10 +8794,9 @@ mod tests {
             );
         }
 
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                     query {
                       available: timelineRawDetail(handle: "trd_available") {
                         status rawDetail rawDetailBytes rawDetailDigest errorReason
@@ -8824,10 +8821,8 @@ mod tests {
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -8970,21 +8965,14 @@ mod tests {
         );
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(&schema, r#"
                     query {
                       scoped: timelineRawDetail(handle: "trd_scoped") { status rawDetail errorReason }
                       expired: timelineRawDetail(handle: "trd_expired") { status rawDetail errorReason }
                       wrongSession: timelineRawDetail(handle: "trd_wrong_session") { status rawDetail errorReason }
                       wrongRun: timelineRawDetail(handle: "trd_wrong_run") { status rawDetail errorReason }
                     }
-                    "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+                    "#).await;
 
         assert!(
             response.errors.is_empty(),
@@ -9067,10 +9055,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       activeAgentExecutions(runId: "{run_id}") {{
                         agentId
@@ -9082,10 +9070,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -9173,10 +9160,10 @@ mod tests {
         .await;
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       activeAgentExecutions(runId: "{run_id}") {{
                         agentId
@@ -9186,10 +9173,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -9211,6 +9197,15 @@ mod tests {
         );
         assert_eq!(agents[2]["agentId"], serde_json::json!("zeta_writer"));
         assert_eq!(agents[2]["eventCount"], serde_json::json!(2));
+    }
+
+    async fn operator_request(
+        schema: &AppSchema,
+        query: impl Into<String>,
+    ) -> async_graphql::Response {
+        schema
+            .execute(Request::new(query).data(test_principal()))
+            .await
     }
 
     fn test_principal() -> auth::Principal {
@@ -9424,10 +9419,10 @@ mod tests {
         .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     {{
                       run(id: "{run_id}") {{
                         mainSyncReadbackJson
@@ -9435,10 +9430,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -9486,10 +9480,10 @@ mod tests {
 
         let schema = test_schema(&pool);
 
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     id
@@ -9497,10 +9491,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -9531,10 +9524,10 @@ mod tests {
         .await;
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     id
@@ -9548,10 +9541,9 @@ mod tests {
 	                  }}
 	                }}
 	                "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -9589,10 +9581,9 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                 query RunsProjectionOnly {
                   runs {
                     id
@@ -9604,10 +9595,8 @@ mod tests {
                   }
                 }
                 "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -9645,10 +9634,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     id
@@ -9665,10 +9654,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -9729,10 +9717,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     workflowConflict {{
@@ -9741,10 +9729,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -9779,10 +9766,10 @@ mod tests {
         let schema = test_schema(&pool);
         assert!(!schema.sdl().contains("operatorRationale"));
 
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query P017LeadMediationReadback {{
                   run(id: "{run_id}") {{
                     workflowConflict {{
@@ -9812,10 +9799,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -9938,10 +9924,10 @@ mod tests {
 
         let schema = test_schema(&pool);
 
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query P017LeadMediationAttempts {{
                   run(id: "{run_id}") {{
                     workflowConflict {{
@@ -9971,10 +9957,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10052,10 +10037,9 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                 query Runs {
                   runs {
                     id
@@ -10067,10 +10051,8 @@ mod tests {
                   }
                 }
                 "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10122,10 +10104,10 @@ mod tests {
         persist_rollout_contract_readback(&pool, run_id, RolloutFixture::Released).await;
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     id
@@ -10134,10 +10116,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             response.errors.is_empty(),
             "query must succeed: {response:?}"
@@ -10176,10 +10157,10 @@ mod tests {
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query StageExecutions {{
                   stages(runId: "{run_id}") {{
                     id
@@ -10197,10 +10178,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10307,10 +10287,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query P036StageTopology {{
                   runStageTopology(runId: "{run_id}") {{
                     stageId
@@ -10324,10 +10304,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10409,10 +10388,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       runStageTopology(runId: "{run_id}") {{ stageId label }}
                       activeAgentExecutions(runId: "{run_id}") {{
@@ -10420,10 +10399,9 @@ mod tests {
                       }}
                     }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10475,10 +10453,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       runStageTopology(runId: "{run_id}") {{ stageId }}
                       activeAgentExecutions(runId: "{run_id}") {{
@@ -10486,10 +10464,9 @@ mod tests {
                       }}
                     }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(response.errors.is_empty(), "{response:?}");
         let json = response.data.into_json().unwrap();
@@ -10521,14 +10498,11 @@ mod tests {
         runs::insert(&pool, &run).await.unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"query {{ runStageTopology(runId: "{run_id}") {{ stageId label }} }}"#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+        let response = operator_request(
+            &schema,
+            format!(r#"query {{ runStageTopology(runId: "{run_id}") {{ stageId label }} }}"#),
+        )
+        .await;
 
         assert!(response.errors.is_empty(), "{response:?}");
         assert_eq!(
@@ -10695,20 +10669,19 @@ mod tests {
         }
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       activeAgentExecutions(runId: "{run_id}") {{ id provider }}
                       agentExecutions(stageExecutionId: "{}") {{ id provider }}
                     }}
                 "#,
-                    stage.id
-                ))
-                .data(test_principal()),
-            )
-            .await;
+                stage.id
+            ),
+        )
+        .await;
         assert!(response.errors.is_empty(), "{response:?}");
         let json = response.data.into_json().unwrap();
         let active_by_id = json["activeAgentExecutions"]
@@ -10785,10 +10758,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P043RunDetail {{
                       run(id: "{run_id}") {{
                         id
@@ -10804,10 +10777,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10877,10 +10849,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P043StageReadback {{
                       stages(runId: "{run_id}") {{
                         id
@@ -10902,10 +10874,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10983,21 +10954,15 @@ mod tests {
 
         let schema = test_schema(&pool);
 
-        let default_response = schema
-            .execute(Request::new("{ runs { id } }").data(test_principal()))
-            .await;
+        let default_response = operator_request(&schema, "{ runs { id } }").await;
         assert!(default_response.errors.is_empty());
         assert_eq!(
             default_response.data.into_json().unwrap()["runs"],
             serde_json::json!([])
         );
 
-        let history_response = schema
-            .execute(
-                Request::new("{ runs(includeTerminal: true) { id status } }")
-                    .data(test_principal()),
-            )
-            .await;
+        let history_response =
+            operator_request(&schema, "{ runs(includeTerminal: true) { id status } }").await;
         assert!(history_response.errors.is_empty());
         assert_eq!(
             history_response.data.into_json().unwrap()["runs"][0]["id"],
@@ -11427,10 +11392,10 @@ mod tests {
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P043MissingProjectionLag {{
                       run(id: "{run_id}") {{
                         projectionPresent
@@ -11446,10 +11411,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -11481,10 +11445,9 @@ mod tests {
     async fn proposal_031_schema_exposes_required_enum_values() {
         let pool = test_pool().await;
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                     query P031EnumContract {
                       freshness: __type(name: "FreshnessState") {
                         enumValues { name }
@@ -11503,10 +11466,8 @@ mod tests {
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -11590,10 +11551,9 @@ mod tests {
         assert!(sdl.contains("enum StorageDbState"));
         assert!(!sdl.contains("storageHealth: JSON"));
 
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                     query P075StorageHealthTyped {
                       storageHealth {
                         updatedAt
@@ -11615,10 +11575,8 @@ mod tests {
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -11693,10 +11651,9 @@ mod tests {
             writer.heartbeat.clone(),
         );
 
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                     query P075StorageHealthWriter {
                       storageHealth {
                         isStale
@@ -11713,10 +11670,8 @@ mod tests {
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -11753,19 +11708,18 @@ mod tests {
 
         let schema = test_schema(&pool);
 
-        let lagging = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let lagging = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031LaggingFreshness {{
                       run(id: "{run_id}") {{ freshnessState projectionLag }}
                       stage(id: "{stage_execution_id}") {{ freshnessState projectionLag }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             lagging.errors.is_empty(),
             "P031 lagging freshness query must succeed: {lagging:?}"
@@ -11783,19 +11737,18 @@ mod tests {
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
-        let live = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let live = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031LiveFreshness {{
                       run(id: "{run_id}") {{ freshnessState projectionLag }}
                       stage(id: "{stage_execution_id}") {{ freshnessState projectionLag }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             live.errors.is_empty(),
             "P031 live freshness query must succeed: {live:?}"
@@ -11841,10 +11794,9 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                     query P031ApprovalDiagnostics {
                       approvalInbox {
                         id
@@ -11856,10 +11808,8 @@ mod tests {
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -11933,10 +11883,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031RunScopedApprovalDiagnostics {{
                       approvalInbox(runId: "{run_id}") {{
                         id
@@ -11946,10 +11896,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12006,10 +11955,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031ReportPayloadMetadata {{
                       artifacts(runId: "{run_id}") {{
                         id
@@ -12021,10 +11970,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12097,10 +12045,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031ArtifactPayloadReadback {{
                       artifacts(runId: "{run_id}") {{
                         id
@@ -12111,10 +12059,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12180,10 +12127,10 @@ mod tests {
         .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031SelectedArtifactPayload {{
                       artifact(id: "{artifact_id}") {{
                         id
@@ -12192,10 +12139,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12267,10 +12213,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031ArtifactPayloadPreview {{
                       artifacts(runId: "{run_id}") {{
                         payloadAvailabilityState
@@ -12279,10 +12225,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12368,10 +12313,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031ArtifactPayloadBulkBudget {{
                       artifacts(runId: "{run_id}") {{
                         payloadAvailabilityState
@@ -12381,10 +12326,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12478,10 +12422,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031ArtifactMetadataList {{
                       artifacts(runId: "{run_id}") {{
                         id
@@ -12491,10 +12435,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12651,10 +12594,10 @@ mod tests {
         .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     id
@@ -12662,10 +12605,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12815,10 +12757,10 @@ mod tests {
         );
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     retryAuthorityJson
@@ -12827,10 +12769,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12916,10 +12857,9 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                 query Runs {
                   runs {
                     id
@@ -12928,10 +12868,8 @@ mod tests {
                   }
                 }
                 "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12992,10 +12930,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query Artifacts {{
                   artifacts(runId: "{run_id}") {{
                     name
@@ -13013,10 +12951,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -13116,10 +13053,9 @@ mod tests {
         .unwrap();
 
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                 query Steward {
                   stewardAnalyses(limit: 10) {
                     id
@@ -13141,10 +13077,8 @@ mod tests {
                   }
                 }
                 "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         assert_eq!(
             response.data.into_json().unwrap()["stewardAnalyses"][0]["id"],
@@ -13214,10 +13148,10 @@ mod tests {
             .await
             .expect("register P041 fixture shared writer");
             let schema = test_schema(&pool);
-            let response = schema
-                .execute(
-                    Request::new(format!(
-                        r#"
+            let response = operator_request(
+                &schema,
+                format!(
+                    r#"
                     query P041FixtureReadback {{
                       run(id: "{run_id}") {{
                         id
@@ -13261,10 +13195,9 @@ mod tests {
                       }}
                     }}
                     "#
-                    ))
-                    .data(test_principal()),
-                )
-                .await;
+                ),
+            )
+            .await;
             assert!(
                 response.errors.is_empty(),
                 "P041 GraphQL fixture readback query must succeed for {fixture_id}: {response:?}"
@@ -13729,9 +13662,7 @@ mod tests {
             Some(policy),
         );
 
-        let response = schema
-            .execute(Request::new("{ boundaryRuntime }").data(test_principal()))
-            .await;
+        let response = operator_request(&schema, "{ boundaryRuntime }").await;
 
         assert!(
             response.errors.is_empty(),
@@ -13829,9 +13760,7 @@ mod tests {
             Some(policy),
         );
 
-        let response = schema
-            .execute(Request::new(r#"{ operatorAlerts }"#).data(test_principal()))
-            .await;
+        let response = operator_request(&schema, r#"{ operatorAlerts }"#).await;
 
         assert!(
             response.errors.is_empty(),
@@ -13880,9 +13809,7 @@ mod tests {
             )),
         );
 
-        let response = schema
-            .execute(Request::new("{ boundaryRuntime }").data(test_principal()))
-            .await;
+        let response = operator_request(&schema, "{ boundaryRuntime }").await;
         assert!(response.errors.is_empty(), "{response:?}");
         let json = response.data.into_json().unwrap();
         let subscription = &json["boundaryRuntime"]["subscriptionReplay"];
@@ -14076,9 +14003,7 @@ mod tests {
 
         let schema = test_schema(&pool);
 
-        let denied = schema
-            .execute(
-                Request::new(format!(
+        let denied = operator_request(&schema, format!(
                     r#"mutation {{
                       approveApproval(approvalId: "{}", requestId: "a0000000-0000-4000-8000-000000000003") {{
                         approval {{ id decision }}
@@ -14086,10 +14011,7 @@ mod tests {
                       }}
                     }}"#,
                     approval.id
-                ))
-                .data(test_principal()),
-            )
-            .await;
+                )).await;
         assert!(
             denied
                 .errors
@@ -14372,20 +14294,17 @@ mod tests {
     async fn proposal_085_conflict_enum_matches_backend_emitted_codes() {
         let pool = test_pool().await;
         let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                     query P085ConflictEnumContract {
                       conflict: __type(name: "MutationConflictResultCode") {
                         enumValues { name }
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -14604,10 +14523,10 @@ mod tests {
             .unwrap();
 
         let schema = test_schema(&pool);
-        let list = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let list = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P085ArtifactProjectionStateMatrix {{
                       artifacts(runId: "{run_id}") {{
                         name
@@ -14620,10 +14539,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             list.errors.is_empty(),
             "P085 artifact projection state matrix query must succeed: {list:?}"
@@ -14657,10 +14575,10 @@ mod tests {
                     })
         }));
 
-        let detail = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let detail = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P085UnavailableArtifactDetail {{
                       artifact(id: "{unavailable_id}") {{
                         payloadAvailabilityState
@@ -14670,10 +14588,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             detail.errors.is_empty(),
             "P085 unavailable artifact detail query must succeed: {detail:?}"
@@ -15329,12 +15246,11 @@ mod tests {
 
         let schema = test_schema(&pool);
 
-        let resp = schema
-            .execute(
-                Request::new("{ storageHealth { projections { pendingInvalidations } } }")
-                    .data(test_principal()),
-            )
-            .await;
+        let resp = operator_request(
+            &schema,
+            "{ storageHealth { projections { pendingInvalidations } } }",
+        )
+        .await;
 
         std::env::remove_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE");
 
@@ -15421,9 +15337,7 @@ mod tests {
           }
         }"#;
 
-        let response = schema
-            .execute(Request::new(query).data(test_principal()))
-            .await;
+        let response = operator_request(&schema, query).await;
 
         assert!(
             response.errors.is_empty(),
@@ -15454,9 +15368,7 @@ mod tests {
           }
         }"#;
 
-        let response = schema
-            .execute(Request::new(introspect_query).data(test_principal()))
-            .await;
+        let response = operator_request(&schema, introspect_query).await;
 
         assert!(
             response.errors.is_empty(),
@@ -15514,9 +15426,7 @@ mod tests {
           }
         }"#;
 
-        let freshness_response = schema
-            .execute(Request::new(freshness_introspect).data(test_principal()))
-            .await;
+        let freshness_response = operator_request(&schema, freshness_introspect).await;
 
         assert!(
             freshness_response.errors.is_empty(),

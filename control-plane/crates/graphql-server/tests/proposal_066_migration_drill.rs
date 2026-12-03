@@ -7,6 +7,10 @@
 /// Phase 0 production-observable gate: §rollout.phases.phase_0_scaffold says:
 ///   "A migration drill with at least 10 legacy NULL rows and 10 post-migration
 ///    rows proves restart-time sentinel synthesis across GraphQL, MCP, and report surfaces."
+#[path = "support/operator.rs"]
+mod operator_fixture;
+use operator_fixture::operator_request;
+
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
@@ -208,12 +212,7 @@ async fn p066_migration_drill_legacy_rows_synthesize_sentinel() {
         legacy_stage_id
     );
 
-    let response = schema
-        .execute(Request::new(query).data(auth::Principal::new(
-            "operator",
-            auth::PrincipalClass::Operator,
-        )))
-        .await;
+    let response = operator_request(&schema, query).await;
 
     assert!(
         response.errors.is_empty(),
@@ -280,12 +279,7 @@ async fn p066_migration_drill_post_migration_rows_expose_structured_data() {
         post_stage_id
     );
 
-    let response = schema
-        .execute(Request::new(query).data(auth::Principal::new(
-            "operator",
-            auth::PrincipalClass::Operator,
-        )))
-        .await;
+    let response = operator_request(&schema, query).await;
 
     assert!(
         response.errors.is_empty(),

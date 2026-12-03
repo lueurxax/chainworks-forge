@@ -5,11 +5,14 @@
 /// - Post-migration row with stored JSON → fields exposed correctly (active, disabled_by_policy)
 /// - policy_source is always runplan_snapshot or synthesized_legacy (never agent_catalog)
 /// - Absolute paths are not exposed on the northbound surface
+#[path = "support/operator.rs"]
+mod operator_fixture;
+use operator_fixture::operator_request;
+
 #[path = "support/schema.rs"]
 mod schema_fixture;
 use schema_fixture::make_schema;
 
-use async_graphql::Request;
 use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 
 #[path = "../../../test-support/northbound/toolchain_mapping.rs"]
@@ -30,23 +33,25 @@ async fn seed_execution(
     .await
 }
 
-static TOOLCHAIN_DIAGNOSTICS_QUERY: &str = r#"
-    stage(id: "%s") {
-        id
-        executions {
-            id
-            actualToolchainMappingDiagnostics {
-                mappingState
-                mappingEnabled
-                inactiveReason
-                policySource
-                policyVersion
-                providerFamily
-                version
-            }
-        }
-    }
-"#;
+const FULL_DIAGNOSTIC_FIELDS: &str =
+    "mappingState mappingEnabled inactiveReason policySource policyVersion providerFamily version";
+
+async fn stage_with_toolchain_diagnostics(
+    schema: &graphql_server::schema::AppSchema,
+    stage_id: StageExecutionId,
+    fields: &str,
+) -> serde_json::Value {
+    let query = format!(
+        r#"{{ stage(id: "{stage_id}") {{ id executions {{ actualToolchainMappingDiagnostics {{ {fields} }} }} }} }}"#
+    );
+    let response = operator_request(schema, query).await;
+    assert!(
+        response.errors.is_empty(),
+        "graphql errors: {:?}",
+        response.errors
+    );
+    response.data.into_json().unwrap()
+}
 
 /// P066: NULL diagnostics column → legacy_row_unavailable sentinel is synthesized.
 /// Matches normative example graphql_legacy from proposal §normative_examples.
@@ -56,25 +61,7 @@ async fn p066_null_toolchain_diagnostics_synthesizes_legacy_row_unavailable() {
     let (_, stage_id, _) = seed_execution(&pool, None::<&str>).await;
     let schema = make_schema(pool);
 
-    let query = format!(
-        r#"{{ stage(id: "{}") {{ id executions {{ actualToolchainMappingDiagnostics {{ mappingState mappingEnabled inactiveReason policySource policyVersion providerFamily version }} }} }} }}"#,
-        stage_id
-    );
-
-    let response = schema
-        .execute(Request::new(query).data(auth::Principal::new(
-            "operator",
-            auth::PrincipalClass::Operator,
-        )))
-        .await;
-
-    assert!(
-        response.errors.is_empty(),
-        "graphql errors: {:?}",
-        response.errors
-    );
-
-    let data = response.data.into_json().unwrap();
+    let data = stage_with_toolchain_diagnostics(&schema, stage_id, FULL_DIAGNOSTIC_FIELDS).await;
     let diag = &data["stage"]["executions"][0]["actualToolchainMappingDiagnostics"];
 
     assert_eq!(
@@ -123,25 +110,7 @@ async fn p066_disabled_by_policy_diagnostics_exposed_correctly() {
     let (_, stage_id, exec_id) = seed_execution(&pool, Some(diagnostics_json.as_str())).await;
     let schema = make_schema(pool.clone());
 
-    let query = format!(
-        r#"{{ stage(id: "{}") {{ id executions {{ actualToolchainMappingDiagnostics {{ mappingState mappingEnabled inactiveReason policySource policyVersion providerFamily version }} }} }} }}"#,
-        stage_id
-    );
-
-    let response = schema
-        .execute(Request::new(query).data(auth::Principal::new(
-            "operator",
-            auth::PrincipalClass::Operator,
-        )))
-        .await;
-
-    assert!(
-        response.errors.is_empty(),
-        "graphql errors: {:?}",
-        response.errors
-    );
-
-    let data = response.data.into_json().unwrap();
+    let data = stage_with_toolchain_diagnostics(&schema, stage_id, FULL_DIAGNOSTIC_FIELDS).await;
     let diag = &data["stage"]["executions"][0]["actualToolchainMappingDiagnostics"];
 
     assert_eq!(diag["mappingState"], "disabled_by_policy");
@@ -183,25 +152,7 @@ async fn p066_active_mapping_diagnostics_exposed_correctly() {
     let (_, stage_id, _) = seed_execution(&pool, Some(diagnostics_json.as_str())).await;
     let schema = make_schema(pool);
 
-    let query = format!(
-        r#"{{ stage(id: "{}") {{ id executions {{ actualToolchainMappingDiagnostics {{ mappingState mappingEnabled inactiveReason policySource policyVersion providerFamily version }} }} }} }}"#,
-        stage_id
-    );
-
-    let response = schema
-        .execute(Request::new(query).data(auth::Principal::new(
-            "operator",
-            auth::PrincipalClass::Operator,
-        )))
-        .await;
-
-    assert!(
-        response.errors.is_empty(),
-        "graphql errors: {:?}",
-        response.errors
-    );
-
-    let data = response.data.into_json().unwrap();
+    let data = stage_with_toolchain_diagnostics(&schema, stage_id, FULL_DIAGNOSTIC_FIELDS).await;
     let diag = &data["stage"]["executions"][0]["actualToolchainMappingDiagnostics"];
 
     assert_eq!(diag["mappingState"], "active");
@@ -239,25 +190,12 @@ async fn p066_absolute_paths_not_exposed_on_graphql_surface() {
     let schema = make_schema(pool);
 
     // Only query structured fields — absolute path fields are not on the GQL type.
-    let query = format!(
-        r#"{{ stage(id: "{}") {{ id executions {{ actualToolchainMappingDiagnostics {{ mappingState mappingEnabled policySource providerFamily version }} }} }} }}"#,
-        stage_id
-    );
-
-    let response = schema
-        .execute(Request::new(query).data(auth::Principal::new(
-            "operator",
-            auth::PrincipalClass::Operator,
-        )))
-        .await;
-
-    assert!(
-        response.errors.is_empty(),
-        "graphql errors: {:?}",
-        response.errors
-    );
-
-    let data = response.data.into_json().unwrap();
+    let data = stage_with_toolchain_diagnostics(
+        &schema,
+        stage_id,
+        "mappingState mappingEnabled policySource providerFamily version",
+    )
+    .await;
     let diag_str = data["stage"]["executions"][0]["actualToolchainMappingDiagnostics"].to_string();
 
     assert!(
@@ -289,24 +227,7 @@ async fn p066_policy_absent_diagnostics_exposed_correctly() {
     let (_, stage_id, _) = seed_execution(&pool, Some(diagnostics_json.as_str())).await;
     let schema = make_schema(pool);
 
-    let query = format!(
-        r#"{{ stage(id: "{}") {{ id executions {{ actualToolchainMappingDiagnostics {{ mappingState mappingEnabled inactiveReason policySource policyVersion providerFamily version }} }} }} }}"#,
-        stage_id
-    );
-
-    let response = schema
-        .execute(Request::new(query).data(auth::Principal::new(
-            "operator",
-            auth::PrincipalClass::Operator,
-        )))
-        .await;
-
-    assert!(
-        response.errors.is_empty(),
-        "graphql errors: {:?}",
-        response.errors
-    );
-    let data = response.data.into_json().unwrap();
+    let data = stage_with_toolchain_diagnostics(&schema, stage_id, FULL_DIAGNOSTIC_FIELDS).await;
     let diag = &data["stage"]["executions"][0]["actualToolchainMappingDiagnostics"];
 
     assert_eq!(diag["mappingState"], "policy_absent");
@@ -343,24 +264,12 @@ async fn p066_unsupported_family_diagnostics_exposed_correctly() {
     let (_, stage_id, _) = seed_execution(&pool, Some(diagnostics_json.as_str())).await;
     let schema = make_schema(pool);
 
-    let query = format!(
-        r#"{{ stage(id: "{}") {{ id executions {{ actualToolchainMappingDiagnostics {{ mappingState mappingEnabled inactiveReason policySource version }} }} }} }}"#,
-        stage_id
-    );
-
-    let response = schema
-        .execute(Request::new(query).data(auth::Principal::new(
-            "operator",
-            auth::PrincipalClass::Operator,
-        )))
-        .await;
-
-    assert!(
-        response.errors.is_empty(),
-        "graphql errors: {:?}",
-        response.errors
-    );
-    let data = response.data.into_json().unwrap();
+    let data = stage_with_toolchain_diagnostics(
+        &schema,
+        stage_id,
+        "mappingState mappingEnabled inactiveReason policySource version",
+    )
+    .await;
     let diag = &data["stage"]["executions"][0]["actualToolchainMappingDiagnostics"];
 
     assert_eq!(diag["mappingState"], "unsupported_family");
@@ -388,24 +297,12 @@ async fn p066_setup_failed_diagnostics_exposed_correctly() {
     let (_, stage_id, _) = seed_execution(&pool, Some(diagnostics_json.as_str())).await;
     let schema = make_schema(pool);
 
-    let query = format!(
-        r#"{{ stage(id: "{}") {{ id executions {{ actualToolchainMappingDiagnostics {{ mappingState mappingEnabled inactiveReason policySource policyVersion version }} }} }} }}"#,
-        stage_id
-    );
-
-    let response = schema
-        .execute(Request::new(query).data(auth::Principal::new(
-            "operator",
-            auth::PrincipalClass::Operator,
-        )))
-        .await;
-
-    assert!(
-        response.errors.is_empty(),
-        "graphql errors: {:?}",
-        response.errors
-    );
-    let data = response.data.into_json().unwrap();
+    let data = stage_with_toolchain_diagnostics(
+        &schema,
+        stage_id,
+        "mappingState mappingEnabled inactiveReason policySource policyVersion version",
+    )
+    .await;
     let diag = &data["stage"]["executions"][0]["actualToolchainMappingDiagnostics"];
 
     assert_eq!(diag["mappingState"], "setup_failed");
@@ -442,24 +339,12 @@ async fn p066_queue_timeout_diagnostics_exposed_correctly() {
     let (_, stage_id, _) = seed_execution(&pool, Some(diagnostics_json.as_str())).await;
     let schema = make_schema(pool);
 
-    let query = format!(
-        r#"{{ stage(id: "{}") {{ id executions {{ actualToolchainMappingDiagnostics {{ mappingState mappingEnabled inactiveReason policySource policyVersion version }} }} }} }}"#,
-        stage_id
-    );
-
-    let response = schema
-        .execute(Request::new(query).data(auth::Principal::new(
-            "operator",
-            auth::PrincipalClass::Operator,
-        )))
-        .await;
-
-    assert!(
-        response.errors.is_empty(),
-        "graphql errors: {:?}",
-        response.errors
-    );
-    let data = response.data.into_json().unwrap();
+    let data = stage_with_toolchain_diagnostics(
+        &schema,
+        stage_id,
+        "mappingState mappingEnabled inactiveReason policySource policyVersion version",
+    )
+    .await;
     let diag = &data["stage"]["executions"][0]["actualToolchainMappingDiagnostics"];
 
     assert_eq!(diag["mappingState"], "queue_timeout");
