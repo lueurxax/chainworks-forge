@@ -15959,6 +15959,14 @@ async fn test_junie_post_preflight_capacity_requeues_without_failing_stage() {
         .await
         .unwrap();
 
+    // Make the fixture due before the queue's one-second claim cutoff.
+    sqlx::query("UPDATE work_items SET scheduled_at = ? WHERE run_id = ? AND kind = 'invoke_agent'")
+        .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
+        .bind(run_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
     assert!(executor.process_next_item().await.unwrap());
 
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();
