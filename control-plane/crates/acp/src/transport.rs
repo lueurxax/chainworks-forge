@@ -1909,22 +1909,20 @@ fn classify_prompt_error_response(
     jsonrpc_error_code: Option<i64>,
     err_msg: &str,
 ) -> ProviderFailureEvent {
-    if is_provider_quota_or_capacity_failure(provider, err_msg) {
-        return ProviderFailureEvent {
-            failure_phase: "provider_quota",
-            message: format!("provider quota/capacity failure: {provider}: {err_msg}"),
-            detail: format!(
-                "jsonrpc_error_code={};message={}",
-                jsonrpc_error_code
-                    .map(|code| code.to_string())
-                    .unwrap_or_else(|| "unknown".to_string()),
-                truncate_runtime_receipt_detail(err_msg)
-            ),
-        };
-    }
+    let (failure_phase, message) = if is_provider_quota_or_capacity_failure(provider, err_msg) {
+        (
+            "provider_quota",
+            format!("provider quota/capacity failure: {provider}: {err_msg}"),
+        )
+    } else {
+        (
+            "prompt_error_response",
+            format!("ACP session/prompt returned error: {err_msg}"),
+        )
+    };
     ProviderFailureEvent {
-        failure_phase: "prompt_error_response",
-        message: format!("ACP session/prompt returned error: {err_msg}"),
+        failure_phase,
+        message,
         detail: format!(
             "jsonrpc_error_code={};message={}",
             jsonrpc_error_code
@@ -1985,7 +1983,7 @@ fn push_streamed_transcript_chunk(buffer: &mut String, chunk: &str, truncated: &
     *truncated = true;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct CompletionTextCapture {
     terminal_final_response_seen: bool,
     terminal_final_response: Option<CapturedCompletionText>,
@@ -2003,17 +2001,6 @@ struct CapturedCompletionText {
 struct SelectedCompletionTextCapture {
     text: Option<String>,
     metadata: AcpCompletionTextCaptureMetadata,
-}
-
-impl Default for CompletionTextCapture {
-    fn default() -> Self {
-        Self {
-            terminal_final_response_seen: false,
-            terminal_final_response: None,
-            provider_session_store_final_response: None,
-            streamed_update_tail: None,
-        }
-    }
 }
 
 impl CompletionTextCapture {
@@ -3586,7 +3573,7 @@ struct RuntimeReceiptTracker {
     started_at_mono: Instant,
     handshake: AcpRuntimeReceiptHandshake,
     counters: AcpRuntimeReceiptCounters,
-    permission_roundtrips: Vec<RuntimeReceiptPermissionRoundtrip>,
+    permission_roundtrips: Vec<AcpRuntimeReceiptPermissionRoundtrip>,
     first_events: Vec<AcpRuntimeReceiptEvent>,
     last_events: Vec<AcpRuntimeReceiptEvent>,
     last_event_kind: Option<String>,
@@ -3595,28 +3582,6 @@ struct RuntimeReceiptTracker {
     /// P079-SEC-HIGH-001: true when the repair turn was terminated by a posture
     /// denial. Propagated to AcpRuntimeReceipt.p079_unsafe_continuation.
     p079_unsafe_continuation: bool,
-}
-
-#[derive(Clone, Debug)]
-struct RuntimeReceiptPermissionRoundtrip {
-    request_id: String,
-    requested_at_ms: u64,
-    request_summary: Option<String>,
-    request_payload: Option<String>,
-    grant_sent_at_ms: Option<u64>,
-    grant_summary: Option<String>,
-    grant_payload: Option<String>,
-    first_post_grant_event_at_ms: Option<u64>,
-    first_post_grant_event_kind: Option<String>,
-    first_post_grant_event_detail: Option<String>,
-    outcome: Option<String>,
-    /// P079-SEC-MED-001: structured decision fields recorded at evaluation time,
-    /// not derived post-hoc from grant_sent_at_ms.
-    p079_tool_name: Option<String>,
-    p079_normalized_path: Option<String>,
-    p079_matched_canonical_path: Option<String>,
-    p079_decision_reason: Option<String>,
-    p079_resource_kind: Option<String>,
 }
 
 impl RuntimeReceiptTracker {
@@ -3785,7 +3750,7 @@ impl RuntimeReceiptTracker {
     ) {
         self.counters.permission_request_count += 1;
         self.permission_roundtrips
-            .push(RuntimeReceiptPermissionRoundtrip {
+            .push(AcpRuntimeReceiptPermissionRoundtrip {
                 request_id: request_id.to_string(),
                 requested_at_ms: self.elapsed_ms(),
                 request_summary: detail.clone(),
@@ -3963,24 +3928,7 @@ impl RuntimeReceiptTracker {
                         }
                         .to_string(),
                     );
-                    AcpRuntimeReceiptPermissionRoundtrip {
-                        request_id: roundtrip.request_id,
-                        requested_at_ms: roundtrip.requested_at_ms,
-                        request_summary: roundtrip.request_summary,
-                        request_payload: roundtrip.request_payload,
-                        grant_sent_at_ms: roundtrip.grant_sent_at_ms,
-                        grant_summary: roundtrip.grant_summary,
-                        grant_payload: roundtrip.grant_payload,
-                        first_post_grant_event_at_ms: roundtrip.first_post_grant_event_at_ms,
-                        first_post_grant_event_kind: roundtrip.first_post_grant_event_kind,
-                        first_post_grant_event_detail: roundtrip.first_post_grant_event_detail,
-                        outcome: roundtrip.outcome,
-                        p079_tool_name: roundtrip.p079_tool_name,
-                        p079_normalized_path: roundtrip.p079_normalized_path,
-                        p079_matched_canonical_path: roundtrip.p079_matched_canonical_path,
-                        p079_decision_reason: roundtrip.p079_decision_reason,
-                        p079_resource_kind: roundtrip.p079_resource_kind,
-                    }
+                    roundtrip
                 })
                 .collect(),
             first_events: self.first_events.clone(),
@@ -4699,7 +4647,65 @@ fn recover_claude_session_store_final_response(
     true
 }
 
+/// Output of one ACP prompt, including discovery, completion and timing evidence.
+pub type AcpPromptOutput = (
+    AgentStatus,
+    Vec<String>,
+    Vec<DiscoveredArtifact>,
+    Vec<PrePromptExpectedOutputMetadata>,
+    Option<String>,
+    AcpCompletionTextCaptureMetadata,
+    Option<UsageSnapshot>,
+    Vec<XcodeShimWarningEvent>,
+    u64,
+    u64,
+    u64,
+    u64,
+    u64,
+    bool,
+    u64,
+    Option<LegacyBroadDiscoverySnapshot>,
+);
+
 impl AcpTransportSession {
+    fn unsafe_repair_error(
+        &mut self,
+        tracker: &mut RuntimeReceiptTracker,
+        req: &ExecutionRequest,
+        detail: String,
+        message: impl FnOnce() -> String,
+    ) -> anyhow::Error {
+        tracker.p079_unsafe_continuation = true;
+        tracker.push_event("p079_unsafe_continuation", Some(detail));
+        let receipt = self.build_runtime_receipt(
+            tracker,
+            req,
+            "failed",
+            Some("p079_unsafe_continuation".to_string()),
+        );
+        self.last_runtime_receipt = Some(receipt.clone());
+        anyhow::Error::new(crate::AcpExecutionError::new(message(), Some(receipt)))
+    }
+
+    fn build_runtime_receipt(
+        &self,
+        tracker: &RuntimeReceiptTracker,
+        req: &ExecutionRequest,
+        status: &str,
+        failure_phase: Option<String>,
+    ) -> AcpRuntimeReceipt {
+        tracker.build(
+            &self.provider,
+            self.model.as_ref(),
+            &self.session_id,
+            req.session_generation_id.as_ref(),
+            self.xcode_shim_injected,
+            self.requires_xcode_host_execution,
+            status,
+            failure_phase,
+        )
+    }
+
     async fn record_prompt_progress(
         &self,
         req: &ExecutionRequest,
@@ -4722,13 +4728,9 @@ impl AcpTransportSession {
         if let Some(status) = terminal_response_status {
             runtime_receipt.note_terminal_response(status);
         }
-        let mut receipt = runtime_receipt.build(
-            &self.provider,
-            self.model.as_ref(),
-            &self.session_id,
-            req.session_generation_id.as_ref(),
-            self.xcode_shim_injected,
-            self.requires_xcode_host_execution,
+        let mut receipt = self.build_runtime_receipt(
+            &runtime_receipt,
+            req,
             "failed",
             Some(provider_failure.failure_phase.to_string()),
         );
@@ -5242,27 +5244,7 @@ impl AcpTransportSession {
         }
     }
 
-    pub async fn prompt(
-        &mut self,
-        req: &ExecutionRequest,
-    ) -> Result<(
-        AgentStatus,
-        Vec<String>,
-        Vec<DiscoveredArtifact>,
-        Vec<PrePromptExpectedOutputMetadata>,
-        Option<String>,
-        AcpCompletionTextCaptureMetadata,
-        Option<UsageSnapshot>,
-        Vec<XcodeShimWarningEvent>,
-        u64,
-        u64,
-        u64,
-        u64,
-        u64,
-        bool,
-        u64,
-        Option<LegacyBroadDiscoverySnapshot>,
-    )> {
+    pub async fn prompt(&mut self, req: &ExecutionRequest) -> Result<AcpPromptOutput> {
         self.prompt_with_optional_close_signal(req, None, Arc::new(NoopAcpPromptProgressSink))
             .await
     }
@@ -5271,24 +5253,7 @@ impl AcpTransportSession {
         &mut self,
         req: &ExecutionRequest,
         progress_sink: Arc<dyn AcpPromptProgressSink>,
-    ) -> Result<(
-        AgentStatus,
-        Vec<String>,
-        Vec<DiscoveredArtifact>,
-        Vec<PrePromptExpectedOutputMetadata>,
-        Option<String>,
-        AcpCompletionTextCaptureMetadata,
-        Option<UsageSnapshot>,
-        Vec<XcodeShimWarningEvent>,
-        u64,
-        u64,
-        u64,
-        u64,
-        u64,
-        bool,
-        u64,
-        Option<LegacyBroadDiscoverySnapshot>,
-    )> {
+    ) -> Result<AcpPromptOutput> {
         self.prompt_with_optional_close_signal(req, None, progress_sink)
             .await
     }
@@ -5297,24 +5262,7 @@ impl AcpTransportSession {
         &mut self,
         req: &ExecutionRequest,
         close_rx: &mut watch::Receiver<bool>,
-    ) -> Result<(
-        AgentStatus,
-        Vec<String>,
-        Vec<DiscoveredArtifact>,
-        Vec<PrePromptExpectedOutputMetadata>,
-        Option<String>,
-        AcpCompletionTextCaptureMetadata,
-        Option<UsageSnapshot>,
-        Vec<XcodeShimWarningEvent>,
-        u64,
-        u64,
-        u64,
-        u64,
-        u64,
-        bool,
-        u64,
-        Option<LegacyBroadDiscoverySnapshot>,
-    )> {
+    ) -> Result<AcpPromptOutput> {
         self.prompt_with_optional_close_signal(
             req,
             Some(close_rx),
@@ -5328,24 +5276,7 @@ impl AcpTransportSession {
         req: &ExecutionRequest,
         close_rx: &mut watch::Receiver<bool>,
         progress_sink: Arc<dyn AcpPromptProgressSink>,
-    ) -> Result<(
-        AgentStatus,
-        Vec<String>,
-        Vec<DiscoveredArtifact>,
-        Vec<PrePromptExpectedOutputMetadata>,
-        Option<String>,
-        AcpCompletionTextCaptureMetadata,
-        Option<UsageSnapshot>,
-        Vec<XcodeShimWarningEvent>,
-        u64,
-        u64,
-        u64,
-        u64,
-        u64,
-        bool,
-        u64,
-        Option<LegacyBroadDiscoverySnapshot>,
-    )> {
+    ) -> Result<AcpPromptOutput> {
         self.prompt_with_optional_close_signal(req, Some(close_rx), progress_sink)
             .await
     }
@@ -5355,24 +5286,7 @@ impl AcpTransportSession {
         req: &ExecutionRequest,
         mut close_rx: Option<&mut watch::Receiver<bool>>,
         progress_sink: Arc<dyn AcpPromptProgressSink>,
-    ) -> Result<(
-        AgentStatus,
-        Vec<String>,
-        Vec<DiscoveredArtifact>,
-        Vec<PrePromptExpectedOutputMetadata>,
-        Option<String>,
-        AcpCompletionTextCaptureMetadata,
-        Option<UsageSnapshot>,
-        Vec<XcodeShimWarningEvent>,
-        u64,
-        u64,
-        u64,
-        u64,
-        u64,
-        bool,
-        u64,
-        Option<LegacyBroadDiscoverySnapshot>,
-    )> {
+    ) -> Result<AcpPromptOutput> {
         let startup_offset_ms = if req.reuse_existing_session {
             0
         } else {
@@ -5509,13 +5423,9 @@ impl AcpTransportSession {
         .await
         .context("ACP: send session/prompt")
         {
-            self.last_runtime_receipt = Some(runtime_receipt.build(
-                &self.provider,
-                self.model.as_ref(),
-                &self.session_id,
-                req.session_generation_id.as_ref(),
-                self.xcode_shim_injected,
-                self.requires_xcode_host_execution,
+            self.last_runtime_receipt = Some(self.build_runtime_receipt(
+                &runtime_receipt,
+                req,
                 "failed",
                 Some("prompt_send_failed".to_string()),
             ));
@@ -5654,13 +5564,9 @@ impl AcpTransportSession {
                             &mut runtime_receipt,
                         )
                         .await;
-                        self.last_runtime_receipt = Some(runtime_receipt.build(
-                            &self.provider,
-                            self.model.as_ref(),
-                            &self.session_id,
-                            req.session_generation_id.as_ref(),
-                            self.xcode_shim_injected,
-                            self.requires_xcode_host_execution,
+                        self.last_runtime_receipt = Some(self.build_runtime_receipt(
+                            &runtime_receipt,
+                            req,
                             "failed",
                             failure_phase.clone(),
                         ));
@@ -5755,13 +5661,9 @@ impl AcpTransportSession {
                         &mut runtime_receipt,
                     )
                     .await;
-                    self.last_runtime_receipt = Some(runtime_receipt.build(
-                        &self.provider,
-                        self.model.as_ref(),
-                        &self.session_id,
-                        req.session_generation_id.as_ref(),
-                        self.xcode_shim_injected,
-                        self.requires_xcode_host_execution,
+                    self.last_runtime_receipt = Some(self.build_runtime_receipt(
+                        &runtime_receipt,
+                        req,
                         "failed",
                         failure_phase.clone(),
                     ));
@@ -6081,13 +5983,9 @@ impl AcpTransportSession {
                             .await;
                         }
                         self.last_runtime_receipt = Some(
-                            runtime_receipt.build(
-                                &self.provider,
-                                self.model.as_ref(),
-                                &self.session_id,
-                                req.session_generation_id.as_ref(),
-                                self.xcode_shim_injected,
-                                self.requires_xcode_host_execution,
+                            self.build_runtime_receipt(
+                                &runtime_receipt,
+                                req,
                                 "failed",
                                 failure_phase
                                     .clone()
@@ -6100,13 +5998,9 @@ impl AcpTransportSession {
             };
 
             if n == 0 {
-                self.last_runtime_receipt = Some(runtime_receipt.build(
-                    &self.provider,
-                    self.model.as_ref(),
-                    &self.session_id,
-                    req.session_generation_id.as_ref(),
-                    self.xcode_shim_injected,
-                    self.requires_xcode_host_execution,
+                self.last_runtime_receipt = Some(self.build_runtime_receipt(
+                    &runtime_receipt,
+                    req,
                     "failed",
                     Some("stdout_closed_before_terminal_response".to_string()),
                 ));
@@ -6336,30 +6230,12 @@ impl AcpTransportSession {
                                 // P079-SEC-HIGH-001: mark the receipt and return immediately so
                                 // the executor can settle as rejected_invalid+unsafe_continuation
                                 // without materialising any outputs from this turn.
-                                runtime_receipt.p079_unsafe_continuation = true;
-                                runtime_receipt.push_event(
-                                    "p079_unsafe_continuation",
-                                    // SEC-MED-001: use sanitized label, not provider-controlled request_summary.
-                                    Some(format!("denied:{p079_safe_label}")),
-                                );
-                                let receipt = runtime_receipt.build(
-                                    &self.provider,
-                                    self.model.as_ref(),
-                                    &self.session_id,
-                                    req.session_generation_id.as_ref(),
-                                    self.xcode_shim_injected,
-                                    self.requires_xcode_host_execution,
-                                    "failed",
-                                    Some("p079_unsafe_continuation".to_string()),
-                                );
-                                self.last_runtime_receipt = Some(receipt.clone());
-                                return Err(anyhow::Error::new(crate::AcpExecutionError::new(
-                                    // SEC-MED-001: use sanitized label, not provider-controlled request_summary.
-                                    format!(
-                                        "p079_unsafe_continuation:repair_turn_terminated_by_posture:{p079_safe_label}"
-                                    ),
-                                    Some(receipt),
-                                )));
+                                return Err(self.unsafe_repair_error(
+                                    &mut runtime_receipt,
+                                    req,
+                                    format!("denied:{p079_safe_label}"),
+                                    || format!("p079_unsafe_continuation:repair_turn_terminated_by_posture:{p079_safe_label}"),
+                                ));
                             } else {
                                 // P079-SEC-HIGH-003: before granting, verify no parent of the
                                 // canonical output path is a symlink. A symlink swap after the
@@ -6387,30 +6263,12 @@ impl AcpTransportSession {
                                             "P079 posture symlink check: failed to send denial: {e}"
                                         );
                                     }
-                                    runtime_receipt.p079_unsafe_continuation = true;
-                                    runtime_receipt.push_event(
-                                        "p079_unsafe_continuation",
-                                        // SEC-MED-001: use sanitized label, not provider-controlled request_summary.
-                                        Some(format!("symlink_escape:{p079_safe_label}")),
-                                    );
-                                    let receipt = runtime_receipt.build(
-                                        &self.provider,
-                                        self.model.as_ref(),
-                                        &self.session_id,
-                                        req.session_generation_id.as_ref(),
-                                        self.xcode_shim_injected,
-                                        self.requires_xcode_host_execution,
-                                        "failed",
-                                        Some("p079_unsafe_continuation".to_string()),
-                                    );
-                                    self.last_runtime_receipt = Some(receipt.clone());
-                                    return Err(anyhow::Error::new(crate::AcpExecutionError::new(
-                                        // SEC-MED-001: use sanitized label, not provider-controlled request_summary.
-                                        format!(
-                                            "p079_unsafe_continuation:symlink_escape_in_canonical_path_parent:{p079_safe_label}"
-                                        ),
-                                        Some(receipt),
-                                    )));
+                                    return Err(self.unsafe_repair_error(
+                                        &mut runtime_receipt,
+                                        req,
+                                        format!("symlink_escape:{p079_safe_label}"),
+                                        || format!("p079_unsafe_continuation:symlink_escape_in_canonical_path_parent:{p079_safe_label}"),
+                                    ));
                                 }
                                 // SEC-P079-002: in P079 mode log only sanitized fields.
                                 if p079_canonical_paths.is_some() {
@@ -6534,29 +6392,11 @@ impl AcpTransportSession {
                                                 "P079 no_allow_once: failed to send denial: {e}"
                                             );
                                         }
-                                        runtime_receipt.p079_unsafe_continuation = true;
-                                        runtime_receipt.push_event(
-                                            "p079_unsafe_continuation",
-                                            Some(format!("no_allow_once:{p079_safe_label}")),
-                                        );
-                                        let receipt = runtime_receipt.build(
-                                            &self.provider,
-                                            self.model.as_ref(),
-                                            &self.session_id,
-                                            req.session_generation_id.as_ref(),
-                                            self.xcode_shim_injected,
-                                            self.requires_xcode_host_execution,
-                                            "failed",
-                                            Some("p079_unsafe_continuation".to_string()),
-                                        );
-                                        self.last_runtime_receipt = Some(receipt.clone());
-                                        return Err(anyhow::Error::new(
-                                            crate::AcpExecutionError::new(
-                                                format!(
-                                                    "p079_unsafe_continuation:no_allow_once_option:{p079_safe_label}"
-                                                ),
-                                                Some(receipt),
-                                            ),
+                                        return Err(self.unsafe_repair_error(
+                                            &mut runtime_receipt,
+                                            req,
+                                            format!("no_allow_once:{p079_safe_label}"),
+                                            || format!("p079_unsafe_continuation:no_allow_once_option:{p079_safe_label}"),
                                         ));
                                     } else {
                                         warn!(
@@ -6742,16 +6582,8 @@ impl AcpTransportSession {
             acp_prompt_duration_ms = acp_prompt_duration_ms,
             "P053 ACP prompt duration measured"
         );
-        self.last_runtime_receipt = Some(runtime_receipt.build(
-            &self.provider,
-            self.model.as_ref(),
-            &self.session_id,
-            req.session_generation_id.as_ref(),
-            self.xcode_shim_injected,
-            self.requires_xcode_host_execution,
-            "completed",
-            None,
-        ));
+        self.last_runtime_receipt =
+            Some(self.build_runtime_receipt(&runtime_receipt, req, "completed", None));
 
         let post_files = legacy_broad_discovery_enabled.then(|| {
             let recorder = NoopDiscoveryOperationRecorder;
@@ -7102,6 +6934,23 @@ impl Drop for AcpTransportSession {
 
 #[cfg(test)]
 mod tests {
+    fn expected_output_spec() -> ExpectedOutputSpec {
+        ExpectedOutputSpec {
+            output_name: String::new(),
+            target_path: String::new(),
+            display_label: String::new(),
+            output_role: domain::discovery::ExpectedOutputRole::Machine,
+            companion_of: None,
+            contract_id: None,
+            required: true,
+            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
+            max_bytes: 1024,
+            aggregate_acceptance_cap_bytes: 4096,
+            authorized_roots: vec![],
+            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+        }
+    }
+
     use super::*;
     use std::io::Write;
 
@@ -8014,20 +7863,13 @@ mod tests {
         let output_path = "/tmp/run/proposal_review.json";
         let expected_output = ExpectedOutputSpec {
             output_name: "proposal_review".to_string(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: output_path.to_string(),
-            companion_of: None,
             display_label: "Proposal review".to_string(),
-            contract_id: None,
-            required: true,
-            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
-            max_bytes: 1024,
-            aggregate_acceptance_cap_bytes: 4096,
             authorized_roots: vec![domain::discovery::AuthorizedRoot {
                 root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot,
                 root_path: "/tmp/run".to_string(),
             }],
-            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+            ..expected_output_spec()
         };
         let agent_execution_id = domain::ids::AgentExecutionId::new();
         let context = PrePromptExpectedOutputContext {
@@ -8075,20 +7917,15 @@ mod tests {
         let output_path = "/tmp/run/proposal_review.json";
         let expected_outputs = vec![ExpectedOutputSpec {
             output_name: "proposal_review".to_string(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: output_path.to_string(),
-            companion_of: None,
             display_label: "Proposal review".to_string(),
-            contract_id: None,
-            required: true,
-            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
             max_bytes: 8,
             aggregate_acceptance_cap_bytes: 64,
             authorized_roots: vec![domain::discovery::AuthorizedRoot {
                 root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot,
                 root_path: "/tmp/run".to_string(),
             }],
-            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+            ..expected_output_spec()
         }];
         let stream =
             format!("{OUTPUT_START_MARKER}proposal_review>>>1234567890abcdef{OUTPUT_END_MARKER}");
@@ -8108,20 +7945,14 @@ mod tests {
     fn proposal_090_provider_authored_failure_envelope_is_not_extracted_as_output() {
         let expected_outputs = vec![ExpectedOutputSpec {
             output_name: "implementation_progress".to_string(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: "/tmp/run/implementation/progress.md".to_string(),
-            companion_of: None,
             display_label: "Implementation progress".to_string(),
             contract_id: Some("implementation_progress".to_string()),
-            required: true,
-            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
-            max_bytes: 1024,
-            aggregate_acceptance_cap_bytes: 4096,
             authorized_roots: vec![domain::discovery::AuthorizedRoot {
                 root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot,
                 root_path: "/tmp/run".to_string(),
             }],
-            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+            ..expected_output_spec()
         }];
         let provider_claim = r#"{
           "code_writer_engine_failure_v1": {
@@ -8399,17 +8230,9 @@ mod tests {
     ) {
         let expected_outputs = vec![ExpectedOutputSpec {
             output_name: "implementation_progress".to_string(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: "/tmp/run/implementation/progress.json".to_string(),
-            companion_of: None,
             display_label: "Implementation progress".to_string(),
-            contract_id: None,
-            required: true,
-            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
-            max_bytes: 1024,
-            aggregate_acceptance_cap_bytes: 4096,
-            authorized_roots: vec![],
-            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+            ..expected_output_spec()
         }];
         let mut capture = CompletionTextCapture::default();
         capture.push_streamed_update(&"p".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 512));
@@ -8435,17 +8258,9 @@ mod tests {
     fn provider_session_store_final_response_is_used_before_streamed_tail() {
         let expected_outputs = vec![ExpectedOutputSpec {
             output_name: "tests_result".to_string(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: "/tmp/run/implementation/tests-result.json".to_string(),
-            companion_of: None,
             display_label: "Tests result".to_string(),
-            contract_id: None,
-            required: true,
-            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
-            max_bytes: 1024,
-            aggregate_acceptance_cap_bytes: 4096,
-            authorized_roots: vec![],
-            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+            ..expected_output_spec()
         }];
         let mut capture = CompletionTextCapture::default();
         capture.push_streamed_update(
@@ -8475,17 +8290,9 @@ mod tests {
     ) {
         let expected_outputs = vec![ExpectedOutputSpec {
             output_name: "tests_result".to_string(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: "/tmp/run/implementation/tests-result.json".to_string(),
-            companion_of: None,
             display_label: "Tests result".to_string(),
-            contract_id: None,
-            required: true,
-            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
-            max_bytes: 1024,
-            aggregate_acceptance_cap_bytes: 4096,
-            authorized_roots: vec![],
-            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+            ..expected_output_spec()
         }];
         let mut capture = CompletionTextCapture::default();
         capture.push_streamed_update(&"p".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 512));
@@ -8570,20 +8377,15 @@ mod tests {
         let output_path = "/tmp/run/implementation/progress.md";
         let expected_outputs = vec![ExpectedOutputSpec {
             output_name: "implementation_progress".to_string(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: output_path.to_string(),
-            companion_of: None,
             display_label: "Implementation progress".to_string(),
-            contract_id: None,
-            required: true,
-            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
             max_bytes: 4,
             aggregate_acceptance_cap_bytes: 64,
             authorized_roots: vec![domain::discovery::AuthorizedRoot {
                 root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot,
                 root_path: "/tmp/run".to_string(),
             }],
-            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+            ..expected_output_spec()
         }];
         let stream = serde_json::json!({
             "CHAINWORKS_OUTPUT": {
@@ -8607,17 +8409,9 @@ mod tests {
     fn json_chainworks_output_is_extracted_from_fenced_final_text_with_trailing_prose() {
         let expected_outputs = vec![ExpectedOutputSpec {
             output_name: "tests_result".to_string(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: "/tmp/run/implementation/tests-result.json".to_string(),
-            companion_of: None,
             display_label: "tests result".to_string(),
-            contract_id: None,
-            required: true,
-            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
-            max_bytes: 1024,
-            aggregate_acceptance_cap_bytes: 4096,
-            authorized_roots: vec![],
-            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+            ..expected_output_spec()
         }];
         let stream = "done\n```json\n{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"passed\",\"commands\":[]}}}\n```\nthanks";
 
@@ -8639,17 +8433,9 @@ mod tests {
     fn stringified_json_chainworks_output_is_extracted_from_final_text() {
         let expected_outputs = vec![ExpectedOutputSpec {
             output_name: "implementation_self_assessment".to_string(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: "/tmp/run/implementation/self-assessment.json".to_string(),
-            companion_of: None,
             display_label: "implementation self assessment".to_string(),
-            contract_id: None,
-            required: true,
-            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
-            max_bytes: 1024,
-            aggregate_acceptance_cap_bytes: 4096,
-            authorized_roots: vec![],
-            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+            ..expected_output_spec()
         }];
         let stream = serde_json::json!(
             "{\"CHAINWORKS_OUTPUT\":{\"implementation_self_assessment\":{\"status\":\"needs_code_fixes\",\"remaining_code_tasks\":[]}}}"
@@ -8675,45 +8461,24 @@ mod tests {
         let expected_outputs = vec![
             ExpectedOutputSpec {
                 output_name: "implementation_progress".to_string(),
-                output_role: domain::discovery::ExpectedOutputRole::Machine,
                 target_path: "/tmp/run/implementation/progress.json".to_string(),
-                companion_of: None,
                 display_label: "implementation progress".to_string(),
                 contract_id: Some("implementation_progress".to_string()),
-                required: true,
-                reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
-                max_bytes: 1024,
-                aggregate_acceptance_cap_bytes: 4096,
-                authorized_roots: vec![],
-                source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+                ..expected_output_spec()
             },
             ExpectedOutputSpec {
                 output_name: "implementation_self_assessment".to_string(),
-                output_role: domain::discovery::ExpectedOutputRole::Machine,
                 target_path: "/tmp/run/implementation/self-assessment.json".to_string(),
-                companion_of: None,
                 display_label: "implementation self assessment".to_string(),
                 contract_id: Some("implementation_self_assessment_v2".to_string()),
-                required: true,
-                reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
-                max_bytes: 1024,
-                aggregate_acceptance_cap_bytes: 4096,
-                authorized_roots: vec![],
-                source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+                ..expected_output_spec()
             },
             ExpectedOutputSpec {
                 output_name: "tests_result".to_string(),
-                output_role: domain::discovery::ExpectedOutputRole::Machine,
                 target_path: "/tmp/run/implementation/tests-result.json".to_string(),
-                companion_of: None,
                 display_label: "tests result".to_string(),
                 contract_id: Some("tests_result".to_string()),
-                required: true,
-                reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
-                max_bytes: 1024,
-                aggregate_acceptance_cap_bytes: 4096,
-                authorized_roots: vec![],
-                source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+                ..expected_output_spec()
             },
         ];
         let stream = r#"
