@@ -2,7 +2,7 @@ use anyhow::{bail, Result};
 use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 
 use domain::output_contract_repair::{
-    FallbackParentLink, LeaseState, OutputContractRepairEventRow, OutputContractRepairLeaseRow,
+    LeaseState, OutputContractRepairEventRow, OutputContractRepairLeaseRow,
 };
 
 macro_rules! select_output_contract_repair_events {
@@ -248,51 +248,6 @@ pub async fn update_repair_event_subobjects(
     Ok(())
 }
 
-pub async fn mark_projection_stale(
-    pool: &SqlitePool,
-    repair_attempt_id: &str,
-    stale_since: &str,
-    updated_at: &str,
-) -> Result<()> {
-    sqlx::query(
-        r#"
-        UPDATE output_contract_repair_events
-        SET projection_integrity = 'stale',
-            projection_stale_since = ?,
-            projection_rebuild_attempts = projection_rebuild_attempts + 1,
-            updated_at = ?
-        WHERE repair_attempt_id = ? AND projection_integrity = 'fresh'
-        "#,
-    )
-    .bind(stale_since)
-    .bind(updated_at)
-    .bind(repair_attempt_id)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-pub async fn mark_projection_fresh(
-    pool: &SqlitePool,
-    repair_attempt_id: &str,
-    updated_at: &str,
-) -> Result<()> {
-    sqlx::query(
-        r#"
-        UPDATE output_contract_repair_events
-        SET projection_integrity = 'fresh',
-            projection_stale_since = NULL,
-            updated_at = ?
-        WHERE repair_attempt_id = ?
-        "#,
-    )
-    .bind(updated_at)
-    .bind(repair_attempt_id)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 /// Promote the top-level initial_failure_subtype for unsafe_continuation and similar
 /// terminal cases where the subtype is known only after the repair turn completes.
 pub async fn update_initial_failure_subtype(
@@ -320,28 +275,6 @@ pub async fn update_initial_failure_subtype(
     if rows_affected == 0 {
         bail!("update_initial_failure_subtype: no row found for repair_attempt_id={repair_attempt_id}");
     }
-    Ok(())
-}
-
-pub async fn mark_projection_permanently_stale(
-    pool: &SqlitePool,
-    repair_attempt_id: &str,
-    updated_at: &str,
-) -> Result<()> {
-    sqlx::query(
-        r#"
-        UPDATE output_contract_repair_events
-        SET projection_integrity = 'permanently_stale',
-            recommended_next_action = 'manual_investigation',
-            evidence_version = evidence_version + 1,
-            updated_at = ?
-        WHERE repair_attempt_id = ? AND projection_integrity = 'stale'
-        "#,
-    )
-    .bind(updated_at)
-    .bind(repair_attempt_id)
-    .execute(pool)
-    .await?;
     Ok(())
 }
 
@@ -793,113 +726,6 @@ fn map_lease_row(row: sqlx::sqlite::SqliteRow) -> Result<OutputContractRepairLea
 // ---------------------------------------------------------------------------
 // Fallback parent links
 // ---------------------------------------------------------------------------
-
-pub async fn insert_fallback_parent_link(
-    pool: &SqlitePool,
-    link: &FallbackParentLink,
-) -> Result<()> {
-    sqlx::query(
-        r#"
-        INSERT INTO output_contract_repair_fallback_parent_links (
-            fallback_agent_execution_id, parent_failed_agent_execution_id,
-            repair_event_id, lease_key,
-            fallback_packet_hash, fallback_principal_id, fallback_principal_capability_hash,
-            fallback_result, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        "#,
-    )
-    .bind(&link.fallback_agent_execution_id)
-    .bind(&link.parent_failed_agent_execution_id)
-    .bind(&link.repair_event_id)
-    .bind(&link.lease_key)
-    .bind(&link.fallback_packet_hash)
-    .bind(&link.fallback_principal_id)
-    .bind(&link.fallback_principal_capability_hash)
-    .bind(&link.fallback_result)
-    .bind(&link.created_at)
-    .bind(&link.updated_at)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-pub async fn get_fallback_link_by_parent(
-    pool: &SqlitePool,
-    parent_failed_agent_execution_id: &str,
-) -> Result<Option<FallbackParentLink>> {
-    let row = sqlx::query(
-        r#"
-        SELECT fallback_agent_execution_id, parent_failed_agent_execution_id,
-               repair_event_id, lease_key,
-               fallback_packet_hash, fallback_principal_id, fallback_principal_capability_hash,
-               fallback_result, created_at, updated_at
-        FROM output_contract_repair_fallback_parent_links
-        WHERE parent_failed_agent_execution_id = ?
-        "#,
-    )
-    .bind(parent_failed_agent_execution_id)
-    .fetch_optional(pool)
-    .await?;
-
-    Ok(row.map(map_fallback_link_row))
-}
-
-pub async fn get_fallback_link_by_fallback_execution(
-    pool: &SqlitePool,
-    fallback_agent_execution_id: &str,
-) -> Result<Option<FallbackParentLink>> {
-    let row = sqlx::query(
-        r#"
-        SELECT fallback_agent_execution_id, parent_failed_agent_execution_id,
-               repair_event_id, lease_key,
-               fallback_packet_hash, fallback_principal_id, fallback_principal_capability_hash,
-               fallback_result, created_at, updated_at
-        FROM output_contract_repair_fallback_parent_links
-        WHERE fallback_agent_execution_id = ?
-        "#,
-    )
-    .bind(fallback_agent_execution_id)
-    .fetch_optional(pool)
-    .await?;
-
-    Ok(row.map(map_fallback_link_row))
-}
-
-pub async fn update_fallback_link_result(
-    pool: &SqlitePool,
-    parent_failed_agent_execution_id: &str,
-    fallback_result: &str,
-    updated_at: &str,
-) -> Result<()> {
-    sqlx::query(
-        r#"
-        UPDATE output_contract_repair_fallback_parent_links
-        SET fallback_result = ?, updated_at = ?
-        WHERE parent_failed_agent_execution_id = ?
-        "#,
-    )
-    .bind(fallback_result)
-    .bind(updated_at)
-    .bind(parent_failed_agent_execution_id)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-fn map_fallback_link_row(row: sqlx::sqlite::SqliteRow) -> FallbackParentLink {
-    FallbackParentLink {
-        fallback_agent_execution_id: row.get("fallback_agent_execution_id"),
-        parent_failed_agent_execution_id: row.get("parent_failed_agent_execution_id"),
-        repair_event_id: row.get("repair_event_id"),
-        lease_key: row.get("lease_key"),
-        fallback_packet_hash: row.get("fallback_packet_hash"),
-        fallback_principal_id: row.get("fallback_principal_id"),
-        fallback_principal_capability_hash: row.get("fallback_principal_capability_hash"),
-        fallback_result: row.get("fallback_result"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Lease TTL sweep reclamation (REL-r2-2)

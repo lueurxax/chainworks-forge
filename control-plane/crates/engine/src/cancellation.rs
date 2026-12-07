@@ -104,21 +104,6 @@ pub fn p082_cancel_side_effect_reconciliation_readback(
     )
 }
 
-pub fn p082_cancellation_settlement_log_for_readback(
-    run_id: RunId,
-    requested_at: DateTime<Utc>,
-    readback: serde_json::Value,
-) -> Result<String> {
-    let action_id = p082_cancellation_action_id(run_id, requested_at);
-    serde_json::to_string(&vec![p082_cancellation_entry_from_readback(
-        run_id,
-        requested_at,
-        &action_id,
-        readback,
-    )])
-    .context("serialize P082 cancellation settlement readback")
-}
-
 fn p082_cancellation_action_id(run_id: RunId, requested_at: DateTime<Utc>) -> String {
     format!(
         "cancellation_settlement:{run_id}:{}",

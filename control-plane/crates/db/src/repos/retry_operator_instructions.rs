@@ -246,43 +246,6 @@ pub async fn list_deliveries_by_binding(
     rows.iter().map(parse_delivery_row).collect()
 }
 
-/// List all deliveries for a binding within a transaction.
-pub async fn list_deliveries_by_binding_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-    binding_id: &str,
-) -> Result<Vec<RetryOperatorInstructionDelivery>> {
-    let rows = sqlx::query(
-        r#"SELECT delivery_id, binding_id, work_item_id, agent_execution_id,
-                  status, failure_reason, created_at, updated_at, delivered_at
-           FROM retry_operator_instruction_deliveries
-           WHERE binding_id = ?1
-           ORDER BY created_at ASC"#,
-    )
-    .bind(binding_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    rows.iter().map(parse_delivery_row).collect()
-}
-
-/// Find the pending delivery for a given work item (used by executor to locate
-/// the delivery row that needs status transition).
-pub async fn find_pending_delivery_for_work_item_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-    work_item_id: &str,
-) -> Result<Option<RetryOperatorInstructionDelivery>> {
-    let row = sqlx::query(
-        r#"SELECT d.delivery_id, d.binding_id, d.work_item_id, d.agent_execution_id,
-                  d.status, d.failure_reason, d.created_at, d.updated_at, d.delivered_at
-           FROM retry_operator_instruction_deliveries d
-           WHERE d.work_item_id = ?1 AND d.status = 'pending'
-           LIMIT 1"#,
-    )
-    .bind(work_item_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    row.as_ref().map(parse_delivery_row).transpose()
-}
-
 /// Find the delivery for a work item regardless of status. The executor uses
 /// this for idempotent work-item replay after prompt augmentation was already
 /// persisted.
@@ -321,29 +284,6 @@ pub async fn find_binding_by_id_tx(
     .fetch_optional(&mut **tx)
     .await?;
     row.as_ref().map(parse_binding_row).transpose()
-}
-
-/// Startup repair: fail all stale pending deliveries whose retry stage execution
-/// is in a terminal state (failed/completed/skipped).
-pub async fn fail_stale_pending_deliveries_tx(tx: &mut Transaction<'_, Sqlite>) -> Result<u64> {
-    let now = Utc::now();
-    let result = sqlx::query(
-        r#"UPDATE retry_operator_instruction_deliveries
-           SET status = 'failed',
-               failure_reason = 'startup_repair_stale_pending',
-               updated_at = ?1
-           WHERE status = 'pending'
-             AND binding_id IN (
-                 SELECT b.binding_id
-                 FROM retry_operator_instruction_bindings b
-                 JOIN stage_executions se ON se.id = b.retry_stage_execution_id
-                 WHERE se.status IN ('failed', 'completed', 'skipped')
-             )"#,
-    )
-    .bind(now.to_rfc3339())
-    .execute(&mut **tx)
-    .await?;
-    Ok(result.rows_affected())
 }
 
 // ── Row parsers ───────────────────────────────────────────────────────

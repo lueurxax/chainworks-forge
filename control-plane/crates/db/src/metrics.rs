@@ -57,7 +57,6 @@ struct SystemMetrics {
     /// Keyed by "scenario_id:reason_code" to carry the {scenario_id,reason_code} label dimensions.
     p082_recovery_state_age_seconds: HashMap<String, u64>,
     mcp_liveness_gate_last_recorded_at_ms: Option<i64>,
-    mcp_hot_read_error_total_by_code: HashMap<String, u64>,
     p046_query_duration_ms: HashMap<String, Histogram>,
     p046_emit_lag_ms: Histogram,
     run_continuation_phase_duration_ms: HashMap<String, Histogram>,
@@ -1635,39 +1634,9 @@ pub fn get_hot_read_sample_count(tool: &str) -> u64 {
         .unwrap_or(0)
 }
 
-pub fn record_mcp_hot_read_error(code: i32) {
-    let mut m = metrics().lock().unwrap();
-    let key = code.to_string();
-    *m.mcp_hot_read_error_total_by_code
-        .entry(key.clone())
-        .or_default() += 1;
-    *m.counters
-        .entry("mcp_hot_read_error_total_by_code".to_string())
-        .or_default() += 1;
-    // Also record by specific code for finer readback if needed
-    *m.counters
-        .entry(format!("mcp_hot_read_error_total_{}", key))
-        .or_default() += 1;
-}
-
 pub fn get_hot_read_latest(tool: &str) -> Option<u64> {
     let m = metrics().lock().unwrap();
     m.hot_read_latency.get(tool).and_then(Histogram::latest)
-}
-
-pub fn get_mcp_hot_read_error_total(code: Option<i32>) -> u64 {
-    let m = metrics().lock().unwrap();
-    if let Some(c) = code {
-        m.mcp_hot_read_error_total_by_code
-            .get(&c.to_string())
-            .copied()
-            .unwrap_or(0)
-    } else {
-        m.counters
-            .get("mcp_hot_read_error_total_by_code")
-            .copied()
-            .unwrap_or(0)
-    }
 }
 
 pub fn get_runs_list_read_latency_p95() -> Option<u64> {

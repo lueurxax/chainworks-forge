@@ -1297,33 +1297,6 @@ pub struct LineageStats {
     pub active_generation_status: Option<SessionGenerationStatus>,
 }
 
-/// Load generation_count, latest_event_at, and active generation status for all lineages
-/// belonging to a run in one query.
-pub async fn aggregate_lineage_stats_for_run(
-    pool: &SqlitePool,
-    run_id: &str,
-) -> Result<std::collections::HashMap<String, LineageStats>> {
-    let rows = sqlx::query(
-        r#"SELECT
-             l.id AS lineage_id,
-             COUNT(DISTINCT g.id) AS generation_count,
-             MAX(e.recorded_at) AS latest_event_at,
-             ag.status AS active_gen_status
-           FROM session_lineages l
-           LEFT JOIN session_generations g ON g.lineage_id = l.id
-           LEFT JOIN session_events e ON e.lineage_id = l.id
-           LEFT JOIN session_generations ag ON ag.id = l.active_generation_id
-           WHERE l.run_id = ?1
-           GROUP BY l.id, ag.status"#,
-    )
-    .bind(run_id)
-    .fetch_all(pool)
-    .await
-    .context("aggregate lineage stats")?;
-
-    Ok(parse_lineage_stats_rows(rows))
-}
-
 /// Load generation_count, latest_event_at, and active generation status for a specific set of
 /// lineage row IDs (the current page). This bounds the DB work to the returned page rather
 /// than scanning all lineages in the run.

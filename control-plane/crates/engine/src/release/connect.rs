@@ -152,27 +152,6 @@ impl ConnectPublishService {
         };
         Ok(receipt)
     }
-
-    pub async fn build_and_distribute(
-        &self,
-        worktree_root: &str,
-        git_push_receipt: &GitPushReceipt,
-        release_manifest: &ReleaseManifest,
-        delivery_config: &DeliveryConfiguration,
-    ) -> Result<(ReleaseBundleManifest, ConnectUploadReceipt)> {
-        let bundle = self
-            .build_archive(
-                worktree_root,
-                git_push_receipt,
-                release_manifest,
-                delivery_config,
-            )
-            .await?;
-        let receipt = self
-            .upload_archive(git_push_receipt, &bundle, delivery_config)
-            .await?;
-        Ok((bundle, receipt))
-    }
 }
 
 fn sanitize_release_warning(raw: &str) -> String {

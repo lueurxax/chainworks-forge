@@ -313,25 +313,6 @@ pub async fn list_queue_summaries_by_run(
     rows.into_iter().map(parse_queue_summary_row).collect()
 }
 
-pub async fn list_queue_summaries_by_stage(
-    pool: &SqlitePool,
-    stage_execution_id: &str,
-) -> Result<Vec<SchedulerQueueSummary>> {
-    let rows = sqlx::query(
-        r#"SELECT scope, scope_id, run_id, stage_execution_id, provider_family, top_reason,
-                  queued_count, oldest_queued_age_ms, global_queue_depth, stale_after_ms, updated_at
-           FROM scheduler_queue_summaries
-           WHERE stage_execution_id = ?1
-           ORDER BY updated_at DESC, scope ASC, scope_id ASC"#,
-    )
-    .bind(stage_execution_id)
-    .fetch_all(pool)
-    .await
-    .context("list scheduler queue summaries by stage")?;
-
-    rows.into_iter().map(parse_queue_summary_row).collect()
-}
-
 fn health_snapshot_insert(snapshot: &SchedulerHealthSnapshot) -> super::WriteQuery<'_> {
     sqlx::query(
         r#"INSERT INTO scheduler_health_snapshots
@@ -386,20 +367,6 @@ pub async fn latest_health_snapshot(pool: &SqlitePool) -> Result<Option<Schedule
     row.map(parse_health_snapshot_row).transpose()
 }
 
-pub async fn latest_backpressure_notification(
-    pool: &SqlitePool,
-) -> Result<Option<SchedulerBackpressureNotification>> {
-    let Some(snapshot) = latest_health_snapshot(pool).await? else {
-        return Ok(None);
-    };
-
-    let selected_summary = select_notification_summary(list_queue_summaries(pool).await?);
-    Ok(Some(backpressure_notification_from_parts(
-        &snapshot,
-        selected_summary.as_ref(),
-    )))
-}
-
 pub async fn record_db_writer_wait_observation(
     pool: &SqlitePool,
     operation: &str,
@@ -442,23 +409,6 @@ pub async fn record_db_writer_wait_observation(
     Ok(())
 }
 
-pub async fn latest_db_writer_wait_p95_ms(pool: &SqlitePool) -> Result<Option<i64>> {
-    let rows = sqlx::query(
-        r#"SELECT wait_ms
-           FROM scheduler_db_writer_observations
-           ORDER BY observed_at DESC
-           LIMIT ?1"#,
-    )
-    .bind(DB_WRITER_OBSERVATION_LIMIT)
-    .fetch_all(pool)
-    .await
-    .context("load scheduler DB writer wait observations")?;
-
-    Ok(p95_ms(
-        rows.into_iter().map(|row| row.get("wait_ms")).collect(),
-    ))
-}
-
 pub async fn command_latency_p95_ms_json(pool: &SqlitePool) -> Result<Option<String>> {
     let rows = sqlx::query(
         r#"SELECT command_type, created_at, completed_at
@@ -474,22 +424,6 @@ pub async fn command_latency_p95_ms_json(pool: &SqlitePool) -> Result<Option<Str
     .context("load command latency observations")?;
 
     command_latency_json_from_rows(rows)
-}
-
-pub async fn list_active_execution_counts_by_provider(
-    pool: &SqlitePool,
-) -> Result<Vec<SchedulerProviderActiveCount>> {
-    let counts = ActiveCounts::load(pool).await?;
-    Ok(counts
-        .by_provider
-        .into_iter()
-        .map(
-            |(provider_family, active_count)| SchedulerProviderActiveCount {
-                provider_family,
-                active_count,
-            },
-        )
-        .collect())
 }
 
 pub async fn queue_position_hint_by_run(
@@ -655,28 +589,6 @@ pub async fn list_host_interruption_epochs_by_run(
     }
 
     Ok(readbacks)
-}
-
-pub async fn list_host_interruption_affected_executions_by_epoch(
-    pool: &SqlitePool,
-    epoch_id: &str,
-) -> Result<Vec<HostInterruptionAffectedExecution>> {
-    let rows = sqlx::query(
-        r#"SELECT epoch_id, agent_execution_id, run_id, stage_execution_id, provider_family,
-                  action, previous_status, settlement_status, cleanup_status,
-                  quota_budget_effect, retry_enqueued_at, created_at
-           FROM host_interruption_affected_executions
-           WHERE epoch_id = ?1
-           ORDER BY created_at ASC, agent_execution_id ASC"#,
-    )
-    .bind(epoch_id)
-    .fetch_all(pool)
-    .await
-    .context("list host interruption affected executions by epoch")?;
-
-    rows.into_iter()
-        .map(parse_host_interruption_affected_execution_row)
-        .collect()
 }
 
 pub async fn refresh_queue_summaries(
@@ -1057,80 +969,6 @@ struct ActiveCounts {
 }
 
 impl ActiveCounts {
-    async fn load(pool: &SqlitePool) -> Result<Self> {
-        let mut counts = Self::default();
-        let now = Utc::now();
-        agent_retry_budget_ledger::mark_elapsed_provider_quota_waits(pool, now).await?;
-
-        let global_agent_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM agent_executions WHERE status = 'running'")
-                .fetch_one(pool)
-                .await
-                .context("count running agent executions")?;
-        counts.global = global_agent_count;
-
-        let provider_rows = sqlx::query(
-            r#"SELECT COALESCE(provider_family, '') AS provider_family, COUNT(*) AS count
-               FROM agent_executions
-               WHERE status = 'running'
-               GROUP BY COALESCE(provider_family, '')"#,
-        )
-        .fetch_all(pool)
-        .await
-        .context("count running agent executions by provider")?;
-        for row in provider_rows {
-            let provider_family: String = row.get("provider_family");
-            if !provider_family.is_empty() {
-                counts
-                    .by_provider
-                    .insert(provider_family, row.get::<i64, _>("count"));
-            }
-        }
-
-        let run_rows = sqlx::query(
-            r#"SELECT se.run_id AS run_id, COUNT(*) AS count
-               FROM agent_executions ae
-               JOIN stage_executions se ON se.id = ae.stage_execution_id
-               WHERE ae.status = 'running'
-               GROUP BY se.run_id"#,
-        )
-        .fetch_all(pool)
-        .await
-        .context("count running agent executions by run")?;
-        for row in run_rows {
-            counts
-                .by_run
-                .insert(row.get("run_id"), row.get::<i64, _>("count"));
-        }
-
-        let running_work = load_running_invoke_agent_work(pool).await?;
-        let mut running_work_by_run = BTreeMap::new();
-        let mut running_work_by_provider = BTreeMap::new();
-        counts.global = counts.global.max(running_work.len() as i64);
-        for item in running_work {
-            if item.requires_xcode_mcp {
-                counts.xcode_mcp += 1;
-            }
-            if let Some(run_id) = item.run_id {
-                *running_work_by_run.entry(run_id).or_insert(0) += 1;
-            }
-            if let Some(provider_family) = item.provider_family {
-                *running_work_by_provider.entry(provider_family).or_insert(0) += 1;
-            }
-        }
-        for (run_id, count) in running_work_by_run {
-            let entry = counts.by_run.entry(run_id).or_insert(0);
-            *entry = (*entry).max(count);
-        }
-        for (provider_family, count) in running_work_by_provider {
-            let entry = counts.by_provider.entry(provider_family).or_insert(0);
-            *entry = (*entry).max(count);
-        }
-        counts.provider_quota_wait_scopes = load_provider_quota_wait_scopes(pool, now).await?;
-
-        Ok(counts)
-    }
-
     async fn load_tx(tx: &mut Transaction<'_, Sqlite>) -> Result<Self> {
         let mut counts = Self::default();
         let now = Utc::now();
@@ -1204,13 +1042,6 @@ impl ActiveCounts {
 
         Ok(counts)
     }
-}
-
-async fn load_provider_quota_wait_scopes(
-    pool: &SqlitePool,
-    now: DateTime<Utc>,
-) -> Result<BTreeSet<String>> {
-    query_provider_quota_wait_scopes(pool, now).await
 }
 
 async fn load_provider_quota_wait_scopes_tx(
@@ -1541,19 +1372,6 @@ async fn queue_position_hint_by_scope(
         oldest_queued_age_ms,
         updated_at: now,
     }))
-}
-
-async fn load_running_invoke_agent_work(pool: &SqlitePool) -> Result<Vec<PendingInvokeAgentWork>> {
-    let rows = sqlx::query(
-        r#"SELECT payload_json, run_id, scheduled_at
-           FROM work_items
-           WHERE kind = 'invoke_agent' AND status = 'running'"#,
-    )
-    .fetch_all(pool)
-    .await
-    .context("load running InvokeAgent work for scheduler active counts")?;
-
-    rows.into_iter().map(parse_invoke_agent_work_row).collect()
 }
 
 async fn load_running_invoke_agent_work_tx(

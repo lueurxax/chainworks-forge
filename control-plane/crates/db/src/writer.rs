@@ -405,20 +405,6 @@ pub async fn execute_repository_unit_operation(
     }
 }
 
-pub async fn execute_repository_unit_write(
-    pool: &SqlitePool,
-    operation_name: &'static str,
-    work: WriteWork,
-) -> anyhow::Result<()> {
-    execute_repository_unit_operation(
-        pool,
-        repository_transaction_operation(operation_name),
-        operation_name,
-        work,
-    )
-    .await
-}
-
 pub async fn execute_repository_transaction_operation(
     pool: &SqlitePool,
     op: WriteOperation,
@@ -1376,59 +1362,6 @@ impl DbWriter {
             context,
             _cancel_guard: cancel_guard,
         })
-    }
-
-    /// Submit a write that owns a full SQLite transaction inside the DbWriter lane.
-    ///
-    /// This is the migration bridge for existing multi-row repository flows: the
-    /// transaction is opened, executed, committed, and classified by DbWriter, so
-    /// callers do not create runtime write transactions outside the gateway.
-    pub async fn submit_transaction<T>(
-        &self,
-        op: WriteOperation,
-        context: &'static str,
-        work: TransactionWork<T>,
-    ) -> anyhow::Result<T>
-    where
-        T: Send + 'static,
-    {
-        let (value_tx, value_rx) = oneshot::channel();
-        let cancel = CANCELLATION_TOKEN
-            .try_with(|c| c.clone())
-            .unwrap_or_else(|_| CancellationToken::new());
-        let result = self
-            .submit_cancellable(
-                op,
-                move |pool, cancel| async move {
-                    let mut tx = crate::pool::begin_immediate_with_retry(&pool, context).await?;
-                    // P087: Pass cancellation token down?
-                    // Currently TransactionWork doesn't take it.
-                    // But we can check it here before commit.
-                    let (value, rows) = tokio::select! {
-                        _ = cancel.cancelled() => anyhow::bail!("cancelled"),
-                        res = work(&mut tx) => res?,
-                    };
-                    tx.commit().await?;
-                    value_tx.send(value).map_err(|_| {
-                        anyhow::anyhow!("DbWriter transaction result receiver dropped")
-                    })?;
-                    Ok(rows)
-                },
-                cancel,
-            )
-            .await;
-        match result {
-            WriteResult::Committed => value_rx
-                .await
-                .map_err(|_| anyhow::anyhow!("DbWriter transaction committed without result")),
-            WriteResult::WriteRejected { reason, .. } => {
-                anyhow::bail!("DbWriter rejected {context}: {reason}")
-            }
-            other => anyhow::bail!(
-                "DbWriter transaction {context} did not commit: {}",
-                other.as_str()
-            ),
-        }
     }
 
     pub async fn submit_unit_transaction(
