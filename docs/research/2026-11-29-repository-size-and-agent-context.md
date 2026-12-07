@@ -334,3 +334,11 @@ A reused compiled build script retained its original checkout path and could omi
 | Remove the retired Junie plan pipeline and enforce retirement at ACP start/reuse | 612,574 | 1,483 | 543,020 |
 
 The collector's private content redactor, path helpers, protected directory creator and DB updater had no remaining consumers. Historical domain, DB, GraphQL, MCP and Swift readers consume stored evidence without these functions. Live transport/prompt sanitizers and every P090 classifier remain unchanged. The ACP guard prevents registered retired adapters or mismatched reuse from reviving the deleted producer; active and custom fixture adapters still work. Thirty-one tests exclusively covering the retired producer were removed; 186 retained executor unit bodies are byte-identical. All 612 engine unit tests pass; ACP passes 262 unit tests in serial and all integration targets; one manual latency case remains ignored. The parallel ACP unit run exposed an existing shared-environment race. Compatibility tests cover stored plan metadata and an actual queued Junie startup-error receipt with fixture identity and complete DB/file readback; the old directory symlink check now protects the live output writer.
+
+## Frozen reviewer retry scenarios, December 7
+
+| Change | Physical lines | Net removed | Code lines |
+| --- | ---: | ---: | ---: |
+| Share one frozen reviewer retry fixture across existing orchestrator scenarios | 612,254 | 320 | 542,705 |
+
+The fixture owns linked run/stage/failed-invoke/escalation records and the frozen snapshot quartet. Seven before-action DB witnesses covering 58 rows remain equivalent after UUID/clock normalization; each raw snapshot hash quartet is valid. Budget-case JSON formatting and hashes change, while parsed fields and identity links stay the same. All 82 original selectors and 320 ordered assertions/panic sites remain unchanged, with four worktree tests unchanged separately. The full 86-test orchestrator scope passes before and after the fixture refactor.

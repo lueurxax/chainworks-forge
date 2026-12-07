@@ -9655,6 +9655,7 @@ fn base_branch_from_catalog_snapshot_json(catalog_snapshot_json: &str) -> Option
 #[cfg(test)]
 mod tests {
     mod reviewer_retry;
+    mod reviewer_scenario;
     mod worktree_strategy;
     use super::*;
     use crate::test_workflow::{full_mvp_plan, json_output_schema};
@@ -9674,6 +9675,7 @@ mod tests {
     use domain::run::{Run, RunStatus};
     use domain::stage::StageStatus;
     use reviewer_retry::{check_escalation_pause, EscalationPauseCase};
+    use reviewer_scenario::{ReviewCase, ReviewerScenario};
     use std::collections::HashMap;
     use workflow::plan::{
         CompiledLoop, CompiledState, CompiledTask, CompiledTransition, DegradedOutputPolicy,
@@ -10773,142 +10775,13 @@ mod tests {
     async fn auto_contract_output_retry_schedules_targeted_fallback_before_stage_blocks() {
         let pool = test_pool().await;
         let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        let workflow_json = serde_json::json!({
-            "workflow": {"id": "auto_contract_retry"},
-            "initial_state": "review",
-            "states": {
-                "review": {
-                    "label": "Review",
-                    "owner": "proposal_reviewer_product_owner",
-                    "type": "end"
-                }
-            }
-        })
-        .to_string();
-        let catalog_json = serde_json::json!({
-            "backend_profiles": {
-                "claude_product_high": {
-                    "provider": "claude_acp",
-                    "model": "sonnet",
-                    "effort": "medium",
-                    "max_turns": 12
-                },
-                "codex_architect_high": {
-                    "provider": "codex_acp",
-                    "model": "gpt-5.6",
-                    "effort": "xhigh",
-                    "max_turns": 16
-                },
-                "lead_profile": {
-                    "provider": "claude_acp",
-                    "model": "sonnet"
-                }
-            },
-            "permission_profiles": {"lead_perm": {}},
-            "contracts": {"lead_contract": {"format": "json"}},
-            "agents": [
-                {
-                    "id": "proposal_reviewer_product_owner",
-                    "backend_profile": "claude_product_high",
-                    "output_contract": "proposal_review_v1"
-                },
-                {
-                    "id": "lead_orchestrator",
-                    "system_role": "lead",
-                    "backend_profile": "lead_profile",
-                    "permission_profile": "lead_perm",
-                    "lead_resolution_contract": "lead_contract"
-                }
-            ]
-        })
-        .to_string();
-        set_snapshot_quartet(&mut run, &workflow_json, &catalog_json);
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlite_fixture::execute!(
-            &pool,
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2)"#,
-            failed_exec_id.to_string(),
-            stage_id.to_string(),
-            "proposal_reviewer_product_owner",
-            "claude_acp",
-            "claude",
-            "sonnet",
-            Utc::now().to_rfc3339(),
-            Utc::now().to_rfc3339(),
-        );
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::MissingRequiredOutputs);
-        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
-
-        db::repos::work_items::enqueue(
-            &pool,
-            &db::work_item::WorkItem {
-                id: format!("p058-invoke:{stage_id}:0"),
-                kind: db::work_item::WorkItemKind::InvokeAgent,
-                payload_json: serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "stage_id": "review",
-                    "stage_execution_id": stage_id.to_string(),
-                    "target_stage_execution_id": "stale-target-stage",
-                    "source_stage_execution_id": "stale-source-stage",
-                    "source_agent_execution_id": "stale-source-agent",
-                    "source_work_item_id": "stale-source-work-item",
-                    "retry_authority_id": "stale-retry-authority",
-                    "agent_id": "proposal_reviewer_product_owner",
-                    "provider": "claude_acp",
-                    "backend_profile_id": "claude_product_high",
-                    "model": "sonnet",
-                    "effort": "medium",
-                    "max_turns": 12,
-                    "output_contract": "proposal_review_v1",
-                    "task_outputs": ["proposal_review_po"],
-                    "p058_claimed": {
-                        "agent_execution_id": failed_exec_id.to_string()
-                    },
-                    "targeted_retry": {
-                        "escalation": {
-                            "ledger_id": "ledger-p058-auto",
-                            "tier_id": "claude_writer_fallback"
-                        }
-                    }
-                })
-                .to_string(),
-                status: db::work_item::WorkItemStatus::Completed,
-                run_id: Some(run_id),
-                stage_id: Some("review".into()),
-                created_at: Utc::now(),
-                scheduled_at: Utc::now(),
-                attempt_count: 1,
-                last_error: None,
-            },
-        )
-        .await
-        .unwrap();
+        let fixture =
+            ReviewerScenario::seed(&pool, "auto_contract_retry", ReviewCase::AutoContract).await;
+        let run_id = fixture.run.id;
+        let run = fixture.run;
+        let stage_id = fixture.stage.id;
+        let stage = fixture.stage;
+        let failed_exec_id = fixture.execution_id;
 
         let scheduled = orchestrator
             .schedule_auto_contract_output_retry_for_stage(run_id, &run, &stage)
@@ -11182,224 +11055,18 @@ mod tests {
     async fn check_p058_durable_tier_retry(input_preflight_failure: bool) {
         let pool = test_pool().await;
         let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
-        let run_id = RunId::new();
-        let workflow_json = r#"{
-            "workflow": {"id": "p058_scheduler_retry"},
-            "initial_state": "review",
-            "states": {
-                "review": {
-                    "label": "Review",
-                    "owner": "proposal_reviewer_product_owner",
-                    "type": "end"
-                }
-            }
-        }"#;
-        let catalog_json = r#"{
-            "backend_profiles": {
-                "claude_product_high": {
-                    "provider": "claude_acp",
-                    "model": "sonnet",
-                    "effort": "medium",
-                    "max_turns": 12
-                },
-                "codex_architect_high": {
-                    "provider": "codex_acp",
-                    "model": "gpt-5.6",
-                    "effort": "xhigh",
-                    "max_turns": 16
-                },
-                "lead_profile": {
-                    "provider": "claude_acp",
-                    "model": "sonnet",
-                    "effort": "medium"
-                }
-            },
-            "permission_profiles": {"lead_perm": {}},
-            "contracts": {"lead_contract": {"format": "json"}},
-            "agents": [
-                {
-                    "id": "proposal_reviewer_product_owner",
-                    "backend_profile": "claude_product_high",
-                    "output_contract": "proposal_review_v1"
-                },
-                {
-                    "id": "lead_orchestrator",
-                    "system_role": "lead",
-                    "backend_profile": "lead_profile",
-                    "permission_profile": "lead_perm",
-                    "lead_resolution_contract": "lead_contract"
-                }
-            ],
-            "escalation_policies": [
-                {
-                    "policy_id": "reviewer_escalation",
-                    "schema_version": "escalation_policy_v1",
-                    "enabled_default": true,
-                    "applies_to": {"backend_profile_id": "claude_product_high"},
-                    "max_chain_attempts": 3,
-                    "max_chain_wall_clock_seconds": 1800,
-                    "triggers": ["contract_output_failure"],
-                    "tiers": [
-                        {"tier_id": "primary_retry", "kind": "same_backend_retry", "max_attempts": 1},
-                        {"tier_id": "codex_tier", "kind": "backend_profile", "backend_profile_id": "codex_architect_high", "max_attempts": 1}
-                    ]
-                }
-            ]
-        }"#;
-        let mut run = test_run(run_id);
-        set_snapshot_quartet(&mut run, workflow_json, catalog_json);
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let prior_retry_stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: Some(StageSettlementKind::Failed),
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            retry_reason: Some(
-                "p058_escalation_retry:proposal_reviewer_product_owner:codex_tier:ledger-prior"
-                    .into(),
-            ),
-            ..crate::test_records::stage_execution()
-        };
-        stages::insert(&pool, &prior_retry_stage).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 2,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlite_fixture::execute!(
+        let fixture = ReviewerScenario::seed(
             &pool,
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id,
-                escalation_policy_id, escalation_policy_hash, escalation_tier_id,
-                escalation_tier_kind_raw, escalation_trigger_raw, escalation_digest_version,
-                escalation_ledger_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2,
-                       'reviewer_escalation', 'sha256:p058-test', 'primary_retry',
-                       'same_backend_retry', 'contract_output_failure',
-                       'escalation_blocker_digest_v1', 'ledger-p058-scheduler')"#,
-            failed_exec_id.to_string(),
-            stage_id.to_string(),
-            "proposal_reviewer_product_owner",
-            "claude_acp",
-            "claude",
-            "sonnet",
-            Utc::now().to_rfc3339(),
-            Utc::now().to_rfc3339(),
-        );
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::MissingRequiredOutputs);
-        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        if input_preflight_failure {
-            facts.failure_kind = Some(AgentFailureKind::Unknown);
-            facts.output_settlement = AgentOutputSettlement::None;
-            facts.supervision_classification = Some("input_context_preflight_failed".into());
-            facts.runtime_preflight_provider_launched = Some(false);
-        }
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
-
-        let now = Utc::now();
-        escalation::insert_ledger(
-            &pool,
-            &domain::escalation::EscalationLedger {
-                id: "ledger-p058-scheduler".into(),
-                run_id,
-                stage_id: "review".into(),
-                agent_id: "proposal_reviewer_product_owner".into(),
-                policy_id: "reviewer_escalation".into(),
-                policy_hash: "sha256:p058-test".into(),
-                status_raw: "active".into(),
-                current_tier_id: Some("codex_tier".into()),
-                current_tier_kind_raw: Some("backend_profile".into()),
-                chain_attempt_index: 1,
-                trigger_raw: Some("contract_output_failure".into()),
-                created_at: now,
-                updated_at: now,
-                ..crate::test_records::escalation_ledger()
+            "p058_scheduler_retry",
+            ReviewCase::DurableTier {
+                input_preflight_failure,
             },
         )
-        .await
-        .unwrap();
-        escalation::insert_execution_metadata(
-            &pool,
-            &domain::escalation::EscalationExecutionMetadata {
-                agent_execution_id: failed_exec_id,
-                escalation_ledger_id: "ledger-p058-scheduler".into(),
-                tier_id: "primary_retry".into(),
-                tier_kind_raw: "same_backend_retry".into(),
-                tier_attempt_index: 0,
-                trigger_raw: Some("contract_output_failure".into()),
-                digest_version: Some("escalation_blocker_digest_v1".into()),
-                capacity_probe_counter: 0,
-                created_at: now,
-                updated_at: now,
-                would_select_tier_id: None,
-                would_select_trigger_raw: None,
-                would_select_decision_json: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        db::repos::work_items::enqueue(
-            &pool,
-            &db::work_item::WorkItem {
-                id: format!("p058-invoke:{stage_id}:0"),
-                kind: db::work_item::WorkItemKind::InvokeAgent,
-                payload_json: serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "stage_id": "review",
-                    "stage_execution_id": stage_id.to_string(),
-                    "target_stage_execution_id": "stale-target-stage",
-                    "source_stage_execution_id": "stale-source-stage",
-                    "source_agent_execution_id": "stale-source-agent",
-                    "source_work_item_id": "stale-source-work-item",
-                    "retry_authority_id": "stale-retry-authority",
-                    "agent_id": "proposal_reviewer_product_owner",
-                    "provider": "claude_acp",
-                    "backend_profile_id": "claude_product_high",
-                    "model": "sonnet",
-                    "effort": "medium",
-                    "max_turns": 12,
-                    "output_contract": "proposal_review_v1",
-                    "task_outputs": ["proposal_review_po"],
-                    "p058_claimed": {
-                        "agent_execution_id": failed_exec_id.to_string()
-                    }
-                })
-                .to_string(),
-                status: db::work_item::WorkItemStatus::Completed,
-                run_id: Some(run_id),
-                stage_id: Some("review".into()),
-                created_at: Utc::now(),
-                scheduled_at: Utc::now(),
-                attempt_count: 1,
-                last_error: None,
-            },
-        )
-        .await
-        .unwrap();
+        .await;
+        let run_id = fixture.run.id;
+        let run = fixture.run;
+        let stage_id = fixture.stage.id;
+        let stage = fixture.stage;
 
         let scheduled = orchestrator
             .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
@@ -11754,141 +11421,11 @@ mod tests {
     async fn proposal_058_pause_tier_blocks_run_and_suppresses_legacy_retry() {
         let pool = test_pool().await;
         let orchestrator = test_orchestrator(&pool, crate::event_bus::new_bus(64));
-        let run_id = RunId::new();
-        let workflow_json = r#"{
-            "workflow": {"id": "p058_pause"},
-            "initial_state": "review",
-            "states": {
-                "review": {
-                    "label": "Review",
-                    "owner": "proposal_reviewer_product_owner",
-                    "type": "end"
-                }
-            }
-        }"#;
-        let catalog_json = r#"{
-            "backend_profiles": {
-                "claude_product_high": {"provider": "claude_acp", "model": "sonnet"},
-                "lead_profile": {"provider": "claude_acp", "model": "sonnet"}
-            },
-            "permission_profiles": {"lead_perm": {}},
-            "contracts": {"lead_contract": {"format": "json"}},
-            "agents": [
-                {
-                    "id": "proposal_reviewer_product_owner",
-                    "backend_profile": "claude_product_high",
-                    "output_contract": "proposal_review_v1"
-                },
-                {
-                    "id": "lead_orchestrator",
-                    "system_role": "lead",
-                    "backend_profile": "lead_profile",
-                    "permission_profile": "lead_perm",
-                    "lead_resolution_contract": "lead_contract"
-                }
-            ],
-            "escalation_policies": [
-                {
-                    "policy_id": "reviewer_escalation",
-                    "schema_version": "escalation_policy_v1",
-                    "enabled_default": true,
-                    "applies_to": {"backend_profile_id": "claude_product_high"},
-                    "max_chain_attempts": 2,
-                    "max_chain_wall_clock_seconds": 1800,
-                    "triggers": ["contract_output_failure"],
-                    "tiers": [
-                        {"tier_id": "primary_retry", "kind": "same_backend_retry", "max_attempts": 1},
-                        {"tier_id": "human_pause", "kind": "pause"}
-                    ]
-                }
-            ]
-        }"#;
-        let mut run = test_run(run_id);
-        set_snapshot_quartet(&mut run, workflow_json, catalog_json);
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlite_fixture::execute!(
-            &pool,
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id,
-                escalation_policy_id, escalation_policy_hash, escalation_tier_id,
-                escalation_tier_kind_raw, escalation_trigger_raw, escalation_digest_version,
-                escalation_ledger_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2,
-                       'reviewer_escalation', 'sha256:p058-pause', 'human_pause',
-                       'pause', 'contract_output_failure',
-                       'escalation_blocker_digest_v1', 'ledger-p058-pause')"#,
-            failed_exec_id.to_string(),
-            stage_id.to_string(),
-            "proposal_reviewer_product_owner",
-            "claude_acp",
-            "claude",
-            "sonnet",
-            Utc::now().to_rfc3339(),
-            Utc::now().to_rfc3339(),
-        );
-        let now = Utc::now();
-        escalation::insert_ledger(
-            &pool,
-            &domain::escalation::EscalationLedger {
-                id: "ledger-p058-pause".into(),
-                run_id,
-                stage_id: "review".into(),
-                stage_execution_id: None,
-                agent_id: "proposal_reviewer_product_owner".into(),
-                policy_id: "reviewer_escalation".into(),
-                policy_hash: "sha256:p058-pause".into(),
-                status_raw: "paused".into(),
-                current_tier_id: Some("human_pause".into()),
-                current_tier_kind_raw: Some("pause".into()),
-                chain_attempt_index: 2,
-                trigger_raw: Some("contract_output_failure".into()),
-                pause_reason_raw: Some("escalation_chain_exhausted".into()),
-                operator_action_hint: Some("Extend the chain or accept terminal pause.".into()),
-                runbook_anchor: Some("escalation/chain-exhausted".into()),
-                created_at: now,
-                updated_at: now,
-            },
-        )
-        .await
-        .unwrap();
-        escalation::insert_execution_metadata(
-            &pool,
-            &domain::escalation::EscalationExecutionMetadata {
-                agent_execution_id: failed_exec_id,
-                escalation_ledger_id: "ledger-p058-pause".into(),
-                tier_id: "human_pause".into(),
-                tier_kind_raw: "pause".into(),
-                tier_attempt_index: 1,
-                trigger_raw: Some("contract_output_failure".into()),
-                digest_version: Some("escalation_blocker_digest_v1".into()),
-                capacity_probe_counter: 0,
-                created_at: now,
-                updated_at: now,
-                would_select_tier_id: None,
-                would_select_trigger_raw: None,
-                would_select_decision_json: None,
-            },
-        )
-        .await
-        .unwrap();
+        let fixture = ReviewerScenario::seed(&pool, "p058_pause", ReviewCase::PausedTier).await;
+        let run_id = fixture.run.id;
+        let run = fixture.run;
+        let stage_id = fixture.stage.id;
+        let stage = fixture.stage;
 
         let handled = orchestrator
             .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
@@ -12274,8 +11811,10 @@ mod tests {
             .expect("dynamic finalizer failure must settle durably");
         assert_eq!(enqueued, 0);
         let work_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
-        let materialization_count: i64 =
-            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM dynamic_materialization_records");
+        let materialization_count: i64 = sqlite_fixture::scalar!(
+            &pool,
+            "SELECT COUNT(*) FROM dynamic_materialization_records"
+        );
         assert_eq!(work_count, 0);
         assert_eq!(materialization_count, 0);
         let persisted_stage = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
@@ -12331,8 +11870,10 @@ mod tests {
             .as_deref()
             .is_some_and(|failure| failure.contains("mission_context_source_missing")));
         let work_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
-        let materialization_count: i64 =
-            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM dynamic_materialization_records");
+        let materialization_count: i64 = sqlite_fixture::scalar!(
+            &pool,
+            "SELECT COUNT(*) FROM dynamic_materialization_records"
+        );
         assert_eq!(work_count, 0);
         assert_eq!(materialization_count, 0);
     }
@@ -12448,8 +11989,10 @@ mod tests {
             .expect("late finalizer failure must settle the complete fan-out");
         assert_eq!(enqueued, 0);
         let work_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
-        let materialization_count: i64 =
-            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM dynamic_materialization_records");
+        let materialization_count: i64 = sqlite_fixture::scalar!(
+            &pool,
+            "SELECT COUNT(*) FROM dynamic_materialization_records"
+        );
         assert_eq!(work_count, 0, "no earlier reviewer may escape");
         assert_eq!(materialization_count, 0, "no partial marker may escape");
         assert_eq!(

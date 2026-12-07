@@ -1061,7 +1061,7 @@ The following conditions are strictly enforced to prevent unintended behavior an
 -   **Side Effect Lane Exclusion**: Release and external side-effect lanes remain owned by the durable side-effect ledger.
 -   **Fallback Packet Sanitization**: Fallback context packet is a closed v1 schema with redaction tier, size cap, content-addressed hash, and principal binding.
 -   **Recovery Bounds**: Recovery uses a streaming fail-closed decoder with byte/depth/chunk caps and transport-allocated attribution.
--   **Plan Evidence Protection**: Plan evidence is copied into a P079-owned `0700/0600` directory, redacted, size-capped, retained under the existing run-meta lifecycle, and exposed meta-root-relative only. P079 does not implement independent purge on source-generation retirement or permanent archive.
+-   **Plan Evidence Protection**: Historical plan evidence was copied into a P079-owned `0700/0600` directory, redacted and size-capped. Stored evidence remains under the existing run-meta lifecycle and is exposed meta-root-relative only; new provider plan files are no longer collected. P079 does not implement independent purge on source-generation retirement or permanent archive.
 -   **Repair Turn Posture**: Repair and fallback turns run under a server-side permission posture allowlisting only `fs.write` to frozen canonical output paths.
 -   **Principal Binding**: Fallback inherits the failed execution's principal; revocation aborts fallback.
 -   **Auto-Retry Observe Only**: The auto-retry ledger may classify P079 terminal states but remains observe-only, debounced per (`parent_agent_execution_id`, `terminal_class`).
