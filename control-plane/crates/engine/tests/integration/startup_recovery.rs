@@ -251,15 +251,10 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
                 contract_id: "duplicate-output-v1".into(),
                 format: ArtifactFormat::Json,
                 file_path: format!("/tmp/p087-restart-{suffix}.json"),
-                checksum_sha256: None,
                 size_bytes: Some(2),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await

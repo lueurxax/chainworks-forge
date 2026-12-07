@@ -599,15 +599,9 @@ fn release_artifact(
         contract_id: contract.into(),
         format: ArtifactFormat::Json,
         file_path: path.to_string_lossy().into_owned(),
-        checksum_sha256: None,
-        size_bytes: None,
         provider: "claude".into(),
-        model: None,
         created_at,
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
+        ..crate::test_records::artifact()
     }
 }
 

@@ -153,3 +153,70 @@ pub(super) fn closed_claim(
         updated_at: now,
     }
 }
+
+// Use the typed repository APIs so these recovery cases also exercise their encoders.
+pub(super) async fn insert_review_attempt(
+    pool: &SqlitePool,
+    run_id: RunId,
+    stage_execution_id: StageExecutionId,
+    now: DateTime<Utc>,
+    idea: (&str, &str),
+    backend: (&str, &str, &str),
+    attempt: i64,
+    retry_reason: Option<&str>,
+) {
+    let (title, body) = idea;
+    let (agent, provider, model) = backend;
+    let idea_id = domain::ids::IdeaId::new();
+    crate::repos::ideas::insert(
+        pool,
+        &domain::idea::Idea {
+            id: idea_id,
+            title: title.to_string(),
+            body: body.to_string(),
+            workspace_root_path: Some("/tmp/chainworks-test".to_string()),
+            status: domain::idea::IdeaStatus::Active,
+            created_at: now,
+            ..crate::test_records::idea()
+        },
+    )
+    .await
+    .expect("insert idea");
+    crate::repos::runs::insert(
+        pool,
+        &domain::run::Run {
+            id: run_id,
+            idea_id,
+            status: domain::run::RunStatus::Running,
+            workflow_id: "test-workflow".to_string(),
+            workflow_title: "Test Workflow".to_string(),
+            workspace_root: "/tmp/chainworks-test".to_string(),
+            artifact_root: "/tmp/chainworks-test/.chainworks".to_string(),
+            started_at: now,
+            current_state: Some("implementation_review".to_string()),
+            ..crate::test_records::run()
+        },
+    )
+    .await
+    .expect("insert run");
+    crate::repos::stages::insert(
+        pool,
+        &domain::stage::StageExecution {
+            id: stage_execution_id,
+            run_id,
+            stage_id: "implementation_review".to_string(),
+            label: "Implementation Review".to_string(),
+            status: domain::stage::StageStatus::Running,
+            iteration: 1,
+            attempt_number: attempt,
+            started_at: now,
+            owner_agent: Some(agent.to_string()),
+            provider: Some(provider.to_string()),
+            model: Some(model.to_string()),
+            retry_reason: retry_reason.map(str::to_owned),
+            ..crate::test_records::stage_execution()
+        },
+    )
+    .await
+    .expect("insert stage execution");
+}

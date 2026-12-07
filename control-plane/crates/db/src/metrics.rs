@@ -308,23 +308,6 @@ pub const P081_REQUIRED_METRICS: &[&str] = &[
     "audit_budget_cleanup_duration_ms",
 ];
 
-/// P083 bounded operational metric signatures from metric_labels_contract_v1.
-pub const P083_REQUIRED_METRICS: &[&str] = &[
-    "artifact_lineage_projection_integrity_total",
-    "provider_session_lifecycle_total",
-    "command_idempotency_lease_acquire_total",
-    "command_idempotency_replay_total",
-    "shutdown_interrupted_receipt_total",
-    "shutdown_duplicate_signal_suppressed_total",
-    "cancel_late_output_overflow_total",
-    "cancel_late_output_dropped_total",
-    "rollout_contract_lint_total",
-    "rollout_contract_run_start_block_total",
-    "p083_enforcement_mode_transition_total",
-    "p083_rollback_execution_total",
-    "provider_cancellation_intent_total",
-];
-
 pub const P058_REQUIRED_METRICS: &[&str] = &[
     "escalation_chains_started_total",
     "escalation_tier_success_rate",
@@ -1982,87 +1965,86 @@ fn record_bounded_p083_counter(name: &str, labels: &[(&str, &str, &[&str])]) {
     increment_labeled_counter(name, &suffix);
 }
 
-pub fn record_p083_artifact_lineage_projection_integrity(surface: &str, state: &str) {
-    record_bounded_p083_counter(
-        "artifact_lineage_projection_integrity_total",
-        &[
-            ("surface", surface, SURFACE_DOMAIN),
-            ("state", state, PROJECTION_STATE_DOMAIN),
-        ],
-    );
+/// Declare bounded label order and emitters together with the rollout inventory.
+macro_rules! p083_counters {
+    ($($metric:literal $(=> $record:ident($($label:ident: $domain:ident),+))?;)+) => {
+        /// P083 bounded operational metric signatures from metric_labels_contract_v1.
+        pub const P083_REQUIRED_METRICS: &[&str] = &[$($metric),+];
+        $($(
+            pub fn $record($($label: &str),+) {
+                record_bounded_p083_counter($metric, &[$((stringify!($label), $label, $domain)),+]);
+            }
+        )?)+
+    };
 }
 
-pub fn record_p083_provider_session_lifecycle(provider: &str, lifecycle_state: &str) {
-    record_bounded_p083_counter(
-        "provider_session_lifecycle_total",
-        &[
-            ("provider", provider, PROVIDER_DOMAIN),
-            ("lifecycle_state", lifecycle_state, LIFECYCLE_STATE_DOMAIN),
-        ],
-    );
-}
-
-pub fn record_p083_command_idempotency_lease_acquire(command: &str, outcome: &str) {
-    record_bounded_p083_counter(
-        "command_idempotency_lease_acquire_total",
-        &[
-            ("command", command, COMMAND_DOMAIN),
-            ("outcome", outcome, IDEMPOTENCY_OUTCOME_DOMAIN),
-        ],
-    );
-}
-
-pub fn record_p083_command_idempotency_replay(command: &str, outcome: &str) {
-    record_bounded_p083_counter(
-        "command_idempotency_replay_total",
-        &[
-            ("command", command, COMMAND_DOMAIN),
-            ("outcome", outcome, IDEMPOTENCY_OUTCOME_DOMAIN),
-        ],
-    );
-}
-
-pub fn record_p083_shutdown_interrupted_receipt(provider: &str, interrupted_state: &str) {
-    record_bounded_p083_counter(
-        "shutdown_interrupted_receipt_total",
-        &[
-            ("provider", provider, PROVIDER_DOMAIN),
-            (
-                "interrupted_state",
-                interrupted_state,
-                INTERRUPTED_STATE_DOMAIN,
-            ),
-        ],
-    );
-}
-
-pub fn record_p083_shutdown_duplicate_signal_suppressed(provider: &str) {
-    record_bounded_p083_counter(
-        "shutdown_duplicate_signal_suppressed_total",
-        &[("provider", provider, PROVIDER_DOMAIN)],
-    );
-}
-
-pub fn record_p083_cancel_late_output_overflow(provider: &str, scope: &str, overflow_kind: &str) {
-    record_bounded_p083_counter(
-        "cancel_late_output_overflow_total",
-        &[
-            ("provider", provider, PROVIDER_DOMAIN),
-            ("scope", scope, SCOPE_DOMAIN),
-            ("overflow_kind", overflow_kind, OVERFLOW_KIND_DOMAIN),
-        ],
-    );
-}
-
-pub fn record_p083_cancel_late_output_dropped(provider: &str, scope: &str, overflow_kind: &str) {
-    record_bounded_p083_counter(
-        "cancel_late_output_dropped_total",
-        &[
-            ("provider", provider, PROVIDER_DOMAIN),
-            ("scope", scope, SCOPE_DOMAIN),
-            ("overflow_kind", overflow_kind, OVERFLOW_KIND_DOMAIN),
-        ],
-    );
+p083_counters! {
+    "artifact_lineage_projection_integrity_total" =>
+        record_p083_artifact_lineage_projection_integrity(
+            surface: SURFACE_DOMAIN,
+            state: PROJECTION_STATE_DOMAIN
+        );
+    "provider_session_lifecycle_total" =>
+        record_p083_provider_session_lifecycle(
+            provider: PROVIDER_DOMAIN,
+            lifecycle_state: LIFECYCLE_STATE_DOMAIN
+        );
+    "command_idempotency_lease_acquire_total" =>
+        record_p083_command_idempotency_lease_acquire(
+            command: COMMAND_DOMAIN,
+            outcome: IDEMPOTENCY_OUTCOME_DOMAIN
+        );
+    "command_idempotency_replay_total" =>
+        record_p083_command_idempotency_replay(
+            command: COMMAND_DOMAIN,
+            outcome: IDEMPOTENCY_OUTCOME_DOMAIN
+        );
+    "shutdown_interrupted_receipt_total" =>
+        record_p083_shutdown_interrupted_receipt(
+            provider: PROVIDER_DOMAIN,
+            interrupted_state: INTERRUPTED_STATE_DOMAIN
+        );
+    "shutdown_duplicate_signal_suppressed_total" =>
+        record_p083_shutdown_duplicate_signal_suppressed(
+            provider: PROVIDER_DOMAIN
+        );
+    "cancel_late_output_overflow_total" =>
+        record_p083_cancel_late_output_overflow(
+            provider: PROVIDER_DOMAIN,
+            scope: SCOPE_DOMAIN,
+            overflow_kind: OVERFLOW_KIND_DOMAIN
+        );
+    "cancel_late_output_dropped_total" =>
+        record_p083_cancel_late_output_dropped(
+            provider: PROVIDER_DOMAIN,
+            scope: SCOPE_DOMAIN,
+            overflow_kind: OVERFLOW_KIND_DOMAIN
+        );
+    // The lint emitter below counts valid base labels before checking its optional failure reason.
+    "rollout_contract_lint_total";
+    "rollout_contract_run_start_block_total" =>
+        record_p083_rollout_contract_run_start_block(
+            proposal_id: PROPOSAL_ID_DOMAIN,
+            reason: BLOCK_REASON_DOMAIN,
+            enforcement_mode: ENFORCEMENT_MODE_DOMAIN
+        );
+    "p083_enforcement_mode_transition_total" =>
+        record_p083_enforcement_mode_transition(
+            transition: TRANSITION_DOMAIN,
+            enforcement_mode: ENFORCEMENT_MODE_DOMAIN
+        );
+    "p083_rollback_execution_total" =>
+        record_p083_rollback_execution(
+            action: ROLLBACK_ACTION_DOMAIN,
+            status: ROLLBACK_STATUS_DOMAIN,
+            reason: ROLLBACK_REASON_DOMAIN
+        );
+    "provider_cancellation_intent_total" =>
+        record_p083_provider_cancellation_intent(
+            provider: PROVIDER_DOMAIN,
+            intent_state: INTENT_STATE_DOMAIN,
+            cancellation_reason: CANCELLATION_REASON_DOMAIN
+        );
 }
 
 pub fn record_p083_rollout_contract_lint(
@@ -2111,69 +2093,6 @@ pub fn record_p083_rollout_contract_lint(
             );
         }
     }
-}
-
-pub fn record_p083_rollout_contract_run_start_block(
-    proposal_id: &str,
-    reason: &str,
-    enforcement_mode: &str,
-) {
-    record_bounded_p083_counter(
-        "rollout_contract_run_start_block_total",
-        &[
-            ("proposal_id", proposal_id, PROPOSAL_ID_DOMAIN),
-            ("reason", reason, BLOCK_REASON_DOMAIN),
-            (
-                "enforcement_mode",
-                enforcement_mode,
-                ENFORCEMENT_MODE_DOMAIN,
-            ),
-        ],
-    );
-}
-
-pub fn record_p083_enforcement_mode_transition(transition: &str, enforcement_mode: &str) {
-    record_bounded_p083_counter(
-        "p083_enforcement_mode_transition_total",
-        &[
-            ("transition", transition, TRANSITION_DOMAIN),
-            (
-                "enforcement_mode",
-                enforcement_mode,
-                ENFORCEMENT_MODE_DOMAIN,
-            ),
-        ],
-    );
-}
-
-pub fn record_p083_rollback_execution(action: &str, status: &str, reason: &str) {
-    record_bounded_p083_counter(
-        "p083_rollback_execution_total",
-        &[
-            ("action", action, ROLLBACK_ACTION_DOMAIN),
-            ("status", status, ROLLBACK_STATUS_DOMAIN),
-            ("reason", reason, ROLLBACK_REASON_DOMAIN),
-        ],
-    );
-}
-
-pub fn record_p083_provider_cancellation_intent(
-    provider: &str,
-    intent_state: &str,
-    cancellation_reason: &str,
-) {
-    record_bounded_p083_counter(
-        "provider_cancellation_intent_total",
-        &[
-            ("provider", provider, PROVIDER_DOMAIN),
-            ("intent_state", intent_state, INTENT_STATE_DOMAIN),
-            (
-                "cancellation_reason",
-                cancellation_reason,
-                CANCELLATION_REASON_DOMAIN,
-            ),
-        ],
-    );
 }
 
 #[cfg(test)]

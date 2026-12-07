@@ -1259,11 +1259,6 @@ async fn p086_resurrection_launch_observer_persists_process_before_attaching() {
 #[test]
 fn p086_resurrection_terminal_correlation_requires_provider_session_id() {
     let result = acp::ExecutionResult {
-        agent_execution_id: domain::ids::AgentExecutionId::new(),
-        status: domain::agent::AgentStatus::Completed,
-        artifact_paths: Vec::new(),
-        discovered_artifacts: Vec::new(),
-        pre_prompt_expected_outputs: Vec::new(),
         transcript_text: Some(
             "p086-prompt-turn:cont-1:provider_session_attach\n\
                  request-fingerprint-1\n\
@@ -1272,30 +1267,13 @@ fn p086_resurrection_terminal_correlation_requires_provider_session_id() {
                  provider-session-1"
                 .to_string(),
         ),
-        completion_text_capture: Default::default(),
-        cost_cents: None,
-        usage: None,
         provider_session_id: Some("provider-session-1".to_string()),
         reused_existing_session: true,
         session_generation_id: Some("session-generation-1".to_string()),
-        mcp_observation: None,
-        actual_mcp_extensions: Vec::new(),
-        actual_mcp_runtime_ids: Vec::new(),
-        mcp_session_startup_latency_ms: None,
-        xcode_shim_warning_events: Vec::new(),
-        close_diagnostic: None,
-        provider_session_store_capture: None,
-        provider_session_store_recovery: None,
-        acp_pre_initialize_local_latency_ms: None,
-        acp_initialize_latency_ms: None,
-        acp_session_new_latency_ms: None,
-        acp_prompt_duration_ms: None,
-        acp_pre_prompt_metadata_latency_ms: None,
-        acp_pre_prompt_metadata_timeout: false,
-        acp_pre_prompt_metadata_digest_bytes: 0,
-        legacy_broad_discovery_snapshot: None,
-        runtime_receipt: None,
-        runtime_tool_path_preflight_json: None,
+        ..acp::ExecutionResult::new(
+            domain::ids::AgentExecutionId::new(),
+            domain::agent::AgentStatus::Completed,
+        )
     };
 
     assert!(
@@ -1486,12 +1464,9 @@ fn declared_duplicate_approved_proposal_artifact_is_filtered_before_insert() {
         checksum_sha256: Some("abc".to_string()),
         size_bytes: Some(1),
         provider: "engine".to_string(),
-        model: None,
         created_at: chrono::Utc::now(),
         is_pinned: true,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
+        ..crate::test_records::artifact()
     }];
     let duplicate = Artifact {
         id: domain::ids::ArtifactId::new(),
@@ -1502,15 +1477,12 @@ fn declared_duplicate_approved_proposal_artifact_is_filtered_before_insert() {
         contract_id: "gemini.output".to_string(),
         format: ArtifactFormat::Markdown,
         file_path: ".chainworks/runs/run-1/proposals/approved/proposal.md".to_string(),
-        checksum_sha256: None,
         size_bytes: Some(1),
         provider: "gemini".to_string(),
         model: Some("gemini".to_string()),
         created_at: chrono::Utc::now(),
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
         agent_execution_id: Some(domain::ids::AgentExecutionId::new().to_string()),
+        ..crate::test_records::artifact()
     };
     let preserved_plan = Artifact {
         id: domain::ids::ArtifactId::new(),
@@ -1521,15 +1493,12 @@ fn declared_duplicate_approved_proposal_artifact_is_filtered_before_insert() {
         contract_id: "gemini.output".to_string(),
         format: ArtifactFormat::Markdown,
         file_path: ".chainworks/runs/run-1/implementation/plan.md".to_string(),
-        checksum_sha256: None,
         size_bytes: Some(1),
         provider: "gemini".to_string(),
         model: Some("gemini".to_string()),
         created_at: chrono::Utc::now(),
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
         agent_execution_id: Some(domain::ids::AgentExecutionId::new().to_string()),
+        ..crate::test_records::artifact()
     };
 
     let filtered = filter_duplicate_approved_proposal_declared_artifacts(
@@ -2434,23 +2403,15 @@ fn test_session_policy_decision(session_reuse_scope: &str) -> SessionPolicyDecis
         invocation_owner_key: "owner-1".to_string(),
         provider_session_id: Some("provider-session-1".to_string()),
         binding_fingerprint: "fingerprint-1".to_string(),
-        rehydrated_from_checkpoint_artifact_id: None,
         working_directory: "/workspace".to_string(),
         workspace_mode: "worktree".to_string(),
         runtime_provider: "codex_acp".to_string(),
         runtime_model: "gpt-5.6".to_string(),
         status: domain::session::SessionGenerationStatus::Active,
         turn_count: 1,
-        cumulative_prompt_tokens: 0,
-        cumulative_cost_cents: 0,
         created_at: now,
-        ended_at: None,
-        end_reason: None,
-        estimated_input_tokens: 0,
         last_activity_at: Some(now),
-        latest_cached_input_tokens: None,
-        latest_output_tokens: None,
-        latest_model_context_window: None,
+        ..crate::test_records::session_generation()
     };
     SessionPolicyDecision {
         lineage,
@@ -3190,16 +3151,8 @@ fn provider_quota_runtime_receipt_overrides_no_output_validation_failure() {
         acp::AcpRuntimeReceiptCounters {
             total_messages: 2,
             session_update_count: 1,
-            permission_request_count: 0,
-            permission_grant_sent_count: 0,
-            permission_grant_failed_count: 0,
-            agent_message_chunk_count: 0,
-            agent_thought_chunk_count: 0,
-            tool_call_count: 0,
-            tool_call_update_count: 0,
-            plan_update_count: 0,
-            meaningful_progress_count: 0,
             unknown_notification_count: 1,
+            ..Default::default()
         },
         Some("provider_quota"),
     );
@@ -3243,16 +3196,8 @@ fn provider_quota_runtime_receipt_preserves_explicit_claude_reset_time() {
         acp::AcpRuntimeReceiptCounters {
             total_messages: 2,
             session_update_count: 1,
-            permission_request_count: 0,
-            permission_grant_sent_count: 0,
-            permission_grant_failed_count: 0,
-            agent_message_chunk_count: 0,
-            agent_thought_chunk_count: 0,
-            tool_call_count: 0,
-            tool_call_update_count: 0,
-            plan_update_count: 0,
-            meaningful_progress_count: 0,
             unknown_notification_count: 1,
+            ..Default::default()
         },
         Some("provider_quota"),
     );
@@ -3347,17 +3292,7 @@ fn provider_quota_prompt_error_skips_output_contract_repair() {
     let mut receipt = sample_runtime_receipt(
         acp::AcpRuntimeReceiptCounters {
             total_messages: 1,
-            session_update_count: 0,
-            permission_request_count: 0,
-            permission_grant_sent_count: 0,
-            permission_grant_failed_count: 0,
-            agent_message_chunk_count: 0,
-            agent_thought_chunk_count: 0,
-            tool_call_count: 0,
-            tool_call_update_count: 0,
-            plan_update_count: 0,
-            meaningful_progress_count: 0,
-            unknown_notification_count: 0,
+            ..Default::default()
         },
         Some("provider_quota"),
     );
@@ -3837,17 +3772,8 @@ fn acp_runtime_facts_use_permission_roundtrip_classification_from_receipt() {
     let receipt = sample_runtime_receipt(
         acp::AcpRuntimeReceiptCounters {
             total_messages: 2,
-            session_update_count: 0,
             permission_request_count: 1,
-            permission_grant_sent_count: 0,
-            permission_grant_failed_count: 0,
-            agent_message_chunk_count: 0,
-            agent_thought_chunk_count: 0,
-            tool_call_count: 0,
-            tool_call_update_count: 0,
-            plan_update_count: 0,
-            meaningful_progress_count: 0,
-            unknown_notification_count: 0,
+            ..Default::default()
         },
         Some("idle_timeout"),
     );
@@ -3879,14 +3805,13 @@ fn acp_runtime_facts_use_active_provider_classification_from_receipt() {
             session_update_count: 12,
             permission_request_count: 1,
             permission_grant_sent_count: 1,
-            permission_grant_failed_count: 0,
             agent_message_chunk_count: 1,
             agent_thought_chunk_count: 1,
             tool_call_count: 1,
             tool_call_update_count: 9,
             plan_update_count: 1,
             meaningful_progress_count: 11,
-            unknown_notification_count: 0,
+            ..Default::default()
         },
         Some("progress_timeout"),
     );
@@ -3918,14 +3843,9 @@ fn acp_runtime_facts_classify_post_diff_idle_as_recoverable_handoff_gap() {
             session_update_count: 1776,
             permission_request_count: 2,
             permission_grant_sent_count: 2,
-            permission_grant_failed_count: 0,
-            agent_message_chunk_count: 0,
-            agent_thought_chunk_count: 0,
-            tool_call_count: 0,
-            tool_call_update_count: 0,
-            plan_update_count: 0,
             meaningful_progress_count: 1716,
             unknown_notification_count: 1776,
+            ..Default::default()
         },
         Some("read_poll_elapsed_without_message"),
     );
@@ -3982,14 +3902,9 @@ fn proposal_088_activation_source_uses_p037_idle_terminalization_for_recoverable
             session_update_count: 1776,
             permission_request_count: 2,
             permission_grant_sent_count: 2,
-            permission_grant_failed_count: 0,
-            agent_message_chunk_count: 0,
-            agent_thought_chunk_count: 0,
-            tool_call_count: 0,
-            tool_call_update_count: 0,
-            plan_update_count: 0,
             meaningful_progress_count: 1716,
             unknown_notification_count: 1776,
+            ..Default::default()
         },
         Some("read_poll_elapsed_without_message"),
     );
@@ -4955,14 +4870,8 @@ async fn proposal_090_committed_repair_rows_publish_only_accepted_active_artifac
             raw_path: old_self_assessment_path.to_string_lossy().into_owned(),
             raw_status: "complete".into(),
             generation_id: "old-self-assessment-generation".into(),
-            source_agent_execution_id: None,
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
+            ..crate::test_records::artifact_generation()
         },
     )
     .await

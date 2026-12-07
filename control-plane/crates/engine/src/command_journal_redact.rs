@@ -12,37 +12,12 @@
 //!   while preserving key presence and type shape.
 //! - **`omit`** — drop the field from the serialized JSON entirely.
 //!
-//! | Command variant      | Field                          | Decision   |
-//! |----------------------|--------------------------------|------------|
-//! | `StartRun`           | `idea_id`                      | preserve   |
-//! | `StartRun`           | `workflow_id`/`workflow_title` | preserve   |
-//! | `StartRun`           | `workspace_root`               | preserve   |
-//! | `StartRun`           | `artifact_root`                | preserve   |
-//! | `StartRun`           | `workflow_yaml_path`           | preserve   |
-//! | `StartRun`           | `agent_catalog_yaml_path`      | preserve   |
-//! | `StartRun`           | `delivery_configuration_json`  | **redact** |
-//! | `StartRun`           | `rollout_contract_preflight_policy_json` | preserve |
-//! | `ApproveStage`       | `run_id`, `stage_id`           | preserve   |
-//! | `ApproveStage`       | `comment`                      | **redact** |
-//! | `RejectStage`        | `run_id`, `stage_id`           | preserve   |
-//! | `RejectStage`        | `comment`                      | **redact** |
-//! | `RetryStage`         | `run_id`, `stage_id`, etc.     | preserve   |
-//! | `RetryStage`         | `operator_instruction`         | **redact** |
-//! | `ConsumeProviderQuotaHold` | all fields               | preserve   |
-//! | `OverrideLegacyDiscoveryPolicy` | all fields            | preserve   |
-//! | `MainSyncRequest`    | all fields                     | preserve   |
-//! | `MainSyncRetry`      | all fields                     | preserve   |
-//! | `MainSyncSetRunOverride` | all fields                 | preserve   |
-//! | `MainSyncRepairState` | all fields                    | preserve   |
-//! | `MainSyncRecordRecoveryDecision` | all fields          | preserve   |
-//! | `KnowledgeCapsuleIgnore` | all fields                 | preserve   |
-//! | `CancelRun`          | all fields                     | preserve   |
-//! | `ResetSession`       | all fields                     | preserve   |
-//! | `RunStewardAnalysis` | `reason`, `artifact_base`      | preserve   |
+//! The journal policy below lists each command's sensitive fields in their
+//! serialized names. Identity fields and other operator audit data are preserved.
 //!
 //! # Fail-closed rule
 //!
-//! `redact_for_journal` matches **exhaustively** on the `Command` enum.
+//! The policy matches **exhaustively** on the `Command` enum.
 //! Adding a new `Command` variant forces a compile error here until the
 //! author records an explicit matrix decision — there is no silent default.
 //! `test_redaction_matrix_covers_all_command_variants` is the runtime proof
@@ -57,169 +32,93 @@ use serde_json::Value;
 /// Canonical redaction marker. Tests key off this exact string.
 pub const REDACTED: &str = "[REDACTED]";
 
-/// Apply the §8.1 per-variant redaction matrix to a serialized `Command`.
-///
-/// `payload_json` is the raw `serde_json::to_string(&cmd)` output. This
-/// function parses it, applies the variant-specific matrix, and returns
-/// the re-serialized result. If parsing fails the raw payload is returned
-/// unchanged (defensive fallback — `Command` is always serializable so
-/// this path is unreachable in production).
-pub fn redact_for_journal(cmd: &Command, payload_json: &str) -> String {
-    let mut value: Value = match serde_json::from_str(payload_json) {
-        Ok(v) => v,
-        Err(_) => return payload_json.to_string(),
-    };
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JournalOwner {
+    Command,
+    Handler,
+}
 
-    // `Command` serializes as `{ "<VariantName>": { ...fields... } }`.
-    // Extract the inner object so per-field edits are ergonomic.
-    let inner = inner_payload_mut(&mut value);
+pub(crate) struct JournalPolicy {
+    pub name: &'static str,
+    pub run_id: Option<domain::ids::RunId>,
+    pub owner: JournalOwner,
+    redacted_fields: &'static [&'static str],
+}
 
-    // Exhaustive match — adding a new Command variant fails to compile here
-    // until the author records an explicit matrix entry.
-    match cmd {
-        Command::CreateIdea(_) => {
-            // Preserve operator-submitted idea title/body in the command journal:
-            // idea creation is itself the durable content being audited.
+impl JournalPolicy {
+    pub(crate) fn for_command(command: &Command) -> Self {
+        // Each command declares who writes its journal entry, its run scope and
+        // its private fields. The match is exhaustive as new commands are added.
+        macro_rules! policies {
+            ($($owner:ident { $($variant:ident($data:pat) => $run:expr, $fields:expr;)+ })+) => {
+                match command {
+                    $($(Command::$variant($data) => Self {
+                        name: stringify!($variant),
+                        run_id: $run,
+                        owner: JournalOwner::$owner,
+                        redacted_fields: $fields,
+                    },)+)+
+                }
+            };
         }
-        Command::StartRun(_) => {
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "delivery_configuration_json");
+        policies! {
+            Command {
+                CreateIdea(_) => None, &[];
+                StartRun(_) => None, &["delivery_configuration_json"];
+                ApproveStage(c) => Some(c.run_id), &["comment"];
+                RejectStage(c) => Some(c.run_id), &["comment"];
+                RetryStage(c) => Some(c.run_id), &["operator_instruction"];
+                ConsumeProviderQuotaHold(c) => Some(c.run_id), &[];
+                ResolveWorkflowConflictTransition(c) => Some(c.run_id), &["operator_instruction"];
+                ExtendWorkflowLoopBudget(c) => Some(c.run_id), &[];
+                OverrideLegacyDiscoveryPolicy(c) => Some(c.run_id), &[];
+                MainSyncRequest(c) => Some(c.run_id), &[];
+                MainSyncRetry(c) => Some(c.run_id), &[];
+                MainSyncSetRunOverride(c) => Some(c.run_id), &[];
+                MainSyncRepairState(c) => Some(c.run_id), &[];
+                MainSyncRecordRecoveryDecision(c) => Some(c.run_id), &[];
+                KnowledgeCapsuleIgnore(c) => Some(c.run_id), &[];
+                RetrofitCatalogSnapshot(c) => Some(c.run_id), &[];
+                ResumeEscalationDeadline(c) => Some(c.run_id), &["reason"];
+                ResumeEscalationChain(c) => Some(c.run_id), &["reason", "operator_instruction"];
+                CancelRun(c) => Some(c.run_id), &[];
+                RetryRun(c) => Some(c.run_id), &[];
+                ResetSession(c) => Some(c.run_id), &[];
+                RunStewardAnalysis(_) => None, &[];
+                ResolveLeadMediationConfirmation(c) => Some(c.run_id), &["comment"];
+                ResolveApproval(c) => Some(c.run_id), &["rationale"];
+                SettleProposalGate(c) => Some(c.run_id), &["reason", "receipt_json"];
+                ShutdownProviderSession(_) => None, &["reason"];
+                P083RollbackExecution(_) => None, &["reason"];
+                P083SetEnforcementMode(_) => None, &["reason"];
+                ForceReconcileSideEffect(_) => None, &["decision_json"];
+                MarkProviderSessionProcessAbsent(_) => None, &[];
             }
-        }
-        Command::ApproveStage(_) => {
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "comment");
+            Handler {
+                OverrideArtifactContract(c) => Some(c.run_id), &[];
             }
-        }
-        Command::RejectStage(_) => {
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "comment");
-            }
-        }
-        Command::RetryStage(_) => {
-            // §8.1: preserve identity/structural fields. P065: redact free-form
-            // operator_instruction text (same rationale as ApproveStage.comment).
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "operator_instruction");
-            }
-        }
-        Command::ConsumeProviderQuotaHold(_) => {
-            // Preserve run/stage/reason for operator audit of quota-hold overrides.
-        }
-        Command::ResolveWorkflowConflictTransition(_) => {
-            // Operator conflict-resolution selections are audit material.
-            // P065-style free-form retry instructions are redacted.
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "operator_instruction");
-            }
-        }
-        Command::ExtendWorkflowLoopBudget(_) => {
-            // Preserve typed loop-budget extension fields for operator audit.
-        }
-        Command::OverrideLegacyDiscoveryPolicy(_) => {
-            // P053: preserve typed override fields for operator audit.
-        }
-        Command::MainSyncRequest(_) => {
-            // P064 Phase 0: preserve all frozen contract fields.
-        }
-        Command::MainSyncRetry(_) => {
-            // P064 Phase 0: preserve all frozen contract fields.
-        }
-        Command::MainSyncSetRunOverride(_) => {
-            // P064 Phase 0: preserve all frozen contract fields.
-        }
-        Command::MainSyncRepairState(_) => {
-            // P064 Phase 0: preserve all frozen contract fields.
-        }
-        Command::MainSyncRecordRecoveryDecision(_) => {
-            // P064 Phase 0: preserve all frozen contract fields.
-        }
-        Command::KnowledgeCapsuleIgnore(_) => {
-            // P064 Phase 0: preserve all frozen contract fields.
-        }
-        Command::RetrofitCatalogSnapshot(_) => {
-            // Preserve typed repair fields. The free-form reason is operator audit material.
-        }
-        Command::ResumeEscalationDeadline(_) => {
-            // P058: preserve immutable identifiers and redact free-form operator rationale.
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "reason");
-            }
-        }
-        Command::ResumeEscalationChain(_) => {
-            // P058: preserve ledger and explicit frozen tier; redact free-form operator text.
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "reason");
-                redact_field_if_present(obj, "operator_instruction");
-            }
-        }
-        Command::CancelRun(_) => {
-            // §8.1: preserve all fields.
-        }
-        Command::RetryRun(_) => {
-            // P083: preserve run_id and request_id for audit.
-        }
-        Command::ResetSession(_) => {
-            // §8.1: preserve all fields.
-        }
-        Command::RunStewardAnalysis(_) => {
-            // §8.1: preserve all fields.
-        }
-        Command::OverrideArtifactContract(_) => {
-            // P057: preserve typed override fields for operator audit.
-        }
-        Command::ResolveLeadMediationConfirmation(_) => {
-            // P017 Phase B: redact comment (may contain operator-submitted text).
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "comment");
-            }
-        }
-        Command::ResolveApproval(_) => {
-            // P072: redact rationale (may contain operator-submitted text).
-            // Preserve approval_id, run_id, stage_id, decision for auditability.
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "rationale");
-            }
-        }
-        Command::SettleProposalGate(_) => {
-            // P077: redact reason and receipt_json (may contain operator-submitted text).
-            // Preserve run_id, proposal_id, stage_id, action, lineage fields for auditability.
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "reason");
-                redact_field_if_present(obj, "receipt_json");
-            }
-        }
-        Command::ShutdownProviderSession(_) => {
-            // P083: redact reason (operator-submitted text); preserve provider_session_id, request_id.
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "reason");
-            }
-        }
-        Command::P083RollbackExecution(_) => {
-            // P083: redact reason; preserve request_id and rollback_mode.
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "reason");
-            }
-        }
-        Command::P083SetEnforcementMode(_) => {
-            // P083: redact reason; preserve request_id and enforcement_mode.
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "reason");
-            }
-        }
-        Command::ForceReconcileSideEffect(_) => {
-            // P083: redact decision_json; preserve effect_id and request_id for audit.
-            if let Some(obj) = inner {
-                redact_field_if_present(obj, "decision_json");
-            }
-        }
-        Command::MarkProviderSessionProcessAbsent(_) => {
-            // P083: all fields (provider_session_id, cancellation_epoch, request_id) are
-            // non-sensitive audit material; preserve all.
         }
     }
 
-    serde_json::to_string(&value).unwrap_or_else(|_| payload_json.to_string())
+    pub(crate) fn redact(&self, payload_json: &str) -> String {
+        let mut value: Value = match serde_json::from_str(payload_json) {
+            Ok(v) => v,
+            Err(_) => return payload_json.to_string(),
+        };
+
+        if let Some(obj) = inner_payload_mut(&mut value) {
+            for field in self.redacted_fields {
+                redact_field_if_present(obj, field);
+            }
+        }
+
+        serde_json::to_string(&value).unwrap_or_else(|_| payload_json.to_string())
+    }
+}
+
+/// Apply the journal policy to a serialized command. Invalid JSON passes through unchanged.
+pub fn redact_for_journal(cmd: &Command, payload_json: &str) -> String {
+    JournalPolicy::for_command(cmd).redact(payload_json)
 }
 
 /// Reach into the single-key object wrapper that `serde` produces for
@@ -606,19 +505,98 @@ mod tests {
         );
     }
 
-    // ── Matrix-coverage guard ────────────────────────────────────────
-    //
-    // Rust's exhaustive match in `redact_for_journal` is the static guard —
-    // adding a new `Command` variant fails to compile until a matrix arm
-    // is written. This runtime test is the *complement*: it asserts every
-    // known variant produces a non-panicking, valid-JSON result, and if a
-    // future author adds a variant they will remember to add a test case
-    // here as part of the §8.1 inventory (the `match` expression at the
-    // bottom is the deliberate reminder surface).
-
+    // Keep the journal oracle independent of the production field policy.
     #[test]
     fn test_redaction_matrix_covers_all_command_variants() {
+        use domain::commands::{
+            CreateIdeaCmd, ForceReconcileSideEffectCmd, MarkProviderSessionProcessAbsentCmd,
+            OverrideArtifactContractCmd, P083RollbackExecutionCmd, P083SetEnforcementModeCmd,
+            ProposalGateSettlementAction, RetryRunCmd, SettleProposalGateCmd,
+            ShutdownProviderSessionCmd,
+        };
+
+        let run_id = RunId::new();
+        let request_id = uuid::Uuid::new_v4().to_string();
         let samples: Vec<Command> = vec![
+            Command::CreateIdea(CreateIdeaCmd {
+                title: "Keep title".into(),
+                body: "Keep complete operator idea".into(),
+                workspace_root_path: Some("/workspace".into()),
+                project_key: Some("PROJECT".into()),
+            }),
+            Command::RetryRun(RetryRunCmd {
+                run_id,
+                request_id: request_id.clone(),
+            }),
+            Command::OverrideArtifactContract(OverrideArtifactContractCmd {
+                run_id,
+                contract_id: "audit_report_v1".into(),
+                override_type: "implementation_status".into(),
+                from_status: "needs_code_fixes".into(),
+                to_status: "implemented".into(),
+                reason: "Keep override justification".into(),
+                source_artifacts: vec!["artifact-1".into()],
+                expires_at_stage: "manual_release".into(),
+            }),
+            Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd {
+                run_id,
+                escalation_ledger_id: "ledger-deadline".into(),
+                reason: "private deadline reason".into(),
+                idempotency_key: uuid::Uuid::now_v7().to_string(),
+            }),
+            Command::ResumeEscalationChain(ResumeEscalationChainCmd {
+                run_id,
+                escalation_ledger_id: "ledger-chain".into(),
+                target_tier_id: "tier-2".into(),
+                reason: "private chain reason".into(),
+                operator_instruction: Some("private chain instruction".into()),
+                idempotency_key: uuid::Uuid::now_v7().to_string(),
+            }),
+            Command::SettleProposalGate(SettleProposalGateCmd {
+                run_id,
+                proposal_id: "P077".into(),
+                stage_id: "gate".into(),
+                action: ProposalGateSettlementAction::ImportReceipt,
+                principal: "operator".into(),
+                capability: "settle".into(),
+                journal_id: "journal-1".into(),
+                authority: "gate-executor".into(),
+                reason: "private gate reason".into(),
+                source_artifacts: vec!["artifact-2".into()],
+                workflow_digest: "workflow-hash".into(),
+                worktree_head: "main".into(),
+                dirty_or_changed_file_digest: "files-hash".into(),
+                source_generation_ids: vec!["generation-2".into()],
+                current_fingerprint: "fingerprint".into(),
+                timeout_ms: Some(500),
+                receipt_json: Some(r#"{"evidence":"private receipt"}"#.into()),
+                accepted_risks: vec![],
+            }),
+            Command::ShutdownProviderSession(ShutdownProviderSessionCmd {
+                provider_session_id: "session-shutdown".into(),
+                request_id: request_id.clone(),
+                reason: "private shutdown reason".into(),
+            }),
+            Command::P083RollbackExecution(P083RollbackExecutionCmd {
+                request_id: request_id.clone(),
+                target_enforcement_mode: "permissive".into(),
+                reason: "private rollback reason".into(),
+            }),
+            Command::P083SetEnforcementMode(P083SetEnforcementModeCmd {
+                request_id: request_id.clone(),
+                target_mode: "enforce".into(),
+                reason: "private enforcement reason".into(),
+            }),
+            Command::ForceReconcileSideEffect(ForceReconcileSideEffectCmd {
+                effect_id: "effect-1".into(),
+                request_id: request_id.clone(),
+                decision_json: r#"{"note":"private reconciliation evidence"}"#.into(),
+            }),
+            Command::MarkProviderSessionProcessAbsent(MarkProviderSessionProcessAbsentCmd {
+                provider_session_id: "session-absent".into(),
+                cancellation_epoch: 7,
+                request_id,
+            }),
             sample_start_run(true),
             sample_start_run(false),
             Command::ApproveStage(ApproveStageCmd {
@@ -771,52 +749,64 @@ mod tests {
             }),
         ];
 
+        let mut seen = std::collections::HashSet::new();
         for cmd in &samples {
             let raw = serde_json::to_string(cmd).expect("serialize");
             let redacted = redact_for_journal(cmd, &raw);
-            // Must be valid JSON — proves no arm panicked or produced junk.
-            let _: Value = serde_json::from_str(&redacted)
+            let actual: Value = serde_json::from_str(&redacted)
                 .expect("redacted output must be valid JSON for every variant");
-        }
 
-        // Exhaustive-match reminder: if a new Command variant is added,
-        // the compiler forces a new arm above; this `match` below forces
-        // the test author to update the coverage list and confirms every
-        // discriminant is accounted for in the focused inventory.
-        fn _exhaustiveness_reminder(c: &Command) {
-            match c {
-                Command::CreateIdea(_) => {}
-                Command::StartRun(_) => {}
-                Command::ApproveStage(_) => {}
-                Command::RejectStage(_) => {}
-                Command::RetryStage(_) => {}
-                Command::ConsumeProviderQuotaHold(_) => {}
-                Command::ResolveWorkflowConflictTransition(_) => {}
-                Command::ExtendWorkflowLoopBudget(_) => {}
-                Command::OverrideLegacyDiscoveryPolicy(_) => {}
-                Command::MainSyncRequest(_) => {}
-                Command::MainSyncRetry(_) => {}
-                Command::MainSyncSetRunOverride(_) => {}
-                Command::MainSyncRepairState(_) => {}
-                Command::MainSyncRecordRecoveryDecision(_) => {}
-                Command::KnowledgeCapsuleIgnore(_) => {}
-                Command::RetrofitCatalogSnapshot(_) => {}
-                Command::ResumeEscalationDeadline(_) => {}
-                Command::ResumeEscalationChain(_) => {}
-                Command::CancelRun(_) => {}
-                Command::ResetSession(_) => {}
-                Command::RunStewardAnalysis(_) => {}
-                Command::OverrideArtifactContract(_) => {}
-                Command::ResolveLeadMediationConfirmation(_) => {}
-                Command::ResolveApproval(_) => {}
-                Command::SettleProposalGate(_) => {}
-                Command::ShutdownProviderSession(_) => {}
-                Command::P083RollbackExecution(_) => {}
-                Command::P083SetEnforcementMode(_) => {}
-                Command::RetryRun(_) => {}
-                Command::ForceReconcileSideEffect(_) => {}
-                Command::MarkProviderSessionProcessAbsent(_) => {}
+            let private_fields: &[&str] = match cmd {
+                Command::StartRun(_) => &["delivery_configuration_json"],
+                Command::ApproveStage(_)
+                | Command::RejectStage(_)
+                | Command::ResolveLeadMediationConfirmation(_) => &["comment"],
+                Command::RetryStage(_) | Command::ResolveWorkflowConflictTransition(_) => {
+                    &["operator_instruction"]
+                }
+                Command::ResumeEscalationDeadline(_)
+                | Command::ShutdownProviderSession(_)
+                | Command::P083RollbackExecution(_)
+                | Command::P083SetEnforcementMode(_) => &["reason"],
+                Command::ResumeEscalationChain(_) => &["reason", "operator_instruction"],
+                Command::ResolveApproval(_) => &["rationale"],
+                Command::SettleProposalGate(_) => &["reason", "receipt_json"],
+                Command::ForceReconcileSideEffect(_) => &["decision_json"],
+                Command::CreateIdea(_)
+                | Command::ConsumeProviderQuotaHold(_)
+                | Command::ExtendWorkflowLoopBudget(_)
+                | Command::OverrideLegacyDiscoveryPolicy(_)
+                | Command::MainSyncRequest(_)
+                | Command::MainSyncRetry(_)
+                | Command::MainSyncSetRunOverride(_)
+                | Command::MainSyncRepairState(_)
+                | Command::MainSyncRecordRecoveryDecision(_)
+                | Command::KnowledgeCapsuleIgnore(_)
+                | Command::RetrofitCatalogSnapshot(_)
+                | Command::CancelRun(_)
+                | Command::RetryRun(_)
+                | Command::ResetSession(_)
+                | Command::RunStewardAnalysis(_)
+                | Command::OverrideArtifactContract(_)
+                | Command::MarkProviderSessionProcessAbsent(_) => &[],
+            };
+            let mut expected = serde_json::to_value(cmd).unwrap();
+            let (variant, payload) = expected.as_object_mut().unwrap().iter_mut().next().unwrap();
+            seen.insert(variant.clone());
+            for &field in private_fields {
+                if !payload[field].is_null() {
+                    payload[field] = serde_json::json!("[REDACTED]");
+                }
             }
+            assert_eq!(
+                actual, expected,
+                "only sensitive fields may change for {cmd:?}"
+            );
         }
+        assert_eq!(
+            seen.len(),
+            31,
+            "each command variant needs a runtime sample"
+        );
     }
 }

@@ -239,15 +239,9 @@ async fn persist_json_artifact<T: serde::Serialize>(
             contract_id: name.into(),
             format: ArtifactFormat::Json,
             file_path: file_path.to_string_lossy().into_owned(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         },
     )
     .await
@@ -1139,15 +1133,9 @@ async fn background_executor_preserves_existing_delivery_receipt_without_overwri
             contract_id: "delivery_receipt".into(),
             format: ArtifactFormat::Json,
             file_path: preexisting_receipt_path.to_string_lossy().into_owned(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         },
     )
     .await

@@ -180,44 +180,19 @@ async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_
 
         async fn execute(&self, req: ExecutionRequest) -> anyhow::Result<ExecutionResult> {
             Ok(ExecutionResult {
-                agent_execution_id: AgentExecutionId::new(),
-                status: AgentStatus::Completed,
-                artifact_paths: Vec::new(),
                 discovered_artifacts: vec![acp::DiscoveredArtifact {
                     name: "prepush_review_report".into(),
                     content: br#"{"status":"pass"}"#.to_vec(),
                     source_path: None,
                 source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
                 }],
-                pre_prompt_expected_outputs: Vec::new(),
-                completion_text_capture: Default::default(),
                 transcript_text: Some(
                     r#"<<<CHAINWORKS_OUTPUT:prepush_review_report>>>{"status":"pass"}<<<END_CHAINWORKS_OUTPUT>>>"#
                         .into(),
                 ),
-                cost_cents: None,
-                usage: None,
                 provider_session_id: Some("p057-fixture-session".into()),
-                reused_existing_session: false,
                 session_generation_id: req.session_generation_id,
-                mcp_observation: None,
-                actual_mcp_extensions: Vec::new(),
-                actual_mcp_runtime_ids: Vec::new(),
-                mcp_session_startup_latency_ms: None,
-                xcode_shim_warning_events: Vec::new(),
-                close_diagnostic: None,
-                provider_session_store_capture: None,
-                provider_session_store_recovery: None,
-                acp_pre_initialize_local_latency_ms: None,
-                acp_initialize_latency_ms: None,
-                acp_session_new_latency_ms: None,
-                acp_prompt_duration_ms: None,
-                acp_pre_prompt_metadata_latency_ms: None,
-                acp_pre_prompt_metadata_timeout: false,
-                acp_pre_prompt_metadata_digest_bytes: 0,
-                legacy_broad_discovery_snapshot: None,
-                runtime_receipt: None,
-                runtime_tool_path_preflight_json: None,
+                ..ExecutionResult::new(AgentExecutionId::new(), AgentStatus::Completed)
             })
         }
     }
@@ -347,43 +322,18 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
 
         async fn execute(&self, req: ExecutionRequest) -> anyhow::Result<ExecutionResult> {
             Ok(ExecutionResult {
-                agent_execution_id: AgentExecutionId::new(),
-                status: AgentStatus::Failed,
-                artifact_paths: Vec::new(),
                 discovered_artifacts: vec![acp::DiscoveredArtifact {
                     name: "prepush_review_report".into(),
                     content: br#"{"status":"pass"}"#.to_vec(),
                     source_path: None,
                     source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
                 }],
-                pre_prompt_expected_outputs: Vec::new(),
-                completion_text_capture: Default::default(),
                 transcript_text: Some(
                     "provider quota limit reached after producing valid structured output".into(),
                 ),
-                cost_cents: None,
-                usage: None,
                 provider_session_id: Some("p057-failed-fixture-session".into()),
-                reused_existing_session: false,
                 session_generation_id: req.session_generation_id,
-                mcp_observation: None,
-                actual_mcp_extensions: Vec::new(),
-                actual_mcp_runtime_ids: Vec::new(),
-                mcp_session_startup_latency_ms: None,
-                xcode_shim_warning_events: Vec::new(),
-                close_diagnostic: None,
-                provider_session_store_capture: None,
-                provider_session_store_recovery: None,
-                acp_pre_initialize_local_latency_ms: None,
-                acp_initialize_latency_ms: None,
-                acp_session_new_latency_ms: None,
-                acp_prompt_duration_ms: None,
-                acp_pre_prompt_metadata_latency_ms: None,
-                acp_pre_prompt_metadata_timeout: false,
-                acp_pre_prompt_metadata_digest_bytes: 0,
-                legacy_broad_discovery_snapshot: None,
-                runtime_receipt: None,
-                runtime_tool_path_preflight_json: None,
+                ..ExecutionResult::new(AgentExecutionId::new(), AgentStatus::Failed)
             })
         }
     }
@@ -668,15 +618,9 @@ async fn malformed_implementation_self_assessment_import_persists_invalid_active
         contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
         format: ArtifactFormat::Json,
         file_path: artifact_path.to_string_lossy().into_owned(),
-        checksum_sha256: None,
-        size_bytes: None,
         provider: "test".into(),
-        model: None,
         created_at: Utc::now(),
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
+        ..crate::test_records::artifact()
     };
     artifacts::insert(&pool, &artifact).await.unwrap();
 
@@ -774,15 +718,9 @@ async fn blocked_implementation_assessment_routes_back_to_refinement() {
         contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
         format: ArtifactFormat::Json,
         file_path: self_assessment_path.to_string_lossy().into_owned(),
-        checksum_sha256: None,
-        size_bytes: None,
         provider: "test".into(),
-        model: None,
         created_at: Utc::now(),
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
+        ..crate::test_records::artifact()
     };
     artifacts::insert(&pool, &artifact).await.unwrap();
     let summary = parse_implementation_self_assessment_v2(

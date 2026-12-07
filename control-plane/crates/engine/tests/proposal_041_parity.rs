@@ -1631,9 +1631,6 @@ impl acp::adapters::AcpAdapter for FixtureAcpAdapter {
 
     async fn execute(&self, req: acp::ExecutionRequest) -> Result<acp::ExecutionResult> {
         Ok(acp::ExecutionResult {
-            agent_execution_id: AgentExecutionId::new(),
-            status: domain::agent::AgentStatus::Completed,
-            artifact_paths: Vec::new(),
             discovered_artifacts: self
                 .artifacts
                 .iter()
@@ -1651,14 +1648,7 @@ impl acp::adapters::AcpAdapter for FixtureAcpAdapter {
                     source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
                 })
                 .collect(),
-            pre_prompt_expected_outputs: Vec::new(),
-            completion_text_capture: Default::default(),
-            transcript_text: None,
-            cost_cents: None,
-            usage: None,
             provider_session_id: Some("p041-fixture".into()),
-            reused_existing_session: false,
-            session_generation_id: None,
             mcp_observation: Some(acp::McpActualObservation {
                 source: "p041_fixture_adapter".into(),
                 trust_level: "fixture".into(),
@@ -1670,23 +1660,11 @@ impl acp::adapters::AcpAdapter for FixtureAcpAdapter {
                     "P041 in-memory fixture runtime; ACP transport is covered by P048.".into(),
                 ],
             }),
-            actual_mcp_extensions: Vec::new(),
-            actual_mcp_runtime_ids: Vec::new(),
             mcp_session_startup_latency_ms: Some(0),
-            xcode_shim_warning_events: Vec::new(),
-            close_diagnostic: None,
-            provider_session_store_capture: None,
-            provider_session_store_recovery: None,
-            acp_pre_initialize_local_latency_ms: None,
-            acp_initialize_latency_ms: None,
-            acp_session_new_latency_ms: None,
-            acp_prompt_duration_ms: None,
-            acp_pre_prompt_metadata_latency_ms: None,
-            acp_pre_prompt_metadata_timeout: false,
-            acp_pre_prompt_metadata_digest_bytes: 0,
-            legacy_broad_discovery_snapshot: None,
-            runtime_receipt: None,
-            runtime_tool_path_preflight_json: None,
+            ..acp::ExecutionResult::new(
+                AgentExecutionId::new(),
+                domain::agent::AgentStatus::Completed,
+            )
         })
     }
 }

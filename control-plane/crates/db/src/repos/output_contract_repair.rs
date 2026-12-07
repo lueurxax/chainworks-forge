@@ -52,10 +52,7 @@ fn record_transcript_recovery_metrics(transcript_recovery_json: Option<&str>) {
 // Repair events
 // ---------------------------------------------------------------------------
 
-pub async fn insert_repair_event(
-    pool: &SqlitePool,
-    row: &OutputContractRepairEventRow,
-) -> Result<()> {
+fn insert_event_query(row: &OutputContractRepairEventRow) -> super::WriteQuery<'_> {
     sqlx::query(
         r#"
         INSERT INTO output_contract_repair_events (
@@ -126,8 +123,13 @@ pub async fn insert_repair_event(
     .bind(&row.recorded_at)
     .bind(&row.created_at)
     .bind(&row.updated_at)
-    .execute(pool)
-    .await?;
+}
+
+pub async fn insert_repair_event(
+    pool: &SqlitePool,
+    row: &OutputContractRepairEventRow,
+) -> Result<()> {
+    insert_event_query(row).execute(pool).await?;
     crate::metrics::record_p079_output_repair_attempt(
         &row.provider_family,
         &row.initial_failure_class,
@@ -136,16 +138,15 @@ pub async fn insert_repair_event(
     Ok(())
 }
 
-pub async fn update_repair_event_status(
-    pool: &SqlitePool,
-    repair_attempt_id: &str,
-    status: &str,
-    presentation_category: &str,
-    recommended_next_action: &str,
-    final_output_settlement: Option<&str>,
-    updated_at: &str,
-) -> Result<()> {
-    let rows_affected = sqlx::query(
+fn terminal_event_query<'a>(
+    repair_attempt_id: &'a str,
+    status: &'a str,
+    presentation_category: &'a str,
+    recommended_next_action: &'a str,
+    final_output_settlement: Option<&'a str>,
+    updated_at: &'a str,
+) -> super::WriteQuery<'a> {
+    sqlx::query(
         r#"
         UPDATE output_contract_repair_events
         SET status = ?,
@@ -163,6 +164,25 @@ pub async fn update_repair_event_status(
     .bind(final_output_settlement)
     .bind(updated_at)
     .bind(repair_attempt_id)
+}
+
+pub async fn update_repair_event_status(
+    pool: &SqlitePool,
+    repair_attempt_id: &str,
+    status: &str,
+    presentation_category: &str,
+    recommended_next_action: &str,
+    final_output_settlement: Option<&str>,
+    updated_at: &str,
+) -> Result<()> {
+    let rows_affected = terminal_event_query(
+        repair_attempt_id,
+        status,
+        presentation_category,
+        recommended_next_action,
+        final_output_settlement,
+        updated_at,
+    )
     .execute(pool)
     .await?
     .rows_affected();
@@ -439,15 +459,7 @@ fn map_event_row(row: sqlx::sqlite::SqliteRow) -> OutputContractRepairEventRow {
 // Leases
 // ---------------------------------------------------------------------------
 
-/// Insert a new lease in 'reserved' state.
-/// MUST be called before any ACP prompt dispatch (durable-commit invariant REL-r2-1).
-pub async fn insert_lease(pool: &SqlitePool, row: &OutputContractRepairLeaseRow) -> Result<()> {
-    if row.lease_state.to_string() != "reserved" {
-        bail!(
-            "insert_lease: initial lease state must be 'reserved', got '{}'",
-            row.lease_state
-        );
-    }
+fn insert_reserved_lease_query(row: &OutputContractRepairLeaseRow) -> super::WriteQuery<'_> {
     sqlx::query(
         r#"
         INSERT INTO output_contract_repair_leases (
@@ -481,8 +493,18 @@ pub async fn insert_lease(pool: &SqlitePool, row: &OutputContractRepairLeaseRow)
     .bind(row.infra_retry_count)
     .bind(&row.created_at)
     .bind(&row.updated_at)
-    .execute(pool)
-    .await?;
+}
+
+/// Insert a new lease in 'reserved' state.
+/// MUST be called before any ACP prompt dispatch (durable-commit invariant REL-r2-1).
+pub async fn insert_lease(pool: &SqlitePool, row: &OutputContractRepairLeaseRow) -> Result<()> {
+    if row.lease_state.to_string() != "reserved" {
+        bail!(
+            "insert_lease: initial lease state must be 'reserved', got '{}'",
+            row.lease_state
+        );
+    }
+    insert_reserved_lease_query(row).execute(pool).await?;
     Ok(())
 }
 
@@ -502,113 +524,8 @@ pub async fn insert_repair_event_and_lease(
         );
     }
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        r#"
-        INSERT INTO output_contract_repair_events (
-            repair_attempt_id, schema_version,
-            run_id, stage_execution_id, agent_execution_id, session_generation_id,
-            role, provider_family, adapter_family, required_output_mode,
-            initial_failure_class, initial_failure_subtype,
-            status, presentation_category, recommended_next_action, final_output_settlement,
-            same_session_repair_json, transcript_recovery_json, provider_fallback_json,
-            provider_plan_evidence_json, required_outputs_json, permission_decisions_json,
-            repair_budget_consumed, fallback_budget_consumed,
-            repair_prompt_template_version, recovery_parser_version,
-            policy_feature_flags_json, evidence_artifact_path, lease_id,
-            evidence_version, projection_integrity, projection_stale_since,
-            projection_schema_version, projection_rebuild_attempts,
-            recorded_at, created_at, updated_at
-        ) VALUES (
-            ?, ?,
-            ?, ?, ?, ?,
-            ?, ?, ?, ?,
-            ?, ?,
-            ?, ?, ?, ?,
-            ?, ?, ?,
-            ?, ?, ?,
-            ?, ?,
-            ?, ?,
-            ?, ?, ?,
-            ?, ?, ?,
-            ?, ?,
-            ?, ?, ?
-        )
-        "#,
-    )
-    .bind(&event.repair_attempt_id)
-    .bind(&event.schema_version)
-    .bind(&event.run_id)
-    .bind(&event.stage_execution_id)
-    .bind(&event.agent_execution_id)
-    .bind(&event.session_generation_id)
-    .bind(&event.role)
-    .bind(&event.provider_family)
-    .bind(&event.adapter_family)
-    .bind(&event.required_output_mode)
-    .bind(&event.initial_failure_class)
-    .bind(&event.initial_failure_subtype)
-    .bind(&event.status)
-    .bind(&event.presentation_category)
-    .bind(&event.recommended_next_action)
-    .bind(&event.final_output_settlement)
-    .bind(&event.same_session_repair_json)
-    .bind(&event.transcript_recovery_json)
-    .bind(&event.provider_fallback_json)
-    .bind(&event.provider_plan_evidence_json)
-    .bind(&event.required_outputs_json)
-    .bind(&event.permission_decisions_json)
-    .bind(event.repair_budget_consumed as i64)
-    .bind(event.fallback_budget_consumed as i64)
-    .bind(&event.repair_prompt_template_version)
-    .bind(&event.recovery_parser_version)
-    .bind(&event.policy_feature_flags_json)
-    .bind(&event.evidence_artifact_path)
-    .bind(&event.lease_id)
-    .bind(event.evidence_version)
-    .bind(&event.projection_integrity)
-    .bind(&event.projection_stale_since)
-    .bind(&event.projection_schema_version)
-    .bind(event.projection_rebuild_attempts)
-    .bind(&event.recorded_at)
-    .bind(&event.created_at)
-    .bind(&event.updated_at)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        r#"
-        INSERT INTO output_contract_repair_leases (
-            lease_key, schema_version, repair_event_id, run_id, stage_execution_id,
-            parent_agent_execution_id,
-            lease_kind, lease_state, settled_result, reclamation_reason,
-            frozen_fallback_policy_hash, idempotency_token,
-            lease_owner_principal_id, lease_acquired_at, lease_expires_at, lease_seconds,
-            dispatch_committed_at, version, infra_retry_count, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        "#,
-    )
-    .bind(&lease.lease_key)
-    .bind(&lease.schema_version)
-    .bind(&lease.repair_event_id)
-    .bind(&lease.run_id)
-    .bind(&lease.stage_execution_id)
-    .bind(&lease.parent_agent_execution_id)
-    .bind(lease.lease_kind.to_string())
-    .bind("reserved")
-    .bind(&lease.settled_result)
-    .bind(&lease.reclamation_reason)
-    .bind(&lease.frozen_fallback_policy_hash)
-    .bind(&lease.idempotency_token)
-    .bind(&lease.lease_owner_principal_id)
-    .bind(&lease.lease_acquired_at)
-    .bind(&lease.lease_expires_at)
-    .bind(lease.lease_seconds)
-    .bind(&lease.dispatch_committed_at)
-    .bind(lease.version)
-    .bind(lease.infra_retry_count)
-    .bind(&lease.created_at)
-    .bind(&lease.updated_at)
-    .execute(&mut *tx)
-    .await?;
+    insert_event_query(event).execute(&mut *tx).await?;
+    insert_reserved_lease_query(lease).execute(&mut *tx).await?;
     tx.commit().await?;
     crate::metrics::record_p079_output_repair_attempt(
         &event.provider_family,
@@ -712,24 +629,14 @@ pub async fn settle_terminal_event_and_lease(
     let mut tx = pool.begin().await?;
 
     // 1. Update repair event to terminal status.
-    let rows = sqlx::query(
-        r#"
-        UPDATE output_contract_repair_events
-        SET status = ?,
-            presentation_category = ?,
-            recommended_next_action = ?,
-            final_output_settlement = ?,
-            evidence_version = evidence_version + 1,
-            updated_at = ?
-        WHERE repair_attempt_id = ?
-        "#,
+    let rows = terminal_event_query(
+        repair_attempt_id,
+        status,
+        presentation_category,
+        recommended_next_action,
+        final_output_settlement,
+        updated_at,
     )
-    .bind(status)
-    .bind(presentation_category)
-    .bind(recommended_next_action)
-    .bind(final_output_settlement)
-    .bind(updated_at)
-    .bind(repair_attempt_id)
     .execute(&mut *tx)
     .await?
     .rows_affected();

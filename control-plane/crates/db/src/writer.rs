@@ -496,6 +496,13 @@ impl QueuedTransaction {
         self.await_result().await
     }
 
+    pub(crate) async fn commit_and_log(self, started: std::time::Instant) -> anyhow::Result<()> {
+        let operation = self.context;
+        self.commit().await?;
+        crate::pool::log_write_transaction(operation, started);
+        Ok(())
+    }
+
     pub async fn rollback(mut self) -> anyhow::Result<()> {
         let tx = self
             .tx

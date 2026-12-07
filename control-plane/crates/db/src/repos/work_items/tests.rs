@@ -2062,57 +2062,17 @@ async fn startup_recovery_completes_running_invoke_when_agent_already_has_valid_
     let artifact_id = domain::ids::ArtifactId::new();
     let now = Utc::now();
 
-    let idea_id = domain::ids::IdeaId::new();
-    crate::repos::ideas::insert(
+    insert_review_attempt(
         &pool,
-        &domain::idea::Idea {
-            id: idea_id,
-            title: "stale close recovery".to_string(),
-            body: "agent output already settled".to_string(),
-            workspace_root_path: Some("/tmp/chainworks-test".to_string()),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        run_id,
+        stage_execution_id,
+        now,
+        ("stale close recovery", "agent output already settled"),
+        ("proposal_implementation_auditor", "codex", "gpt-5.6"),
+        1,
+        None,
     )
-    .await
-    .expect("insert idea");
-    crate::repos::runs::insert(
-        &pool,
-        &domain::run::Run {
-            id: run_id,
-            idea_id,
-            status: domain::run::RunStatus::Running,
-            workflow_id: "test-workflow".to_string(),
-            workflow_title: "Test Workflow".to_string(),
-            workspace_root: "/tmp/chainworks-test".to_string(),
-            artifact_root: "/tmp/chainworks-test/.chainworks".to_string(),
-            started_at: now,
-            current_state: Some("implementation_review".to_string()),
-            ..crate::test_records::run()
-        },
-    )
-    .await
-    .expect("insert run");
-    crate::repos::stages::insert(
-        &pool,
-        &domain::stage::StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "implementation_review".to_string(),
-            label: "Implementation Review".to_string(),
-            status: domain::stage::StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: now,
-            owner_agent: Some("proposal_implementation_auditor".to_string()),
-            provider: Some("codex".to_string()),
-            model: Some("gpt-5.6".to_string()),
-            ..crate::test_records::stage_execution()
-        },
-    )
-    .await
-    .expect("insert stage execution");
+    .await;
     crate::repos::agent_executions::insert(
         &pool,
         &domain::agent::AgentExecution {
@@ -2496,57 +2456,20 @@ async fn complete_running_invoke_rejects_missing_output_execution_without_mutati
     let agent_execution_id = AgentExecutionId::new();
     let now = Utc::now();
 
-    let idea_id = domain::ids::IdeaId::new();
-    crate::repos::ideas::insert(
+    insert_review_attempt(
         &pool,
-        &domain::idea::Idea {
-            id: idea_id,
-            title: "missing output completion backstop".to_string(),
-            body: "work item complete must not publish incomplete execution".to_string(),
-            workspace_root_path: Some("/tmp/chainworks-test".to_string()),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        run_id,
+        stage_execution_id,
+        now,
+        (
+            "missing output completion backstop",
+            "work item complete must not publish incomplete execution",
+        ),
+        ("code_writer", "claude", "sonnet"),
+        1,
+        None,
     )
-    .await
-    .expect("insert idea");
-    crate::repos::runs::insert(
-        &pool,
-        &domain::run::Run {
-            id: run_id,
-            idea_id,
-            status: domain::run::RunStatus::Running,
-            workflow_id: "test-workflow".to_string(),
-            workflow_title: "Test Workflow".to_string(),
-            workspace_root: "/tmp/chainworks-test".to_string(),
-            artifact_root: "/tmp/chainworks-test/.chainworks".to_string(),
-            started_at: now,
-            current_state: Some("implementation_review".to_string()),
-            ..crate::test_records::run()
-        },
-    )
-    .await
-    .expect("insert run");
-    crate::repos::stages::insert(
-        &pool,
-        &domain::stage::StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "implementation_review".to_string(),
-            label: "Implementation Review".to_string(),
-            status: domain::stage::StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: now,
-            owner_agent: Some("code_writer".to_string()),
-            provider: Some("claude".to_string()),
-            model: Some("sonnet".to_string()),
-            ..crate::test_records::stage_execution()
-        },
-    )
-    .await
-    .expect("insert stage execution");
+    .await;
     crate::repos::agent_executions::insert(
         &pool,
         &domain::agent::AgentExecution {
@@ -2722,58 +2645,20 @@ async fn startup_recovery_completes_targeted_retry_invoke_when_identity_matches_
     let retry_authority_id = format!("p091-retry-authority:{stage_execution_id}");
     let now = Utc::now();
 
-    let idea_id = domain::ids::IdeaId::new();
-    crate::repos::ideas::insert(
+    insert_review_attempt(
         &pool,
-        &domain::idea::Idea {
-            id: idea_id,
-            title: "targeted stale close recovery".to_string(),
-            body: "targeted retry output already settled".to_string(),
-            workspace_root_path: Some("/tmp/chainworks-test".to_string()),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            ..crate::test_records::idea()
-        },
+        run_id,
+        stage_execution_id,
+        now,
+        (
+            "targeted stale close recovery",
+            "targeted retry output already settled",
+        ),
+        ("prepush_code_reviewer", "codex", "gpt-5.6"),
+        2,
+        Some("operator_targeted_retry:prepush_code_reviewer"),
     )
-    .await
-    .expect("insert idea");
-    crate::repos::runs::insert(
-        &pool,
-        &domain::run::Run {
-            id: run_id,
-            idea_id,
-            status: domain::run::RunStatus::Running,
-            workflow_id: "test-workflow".to_string(),
-            workflow_title: "Test Workflow".to_string(),
-            workspace_root: "/tmp/chainworks-test".to_string(),
-            artifact_root: "/tmp/chainworks-test/.chainworks".to_string(),
-            started_at: now,
-            current_state: Some("implementation_review".to_string()),
-            ..crate::test_records::run()
-        },
-    )
-    .await
-    .expect("insert run");
-    crate::repos::stages::insert(
-        &pool,
-        &domain::stage::StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "implementation_review".to_string(),
-            label: "Implementation Review".to_string(),
-            status: domain::stage::StageStatus::Running,
-            iteration: 1,
-            attempt_number: 2,
-            started_at: now,
-            owner_agent: Some("prepush_code_reviewer".to_string()),
-            provider: Some("codex".to_string()),
-            model: Some("gpt-5.6".to_string()),
-            retry_reason: Some("operator_targeted_retry:prepush_code_reviewer".to_string()),
-            ..crate::test_records::stage_execution()
-        },
-    )
-    .await
-    .expect("insert stage execution");
+    .await;
     crate::repos::agent_executions::insert(
         &pool,
         &domain::agent::AgentExecution {
