@@ -119,6 +119,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn legacy_root_requires_only_the_selected_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().to_str().unwrap();
+        let missing = temp.path().join("missing");
+        let missing = missing.to_str().unwrap();
+        for (tree, write) in [(None, true), (Some(missing), false)] {
+            let root = resolve_execution_root(repo, tree, write, None).unwrap();
+            assert_eq!(root.kind, ExecutionRootKind::Repository);
+            assert_eq!(root.effective, root.repository);
+        }
+        assert!(resolve_execution_root(repo, Some(missing), true, None).is_err());
+        assert!(resolve_execution_root(missing, None, false, None).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn root_canonical_alias_is_an_observation_not_a_second_root() {

@@ -175,6 +175,7 @@ fn open_requires_explicit_mapping_and_discards_validated_optional_metadata() {
         assert!(decode_open(&bad).is_err());
     }
     for (field, bad) in [
+        ("workspaceIdentifier", json!("")),
         ("workspaceIdentifier", json!("x".repeat(257))),
         ("workspacePath", json!("/".to_owned() + &"x".repeat(2048))),
         ("workspacePath", json!("relative.xcodeproj")),
@@ -201,6 +202,7 @@ fn envelopes_reject_malformed_errors_unsupported_content_and_disagreeing_text() 
         json!({"structuredContent":good["structuredContent"], "unknown":true}),
         json!({"structuredContent":good["structuredContent"], "content":[]}),
         json!({"structuredContent":good["structuredContent"], "content":[{"type":"text","text":"{}"}]}),
+        json!({"structuredContent":good["structuredContent"], "content":[{"type":"text","text":"opened workspace1"}]}),
         json!({"structuredContent":good["structuredContent"], "content":[{"type":"image","data":"x"}]}),
         json!({"content":[{"type":"text","text":good["structuredContent"].to_string()}]}),
     ] {
@@ -212,6 +214,12 @@ fn envelopes_reject_malformed_errors_unsupported_content_and_disagreeing_text() 
     .unwrap_err();
     assert_eq!(error, ContractError::UpstreamError);
     assert!(!error.to_string().contains("private"));
+    let malformed = json!({"structuredContent":{"workspaceIdentifier":null,
+        "workspacePath":"/foreign/private-project","secret-token":"never expose this"}});
+    assert_eq!(
+        decode_open(&malformed).unwrap_err().to_value(),
+        ContractError::InvalidResult.to_value()
+    );
 }
 
 #[test]
@@ -280,8 +288,11 @@ fn read_normalizes_closed_result_and_validates_cross_field_limits() {
         ("filePath", json!("Project/Other.swift")),
         ("fileSize", json!(-1)),
         ("fileSize", json!(9007199254740992_u64)),
+        ("totalLines", json!(-1)),
         ("totalLines", json!(1)),
+        ("linesRead", json!(-1)),
         ("linesRead", json!(601)),
+        ("startLine", json!(-1)),
         ("startLine", json!(2)),
         ("message", Value::Null),
         ("other", json!(1)),

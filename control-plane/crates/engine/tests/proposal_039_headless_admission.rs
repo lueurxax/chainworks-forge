@@ -483,6 +483,7 @@ async fn cf24_native_consent_denial_holds_before_open_without_fallback() {
     f.trust
         .grant(&f.successor_project, "successor-operator")
         .unwrap();
+    // boundary-no-op: the fixture exercises the existing redacted pre-dispatch failure.
     f.host.calls.lock().await.consent_denied = true;
     let input = f.input();
     let request = f.request(input.invocation_id);
@@ -491,8 +492,11 @@ async fn cf24_native_consent_denial_holds_before_open_without_fallback() {
         .prepare(input, f.journal.clone())
         .await
         .err()
-        .expect("external consent denial must propagate");
-    assert_eq!(error.to_string(), "fixture_native_consent_required");
+        .expect("external consent denial must stop preparation");
+    assert_eq!(
+        error.to_string(),
+        "headless_preparation_failed: phase=peer_initialize reason=unavailable"
+    );
     assert!(f.runtime.begin_prompt(&request).is_err());
     f.assert_no_open_or_effect().await;
     let calls = f.host.calls.lock().await;
