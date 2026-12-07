@@ -301,7 +301,8 @@ final class Chainworks_ForgeUITests: XCTestCase {
         reduceTransparency: Bool = false,
         focusProof: Bool = false,
         forceLiveRuntimeUnavailable: Bool = false,
-        useInMemoryStore: Bool = true
+        useInMemoryStore: Bool = true,
+        evidencePackDirectory: URL? = nil
     ) -> XCUIApplication {
         let app = XCUIApplication()
         let resolvedRepoRoot = seededIdeaWorkspaceRoot ?? repoRootPath()
@@ -336,7 +337,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         app.launchEnvironment["CHAINWORKS_UI_TEST_PROOF_PROPOSAL"] = ""
         app.launchEnvironment["CHAINWORKS_WORKFLOW_SOURCE_PATH"] = workflowSourcePath
         app.launchEnvironment["CHAINWORKS_AGENT_CATALOG_SOURCE_PATH"] = catalogSourcePath
-        app.launchEnvironment["CHAINWORKS_UI_TEST_EXPORT_BASE_PATH"] = uiTestExportDirectory().path
+        app.launchEnvironment["CHAINWORKS_UI_TEST_EXPORT_BASE_PATH"] = (evidencePackDirectory ?? uiTestExportDirectory()).path
         if let operatorToken = operatorBearerToken() {
             app.launchEnvironment["CHAINWORKS_OPERATOR_BEARER_TOKEN"] = operatorToken
         }
@@ -726,10 +727,9 @@ final class Chainworks_ForgeUITests: XCTestCase {
             .path
     }
 
-    private func desktopEvidencePacks() -> [URL] {
-        let desktop = uiTestExportDirectory()
+    private func evidencePacks(in directory: URL? = nil) -> [URL] {
         let contents = (try? FileManager.default.contentsOfDirectory(
-            at: desktop,
+            at: directory ?? uiTestExportDirectory(),
             includingPropertiesForKeys: [.contentModificationDateKey],
             options: [.skipsHiddenFiles]
         )) ?? []
@@ -951,13 +951,13 @@ final class Chainworks_ForgeUITests: XCTestCase {
             runTitle.click()
         }
 
-        let before = Set(desktopEvidencePacks().map(\.path))
+        let before = Set(evidencePacks().map(\.path))
         guard exportButton.waitForExistence(timeout: 10), exportButton.isEnabled else { return nil }
         exportButton.click()
 
         let deadline = Date().addingTimeInterval(20)
         while Date() < deadline {
-            let current = desktopEvidencePacks()
+            let current = evidencePacks()
             if let latest = current.first, !before.contains(latest.path) {
                 return latest
             }
@@ -1446,7 +1446,10 @@ final class Chainworks_ForgeUITests: XCTestCase {
     }
 
     func testCompletedRunExportHubSurface() throws {
-        let app = makeApp(directSurface: "completed_export_hub")
+        // The app writes the fixture export and XCTest reads it from outside the runner's sandbox container.
+        let exportDirectory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("chainworks-uitest-export-\(UUID().uuidString)", isDirectory: true)
+        let app = makeApp(directSurface: "completed_export_hub", evidencePackDirectory: exportDirectory)
         defer { terminateIfRunning(app) }
         launchClean(app)
 
@@ -1510,7 +1513,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         )
         screenshot(app, name: "REQ016_ExportHub_Ready")
 
-        let before = Set(desktopEvidencePacks().map(\.path))
+        let before = Set(evidencePacks(in: exportDirectory).map(\.path))
         let exportHubScrollView = anyElement(app, identifier: "completed-run-export-hub")
         XCTAssertTrue(
             scrollToMakeElementHittable(exportButton, in: exportHubScrollView),
@@ -1522,7 +1525,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let deadline = Date().addingTimeInterval(20)
         var exportedPack: URL?
         while Date() < deadline {
-            let current = desktopEvidencePacks()
+            let current = evidencePacks(in: exportDirectory)
             if let latest = current.first, !before.contains(latest.path) {
                 exportedPack = latest
                 break
@@ -1530,7 +1533,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         }
 
-        XCTAssertNotNil(exportedPack, "Completed export hub must write a new evidence pack to Desktop")
+        XCTAssertNotNil(exportedPack, "Completed export hub must write a new evidence pack to the fixture export directory")
         XCTAssertTrue(
             exportMessage.waitForExistence(timeout: 5),
             "Completed export hub must surface export feedback after a successful export"
@@ -2339,6 +2342,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
 
     func testStartRunSheetUI() throws {
         let app = makeApp(seededIdeaTitle: "Sheet Test", liveFixture: true)
+        defer { terminateIfRunning(app) }
         launchClean(app)
 
         let screen = AppScreen(app: app)
@@ -2368,8 +2372,6 @@ final class Chainworks_ForgeUITests: XCTestCase {
         XCTAssertTrue(startRun.startRunButton.exists || startRun.compileButton.exists,
                       "Start Run or Compile button must exist in Start Run sheet")
         screenshot(app, name: "REQ011_Sheet")
-
-        startRun.dismiss()
     }
 
     func testLiveRuntimeUnavailableShowsRecoveryGuidance() throws {
