@@ -178,8 +178,7 @@ remediation, provider launch state, and redacted operation/path/failure classes.
 
 When completion or repair settlement returns multiple declared outputs, the
 engine validates and settles each output independently. This behavior is
-provider-neutral for ACP providers such as Claude, Codex, Gemini, Auggie, and
-Junie. Valid siblings may commit even when another sibling is malformed, stale,
+provider-neutral across Claude, Codex, Auggie, and Junie. Valid siblings may commit even when another sibling is malformed, stale,
 or absent. Invalid siblings remain rejected with typed reasons and must not
 overwrite canonical files or active artifact pointers.
 
@@ -1085,6 +1084,7 @@ The `OutputContractRepairEvidence` is exposed via GraphQL and MCP for readback a
     -   It is nullable for pre-P079 runs and executions without an output-contract failure.
     -   Nested objects (e.g., `sameSessionRepair`, `transcriptRecovery`, `providerFallback`, `providerPlanEvidence`, `budget`, `lease`) are non-null when the parent `OutputContractRepairEvidence` is non-null, as they are always materialized with default values.
     -   Optional scalar fields use `null` rather than empty sentinel strings.
+    -   `providerFamily` and `adapterFamily` return `UNKNOWN` for unrecognized stored values. `providerFamilyRaw` and `adapterFamilyRaw` preserve the stored identifiers verbatim. Swift uses the raw values for unknown-provider and unknown-adapter diagnostics.
     -   SwiftUI row identity is `(repair_attempt_id, agent_execution_id)`; `evidence_version` is a content-version/refresh-invalidation field.
     -   The canonical GraphQL contract is the `OutputContractRepairEvidence` field and closed enum mapping in `control-plane/crates/graphql-server/src/types/stage.rs`, with compatibility pinned by the retained `proposal-079`/`p079` gate aliases and Swift readback tests.
 

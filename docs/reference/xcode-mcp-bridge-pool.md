@@ -85,7 +85,7 @@ dispatch. Restricted operators cannot acquire diagnostics or reconciliation
 merely by having the Operator class.
 
 The P051 dogfood records under `docs/evidence/051-shared-xcode-mcp-bridge-pool/`
-describe the historical backend, not acceptance evidence for headless dispatch.
+preserve the recorded broker run and its archived workflow inputs. The archived inputs describe a retired provider. The active offline checks use supported fixture backends.
 Historical `p051-scaffold`, `proposal-051` and `p051` gate aliases remain available.
 New offline proof gates are `xcode-headless-shim`, `xcode-headless-catalog`,
 `xcode-headless-project-trust` and `xcode-headless-host-startup`; see

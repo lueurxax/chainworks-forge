@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-Chainworks Forge is a macOS SwiftUI **control plane for agent-driven workflows**. The primary object is a **Run**, not a chat thread. A run takes one idea, compiles a frozen workflow snapshot from YAML, routes work through specialized agents (Codex / Claude Code / Gemini via ACP), pauses at explicit approval gates, stores durable artifacts on disk, and leaves behind a structured report.
+Chainworks Forge is a macOS SwiftUI **control plane for agent-driven workflows**. The primary object is a **Run**, not a chat thread. A run takes one idea, compiles a frozen workflow snapshot from YAML, routes work through specialized agents (Codex / Claude Code via ACP), pauses at explicit approval gates, stores durable artifacts on disk, and leaves behind a structured report.
 
 There are two coexisting codebases in this repository:
 
@@ -62,7 +62,7 @@ The daemon requires a bearer token for MCP auth (P029). On first start, it auto-
 
 ### Run lifecycle
 
-An `Idea` + YAML `Workflow` + YAML `AgentCatalog` compiles into a **`RunPlanSnapshot`** (frozen at run start — workflow, catalog, provider bindings, path templates all captured together for drift detection on resume). The Swift app is the operator shell and state/artifact reader. Live provider execution is owned by the Rust control plane, which dispatches ACP subprocess sessions through provider-specific adapters for Claude / Codex / Gemini / Auggie / Junie.
+An `Idea` + YAML `Workflow` + YAML `AgentCatalog` compiles into a **`RunPlanSnapshot`** (frozen at run start — workflow, catalog, provider bindings, path templates all captured together for drift detection on resume). The Swift app is the operator shell and state/artifact reader. Live provider execution is owned by the Rust control plane, which dispatches ACP subprocess sessions through provider-specific adapters for Claude / Codex / Auggie / Junie.
 
 Key engine pieces (under `Chainworks Forge/Engine/`):
 
@@ -97,7 +97,7 @@ daemon ─┬─► graphql-server ─┐
 - `auth` — bearer principals, principal-table loading, caller-class derivation, and shared boundary authorization helpers
 - `workflow` — parses `examples/workflows/*.yaml` + `examples/agents/*.yaml`, builds `RunPlan` with resolved `ResolvedAgent { provider, model, effort, prompt }`
 - `engine` — `Orchestrator` (state machine), `BackgroundExecutor` (work-queue worker), `CommandHandler` (writes to `command_journal`), `MediationSettlementService`, `RecoveryService`
-- `acp` — JSON-RPC 2.0 ndjson transport with permission auto-grant, 5 provider adapters
+- `acp` — JSON-RPC 2.0 ndjson transport with permission auto-grant, 4 provider adapters
 - `graphql-server` — async-graphql + axum; queries, mutations, subscriptions; workflow conflict readback
 - `mcp-server` — MCP Streamable HTTP transport (POST /mcp) + stdio fallback; mixed inbox (`approvals.list`) for stage approvals and mediation confirmations
 
@@ -145,7 +145,7 @@ Key entry points:
 - **Artifacts on disk, metadata in SwiftData/SQLite**: the canonical truth for artifact *contents* is the filesystem; DB records are the metadata/index. Transition `exists('name')` checks resolve the artifact path template and check filesystem presence.
 - **ACP permission auto-grant**: the Rust transport auto-grants the first `allow_once` option for `session/request_permission` notifications. The `method` check comes **before** the terminal-response `id` match — a fix that matters because `session/request_permission` arrives with `id=0`.
 - **Agent prompts include resolved output paths**: agents receive a directive listing required outputs with their canonical filesystem paths so they write directly to the right location, eliminating post-hoc normalization.
-- **Goose is legacy**: the long-term transport is ACP (Codex/Claude Code/Gemini). Goose compatibility exists for migration, not as the canonical transport model — see proposals 026 and 030.
+- **Goose is legacy**: the long-term transport is ACP (Codex/Claude Code). Goose compatibility exists for migration, not as the canonical transport model — see proposals 026 and 030.
 
 ## Agent Output Contract Handling
 

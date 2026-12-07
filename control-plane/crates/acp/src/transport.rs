@@ -11,7 +11,7 @@
 //! Provider differences are expressed through [`AcpSessionConfig`]:
 //! - Claude: `mode = "bypassPermissions"`, includes `_meta.claudeCode.options`
 //! - Codex:  `mode = "full-access"`, no `_meta` block
-//! - Gemini, Auggie, Junie: `mode = "bypassPermissions"`, no `_meta` block
+//! - Auggie, Junie: `mode = "bypassPermissions"`, no `_meta` block
 
 use anyhow::{bail, Context, Result};
 use domain::agent::AgentStatus;
@@ -347,9 +347,7 @@ fn resolve_session_config_value_from_values(
         .map(|(_, candidate)| candidate.value.clone())
 }
 
-const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(90);
-const GEMINI_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
-const HANDSHAKE_TIMEOUT: Duration = DEFAULT_HANDSHAKE_TIMEOUT;
+pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Max silence between messages before we consider the session hung.
 /// Reset on every received line (including notifications).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -1595,15 +1593,6 @@ fn max_instant_option(base: Instant, candidate: Option<Instant>) -> Instant {
     candidate.filter(|instant| *instant > base).unwrap_or(base)
 }
 
-pub(crate) fn handshake_timeout_for_provider(provider: &str) -> Duration {
-    let provider = provider.strip_suffix("_acp").unwrap_or(provider);
-    if provider.eq_ignore_ascii_case("gemini") {
-        GEMINI_HANDSHAKE_TIMEOUT
-    } else {
-        DEFAULT_HANDSHAKE_TIMEOUT
-    }
-}
-
 /// Put each provider subprocess in its own process group so forced shutdown can
 /// reap MCP/plugin children that outlive the ACP parent process.
 pub fn isolate_process_group(cmd: &mut tokio::process::Command) {
@@ -1916,7 +1905,7 @@ fn classify_prompt_error_response(
     jsonrpc_error_code: Option<i64>,
     err_msg: &str,
 ) -> ProviderFailureEvent {
-    if is_provider_quota_or_capacity_failure(provider, err_msg) {
+    if is_provider_quota_or_capacity_failure(err_msg) {
         return ProviderFailureEvent {
             failure_phase: "provider_quota",
             message: format!("provider quota/capacity failure: {provider}: {err_msg}"),
@@ -1942,16 +1931,14 @@ fn classify_prompt_error_response(
     }
 }
 
-fn is_provider_quota_or_capacity_failure(provider: &str, message: &str) -> bool {
+fn is_provider_quota_or_capacity_failure(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    let provider = provider.to_ascii_lowercase();
     lower.contains("quota")
         || lower.contains("rate limit")
         || lower.contains("hit your limit")
         || lower.contains("session limit")
         || lower.contains("exhausted your capacity")
         || lower.contains("capacity on this model")
-        || (provider == "gemini" && lower.contains("capacity"))
 }
 
 fn find_junie_provider_failure_event(value: &Value) -> Option<ProviderFailureEvent> {
@@ -4958,7 +4945,7 @@ impl AcpTransportSession {
             &mut reader,
             &mut child,
             &init_id,
-            handshake_timeout_for_provider(&req.provider),
+            HANDSHAKE_TIMEOUT,
             "initialize handshake",
         )
         .await
@@ -7185,34 +7172,6 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn gemini_uses_longer_handshake_timeout() {
-        assert_eq!(
-            handshake_timeout_for_provider("gemini"),
-            Duration::from_secs(120)
-        );
-        assert_eq!(
-            handshake_timeout_for_provider("Gemini"),
-            Duration::from_secs(120)
-        );
-        assert_eq!(
-            handshake_timeout_for_provider("gemini_acp"),
-            Duration::from_secs(120)
-        );
-    }
-
-    #[test]
-    fn non_gemini_providers_keep_default_handshake_timeout() {
-        assert_eq!(
-            handshake_timeout_for_provider("claude"),
-            Duration::from_secs(90)
-        );
-        assert_eq!(
-            handshake_timeout_for_provider("codex"),
-            Duration::from_secs(90)
-        );
-    }
-
-    #[test]
     fn client_request_ids_are_namespaced_strings() {
         let initialize_id = format_client_request_id("initialize", 1);
         let prompt_id = format_client_request_id("session-prompt", 3);
@@ -8496,19 +8455,6 @@ mod tests {
         });
 
         assert!(classify_provider_failure_event(&update, "codex").is_none());
-    }
-
-    #[test]
-    fn gemini_capacity_prompt_error_is_provider_quota() {
-        let failure = classify_prompt_error_response(
-            "gemini",
-            Some(500),
-            "You have exhausted your capacity on this model.",
-        );
-
-        assert_eq!(failure.failure_phase, "provider_quota");
-        assert!(failure.message.contains("provider quota/capacity failure"));
-        assert!(failure.detail.contains("jsonrpc_error_code=500"));
     }
 
     #[test]

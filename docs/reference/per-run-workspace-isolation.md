@@ -102,7 +102,6 @@ The `ExecutionRequest` struct carries `chainworks_meta_root: Option<String>`. Ea
 |---|---|
 | Claude | `control-plane/crates/acp/src/adapters/claude.rs` |
 | Codex | `control-plane/crates/acp/src/adapters/codex.rs` |
-| Gemini | `control-plane/crates/acp/src/adapters/gemini.rs` |
 | Auggie | `control-plane/crates/acp/src/adapters/auggie.rs` |
 | Junie | `control-plane/crates/acp/src/adapters/junie.rs` |
 

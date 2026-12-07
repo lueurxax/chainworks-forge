@@ -16,7 +16,7 @@ struct Proposal058Tests {
           "policyId": "proposal_writer_escalation",
           "policyHash": "sha256:policy",
           "statusRaw": "paused",
-          "currentTierId": "gemini_reasoning_fallback",
+          "currentTierId": "auggie_reasoning_fallback",
           "currentTierKindRaw": "backend_profile",
           "chainAttemptIndex": 2,
           "triggerRaw": "provider_capacity_exhausted",
@@ -35,7 +35,7 @@ struct Proposal058Tests {
 
         #expect(chain.statusRaw == "paused")
         #expect(chain.pauseReasonRaw == EscalationPauseReasonCode.escalationDeadlineElapsed.rawValue)
-        #expect(chain.currentTierId == "gemini_reasoning_fallback")
+        #expect(chain.currentTierId == "auggie_reasoning_fallback")
         #expect(chain.currentTierKindRaw == EscalationTierKindCode.backendProfile.rawValue)
         #expect(chain.chainAttemptIndex == 2)
         #expect(chain.createdAt == "2026-08-09T06:32:55Z")
@@ -61,7 +61,7 @@ struct Proposal058Tests {
         adapter.applyChains([makeDeadlinePausedChain()])
 
         #expect(adapter.snapshot.readPipelineState == .ready)
-        #expect(adapter.snapshot.activeChains.first?.currentTierId == "gemini_reasoning_fallback")
+        #expect(adapter.snapshot.activeChains.first?.currentTierId == "auggie_reasoning_fallback")
         #expect(adapter.snapshot.pauseReasonRaw == EscalationPauseReasonCode.escalationDeadlineElapsed.rawValue)
         #expect(adapter.lastOperatorNotice?.requiresUserAttention == true)
         #expect(adapter.dockBadgeEscalationCount == 1)
@@ -80,10 +80,10 @@ struct Proposal058Tests {
         )
 
         #expect(presentation.stateLabel == "Paused")
-        #expect(presentation.tierLabel == "gemini_reas...ing_fallback")
+        #expect(presentation.tierLabel == "auggie_reas...ing_fallback")
         #expect(presentation.triggerLabel == "provider_ca...ty_exhausted")
         #expect(presentation.accessibilityLabel.contains("ledger-1"))
-        #expect(presentation.helpText.contains("gemini_reasoning_fallback"))
+        #expect(presentation.helpText.contains("auggie_reasoning_fallback"))
     }
 
     @Test("P058 pause reason vocabulary retains elapsed deadline and non-resumable reasons")
@@ -105,7 +105,7 @@ struct Proposal058Tests {
             policyId: "proposal_writer_escalation",
             policyHash: "sha256:policy",
             statusRaw: "paused",
-            currentTierId: "gemini_reasoning_fallback",
+            currentTierId: "auggie_reasoning_fallback",
             currentTierKindRaw: EscalationTierKindCode.backendProfile.rawValue,
             chainAttemptIndex: 2,
             triggerRaw: "provider_capacity_exhausted",

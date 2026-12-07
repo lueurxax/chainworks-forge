@@ -348,9 +348,9 @@ sys.stdin.readline()
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-    req.provider = "gemini".into();
+    req.provider = "auggie".into();
     let manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        acp::adapters::gemini::GeminiCliAdapter::new_with_binary(script.to_str().unwrap()),
+        acp::adapters::auggie::AuggieAdapter::new_with_binary(script.to_str().unwrap()),
     )]);
     let result = manager.execute(req).await.unwrap();
     assert_eq!(result.status, domain::agent::AgentStatus::Completed);

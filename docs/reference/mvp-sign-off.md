@@ -51,7 +51,6 @@ The implemented MVP provider set is:
 
 - `codex_acp`
 - `claude_acp`
-- `gemini_acp`
 
 Consequences:
 

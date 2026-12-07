@@ -3293,8 +3293,8 @@ enum P031GraphQLDocuments {
             agent_execution_id: agentExecutionId
             session_generation_id: sessionGenerationId
             role
-            provider_family: providerFamily
-            adapter_family: adapterFamily
+            provider_family: providerFamilyRaw
+            adapter_family: adapterFamilyRaw
             required_output_mode: requiredOutputMode
             initial_failure_class: initialFailureClass
             initial_failure_subtype: initialFailureSubtype

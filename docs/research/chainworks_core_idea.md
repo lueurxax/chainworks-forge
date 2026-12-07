@@ -1,5 +1,7 @@
 # Chainworks — core idea
 
+> The original provider examples below are historical. The [provider platform](../reference/provider-platform.md) documents the currently supported provider families.
+
 > This document captures product vision and positioning.
 > It is not a Problem Statement and not an MVP scope doc.
 > Implementation scope lives in `/Users/user/Documents/Chainworks Forge/docs/ps/chainworks-forge-mvp.md`.

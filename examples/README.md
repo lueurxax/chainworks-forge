@@ -12,7 +12,6 @@ Canonical baseline examples:
 
 Live and delivery-oriented presets:
 
-- `agents/agents_with_gemini.yaml`
 - `workflows/full-mvp-live.yaml`
 
 Compact reference examples:

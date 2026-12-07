@@ -30,10 +30,9 @@ The current MVP provider set is normalized into five canonical families for
 consistent capacity management and scheduling:
 
 1. `claude` (aliases: `claude_acp`, `claude_agent`, `claude_agent_acp`)
-2. `gemini` (aliases: `gemini_acp`, `gemini_cli`, `gemini_cli_acp`)
-3. `codex` (aliases: `codex_acp`, `codex_cli`, `codex_cli_acp`, `openai_codex`)
-4. `auggie` (aliases: `auggie_acp`)
-5. `junie` (aliases: `junie_acp`)
+2. `codex` (aliases: `codex_acp`, `codex_cli`, `codex_cli_acp`, `openai_codex`)
+3. `auggie` (aliases: `auggie_acp`)
+4. `junie` (aliases: `junie_acp`)
 
 ### Capacity Caps
 
@@ -43,7 +42,6 @@ prevent saturation and ensure scheduling fairness:
 | Family | Default Cap |
 |---|---|
 | `claude` | 8 |
-| `gemini` | 4 |
 | `codex` | 10 |
 | `auggie` | 1 |
 | `junie` | 1 |

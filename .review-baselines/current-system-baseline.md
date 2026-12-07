@@ -40,7 +40,7 @@ Primary stable source:
 ## Review assumptions that should now be reusable
 
 1. Active dependencies should prefer stable `docs/reference/` documents over removed or superseded proposal files.
-2. The current MVP provider families are `codex`, `claude_code`, and `gemini`.
+2. The current MVP provider families are `claude`, `codex`, `auggie`, and `junie`.
 3. The current repo-backed delivery path is already baseline behavior, not future-state scope.
 4. The current sign-off layer is already a stable reference and should not depend on removed Proposal 008 artifacts.
 5. Review rounds should only fall back to direct code/doc mapping when the reviewed area lacks a stable reference.

@@ -392,7 +392,7 @@ struct CodexModelVariantTruthTests {
                 == "Proposal Writer, Draft proposal, Running, Codex · Terra · gpt-5.6-terra · high · planned, 1 attempt"
         )
 
-        for provider in ["claude_acp", "gemini_acp", "auggie_acp", "junie_acp", "unknown_provider"] {
+        for provider in ["claude_acp", "auggie_acp", "junie_acp", "unknown_provider"] {
             let existingValue = "\(provider) · existing-model · high"
             #expect(
                 P036PlannedAssignmentAccessibility.stageOccurrenceLabel(
@@ -408,7 +408,7 @@ struct CodexModelVariantTruthTests {
 
     @Test("Non-Codex Stage visual metadata preserves the legacy component order")
     func nonCodexStageVisualOrderIsUnchanged() throws {
-        for provider in ["claude_acp", "gemini_acp", "auggie_acp", "junie_acp", "unknown_provider"] {
+        for provider in ["claude_acp", "auggie_acp", "junie_acp", "unknown_provider"] {
             let existingValue = "\(provider) · existing-model · high"
             let occurrence = RunsWorkbenchPresentationModel.StageOccurrence(
                 id: "\(provider)-occurrence",

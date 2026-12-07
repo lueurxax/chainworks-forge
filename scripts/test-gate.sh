@@ -101,6 +101,7 @@ FAST_TESTS=(
   "Chainworks ForgeTests/Proposal046Tests"
   "Chainworks ForgeTests/Proposal058Tests"
   "Chainworks ForgeTests/Proposal079ContractRepairReadbackTests"
+  "Chainworks ForgeTests/P111ProviderSettingsMigrationTests"
   "Chainworks ForgeTests/Proposal086ContinuationReadbackTests"
   "Chainworks ForgeTests/RuntimeTimelineSubscriptionRecoveryTests"
   "Chainworks ForgeTests/StewardConfigDefaultsTests"
@@ -2656,6 +2657,8 @@ Available gates:
   proposal-078,p078  Proposal 078 durable side-effect ledger gate (migration, CAS races, preflight, MCP tools)
   proposal-079|p079  Proposal 079 contract-aware output repair and provider fallback gate
   p079-swift-readback  Proposal 079 Swift DTO/presenter readback decode gate
+  p111-settings    P111 provider settings migration and failure-preservation tests
+  p111-swift       P111 settings migration and historical provider readback tests
   proposal-031-readiness,p031-readiness  Thin UI closeout readiness gate
   proposal-032    Proposal 032 atomic transition settlement and durable resume cursor gate
   proposal-033    Proposal 033 ACP-only runtime architecture gate
@@ -8670,6 +8673,14 @@ PY
     )
     run_targeted_tests "p079-swift-readback" "${PROPOSAL_079_SWIFT_TESTS[@]}"
     log "Proposal 079 contract-aware output repair gate passed"
+    ;;
+  p111-swift)
+    log "P111 settings migration and historical readback gate"
+    run_targeted_tests "p111-swift" "Chainworks ForgeTests/P111ProviderSettingsMigrationTests" "Chainworks ForgeTests/Proposal079ContractRepairReadbackTests"
+    ;;
+  p111-settings)
+    log "P111 provider settings migration gate"
+    run_targeted_tests "p111-settings" "Chainworks ForgeTests/P111ProviderSettingsMigrationTests"
     ;;
   p079-swift-readback)
     log "Proposal 079 Swift DTO/presenter readback gate"

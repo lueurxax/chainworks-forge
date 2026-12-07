@@ -130,8 +130,8 @@ struct Proposal079ContractRepairReadbackTests {
             .replacingOccurrences(of: #""status": "recovered""#, with: #""status": "RECOVERED""#)
             .replacingOccurrences(of: #""presentation_category": "recovered""#, with: #""presentation_category": "RECOVERED""#)
             .replacingOccurrences(of: #""recommended_next_action": null"#, with: #""recommended_next_action": "MANUAL_INVESTIGATION""#)
-            .replacingOccurrences(of: #""provider_family": "gemini""#, with: #""provider_family": "GEMINI""#)
-            .replacingOccurrences(of: #""adapter_family": "gemini""#, with: #""adapter_family": "GEMINI""#)
+            .replacingOccurrences(of: #""provider_family": "codex""#, with: #""provider_family": "FIXTURE""#)
+            .replacingOccurrences(of: #""adapter_family": "codex""#, with: #""adapter_family": "FIXTURE""#)
             .replacingOccurrences(of: #""initial_failure_class": "missing_required_outputs""#, with: #""initial_failure_class": "MISSING_REQUIRED_OUTPUTS""#)
             .replacingOccurrences(of: #""result": "accepted""#, with: #""result": "ACCEPTED""#)
 
@@ -139,10 +139,33 @@ struct Proposal079ContractRepairReadbackTests {
         #expect(ev.status == .recovered)
         #expect(ev.presentationCategory == .recovered)
         #expect(ev.recommendedNextAction == .manualInvestigation)
-        #expect(ev.providerFamily == .gemini)
-        #expect(ev.adapterFamily == .gemini)
+        #expect(ev.providerFamily == .fixture)
+        #expect(ev.adapterFamily == .fixture)
         #expect(ev.initialFailureClass == .missingRequiredOutputs)
         #expect(ev.providerFallback?.result == .accepted)
+    }
+
+    @Test("Run detail preserves unfamiliar repair provider and adapter identifiers")
+    @MainActor
+    func runDetailPreservesUnfamiliarRepairFamilies() throws {
+        for (provider, adapter) in [("gemini", "gemini"), ("FutureProvider.v2", "FutureAdapter.v2")] {
+            let json = P079Fixtures.notAttempted
+                .replacingOccurrences(of: #""provider_family": "codex""#, with: #""provider_family": "\#(provider)""#)
+                .replacingOccurrences(of: #""adapter_family": "codex""#, with: #""adapter_family": "\#(adapter)""#)
+            let executionJSON = #"{"id":"agent-001","output_contract_repair":\#(json)}"#
+            let execution = try JSONDecoder().decode(
+                P031StageAgentExecutionReadModel.self,
+                from: Data(executionJSON.utf8)
+            )
+            let evidence = try #require(execution.outputContractRepair)
+            #expect(evidence.providerFamily == .unknownDiagnostic(provider))
+            #expect(evidence.adapterFamily == .unknownDiagnostic(adapter))
+
+            let encoded = try JSONEncoder().encode(evidence)
+            let roundTrip = try JSONDecoder().decode(OutputContractRepairEvidence.self, from: encoded)
+            #expect(roundTrip.providerFamily.rawValue == provider)
+            #expect(roundTrip.adapterFamily.rawValue == adapter)
+        }
     }
 
     @Test("Run detail presentation surfaces P079 stage execution evidence for inspector")
@@ -566,8 +589,8 @@ private enum P079Fixtures {
           "agent_execution_id": "agent-001",
           "session_generation_id": "session-001",
           "role": "lead_orchestrator",
-          "provider_family": "gemini",
-          "adapter_family": "gemini",
+          "provider_family": "codex",
+          "adapter_family": "codex",
           "required_output_mode": "strict_structured",
           "initial_failure_class": "missing_required_outputs",
           "initial_failure_subtype": null,

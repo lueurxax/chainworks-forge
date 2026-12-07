@@ -1,5 +1,7 @@
 # Chainworks Forge MVP
 
+> This problem statement records the original MVP scope. The [provider platform](../reference/provider-platform.md) documents the provider families currently supported by Forge.
+
 ## 1. Terms and definitions
 
 - **Idea**: a user-initiated unit of work described as text in the app, optionally with a referenced file.

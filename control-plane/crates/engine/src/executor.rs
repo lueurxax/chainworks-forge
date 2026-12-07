@@ -526,7 +526,7 @@ mod p039_launch_tests {
             pool: pool.clone(),
             capacity: Default::default(),
         };
-        for provider in ["codex", "claude", "gemini", "auggie", "junie"] {
+        for provider in ["codex", "claude", "auggie", "junie"] {
             let req:acp::ExecutionRequest=serde_json::from_value(serde_json::json!({"run_id":run,"stage_id":"s","agent_id":"writer","provider":provider,"workspace_root":"/repo","prompt":"test"})).unwrap();
             let error = gate
                 .before_provider_launch(&req, None)
@@ -6502,7 +6502,6 @@ fn normalize_steward_provider(provider: &str) -> String {
     match provider {
         "claude_acp" | "claude_agent_acp" => "claude".to_string(),
         "codex_acp" => "codex".to_string(),
-        "gemini_cli_acp" | "gemini_acp" => "gemini".to_string(),
         "auggie_acp" => "auggie".to_string(),
         "junie_acp" => "junie".to_string(),
         other => other.to_string(),
@@ -14409,8 +14408,6 @@ impl BackgroundExecutor {
                                                 | "anthropic"
                                                 | "codex"
                                                 | "openai"
-                                                | "gemini"
-                                                | "google"
                                                 | "junie"
                                                 | "auggie"
                                                 | "fixture"
@@ -14420,7 +14417,6 @@ impl BackgroundExecutor {
                                         let provider_family = match provider_lower.as_str() {
                                             "claude" | "claude-code" | "anthropic" => "claude",
                                             "codex" | "openai" => "codex",
-                                            "gemini" | "google" => "gemini",
                                             "junie" => "junie",
                                             "auggie" => "auggie",
                                             // Unknown providers: DB requires a valid CHECK value,
@@ -14430,7 +14426,7 @@ impl BackgroundExecutor {
                                         };
                                         // SEC-P079-001: record whether this provider's session runs in
                                         // enforcement-capable mode. All current providers (codex, claude,
-                                        // gemini, junie, auggie) use full-access/bypassPermissions, so
+                                        // junie, auggie) use full-access/bypassPermissions, so
                                         // permission enforcement is advisory only — the transport posture
                                         // intercepts only voluntary permission requests.
                                         // SEC-P079-MED-006: unknown providers are also forced advisory
@@ -23371,7 +23367,7 @@ fn p079_replace_case_insensitive(s: &str, pattern: &str, replacement: &str) -> S
 ///
 /// The `"fixture"` family is deterministic/controlled and never writes outside its
 /// declared output paths, so it qualifies as "enforced" for test purposes. All
-/// production providers (codex, claude, gemini, junie, auggie) use full-access or
+/// production providers (codex, claude, junie, auggie) use full-access or
 /// bypassPermissions — the transport posture can only intercept voluntary
 /// `session/request_permission` messages; it cannot block direct file writes.
 ///
@@ -24872,7 +24868,7 @@ mod tests {
             policy_id: "proposal_writer_quota_escalation".into(),
             policy_hash: "sha256:p058-test".into(),
             status_raw: "active".into(),
-            current_tier_id: Some("gemini_reasoning_fallback".into()),
+            current_tier_id: Some("codex_reasoning_fallback".into()),
             current_tier_kind_raw: Some("backend_profile".into()),
             chain_attempt_index: 1,
             trigger_raw: Some("stale_no_output".into()),
@@ -24907,7 +24903,7 @@ mod tests {
             payload
                 .pointer("/targeted_retry/escalation/tier_id")
                 .and_then(serde_json::Value::as_str),
-            Some("gemini_reasoning_fallback")
+            Some("codex_reasoning_fallback")
         );
         let candidate = resolve_targeted_p058_retry_candidate(
             &pool,
@@ -24921,7 +24917,7 @@ mod tests {
         .expect("P058 retry must retain its existing ledger");
 
         assert_eq!(candidate.0.id, ledger.id);
-        assert_eq!(candidate.1, "gemini_reasoning_fallback");
+        assert_eq!(candidate.1, "codex_reasoning_fallback");
         assert_eq!(candidate.2, "backend_profile");
 
         let source_item = WorkItem {
@@ -25911,13 +25907,13 @@ plain progress line without gate evidence";
             stage_id: IMPLEMENTATION_STARTED_STAGE_ID.to_string(),
             agent_id: "lead_orchestrator".to_string(),
             name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-            contract_id: "gemini.output".to_string(),
+            contract_id: "auggie.output".to_string(),
             format: ArtifactFormat::Markdown,
             file_path: ".chainworks/runs/run-1/proposals/approved/proposal.md".to_string(),
             checksum_sha256: None,
             size_bytes: Some(1),
-            provider: "gemini".to_string(),
-            model: Some("gemini".to_string()),
+            provider: "auggie".to_string(),
+            model: Some("default".to_string()),
             created_at: chrono::Utc::now(),
             is_pinned: false,
             report_kind: None,
@@ -25930,13 +25926,13 @@ plain progress line without gate evidence";
             stage_id: IMPLEMENTATION_STARTED_STAGE_ID.to_string(),
             agent_id: "lead_orchestrator".to_string(),
             name: "implementation_plan".to_string(),
-            contract_id: "gemini.output".to_string(),
+            contract_id: "auggie.output".to_string(),
             format: ArtifactFormat::Markdown,
             file_path: ".chainworks/runs/run-1/implementation/plan.md".to_string(),
             checksum_sha256: None,
             size_bytes: Some(1),
-            provider: "gemini".to_string(),
-            model: Some("gemini".to_string()),
+            provider: "auggie".to_string(),
+            model: Some("default".to_string()),
             created_at: chrono::Utc::now(),
             is_pinned: false,
             report_kind: None,
@@ -28092,7 +28088,7 @@ plain progress line without gate evidence";
             },
             Some("provider_quota"),
         );
-        receipt.provider = "gemini".into();
+        receipt.provider = "claude".into();
         receipt.provider_error_message_redacted =
             Some("You have exhausted your daily quota on this model.".into());
 
@@ -28259,7 +28255,7 @@ plain progress line without gate evidence";
             },
             Some("provider_quota"),
         );
-        receipt.provider = "gemini".into();
+        receipt.provider = "claude".into();
         receipt.provider_error_message_redacted =
             Some("You have exhausted your capacity on this model.".into());
 
@@ -29235,14 +29231,7 @@ plain progress line without gate evidence";
 
     #[test]
     fn staged_repair_settlement_is_provider_neutral_for_acp_families() {
-        for provider in [
-            "claude",
-            "claude_acp",
-            "codex",
-            "gemini",
-            "gemini_acp",
-            "auggie",
-        ] {
+        for provider in ["claude", "claude_acp", "codex", "auggie"] {
             assert!(
                 p090_staged_repair_settlement_requested(provider),
                 "{provider} should request staged repair settlement"
@@ -32211,7 +32200,7 @@ plain progress line without gate evidence";
     #[test]
     fn p079_provider_supports_enforced_permissions_returns_false_for_production_providers() {
         // SEC-P079-001: no production provider supports enforced permissions; all are advisory-only.
-        for provider in &["claude", "codex", "gemini", "junie", "auggie"] {
+        for provider in &["claude", "codex", "junie", "auggie"] {
             assert!(
                 !p079_provider_supports_enforced_permissions(provider),
                 "Provider '{provider}' should return false (advisory-only) until enforcement is implemented"
@@ -32832,7 +32821,7 @@ private-key-body\n\
     fn p079_unknown_provider_is_forced_advisory() {
         // Known production providers: p079_provider_supports_enforced_permissions returns false
         // (all are advisory-only — they use full-access/bypassPermissions).
-        for p in &["claude", "codex", "gemini", "junie", "auggie"] {
+        for p in &["claude", "codex", "junie", "auggie"] {
             assert!(
                 !p079_provider_supports_enforced_permissions(p),
                 "advisory provider '{p}' must return false from supports_enforced"
@@ -32852,8 +32841,6 @@ private-key-body\n\
             "anthropic",
             "codex",
             "openai",
-            "gemini",
-            "google",
             "junie",
             "auggie",
             "fixture",

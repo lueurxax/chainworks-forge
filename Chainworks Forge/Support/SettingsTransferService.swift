@@ -83,14 +83,7 @@ struct SettingsTransferService {
             warnings.append("Imported settings, but access to the selected file could not be bookmarked for future reads.")
         }
         let rawData = try SecurityScopedAccess.loadData(from: fileURL)
-        let migratedData: Data
-        do {
-            migratedData = try ProviderSettingsStore.migrateRawTransferPackage(rawData)
-        } catch {
-            ForgeLogger.app.error("Settings transfer package migration failed; falling back to raw package: \(error.localizedDescription)")
-            warnings.append("Imported settings from an older package without full migration diagnostics.")
-            migratedData = rawData
-        }
+        let migratedData = try ProviderSettingsStore.migrateRawTransferPackage(rawData)
         let package = try decoder.decode(ExportableSettingsPackage.self, from: migratedData)
 
         guard package.transferSchemaVersion == Self.currentSchemaVersion else {
@@ -107,8 +100,8 @@ struct SettingsTransferService {
             throw SettingsTransferError.missingPlaceholders(missingSecrets)
         }
 
+        try providerSettingsStore.replace(with: package.providerSettings)
         appConfigurationStore.replace(with: package.appConfiguration)
-        providerSettingsStore.replace(with: package.providerSettings)
 
         return warnings
     }

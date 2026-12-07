@@ -2323,6 +2323,17 @@ Important:
 - required evidence write failures must surface as `completion_receipt_partial_write` / `storage_write_failed`, not clean missing fields
 - partial-write startup recovery is enabled by default and bounded by the P088 directory-entry scan limit
 
+### `p111-settings` and `p111-swift`
+
+Run `p111-settings` for provider settings schema migration. The tests cover local files and imported packages, retained preferences and secrets, and failure preserving the current settings and original data. `p111-swift` runs those tests together with the P079 Swift repair readback suite, including preservation of raw historical provider and adapter identities.
+
+```bash
+./scripts/test-gate.sh p111-settings
+./scripts/test-gate.sh p111-swift
+```
+
+Both gates run local Swift tests using Xcode. Provider CLIs and accounts are unnecessary.
+
 ### `proposal-089|p089`
 
 Retained historical alias for the Junie structured-output capability and ACP

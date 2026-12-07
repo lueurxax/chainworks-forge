@@ -6955,144 +6955,6 @@ async fn test_retry_stage_with_dead_target_generation_keeps_targeted_retry() {
 }
 
 #[tokio::test]
-async fn test_targeted_retry_falls_back_from_gemini_proposal_reviewer_backend() {
-    let pool = test_pool().await;
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("review".into());
-    run.catalog_snapshot_json = Some(
-        serde_json::json!({
-            "backend_profiles": {
-                "gemini_review_pro": {
-                    "provider": "gemini_acp",
-                    "model": "gemini-3.1-pro-preview",
-                    "effort": "medium",
-                    "max_turns": 12
-                },
-                "claude_design_medium": {
-                    "provider": "claude_acp",
-                    "model": "opus",
-                    "effort": "medium",
-                    "max_turns": 12
-                }
-            }
-        })
-        .to_string(),
-    );
-    runs::insert(&pool, &run).await.unwrap();
-
-    let mut old_stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
-    old_stage.stage_id = "review".into();
-    stages::insert(&pool, &old_stage).await.unwrap();
-
-    let mut failed_reviewer = make_agent_execution(old_stage_exec_id, AgentStatus::Failed);
-    failed_reviewer.agent_id = "proposal_reviewer_macos".into();
-    failed_reviewer.provider = "gemini_acp".into();
-    failed_reviewer.model = Some("gemini-3.1-pro-preview".into());
-    failed_reviewer.completed_at = Some(Utc::now());
-    let failed_reviewer_id = failed_reviewer.id;
-    agent_executions::insert(&pool, &failed_reviewer)
-        .await
-        .unwrap();
-
-    let source_work_item_id = format!("p060-dynamic:{old_stage_exec_id}:plan:3");
-    work_items::enqueue(
-        &pool,
-        &db::work_item::WorkItem {
-            id: source_work_item_id.clone(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "review",
-                "stage_execution_id": old_stage_exec_id.to_string(),
-                "agent_id": "proposal_reviewer_macos",
-                "provider": "gemini",
-                "backend_profile_id": "gemini_review_pro",
-                "model": "gemini-3.1-pro-preview",
-                "effort": "medium",
-                "max_turns": 12,
-                "output_contract": "proposal_review_v1",
-                "declared_outputs": [],
-                "targeted_retry": {
-                    "provider_fallback": {
-                        "from_provider": "claude_acp",
-                        "to_provider": "codex_acp",
-                        "from_backend_profile_id": "claude_product_high",
-                        "to_backend_profile_id": "codex_architect_high"
-                    }
-                },
-                "p058_claimed": {
-                    "agent_execution_id": failed_reviewer_id.to_string()
-                }
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Completed,
-            run_id: Some(run_id),
-            stage_id: Some("review".into()),
-            created_at: Utc::now(),
-            scheduled_at: Utc::now(),
-            attempt_count: 1,
-            last_error: None,
-        },
-    )
-    .await
-    .unwrap();
-
-    let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "review".into(),
-                consume_quota_budget_now: true,
-                agent_execution_id: Some(failed_reviewer_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
-
-    let retry_invokes: Vec<_> = work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| {
-            item.kind == db::work_item::WorkItemKind::InvokeAgent
-                && item.status == db::work_item::WorkItemStatus::Pending
-        })
-        .collect();
-    assert_eq!(retry_invokes.len(), 1);
-    let payload: serde_json::Value = serde_json::from_str(&retry_invokes[0].payload_json).unwrap();
-    assert_eq!(
-        payload["agent_id"],
-        serde_json::json!("proposal_reviewer_macos")
-    );
-    assert_eq!(payload["provider"], serde_json::json!("claude_acp"));
-    assert_eq!(
-        payload["backend_profile_id"],
-        serde_json::json!("claude_design_medium")
-    );
-    assert_eq!(payload["model"], serde_json::json!("opus"));
-    assert_eq!(
-        payload.pointer("/targeted_retry/provider_fallback/to_provider"),
-        Some(&serde_json::json!("claude_acp"))
-    );
-    assert_eq!(
-        payload.pointer("/targeted_retry/provider_fallback/from_provider"),
-        Some(&serde_json::json!("gemini"))
-    );
-}
-
-#[tokio::test]
 async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_changed() {
     let pool = test_pool().await;
     let run_id = RunId::new();
@@ -7107,7 +6969,7 @@ async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_cha
             "agents": [
                 {
                     "id": "lead_orchestrator",
-                    "backend_profile": "gemini_reasoning_pro_high"
+                    "backend_profile": "codex_reasoning_high"
                 }
             ],
             "backend_profiles": {
@@ -7117,9 +6979,9 @@ async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_cha
                     "effort": "medium",
                     "max_turns": 16
                 },
-                "gemini_reasoning_pro_high": {
-                    "provider": "gemini_acp",
-                    "model": "gemini-3.1-pro-preview",
+                "codex_reasoning_high": {
+                    "provider": "codex_acp",
+                    "model": "gpt-6-sol",
                     "effort": "high",
                     "max_turns": 16,
                     "temperature": 0.1
@@ -7207,156 +7069,15 @@ async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_cha
     let payload: serde_json::Value = serde_json::from_str(&retry_invokes[0].payload_json).unwrap();
     assert_eq!(
         payload["backend_profile_id"],
-        serde_json::json!("gemini_reasoning_pro_high")
+        serde_json::json!("codex_reasoning_high")
     );
-    assert_eq!(payload["provider"], serde_json::json!("gemini_acp"));
-    assert_eq!(
-        payload["model"],
-        serde_json::json!("gemini-3.1-pro-preview")
-    );
+    assert_eq!(payload["provider"], serde_json::json!("codex_acp"));
+    assert_eq!(payload["model"], serde_json::json!("gpt-6-sol"));
     assert_eq!(payload["effort"], serde_json::json!("high"));
     assert_eq!(payload["temperature"], serde_json::json!(0.1));
     assert_eq!(
         payload.pointer("/targeted_retry/provider_fallback/reason"),
         Some(&serde_json::json!("current_catalog_binding_changed"))
-    );
-}
-
-#[tokio::test]
-async fn test_targeted_retry_falls_back_from_gemini_docs_guardian_backend() {
-    let pool = test_pool().await;
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("review".into());
-    run.catalog_snapshot_json = Some(
-        serde_json::json!({
-            "backend_profiles": {
-                "gemini_docs_flash": {
-                    "provider": "gemini_acp",
-                    "model": "gemini-3.6-flash",
-                    "effort": "medium",
-                    "max_turns": 12
-                },
-                "claude_docs_medium": {
-                    "provider": "claude_acp",
-                    "model": "opus",
-                    "effort": "medium",
-                    "max_turns": 12
-                }
-            }
-        })
-        .to_string(),
-    );
-    runs::insert(&pool, &run).await.unwrap();
-
-    let mut old_stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
-    old_stage.stage_id = "review".into();
-    stages::insert(&pool, &old_stage).await.unwrap();
-
-    let mut failed_docs_guardian = make_agent_execution(old_stage_exec_id, AgentStatus::Failed);
-    failed_docs_guardian.agent_id = "docs_guardian".into();
-    failed_docs_guardian.provider = "gemini_acp".into();
-    failed_docs_guardian.model = Some("gemini-3.6-flash".into());
-    failed_docs_guardian.completed_at = Some(Utc::now());
-    let failed_docs_guardian_id = failed_docs_guardian.id;
-    agent_executions::insert(&pool, &failed_docs_guardian)
-        .await
-        .unwrap();
-    agent_execution_runtime_facts::upsert(
-        &pool,
-        &AgentExecutionRuntimeFacts {
-            agent_execution_id: failed_docs_guardian_id,
-            failure_kind: Some(AgentFailureKind::ProviderTimeout),
-            output_settlement: AgentOutputSettlement::MissingRequiredOutputs,
-            ..AgentExecutionRuntimeFacts::defaults_for(failed_docs_guardian_id, Utc::now())
-        },
-    )
-    .await
-    .unwrap();
-
-    let source_work_item_id = format!("docs-guardian:{old_stage_exec_id}:attempt:1");
-    work_items::enqueue(
-        &pool,
-        &db::work_item::WorkItem {
-            id: source_work_item_id.clone(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "review",
-                "stage_execution_id": old_stage_exec_id.to_string(),
-                "agent_id": "docs_guardian",
-                "provider": "gemini",
-                "backend_profile_id": "gemini_docs_flash",
-                "model": "gemini-3.6-flash",
-                "effort": "medium",
-                "max_turns": 12,
-                "output_contract": "docs_report_v1",
-                "declared_outputs": [],
-                "p058_claimed": {
-                    "agent_execution_id": failed_docs_guardian_id.to_string()
-                }
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Completed,
-            run_id: Some(run_id),
-            stage_id: Some("review".into()),
-            created_at: Utc::now(),
-            scheduled_at: Utc::now(),
-            attempt_count: 1,
-            last_error: None,
-        },
-    )
-    .await
-    .unwrap();
-
-    let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "review".into(),
-                consume_quota_budget_now: true,
-                agent_execution_id: Some(failed_docs_guardian_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
-
-    let retry_invokes: Vec<_> = work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| {
-            item.kind == db::work_item::WorkItemKind::InvokeAgent
-                && item.status == db::work_item::WorkItemStatus::Pending
-        })
-        .collect();
-    assert_eq!(retry_invokes.len(), 1);
-    let payload: serde_json::Value = serde_json::from_str(&retry_invokes[0].payload_json).unwrap();
-    assert_eq!(payload["agent_id"], serde_json::json!("docs_guardian"));
-    assert_eq!(payload["provider"], serde_json::json!("claude_acp"));
-    assert_eq!(
-        payload["backend_profile_id"],
-        serde_json::json!("claude_docs_medium")
-    );
-    assert_eq!(payload["model"], serde_json::json!("opus"));
-    assert_eq!(
-        payload.pointer("/targeted_retry/provider_fallback/to_provider"),
-        Some(&serde_json::json!("claude_acp"))
-    );
-    assert_eq!(
-        payload.pointer("/targeted_retry/provider_fallback/from_provider"),
-        Some(&serde_json::json!("gemini"))
     );
 }
 
@@ -18917,7 +18638,7 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
     let mut agent = make_agent_execution(stage_exec_id, AgentStatus::Completed);
     agent.id = agent_exec_id;
     agent.agent_id = "prepush_code_reviewer".into();
-    agent.provider = "gemini_acp".into();
+    agent.provider = "codex_acp".into();
     agent.completed_at = Some(now);
     agent_executions::insert(&pool, &agent).await.unwrap();
 
@@ -18970,8 +18691,8 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
                         "from_backend_profile_id": "claude_design_medium",
                         "from_provider": "claude_acp",
                         "reason": "current_catalog_binding_changed",
-                        "to_backend_profile_id": "gemini_review_pro",
-                        "to_provider": "gemini_acp"
+                        "to_backend_profile_id": "codex_architect_high",
+                        "to_provider": "codex_acp"
                     }
                 },
                 "p058_claimed": {

@@ -9222,7 +9222,7 @@ mod tests {
         let earlier_started = started - chrono::Duration::seconds(30);
         let zeta = make_agent_execution(stage_id, "zeta_writer", "claude", started);
         let alpha = make_agent_execution(stage_id, "alpha_writer", "codex", started);
-        let beta = make_agent_execution(stage_id, "beta_writer", "gemini", earlier_started);
+        let beta = make_agent_execution(stage_id, "beta_writer", "auggie", earlier_started);
         db::repos::agent_executions::insert(&pool, &zeta)
             .await
             .unwrap();
@@ -9249,7 +9249,7 @@ mod tests {
         insert_runtime_receipt(
             &pool,
             beta.id.to_string(),
-            "gemini",
+            "auggie",
             3,
             last_event_at_ms - 10_000,
         )
@@ -10783,6 +10783,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p079_repair_readback_preserves_historical_families() {
+        let pool = test_pool().await;
+        let idea_id = IdeaId::new();
+        let run_id = RunId::new();
+        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
+        let started_at = Utc::now();
+        let mut run = make_run(run_id, idea_id);
+        run.status = domain::run::RunStatus::Completed;
+        run.completed_at = Some(started_at);
+        runs::insert(&pool, &run).await.unwrap();
+        let mut stage =
+            make_stage_execution(run_id, "repair_readback", "Repair readback", started_at);
+        stage.status = domain::stage::StageStatus::Completed;
+        stage.completed_at = Some(started_at);
+        stages::insert(&pool, &stage).await.unwrap();
+
+        let cases = [
+            ("historical", "gemini", "gemini", "UNKNOWN", "UNKNOWN"),
+            ("test-fixture", "fixture", "fixture", "FIXTURE", "FIXTURE"),
+            ("distinct-families", "codex", "junie", "CODEX", "JUNIE"),
+        ];
+        for (role, provider, adapter, _, _) in cases {
+            let mut execution = make_agent_execution(stage.id, role, provider, started_at);
+            execution.status = domain::agent::AgentStatus::Completed;
+            execution.completed_at = Some(started_at);
+            db::repos::agent_executions::insert(&pool, &execution)
+                .await
+                .unwrap();
+            sqlx::query(
+                r#"
+                INSERT INTO output_contract_repair_events (
+                    repair_attempt_id, run_id, stage_execution_id, agent_execution_id,
+                    session_generation_id, role, provider_family, adapter_family,
+                    required_output_mode, initial_failure_class, status, presentation_category,
+                    final_output_settlement, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'session', ?, ?, ?, 'strict_structured',
+                          'missing_required_outputs', 'recovered', 'recovered',
+                          'valid_outputs_from_repair', ?, ?)
+                "#,
+            )
+            .bind(format!("repair-{role}"))
+            .bind(run_id.to_string())
+            .bind(stage.id.to_string())
+            .bind(execution.id.to_string())
+            .bind(role)
+            .bind(provider)
+            .bind(adapter)
+            .bind(started_at.to_rfc3339())
+            .bind(started_at.to_rfc3339())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        projections::rebuild_all_for_run(&pool, run_id)
+            .await
+            .unwrap();
+
+        let schema = build_schema(
+            pool.clone(),
+            make_command_handler(pool.clone()),
+            event_bus::new_bus(64),
+            auth::PrincipalTable::test_fixture(),
+            test_reporter(),
+        );
+        let response = schema
+            .execute(
+                Request::new(format!(
+                    r#"
+                    query {{
+                      stages(runId: "{run_id}") {{
+                        executions {{
+                          outputContractRepair {{
+                            role
+                            providerFamily
+                            provider_family: providerFamilyRaw
+                            adapterFamily
+                            adapter_family: adapterFamilyRaw
+                          }}
+                        }}
+                      }}
+                    }}
+                    "#
+                ))
+                .data(test_principal()),
+            )
+            .await;
+
+        assert!(response.errors.is_empty(), "query failed: {response:?}");
+        let json = response.data.into_json().unwrap();
+        let executions = json["stages"][0]["executions"].as_array().unwrap();
+        for (role, provider, adapter, classified_provider, classified_adapter) in cases {
+            let repair = executions
+                .iter()
+                .map(|execution| &execution["outputContractRepair"])
+                .find(|repair| repair["role"] == role)
+                .expect("repair evidence for role");
+            assert_eq!(repair["providerFamily"], classified_provider);
+            assert_eq!(repair["adapterFamily"], classified_adapter);
+            assert_eq!(repair["provider_family"], provider);
+            assert_eq!(repair["adapter_family"], adapter);
+        }
+    }
+
+    #[tokio::test]
     async fn execution_mcp_truth_contract_tests() {
         let pool = p043_test_pool().await;
         let idea_id = IdeaId::new();
@@ -11279,6 +11384,7 @@ mod tests {
         "claude_acp",
         "claude_agent",
         "claude_agent_acp",
+        // Historical provider identifiers must remain opaque in timeline readback.
         "gemini",
         "gemini_acp",
         "gemini_cli",
