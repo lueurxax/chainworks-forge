@@ -8,6 +8,7 @@ struct SettingsView: View {
     var onClearReturnRunID: (() -> Void)? = nil
     @State private var selectedSegment: Segment = .readiness
     @State private var showDiagnosticsDetail = false
+    @State private var antigravityInstallation: AntigravityInstallationReadback?
     
     enum Segment: String, CaseIterable {
         case readiness = "System readiness"
@@ -73,6 +74,11 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings-diagnostics-section")
             
             Section("Provider health") {
+                LabeledContent("Antigravity CLI", value: antigravityInstallation?.availabilityLabel ?? "Unknown")
+                if showDiagnosticsDetail, let path = antigravityInstallation?.path {
+                    LabeledContent("Antigravity executable", value: path)
+                        .textSelection(.enabled)
+                }
                 if let readback = runsModel.schedulerHealth, !readback.activeProviders.isEmpty {
                     ForEach(readback.activeProviders) { provider in
                         LabeledContent(provider.providerFamily, value: "\(provider.activeCount) active")
@@ -169,7 +175,9 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings-diagnostics-detail-toggle")
                 Button("Refresh readiness") {
                     Task {
-                        await runsModel.refreshDaemonLifecycle()
+                        async let daemon: Void = runsModel.refreshDaemonLifecycle()
+                        await refreshAntigravityInstallation()
+                        await daemon
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -177,6 +185,13 @@ struct SettingsView: View {
         }
         .listStyle(.inset)
         .accessibilityIdentifier("system-readiness-view")
+        .task { await refreshAntigravityInstallation() }
+    }
+
+    private func refreshAntigravityInstallation() async {
+        let result = try? await AntigravityInstallationReadback.fetch()
+        guard !Task.isCancelled else { return }
+        antigravityInstallation = result
     }
 
     private var providerSettingsView: some View {

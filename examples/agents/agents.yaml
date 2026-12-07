@@ -1611,7 +1611,7 @@ agents:
 
       Be concrete: call out where the proposal skips transitions, recovery paths, or mental model mismatches.
 
-      Output only the structured review contract with a numeric score from 0 to 10.
+      Output only the structured review contract with a numeric score from 0 to 10. Use a filesystem or edit tool to write the declared JSON artifact to the exact absolute output path supplied for this assignment before sending your final response.
 
       Prefer actionable suggestions over abstract taste."
   - id: proposal_reviewer_ui
@@ -1653,7 +1653,7 @@ agents:
 
       Flag places where the proposal is too vague to build a consistent interface.
 
-      Output only the structured review contract with a numeric score from 0 to 10.
+      Output only the structured review contract with a numeric score from 0 to 10. Use a filesystem or edit tool to write the declared JSON artifact to the exact absolute output path supplied for this assignment before sending your final response.
 
       Keep suggestions specific enough that the proposal writer can apply them directly."
   - id: proposal_reviewer_architect
@@ -1768,7 +1768,7 @@ agents:
       strong_repo_files: []
       strong_repo_symbols: []
       score_weights: *p060_score_weights
-    prompt: "Review the proposal as a macOS specialist. Focus on native macOS interaction patterns, SwiftUI/AppKit fit, accessibility, windowing, menus, keyboard workflows, and platform-specific UX risk. Output only the proposal_review_v1 contract."
+    prompt: "Review the proposal as a macOS specialist. Focus on native macOS interaction patterns, SwiftUI/AppKit fit, accessibility, windowing, menus, keyboard workflows, and platform-specific UX risk. Output only the proposal_review_v1 contract. Use a filesystem or edit tool to write the declared JSON artifact to the exact absolute output path supplied for this assignment before sending your final response."
   - id: proposal_reviewer_rust_architect
     title: Proposal Reviewer / Rust Architecture
     mode: proposal_review.rust_architecture

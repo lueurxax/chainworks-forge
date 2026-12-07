@@ -1,3 +1,4 @@
+use std::ffi::CString;
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -9,26 +10,41 @@ use crate::{ExecutionRequest, ResolvedMcpServerTransport};
 
 use super::{
     chainworks_meta_root_env_value, ensure_chainworks_meta_root_launch_dir,
-    provider_execution_root, AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard,
+    provider_execution_root, resolve_binary_path, AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec,
+    LaunchResourceGuard,
 };
 
 const BINARY_ENV_VAR: &str = "CHAINWORKS_ANTIGRAVITY_ACP_BINARY";
 const STRIPPED_ENV: [&str; 3] = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH"];
 
-pub struct AntigravityAdapter {
-    binary_path: String,
+pub struct AntigravityInstallation {
+    pub path: Option<String>,
+    pub available: bool,
 }
+
+#[derive(Default)]
+pub struct AntigravityAdapter;
 
 impl AntigravityAdapter {
     pub fn new() -> Self {
-        let binary_path = std::env::var(BINARY_ENV_VAR).unwrap_or_else(|_| "agy".to_string());
-        Self { binary_path }
+        Self
     }
-}
 
-impl Default for AntigravityAdapter {
-    fn default() -> Self {
-        Self::new()
+    pub fn installation() -> AntigravityInstallation {
+        let binary = std::env::var(BINARY_ENV_VAR).unwrap_or_else(|_| "agy".to_string());
+        let path = resolve_binary_path(&binary)
+            // Pin relative overrides and PATH entries in the daemon's cwd.
+            .and_then(|path| std::path::absolute(path).ok())
+            .filter(|path| path.is_file())
+            .and_then(|path| path.into_os_string().into_string().ok());
+        let available = path.as_deref().is_some_and(|path| {
+            let Ok(path) = CString::new(path) else {
+                return false;
+            };
+            // SAFETY: CString supplies a live, NUL-terminated executable path.
+            unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+        });
+        AntigravityInstallation { path, available }
     }
 }
 
@@ -43,13 +59,17 @@ impl AcpAdapter for AntigravityAdapter {
         req: &ExecutionRequest,
         _resources: &mut LaunchResourceGuard,
     ) -> Result<AcpLaunchSpec> {
-        if self.binary_path.is_empty() {
-            bail!("Antigravity binary path is empty. Set {BINARY_ENV_VAR} or put agy on PATH.");
-        }
+        let installation = Self::installation();
+        let executable = installation
+            .path
+            .filter(|_| installation.available)
+            .with_context(|| {
+                format!("Antigravity executable is unavailable. Set {BINARY_ENV_VAR} or put agy on the daemon PATH.")
+            })?;
         validate_account_settings()?;
 
         let execution_root = provider_execution_root(req)?;
-        let mut launch = AcpLaunchSpec::new(&self.binary_path).with_arg("acp");
+        let mut launch = AcpLaunchSpec::new(executable).with_arg("acp");
         if req.mcp_servers.iter().any(|server| {
             matches!(
                 server.transport,

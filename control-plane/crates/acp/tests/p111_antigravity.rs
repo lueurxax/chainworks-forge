@@ -26,6 +26,7 @@ def record(event):
         print(json.dumps(event), file=out)
 
 record({"launch": True, "args": sys.argv[1:], "cwd": os.getcwd(),
+        "executable": os.path.realpath(sys.argv[0]),
         "home": os.environ.get("HOME"),
         "removed": [key for key in credentials if key not in os.environ]})
 
@@ -146,6 +147,43 @@ fn p111_antigravity_runtime_uses_account_and_launch_contract() {
     }
 }
 
+#[test]
+fn p111_antigravity_pins_relative_override_and_path_before_probe_and_launch() {
+    for use_override in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let binary = root.join("relative-bin").join("agy");
+        std::fs::create_dir(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, FIXTURE).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut path = vec!["relative-bin".into()];
+        path.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        let mut process = Command::new(std::env::current_exe().unwrap());
+        process
+            .args(["--exact", "p111_fixture_child", "--ignored", "--nocapture"])
+            .current_dir(&root)
+            .env("CHAINWORKS_P111_TEST_CASE", "ok")
+            .env("CHAINWORKS_P111_TEST_CAPTURE", root.join("calls.jsonl"))
+            .env("CHAINWORKS_P111_EXPECTED_EXECUTABLE", &binary)
+            .env("HOME", root.join("home"))
+            .env("PATH", std::env::join_paths(path).unwrap());
+        if use_override {
+            process.env("CHAINWORKS_ANTIGRAVITY_ACP_BINARY", "relative-bin/agy");
+        } else {
+            process.env_remove("CHAINWORKS_ANTIGRAVITY_ACP_BINARY");
+        }
+        let output = process.output().unwrap();
+        assert!(
+            output.status.success(),
+            "use_override={use_override}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+}
+
 #[derive(Default)]
 struct FixtureLease {
     attached: AtomicUsize,
@@ -189,6 +227,15 @@ async fn p111_fixture_child() {
     let meta = workspace.join(".chainworks");
     for path in [&workspace, &worktree, &meta] {
         std::fs::create_dir(path).unwrap();
+    }
+
+    let expected_executable = std::env::var_os("CHAINWORKS_P111_EXPECTED_EXECUTABLE");
+    if expected_executable.is_some() {
+        let competing_binary = worktree.join("relative-bin").join("agy");
+        std::fs::create_dir(competing_binary.parent().unwrap()).unwrap();
+        std::fs::write(&competing_binary, FIXTURE).unwrap();
+        std::fs::set_permissions(&competing_binary, std::fs::Permissions::from_mode(0o700))
+            .unwrap();
     }
 
     let case = std::env::var("CHAINWORKS_P111_TEST_CASE").unwrap();
@@ -328,6 +375,9 @@ async fn p111_fixture_child() {
         };
         assert_eq!(launch["args"], expected_args);
         assert_eq!(launch["cwd"], json!(worktree));
+        if let Some(expected) = &expected_executable {
+            assert_eq!(launch["executable"], json!(expected.to_str().unwrap()));
+        }
         assert_eq!(launch["home"], json!(root.join("home")));
         assert_eq!(
             launch["removed"],

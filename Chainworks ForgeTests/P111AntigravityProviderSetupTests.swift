@@ -33,76 +33,55 @@ struct P111AntigravityProviderSetupTests {
     }
 
     @Test
-    func healthUsesInheritedPathBeforeHomeFallbacks() async throws {
+    func healthReportsTheDaemonInstallationEvenWhenTheAppCannotResolveItsPath() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let inherited = try makeBinary(at: "inherited/agy", in: directory)
-        _ = try makeBinary(at: ".local/bin/agy", in: directory)
-        let environment = ["HOME": directory.path, "PATH": inherited.deletingLastPathComponent().path]
+        let appBinary = directory.appendingPathComponent("app-agy")
+        try Data().write(to: appBinary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appBinary.path)
+        let daemonPath = directory.appendingPathComponent("daemon-agy").path
+        #expect(FileManager.default.isExecutableFile(atPath: appBinary.path))
+        #expect(!FileManager.default.fileExists(atPath: daemonPath))
 
-        let healthy = await health(environment: environment)
-        #expect(healthy.status == .healthy)
-        #expect(healthy.summary.contains(inherited.path))
-        #expect(healthy.blockingIssues.isEmpty)
-
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: inherited.path)
-        let blocked = await health(environment: environment)
-        #expect(blocked.status == .degraded)
-        #expect(blocked.blockingIssues.first?.contains(inherited.path) == true)
-    }
-
-    @Test
-    func healthHonorsExplicitExecutableWithoutFallingBack() async throws {
-        let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let defaultBinary = try makeBinary(at: "inherited/agy", in: directory)
-        let configuredBinary = try makeBinary(at: "custom bin/antigravity", in: directory)
-        var environment = [
-            "HOME": directory.path,
-            "PATH": defaultBinary.deletingLastPathComponent().path,
-            "CHAINWORKS_ANTIGRAVITY_ACP_BINARY": configuredBinary.path,
-        ]
-
-        let healthy = await health(environment: environment)
-        #expect(healthy.status == .healthy)
-        #expect(healthy.summary.contains(configuredBinary.path))
-
-        environment["CHAINWORKS_ANTIGRAVITY_ACP_BINARY"] = configuredBinary.deletingLastPathComponent().path
-        #expect(await health(environment: environment).status == .degraded)
-
-        environment["CHAINWORKS_ANTIGRAVITY_ACP_BINARY"] = ""
-        #expect(await health(environment: environment).status == .degraded)
-    }
-
-    @Test
-    func healthFindsDaemonHomeFallbackWithoutNpmGlobalPrecedence() async throws {
-        let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        _ = try makeBinary(at: ".npm-global/bin/agy", in: directory)
-        let cargo = try makeBinary(at: ".cargo/bin/agy", in: directory)
-        let snapshot = await health(environment: ["HOME": directory.path, "PATH": ""])
-
+        let snapshot = await health(try daemonInstallation(path: daemonPath, available: true))
         #expect(snapshot.status == .healthy)
-        #expect(snapshot.summary.contains(cargo.path))
+        #expect(snapshot.summary.contains(daemonPath))
     }
 
     @Test
-    func healthRejectsAntigravityAPIKeyConfiguration() async throws {
-        let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let binary = try makeBinary(at: ".local/bin/agy", in: directory)
-        let environment = ["HOME": directory.path, "PATH": binary.deletingLastPathComponent().path]
-        let snapshot = await health(environment: environment, authMode: .apiKey)
+    func healthReportsTheDaemonExecutableAsUnavailable() async throws {
+        let path = "/test/daemon/agy"
+        let snapshot = await health(try daemonInstallation(path: path, available: false))
+        #expect(snapshot.status == .degraded)
+        #expect(snapshot.blockingIssues.first?.contains(path) == true)
+    }
 
+    @Test
+    func healthDoesNotInferInstallationWhenDaemonReadbackFails() async {
+        let snapshot = await health(#"{"errors":[{"message":"daemonStatus field unavailable"}]}"#)
+        #expect(snapshot.status == .unavailable)
+        #expect(!snapshot.blockingIssues.isEmpty)
+    }
+
+    @Test
+    func healthRejectsAntigravityAPIKeyConfiguration() async {
+        let snapshot = await health("", authMode: .apiKey)
         #expect(snapshot.status == .degraded)
         #expect(snapshot.blockingIssues.first?.contains("signed-in Antigravity account") == true)
     }
 
+    private func daemonInstallation(path: String, available: Bool) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "data": ["daemonStatus": ["antigravityInstallation": ["path": path, "available": available]]],
+        ])
+        return String(decoding: data, as: UTF8.self)
+    }
+
     private func health(
-        environment: [String: String],
+        _ response: String,
         authMode: ProviderAuthMode = .none
     ) async -> ProviderHealthSnapshot {
-        await AntigravityACPProviderAdapter(environment: environment).verify(
+        await AntigravityACPProviderAdapter(transport: InstallationFixture(response: response)).verify(
             provider: ConfiguredProvider(
                 family: .antigravityACP,
                 displayName: "Antigravity CLI",
@@ -113,20 +92,21 @@ struct P111AntigravityProviderSetupTests {
         )
     }
 
-    private func makeBinary(at relativePath: String, in directory: URL) throws -> URL {
-        let binary = directory.appendingPathComponent(relativePath)
-        try FileManager.default.createDirectory(
-            at: binary.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data().write(to: binary)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
-        return binary
-    }
-
     private func temporaryDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
+    }
+}
+
+private struct InstallationFixture: P031GraphQLReadTransport {
+    let response: String
+
+    func send(_ request: P031GraphQLReadRequest) async throws -> Data {
+        #expect(!response.isEmpty)
+        #expect(request.operationKind == .query)
+        #expect(request.document.contains("daemonStatus"))
+        #expect(request.document.contains("antigravityInstallation"))
+        return Data(response.utf8)
     }
 }
