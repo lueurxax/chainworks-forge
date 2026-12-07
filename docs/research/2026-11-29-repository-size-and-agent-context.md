@@ -310,3 +310,11 @@ GraphQL now has one approval-settlement path for its three resolver surfaces and
 | Share immutable SQL fence and migration fragments through a Rust materializer | 614,545 | 1,013 | 544,472 |
 
 The materializer reconstructs thirteen original migration paths and verifies their frozen SHA-384 SQLx checksums. All 102 migrations retain their original bytes. DB builds prepare the sources before SQLx embeds them, and the domain inventory test prepares its own raw SQL scan. Independent checks cover concurrent writers, unchanged mtimes, damaged outputs, corrupt sources and stale temporary files. An original-Git version-101 database upgrades to 102 with its historical data. Production builds use Rust and the existing SHA-2 dependency.
+
+## One P041 control-file owner, December 7
+
+| Change | Physical lines | Net removed | Code lines |
+| --- | ---: | ---: | ---: |
+| Replace the test-only Rust protocol mirror and repeated gate writers with the actual Python gate owner | 613,967 | 578 | 544,102 |
+
+The original ten Cargo selectors retain independent literal expectations through a test-only bridge, with a new native-owner regression. Typed Rust marker readback and WAL checkpoint behavior remain unchanged. The gate now records its long-lived Bash owner and reads Darwin's actual process-birth structure. Signal, timeout, descendant-drain, boundary and durability checks cover the real gate. All 643 engine unit tests, managed workspace all-targets checks and guardrails pass. P041 integration retains the same 18 passing tests and three existing replay failures before and after this change; their missing pinned policy and later fixture/runtime-authority drift are separate from the control-file refactor.
