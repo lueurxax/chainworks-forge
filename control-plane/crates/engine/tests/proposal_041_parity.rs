@@ -12,12 +12,14 @@ use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{AgentExecutionId, IdeaId, RunId};
 use engine::command_handler::{CommandHandler, CommandResult};
 use engine::event_bus;
-use engine::parity_control::{
-    evaluate_reclaim_decision, is_owner_stalled, write_atomic_json, write_pre_cleanup_publication,
-    InterruptionMarker, LeaseRecord, ParityControlRoot, ReclaimMarker, ReleaseMarker,
-    TimeoutMarker, REQUIRED_COMPARISON_SURFACES, REQUIRED_FIXTURES,
-};
+#[path = "support/parity_control_bridge.rs"]
+mod parity_control;
 use engine::work_queue::WorkQueue;
+use parity_control::{
+    evaluate_reclaim_decision, is_owner_stalled, write_atomic_json, write_pre_cleanup_publication,
+    InterruptionMarker, ParityControlRoot, TimeoutMarker, REQUIRED_COMPARISON_SURFACES,
+    REQUIRED_FIXTURES,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -1192,7 +1194,7 @@ async fn replay_fixture_with_mode(fixture_id: &str, mode: ReplayMode) -> Result<
 
     // WAL checkpoint before handoff: ensure subsequent readback pools opened
     // on the same DB path see a fully checkpointed snapshot (P041 B-10).
-    engine::parity_control::wal_checkpoint_before_readback(&pool)
+    parity_control::wal_checkpoint_before_readback(&pool)
         .await
         .with_context(|| format!("WAL checkpoint for fixture {fixture_id}"))?;
 
@@ -2492,158 +2494,10 @@ fn remove_abandoned_sqlite(db_path: &Path) -> Result<()> {
 
 /// Verify the parity-control directory infrastructure: init, .metadata_never_index,
 /// atomic lease write + readback, reclaim marker lifecycle, and marker schema versions.
-/// Exercises ParityControlRoot.write_lease / read_lease / write_reclaim_marker /
-/// write_interruption_marker / write_timeout_marker / write_release_marker.
+/// Exercises the gate-owned Python implementation through the original Cargo selector.
 #[test]
 fn proposal_041_parity_control_directory_and_atomic_write_contract() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let ctrl = ParityControlRoot::new(temp.path().join("parity-control"));
-
-    // init creates directory and .metadata_never_index
-    ctrl.init()?;
-    assert!(
-        ctrl.root().join(".metadata_never_index").is_file(),
-        ".metadata_never_index must be placed after init"
-    );
-
-    // Lease write + readback preserves all required fields
-    let lease = LeaseRecord::new(
-        std::process::id(),
-        1_700_000_000_000_u64,
-        "testhost",
-        "abc123commit",
-        "def456tree",
-        "gen-parity-control-test",
-    );
-    assert_eq!(lease.schema_version, "parity-control-lease.v1");
-    assert_eq!(lease.control_sequence, 0);
-    ctrl.write_lease(&lease)?;
-
-    let read_back = ctrl
-        .read_lease()?
-        .expect("lease.json must be readable after write");
-    assert_eq!(read_back.schema_version, "parity-control-lease.v1");
-    assert_eq!(read_back.pid, lease.pid);
-    assert_eq!(read_back.process_birth_unix_ms, 1_700_000_000_000);
-    assert_eq!(read_back.hostname, "testhost");
-    assert_eq!(read_back.commit_sha, "abc123commit");
-    assert_eq!(read_back.tree_id, "def456tree");
-    assert_eq!(
-        read_back.publication_generation_id,
-        "gen-parity-control-test"
-    );
-    assert_eq!(read_back.control_sequence, 0);
-
-    // Atomic write leaves no .tmp residue
-    let tmp_files: Vec<_> = fs::read_dir(ctrl.root())?
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .map(|n| n.ends_with(".tmp"))
-                .unwrap_or(false)
-        })
-        .collect();
-    assert!(
-        tmp_files.is_empty(),
-        "no .tmp files may remain after atomic write"
-    );
-
-    // Reclaim marker: blocked_manual_recovery (Case B — missing pgid metadata)
-    let marker_b = ReclaimMarker::blocked_manual_recovery(
-        &lease,
-        true,  // missing_pgid_metadata
-        false, // observable_descendants
-        Some(ctrl.root().to_string_lossy().to_string()),
-        1,       // observation_count: 1 for Case B (no pgid metadata → no wait)
-        120_000, // freshness_window_ms
-        "Case B: pgid metadata missing after abnormal exit",
-    );
-    assert_eq!(marker_b.overall_status, "blocked_manual_recovery");
-    assert_eq!(marker_b.schema_version, "parity-control-reclaim-marker.v1");
-    assert!(marker_b.missing_pgid_metadata);
-    ctrl.write_reclaim_marker(&marker_b)?;
-
-    let marker_rb = ctrl
-        .read_reclaim_marker()?
-        .expect("reclaim-marker.json must be readable");
-    assert_eq!(marker_rb.overall_status, "blocked_manual_recovery");
-    assert_eq!(marker_rb.abandoned_generation_id, "gen-parity-control-test");
-    assert!(
-        marker_rb.preserved_generation_root.is_some(),
-        "blocked_manual_recovery must carry preserved_generation_root"
-    );
-    assert_eq!(marker_rb.observation_count, 1);
-
-    // Reclaim marker: reclaim_allowed (Case D — absence proven)
-    let marker_d = ReclaimMarker::reclaim_allowed(&lease, None);
-    assert_eq!(marker_d.overall_status, "reclaim_allowed");
-    ctrl.write_reclaim_marker(&marker_d)?;
-    let marker_d_rb = ctrl
-        .read_reclaim_marker()?
-        .expect("reclaim-marker.json must be updated to reclaim_allowed");
-    assert_eq!(marker_d_rb.overall_status, "reclaim_allowed");
-
-    // Interruption marker
-    let int_marker = InterruptionMarker::new("gen-parity-control-test", "SIGTERM");
-    assert_eq!(
-        int_marker.schema_version,
-        "parity-control-interruption-marker.v1"
-    );
-    assert_eq!(int_marker.overall_status, "blocked_interrupted");
-    ctrl.write_interruption_marker(&int_marker)?;
-    assert!(ctrl.interruption_marker_path().is_file());
-
-    // Timeout marker
-    let timeout_marker = TimeoutMarker::new("gen-parity-control-test", false);
-    assert_eq!(
-        timeout_marker.schema_version,
-        "parity-control-timeout-marker.v1"
-    );
-    assert_eq!(timeout_marker.overall_status, "blocked_timeout");
-    ctrl.write_timeout_marker(&timeout_marker)?;
-    assert!(ctrl.timeout_marker_path().is_file());
-
-    // Release marker
-    let release_marker = ReleaseMarker::ready("gen-parity-control-test");
-    assert_eq!(
-        release_marker.schema_version,
-        "parity-control-release-marker.v1"
-    );
-    assert_eq!(release_marker.overall_status, "ready_same_tree_verified");
-    assert!(release_marker.descendant_quiescent);
-    ctrl.write_release_marker(&release_marker)?;
-    assert!(ctrl.release_marker_path().is_file());
-
-    // Reclaim decision function is consistent with actual marker states
-    assert_eq!(
-        evaluate_reclaim_decision(true, true, true),
-        "blocked_in_progress"
-    );
-    assert_eq!(
-        evaluate_reclaim_decision(false, false, false),
-        "blocked_manual_recovery"
-    );
-    assert_eq!(
-        evaluate_reclaim_decision(false, true, false),
-        "blocked_manual_recovery"
-    );
-    assert_eq!(
-        evaluate_reclaim_decision(false, true, true),
-        "reclaim_allowed"
-    );
-
-    // Stale-owner detection
-    assert!(
-        is_owner_stalled(1_000_000, 5, 1_000_000, 5),
-        "two stale obs must escalate"
-    );
-    assert!(
-        !is_owner_stalled(1_000_000, 5, 2_000_000, 6),
-        "fresh second obs must not escalate"
-    );
-
-    Ok(())
+    parity_control::run_control_test("directory_contract")
 }
 
 // ─── Phase B: pre-cleanup publication contract ───────────────────────────────
@@ -2831,7 +2685,6 @@ fn proposal_041_gate_script_enforces_process_group_deadline_and_boundary_contrac
         );
     }
     for token in [
-        "def _darwin_fullfsync",
         "signal.signal(signal.SIGINT",
         "signal.signal(signal.SIGTERM",
         "_write_interruption_marker",
@@ -2842,6 +2695,22 @@ fn proposal_041_gate_script_enforces_process_group_deadline_and_boundary_contrac
             "P041 supervisor missing interruption/durability token {token:?}"
         );
     }
+
+    let control = fs::read_to_string(workspace_root().join("scripts/parity/p041_control.py"))?;
+    for token in [
+        "def _fullfsync",
+        "libc.fcntl(fd, 51)",
+        "tempfile.mkstemp(",
+        "os.fsync(handle.fileno())",
+        "os.replace(temporary, path)",
+        "os.fsync(directory)",
+    ] {
+        assert!(
+            control.contains(token),
+            "P041 shared control owner missing durability token {token:?}"
+        );
+    }
+    assert!(script.contains("p041_control.atomic_json"));
 
     let guard_pos = p041_block
         .find("def _validate_p041_target_boundary")

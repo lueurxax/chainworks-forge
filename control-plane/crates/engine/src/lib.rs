@@ -20,6 +20,7 @@ pub mod mcp;
 pub mod mediation;
 pub mod orchestrator;
 pub mod p058_deadline_resume;
+#[cfg(test)]
 pub mod parity_control;
 pub mod preflight;
 pub mod proposal_review_router;

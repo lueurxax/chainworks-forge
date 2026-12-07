@@ -16,6 +16,8 @@ if [[ -n "${CHAINWORKS_TEST_GATE_ROOT_DIR:-}" ]]; then
 else
   ROOT_DIR="$DEFAULT_ROOT_DIR"
 fi
+export CHAINWORKS_P041_HELPERS="$ROOT_DIR/scripts/parity"
+export P041_GATE_OWNER_PID="$$"
 if [[ -f "$ROOT_DIR/scripts/cargo-cache-env.sh" ]]; then
   CHAINWORKS_CARGO_CACHE_REPO_ROOT="$ROOT_DIR"
   CHAINWORKS_CARGO_WRAPPER=0
@@ -947,46 +949,13 @@ def _target_boundary_is_safe(path: Path) -> bool:
     except OSError:
         return False
 
-def _darwin_fullfsync(fd: int) -> bool:
-    if sys.platform != "darwin":
-        return False
-    try:
-        import ctypes
-        import ctypes.util
-
-        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-        return libc.fcntl(fd, 51) == 0
-    except Exception:
-        return False
+sys.path.insert(0, os.environ["CHAINWORKS_P041_HELPERS"])
+import p041_control
 
 def _atomic_json(path: Path, value: dict) -> None:
     if not _target_boundary_is_safe(path):
         raise SystemExit(f"proposal-041: refusing write outside control-plane/target: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            json.dump(value, handle, indent=2)
-            handle.write("\n")
-            handle.flush()
-            raw_fd = handle.fileno()
-            if not _darwin_fullfsync(raw_fd):
-                os.fsync(raw_fd)
-        os.replace(tmp, path)
-        try:
-            dir_fd = os.open(str(path.parent), os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass
-    finally:
-        try:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        except OSError:
-            pass
+    p041_control.atomic_json(path, value)
 
 def _read_json(path: Path):
     try:
@@ -1021,27 +990,16 @@ def _write_current_step(pgid=None) -> None:
     _atomic_json(current_step_path, step)
 
 def _write_timeout_marker(pgid, descendant_absent: bool) -> None:
-    _atomic_json(timeout_marker_path, {
-        "schema_version": "parity-control-timeout-marker.v1",
-        "overall_status": "blocked_timeout",
-        "generation_id": os.environ.get("P041_PUBLICATION_GENERATION_ID", ""),
-        "active_fixture": os.environ.get("P041_STEP_FIXTURE") or None,
-        "active_surface": os.environ.get("P041_STEP_SURFACE") or None,
-        "descendant_pgid": pgid,
-        "descendant_absent": descendant_absent,
-        "written_at_unix_ms": int(time.time() * 1000),
-    })
+    _atomic_json(timeout_marker_path, p041_control.timeout_marker(
+        os.environ.get("P041_PUBLICATION_GENERATION_ID", ""), descendant_absent,
+        os.environ.get("P041_STEP_FIXTURE") or None,
+        os.environ.get("P041_STEP_SURFACE") or None, pgid,
+    ))
 
 def _write_interruption_marker(pgid, descendant_absent: bool, signal_name: str) -> None:
-    _atomic_json(interruption_marker_path, {
-        "schema_version": "parity-control-interruption-marker.v1",
-        "overall_status": "blocked_interrupted",
-        "generation_id": os.environ.get("P041_PUBLICATION_GENERATION_ID", ""),
-        "signal": signal_name,
-        "descendant_pgid": pgid,
-        "descendant_absent": descendant_absent,
-        "written_at_unix_ms": int(time.time() * 1000),
-    })
+    _atomic_json(interruption_marker_path, p041_control.interruption_marker(
+        os.environ.get("P041_PUBLICATION_GENERATION_ID", ""), signal_name, pgid, descendant_absent,
+    ))
 
 def _write_status_publication(status: str, reason: str) -> None:
     generation_id = os.environ.get("P041_PUBLICATION_GENERATION_ID", "")
@@ -1056,44 +1014,10 @@ def _write_status_publication(status: str, reason: str) -> None:
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "gate": "./scripts/test-gate.sh proposal-041",
     }
-    detail = {
-        "schema_version": "p031-p041-parity-evidence.v1",
-        "overall_status": status,
-        "publication_generation_id": generation_id,
-        "publication_state": "diagnostic_blocked",
-        "required_fixtures": [
-            "proposal-loop-basic",
-            "implementation-refine-review",
-            "approval-pause-resume",
-            "retry-recovery-flow",
-            "cancelled-or-blocked-run",
-            "terminal-report-evidence",
-            "projection-readback-surface",
-        ],
-        "required_surfaces": [
-            "canonical_domain_state",
-            "projections",
-            "graphql_readback",
-            "mcp_report_readback",
-            "artifact_identity",
-            "operator_summary",
-        ],
-        "fixtures": [],
-        "blocking_reasons": [reason],
-        "missing_evidence": [],
-        "provenance": provenance,
-    }
-    row = {
-        "schema_version": "p031-phase-0-runtime-manifest-row.v1",
-        "id": "p041_parity_evidence",
-        "runtime_detail_path": "control-plane/target/parity/publication/current/p031-p041-parity-evidence.json",
-        "reference_detail_path": "docs/reference/p031-p041-parity-evidence.json",
-        "validation_status": status,
-        "publication_state": "diagnostic_blocked",
-        "publication_generation_id": generation_id,
-        "detail_schema_version": "p031-p041-parity-evidence.v1",
-        "provenance": provenance,
-    }
+    detail, row = p041_control.pre_cleanup_publication(generation_id, provenance)
+    detail.update(overall_status=status, publication_state="diagnostic_blocked",
+                  fixtures=[], blocking_reasons=[reason])
+    row.update(validation_status=status, publication_state="diagnostic_blocked")
     _atomic_json(publication_current_root / "p031-p041-parity-evidence.json", detail)
     _atomic_json(publication_current_root / "p031-phase-0-manifest-row.json", row)
 
@@ -1218,37 +1142,10 @@ except (json.JSONDecodeError, OSError):
 lease['heartbeat_unix_ms'] = int(time.time() * 1000)
 lease['control_sequence'] = int(lease.get('control_sequence', 1)) + 1
 
-fd, tmp = tempfile.mkstemp(prefix='.lease.', suffix='.tmp', dir=str(ctrl))
-try:
-    with os.fdopen(fd, 'w') as h:
-        json.dump(lease, h, indent=2)
-        h.write('\n')
-        h.flush()
-        raw_fd = h.fileno()
-        if sys.platform == 'darwin':
-            try:
-                libc = ctypes.CDLL(ctypes.util.find_library('c'), use_errno=True)
-                if libc.fcntl(raw_fd, 51) != 0:
-                    os.fsync(raw_fd)
-            except Exception:
-                os.fsync(raw_fd)
-        else:
-            os.fsync(raw_fd)
-    os.replace(tmp, str(lease_path))
-    try:
-        dfd = os.open(str(ctrl), os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except OSError:
-        pass
-finally:
-    try:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-    except OSError:
-        pass
+sys.path.insert(0, os.environ['CHAINWORKS_P041_HELPERS'])
+import p041_control
+p041_control.atomic_json(lease_path, lease)
+
 "
 }
 
@@ -1281,37 +1178,9 @@ def _atomic_current_step(ctrl, step, surface):
         'heartbeat_unix_ms': int(time.time() * 1000),
     }
     target = ctrl / 'current-step.json'
-    fd, tmp = tempfile.mkstemp(prefix='.current-step.', suffix='.tmp', dir=str(ctrl))
-    try:
-        with os.fdopen(fd, 'w') as h:
-            json.dump(data, h, indent=2)
-            h.write('\n')
-            h.flush()
-            raw_fd = h.fileno()
-            if sys.platform == 'darwin':
-                try:
-                    libc = ctypes.CDLL(ctypes.util.find_library('c'), use_errno=True)
-                    if libc.fcntl(raw_fd, 51) != 0:
-                        os.fsync(raw_fd)
-                except Exception:
-                    os.fsync(raw_fd)
-            else:
-                os.fsync(raw_fd)
-        os.replace(tmp, str(target))
-        try:
-            dfd = os.open(str(ctrl), os.O_RDONLY)
-            try:
-                os.fsync(dfd)
-            finally:
-                os.close(dfd)
-        except OSError:
-            pass
-    finally:
-        try:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        except OSError:
-            pass
+    sys.path.insert(0, os.environ['CHAINWORKS_P041_HELPERS'])
+    import p041_control
+    p041_control.atomic_json(target, data)
 
 _atomic_current_step(
     Path('target/parity-control'),
@@ -3857,86 +3726,20 @@ for _check_path, _label in (
 ):
     _validate_p041_target_boundary(_check_path, _label)
 
+sys.path.insert(0, os.environ["CHAINWORKS_P041_HELPERS"])
+import p041_control
+
 for root in (parity_root, control_root, current_root, generation_root):
     root.mkdir(parents=True, exist_ok=True)
 for root in (parity_root, control_root):
-    (root / ".metadata_never_index").touch()
+    p041_control.init_root(root)
 
-def _get_process_birth_unix_ms(pid: int) -> int:
-    """Return process birth time in Unix ms via proc_pidinfo on Darwin.
-
-    Falls back to current wall-clock time on non-Darwin or if proc_pidinfo
-    is unavailable. Per proposal Section 6.3, ps is forbidden.
-    """
-    if sys.platform == "darwin":
-        try:
-            import ctypes, ctypes.util, struct
-            libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-            # struct proc_bsdinfo layout (first two timing fields):
-            # pbi_start_tvsec (uint64) at offset 168, pbi_start_tvusec (uint32) at offset 176
-            # We allocate the full struct size (416 bytes) and read start time fields.
-            PROC_PIDTBSDINFO = 3
-            buf_size = 416
-            buf = ctypes.create_string_buffer(buf_size)
-            ret = libc.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, buf, buf_size)
-            if ret >= buf_size:
-                # pbi_start_tvsec is at offset 168 (uint64_t), pbi_start_tvusec at 176 (uint32_t)
-                sec = struct.unpack_from("<Q", buf, 168)[0]
-                usec = struct.unpack_from("<I", buf, 176)[0]
-                ms = sec * 1000 + usec // 1000
-                if ms > 0:
-                    return ms
-        except Exception:
-            pass
-    return int(time.time() * 1000)
-
-def _darwin_fullfsync(fd: int) -> bool:
-    """Try F_FULLFSYNC on Darwin; return True if successful."""
-    try:
-        import ctypes, ctypes.util
-        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-        F_FULLFSYNC = 51  # Darwin-specific fcntl cmd
-        return libc.fcntl(fd, F_FULLFSYNC) == 0
-    except Exception:
-        return False
+def _get_process_birth_unix_ms(pid: int):
+    return p041_control.process_birth(pid)
 
 def atomic_json(path, value):
-    """Write value as pretty JSON via same-dir temp + durable flush + atomic rename.
-
-    Satisfies the durable-write contract (Section 6.3): temp file in the same
-    directory (same-volume rule), durable flush (F_FULLFSYNC on Darwin, fsync
-    fallback), atomic rename, best-effort parent-dir fsync.
-    """
     _validate_p041_target_boundary(path.parent, f"{path.parent}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            json.dump(value, handle, indent=2)
-            handle.write("\n")
-            handle.flush()
-            raw_fd = handle.fileno()
-            if sys.platform == "darwin":
-                if not _darwin_fullfsync(raw_fd):
-                    os.fsync(raw_fd)
-            else:
-                os.fsync(raw_fd)
-        os.replace(tmp, path)
-        # Best-effort parent-dir durability barrier.
-        try:
-            dir_fd = os.open(str(path.parent), os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass
-    finally:
-        try:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        except OSError:
-            pass
+    p041_control.atomic_json(path, value)
 
 provenance = {
     "commit_sha": commit_sha,
@@ -3947,55 +3750,7 @@ provenance = {
     "generated_at": now_iso,
     "gate": "./scripts/test-gate.sh proposal-041",
 }
-fixtures = [
-    "proposal-loop-basic",
-    "implementation-refine-review",
-    "approval-pause-resume",
-    "retry-recovery-flow",
-    "cancelled-or-blocked-run",
-    "terminal-report-evidence",
-    "projection-readback-surface",
-]
-surfaces = [
-    "canonical_domain_state",
-    "projections",
-    "graphql_readback",
-    "mcp_report_readback",
-    "artifact_identity",
-    "operator_summary",
-]
-detail = {
-    "schema_version": "p031-p041-parity-evidence.v1",
-    "overall_status": "blocked_in_progress",
-    "publication_generation_id": generation_id,
-    "publication_state": "revoked_for_rerun",
-    "required_fixtures": fixtures,
-    "required_surfaces": surfaces,
-    "fixtures": [
-        {
-            "fixture_id": fixture_id,
-            "report_path": f"control-plane/target/parity/reports/{generation_id}/{fixture_id}/behavioral-diff-report.json",
-            "replay_path": f"control-plane/target/parity/work/{generation_id}/{fixture_id}/server-replay.json",
-            "shadow_report_path": f"control-plane/target/parity/shadow/{generation_id}/{fixture_id}/live-shadow-report.json",
-            "verdict": "blocked_in_progress",
-        }
-        for fixture_id in fixtures
-    ],
-    "blocking_reasons": ["rerun_in_progress"],
-    "missing_evidence": [],
-    "provenance": provenance,
-}
-row = {
-    "schema_version": "p031-phase-0-runtime-manifest-row.v1",
-    "id": "p041_parity_evidence",
-    "runtime_detail_path": "control-plane/target/parity/publication/current/p031-p041-parity-evidence.json",
-    "reference_detail_path": "docs/reference/p031-p041-parity-evidence.json",
-    "validation_status": "blocked_in_progress",
-    "publication_state": "revoked_for_rerun",
-    "publication_generation_id": generation_id,
-    "detail_schema_version": "p031-p041-parity-evidence.v1",
-    "provenance": provenance,
-}
+detail, row = p041_control.pre_cleanup_publication(generation_id, provenance)
 
 def _publish_blocked_manual_recovery(reason: str) -> None:
     """Publish blocked_manual_recovery runtime row+detail to current/ before an early exit.
@@ -4064,35 +3819,18 @@ def _preserved_generation_root(gen_id: str):
     candidate = Path("target/parity/publication/generations") / gen_id
     return str(candidate) if candidate.exists() else None
 
-def _write_reclaim_marker(
-    abandoned_lease: dict,
-    overall_status: str,
-    observation_count: int,
-    freshness_window_ms: int,
-    missing_pgid_metadata: bool,
-    observable_descendants: bool,
-    diagnostic_message: str,
-) -> None:
-    old_pgid = int(abandoned_lease.get("pgid", 0) or 0)
+def _write_reclaim_marker(abandoned_lease, overall_status, observation_count, freshness_window_ms,
+                          missing_pgid_metadata, observable_descendants, diagnostic_message):
     old_gen = abandoned_lease.get("publication_generation_id", "unknown")
-    atomic_json(_reclaim_marker_path, {
-        "schema_version": "parity-control-reclaim-marker.v1",
-        "overall_status": overall_status,
-        "abandoned_generation_id": old_gen,
-        "preserved_generation_root": _preserved_generation_root(old_gen),
-        "owner_pid": int(abandoned_lease.get("pid", 0) or 0),
-        "owner_process_birth_unix_ms": int(abandoned_lease.get("process_birth_unix_ms", 0) or 0),
-        "owner_pgid": old_pgid if old_pgid > 0 else None,
-        "owner_hostname": abandoned_lease.get("hostname", "unknown"),
-        "owner_last_heartbeat_unix_ms": int(abandoned_lease.get("heartbeat_unix_ms", 0) or 0),
-        "owner_last_control_sequence": int(abandoned_lease.get("control_sequence", 0) or 0),
-        "observation_count": observation_count,
-        "freshness_window_ms": freshness_window_ms,
-        "missing_pgid_metadata": missing_pgid_metadata,
-        "observable_descendants": observable_descendants,
-        "written_at_unix_ms": int(time.time() * 1000),
-        "diagnostic_message": diagnostic_message,
-    })
+    owner = dict(abandoned_lease)
+    for key in ("pid", "process_birth_unix_ms", "pgid", "heartbeat_unix_ms", "control_sequence"):
+        owner[key] = int(abandoned_lease.get(key, 0) or 0)
+    owner.update(hostname=abandoned_lease.get("hostname", "unknown"), publication_generation_id=old_gen)
+    marker = p041_control.reclaim_marker(owner, overall_status, _preserved_generation_root(old_gen),
+                                        observation_count, freshness_window_ms, missing_pgid_metadata,
+                                        observable_descendants, diagnostic_message)
+    atomic_json(_reclaim_marker_path, marker)
+
 if _reclaim_marker_path.exists():
     try:
         _rm = json.loads(_reclaim_marker_path.read_text())
@@ -4148,6 +3886,11 @@ if _existing_lease_path.exists():
         if _pid_alive:
             # Verify birth time to distinguish a recycled PID from the original owner.
             _current_birth_ms = _get_process_birth_unix_ms(_old_pid)
+            if _current_birth_ms is None:
+                _write_reclaim_marker(_old_lease, "blocked_manual_recovery", 1, 0,
+                                      _old_pgid <= 0, True, "Native process identity is unavailable.")
+                _publish_blocked_manual_recovery("unknown_native_owner_identity")
+                raise SystemExit("proposal-041: native owner identity unavailable; fail-closed")
             _birth_matches = (
                 _old_birth_ms > 0
                 and abs(_old_birth_ms - _current_birth_ms) < 5000
@@ -4162,7 +3905,7 @@ if _existing_lease_path.exists():
                     raise SystemExit("proposal-041: lease unreadable after Case A observation")
                 _latest_heartbeat = int(_latest_lease.get("heartbeat_unix_ms", 0) or 0)
                 _latest_seq = int(_latest_lease.get("control_sequence", 0) or 0)
-                if _latest_heartbeat == _old_heartbeat_ms and _latest_seq == _old_seq:
+                if p041_control.owner_stalled(_old_heartbeat_ms, _old_seq, _latest_heartbeat, _latest_seq):
                     _observable = _pgid_has_observable_descendants(_old_pgid, _old_pid)
                     _write_reclaim_marker(
                         _old_lease,
@@ -4215,7 +3958,7 @@ if _existing_lease_path.exists():
             )
             raise SystemExit("proposal-041: missing pgid metadata (Case B); fail-closed")
         _observable_descendants = _pgid_has_observable_descendants(_old_pgid, _old_pid)
-        if _observable_descendants:
+        if p041_control.reclaim_decision(False, _old_pgid > 0, not _observable_descendants) != "reclaim_allowed":
             _write_reclaim_marker(
                 _old_lease,
                 "blocked_manual_recovery",
@@ -4250,6 +3993,7 @@ if _existing_lease_path.exists():
         raise
     except (json.JSONDecodeError, OSError) as _lease_err:
         # Unreadable lease — fail closed per Section 6.3.
+        _publish_blocked_manual_recovery("unreadable_lease")
         print(
             f"[FAIL] proposal-041: lease.json exists but is unreadable ({_lease_err}). "
             f"Remove or repair {_existing_lease_path} before retrying.",
@@ -4259,21 +4003,15 @@ if _existing_lease_path.exists():
             "proposal-041: unreadable lease.json; fail-closed (remove and rerun)"
         )
 
-own_pid = os.getpid()
+own_pid = int(os.environ["P041_GATE_OWNER_PID"])
 own_birth_ms = _get_process_birth_unix_ms(own_pid)
+if own_birth_ms is None:
+    _publish_blocked_manual_recovery("own_native_identity_unavailable")
+    raise SystemExit("proposal-041: own native process identity unavailable; fail-closed")
 own_pgid = os.getpgrp()
-lease = {
-    "schema_version": "parity-control-lease.v1",
-    "pid": own_pid,
-    "process_birth_unix_ms": own_birth_ms,
-    "pgid": own_pgid,
-    "hostname": socket.gethostname(),
-    "commit_sha": commit_sha,
-    "tree_id": tree_id,
-    "heartbeat_unix_ms": now_ms,
-    "publication_generation_id": generation_id,
-    "control_sequence": 1,
-}
+lease = p041_control.lease_record(own_pid, own_birth_ms, socket.gethostname(), commit_sha, tree_id, generation_id)
+lease.update(pgid=own_pgid, heartbeat_unix_ms=now_ms, control_sequence=1)
+
 current_step = {
     "schema_version": "parity-control-current-step.v1",
     "generation": generation_id,
@@ -4363,15 +4101,6 @@ fixtures = [
 ]
 generation_id = os.environ.get("P041_PUBLICATION_GENERATION_ID", "unscoped-fixture-replay")
 
-# ── Darwin F_FULLFSYNC helper (duplicate of setup block to keep this block self-contained) ──
-def _darwin_fullfsync(fd: int) -> bool:
-    try:
-        import ctypes, ctypes.util
-        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-        return libc.fcntl(fd, 51) == 0  # F_FULLFSYNC = 51
-    except Exception:
-        return False
-
 def _validate_p041_final_target_boundary(path: Path, label: str) -> None:
     target = Path("target")
     anchor = target.resolve()
@@ -4392,37 +4121,12 @@ def _validate_p041_final_target_boundary(path: Path, label: str) -> None:
             "refusing to prune or publish (SEC-P041-003)."
         )
 
+sys.path.insert(0, os.environ["CHAINWORKS_P041_HELPERS"])
+import p041_control
+
 def atomic_json(path, value):
-    """Write value as JSON via same-dir temp + durable flush + atomic rename."""
     _validate_p041_final_target_boundary(path.parent, f"{path.parent}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            json.dump(value, handle, indent=2)
-            handle.write("\n")
-            handle.flush()
-            raw_fd = handle.fileno()
-            if sys.platform == "darwin":
-                if not _darwin_fullfsync(raw_fd):
-                    os.fsync(raw_fd)
-            else:
-                os.fsync(raw_fd)
-        os.replace(tmp, path)
-        try:
-            dir_fd = os.open(str(path.parent), os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass
-    finally:
-        try:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        except OSError:
-            pass
+    p041_control.atomic_json(path, value)
 
 # ── Retention, pruning, and 500MB budget check (proposal Section 6.4) ──────────────────────
 # Read current reclaim marker to determine if last run parked in blocked_manual_recovery.
@@ -4956,17 +4660,10 @@ atomic_json(control_root / "current-step.json", {
     "elapsed_ms": 0,
     "heartbeat_unix_ms": now_ms,
 })
-atomic_json(control_root / "release-marker.json", {
-    "schema_version": "parity-control-release-marker.v1",
-    "overall_status": validation_status,
-    "generation_id": generation_id,
-    # True: all cargo phases ran synchronously via bash && chaining (p041_prefixed_run
-    # waits for each process). No background subprocesses were spawned independently.
-    # When this block executes, all cargo test invocations have already returned.
-    # Descendant quiescence is therefore proven by the synchronous execution model.
-    "descendant_quiescent": True,
-    "written_at_unix_ms": now_ms,
-})
+# All supervised Cargo phases have returned before publishing descendant quiescence.
+release = p041_control.release_marker(generation_id)
+release.update(overall_status=validation_status, written_at_unix_ms=now_ms)
+atomic_json(control_root / "release-marker.json", release)
 
 # Print blocking diagnostics from the runtime detail artifact (Section 5.1 / 6.2).
 # Operators see these before the final status line so they can act without opening
