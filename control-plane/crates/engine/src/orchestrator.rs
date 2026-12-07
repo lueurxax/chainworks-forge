@@ -8417,14 +8417,7 @@ pub(crate) fn is_health_fallback_eligible_task(
 pub(crate) fn is_health_fallback_source_provider(provider: &str) -> bool {
     matches!(
         provider,
-        "claude"
-            | "claude_acp"
-            | "gemini"
-            | "gemini_acp"
-            | "codex"
-            | "codex_acp"
-            | "junie"
-            | "junie_acp"
+        "claude" | "claude_acp" | "codex" | "codex_acp" | "junie" | "junie_acp"
     )
 }
 
@@ -8435,10 +8428,6 @@ pub(crate) fn same_provider_family_for_health_fallback(left: &str, right: &str) 
             | ("claude", "claude_acp")
             | ("claude_acp", "claude")
             | ("claude_acp", "claude_acp")
-            | ("gemini", "gemini")
-            | ("gemini", "gemini_acp")
-            | ("gemini_acp", "gemini")
-            | ("gemini_acp", "gemini_acp")
             | ("codex", "codex")
             | ("codex", "codex_acp")
             | ("codex_acp", "codex")
@@ -8941,18 +8930,6 @@ pub(crate) fn run_local_health_fallback_profile_candidates(
         return vec!["codex_writer_high", "codex_architect_high"];
     }
     if output_contract == Some("proposal_review_v1") {
-        if matches!(source_provider, "gemini" | "gemini_acp") {
-            let design_reviewer =
-                agent_id.contains("ui") || agent_id.contains("ux") || agent_id.contains("macos");
-            if design_reviewer {
-                return vec![
-                    "claude_design_medium",
-                    "claude_product_high",
-                    "codex_architect_high",
-                ];
-            }
-            return vec!["claude_product_high", "codex_architect_high"];
-        }
         if matches!(source_provider, "codex" | "codex_acp") {
             let design_reviewer =
                 agent_id.contains("ui") || agent_id.contains("ux") || agent_id.contains("macos");
@@ -8964,18 +8941,7 @@ pub(crate) fn run_local_health_fallback_profile_candidates(
         return vec!["codex_architect_high", "codex_writer_high"];
     }
     if agent_id == "docs_guardian" && output_contract == Some("docs_report_v1") {
-        if matches!(source_provider, "gemini" | "gemini_acp") {
-            return vec![
-                "claude_docs_medium",
-                "claude_design_medium",
-                "codex_architect_high",
-            ];
-        }
-        return vec![
-            "gemini_docs_flash",
-            "claude_docs_medium",
-            "codex_architect_high",
-        ];
+        return vec!["claude_docs_medium", "codex_architect_high"];
     }
     if agent_id == "security_checker" && output_contract == Some("security_report_v1") {
         if matches!(source_provider, "claude" | "claude_acp") {
@@ -11562,118 +11528,6 @@ mod tests {
             agent.backend_profile_id.as_deref(),
             Some("claude_product_high")
         );
-    }
-
-    #[tokio::test]
-    async fn run_local_provider_health_fallback_uses_design_profile_after_gemini_ui_failure() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.catalog_snapshot_json = Some(
-            serde_json::json!({
-                "backend_profiles": {
-                    "gemini_review_pro": {
-                        "provider": "gemini_acp",
-                        "model": "gemini-3.1-pro-preview",
-                        "effort": "medium",
-                        "max_turns": 12
-                    },
-                    "claude_design_medium": {
-                        "provider": "claude_acp",
-                        "model": "opus",
-                        "effort": "medium",
-                        "max_turns": 12
-                    },
-                    "codex_architect_high": {
-                        "provider": "codex_acp",
-                        "model": "gpt-5.6",
-                        "effort": "xhigh",
-                        "max_turns": 16
-                    }
-                }
-            })
-            .to_string(),
-        );
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, 'stage_execution', ?2)"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_ui")
-        .bind("gemini_acp")
-        .bind("gemini")
-        .bind("gemini-3.1-pro-preview")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::MissingRequiredOutputs);
-        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
-
-        let mut task = reviewer_task();
-        task.agent.agent_id = "proposal_reviewer_ui".into();
-        task.agent.backend_profile_id = Some("gemini_review_pro".into());
-        task.agent.provider = "gemini_acp".into();
-        task.agent.model = Some("gemini-3.1-pro-preview".into());
-        let output_contract = task.agent.output_contract.clone();
-
-        let fallback = orchestrator
-            .apply_run_local_provider_health_fallback(
-                run_id,
-                &run,
-                &mut task.agent,
-                &task.outputs,
-                output_contract.as_deref(),
-            )
-            .await
-            .unwrap()
-            .expect("provider health fallback should apply");
-
-        assert_eq!(task.agent.provider, "claude_acp");
-        assert_eq!(
-            task.agent.backend_profile_id.as_deref(),
-            Some("claude_design_medium")
-        );
-        assert_eq!(fallback["from_provider"], serde_json::json!("gemini_acp"));
-        assert_eq!(fallback["to_provider"], serde_json::json!("claude_acp"));
     }
 
     #[tokio::test]

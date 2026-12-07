@@ -2101,5 +2101,11 @@ mod tests {
 
         assert!(manager.get_adapter("claude_acp").is_some());
         assert!(manager.get_adapter("codex_acp").is_some());
+        for retired_alias in ["gemini", "gemini_acp", "gemini_cli", "gemini_cli_acp"] {
+            assert!(
+                manager.get_adapter(retired_alias).is_none(),
+                "{retired_alias}"
+            );
+        }
     }
 }

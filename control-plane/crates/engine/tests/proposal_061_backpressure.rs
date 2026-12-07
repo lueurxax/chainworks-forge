@@ -289,7 +289,7 @@ async fn seed_active_fake_agents(pool: &sqlx::SqlitePool, count: usize) -> IdeaI
     .await
     .unwrap();
 
-    let providers = ["claude", "gemini", "codex", "auggie", "junie"];
+    let providers = ["claude", "codex", "auggie", "junie"];
     for index in 0..count {
         let run_id = RunId::new();
         let stage_execution_id = StageExecutionId::new();
@@ -991,7 +991,7 @@ async fn startup_repair_requeues_abandoned_running_invoke_agent() {
     .await
     .unwrap();
 
-    let execution = make_running_execution(stage_execution_id, "gemini");
+    let execution = make_running_execution(stage_execution_id, "claude");
     let execution_id = execution.id;
     agent_executions::insert(&pool, &execution).await.unwrap();
     let mut invoke = make_invoke_work_item(
@@ -999,7 +999,7 @@ async fn startup_repair_requeues_abandoned_running_invoke_agent() {
         run_id,
         stage_execution_id,
         "implementation",
-        "gemini",
+        "claude",
         -60,
     );
     let mut payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
@@ -2087,8 +2087,8 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
-    let running_gemini_stage = StageExecutionId::new();
-    let pending_gemini_stage = StageExecutionId::new();
+    let running_claude_stage = StageExecutionId::new();
+    let pending_claude_stage = StageExecutionId::new();
     let pending_codex_stage = StageExecutionId::new();
 
     ideas::insert(
@@ -2110,8 +2110,8 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
         .await
         .unwrap();
     for (stage_execution_id, stage_id) in [
-        (running_gemini_stage, "running_gemini"),
-        (pending_gemini_stage, "pending_gemini"),
+        (running_claude_stage, "running_claude"),
+        (pending_claude_stage, "pending_claude"),
         (pending_codex_stage, "pending_codex"),
     ] {
         stages::insert(&pool, &make_stage(run_id, stage_execution_id, stage_id))
@@ -2120,18 +2120,18 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
     }
     agent_executions::insert(
         &pool,
-        &make_running_execution(running_gemini_stage, "gemini_acp"),
+        &make_running_execution(running_claude_stage, "claude_acp"),
     )
     .await
     .unwrap();
     work_items::enqueue(
         &pool,
         &make_invoke_work_item(
-            "gemini-pending",
+            "claude-pending",
             run_id,
-            pending_gemini_stage,
-            "pending_gemini",
-            "gemini_cli_acp",
+            pending_claude_stage,
+            "pending_claude",
+            "claude_agent_acp",
             -2,
         ),
     )
@@ -2155,13 +2155,13 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
         max_active_total: 6,
         max_active_per_run: 10,
         max_active_xcode_mcp: 4,
-        provider_caps: HashMap::from([("gemini".into(), 1), ("codex".into(), 3)]),
+        provider_caps: HashMap::from([("claude".into(), 1), ("codex".into(), 3)]),
     };
 
     let claimed = claim_next_invoke_agent_with_start_with_capacity(&pool, &capacity)
         .await
         .unwrap()
-        .expect("codex should still be claimable while gemini is at cap");
+        .expect("codex should still be claimable while claude is at cap");
 
     assert_eq!(claimed.work_item_id, "codex-pending");
 
@@ -2169,8 +2169,8 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
         .await
         .unwrap();
     assert!(
-        pending.iter().any(|item| item.id == "gemini-pending"),
-        "provider-capped Gemini item should remain pending"
+        pending.iter().any(|item| item.id == "claude-pending"),
+        "provider-capped Claude item should remain pending"
     );
     assert!(
         !pending.iter().any(|item| item.id == "codex-pending"),
@@ -2187,7 +2187,7 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
     let summaries = scheduler::list_queue_summaries(&pool).await.unwrap();
     assert!(
         summaries.iter().any(|summary| {
-            summary.provider_family.as_deref() == Some("gemini")
+            summary.provider_family.as_deref() == Some("claude")
                 && summary.top_reason == "provider_capacity"
                 && summary.global_queue_depth == 1
         }),
@@ -2285,8 +2285,8 @@ async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
-    let running_gemini_stage = StageExecutionId::new();
-    let pending_gemini_stage = StageExecutionId::new();
+    let running_claude_stage = StageExecutionId::new();
+    let pending_claude_stage = StageExecutionId::new();
     let pending_codex_stage = StageExecutionId::new();
 
     ideas::insert(
@@ -2308,8 +2308,8 @@ async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked
         .await
         .unwrap();
     for (stage_execution_id, stage_id) in [
-        (running_gemini_stage, "running_gemini"),
-        (pending_gemini_stage, "pending_gemini"),
+        (running_claude_stage, "running_claude"),
+        (pending_claude_stage, "pending_claude"),
         (pending_codex_stage, "pending_codex"),
     ] {
         stages::insert(&pool, &make_stage(run_id, stage_execution_id, stage_id))
@@ -2318,7 +2318,7 @@ async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked
     }
     agent_executions::insert(
         &pool,
-        &make_running_execution(running_gemini_stage, "gemini"),
+        &make_running_execution(running_claude_stage, "claude"),
     )
     .await
     .unwrap();
@@ -2327,17 +2327,17 @@ async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked
         max_active_total: 6,
         max_active_per_run: 10,
         max_active_xcode_mcp: 4,
-        provider_caps: HashMap::from([("gemini".into(), 1), ("codex".into(), 3)]),
+        provider_caps: HashMap::from([("claude".into(), 1), ("codex".into(), 3)]),
     };
 
     work_items::enqueue(
         &pool,
         &make_invoke_work_item(
-            "gemini-pending",
+            "claude-pending",
             run_id,
-            pending_gemini_stage,
-            "pending_gemini",
-            "gemini",
+            pending_claude_stage,
+            "pending_claude",
+            "claude",
             -2,
         ),
     )

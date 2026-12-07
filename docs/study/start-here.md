@@ -12,7 +12,7 @@ Idea → Workflow → Agents → Artifacts → Approvals → Delivery
 
 It is **not a chat app** — it is a deterministic workflow engine where:
 - Workflows are defined in YAML
-- Multiple agents (Claude, Gemini, Codex) work on tasks
+- Multiple agents (Claude, Codex) work on tasks
 - Artifacts are stored on disk
 - You explicitly approve progress at gates
 - Code is delivered to your repository
@@ -93,7 +93,7 @@ examples/                   ← Working examples
 
 1. **Run** — One execution of a workflow (not a chat!)
 2. **Stage** — A state in the workflow where agents work
-3. **Agent** — A worker (Claude, Gemini, Codex, etc.)
+3. **Agent** — A worker (Claude, Codex, etc.)
 4. **Artifact** — An output file (proposal, code, review, etc.)
 5. **Approval Gate** — Manual pause requiring explicit OK to continue
 

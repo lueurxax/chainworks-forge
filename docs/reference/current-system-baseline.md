@@ -175,10 +175,9 @@ operator control off MCP.
 The current MVP provider families are:
 
 1. `claude`
-2. `gemini`
-3. `codex`
-4. `auggie`
-5. `junie`
+2. `codex`
+3. `auggie`
+4. `junie`
 
 That provider set is baseline truth across settings, run start, binding freeze, diagnostics, and sign-off.
 

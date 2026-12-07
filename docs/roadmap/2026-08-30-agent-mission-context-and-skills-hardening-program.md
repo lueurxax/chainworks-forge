@@ -40,7 +40,7 @@ is retained only as a non-normative source inventory.
 - Stabilize P083 ownership truth and P070 typed boundaries before introducing
   mutable authority overlays or side-effect-owning skill migrations.
 - Keep deterministic, provider-free evals in required pull-request gates.
-- Run repeated live Codex, Claude, and Gemini evals through Steward/nightly
+- Run repeated live Codex and Claude evals through Steward/nightly
   operation, not on every pull request.
 - Do not spend provider budget on a dedicated validation run. Natural-run
   observation may supplement deterministic proof but cannot replace it.

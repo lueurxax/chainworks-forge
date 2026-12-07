@@ -110,7 +110,11 @@ The same fixture is an explicit app resource.
 unreadable, truncated, malformed, digest-mismatched, or undecodable resource
 bytes produce unavailable presentation; Swift contains no fallback matrix.
 
-### 2026-09-27 catalog refresh
+### Current catalog admission
+
+During provider removal, the default catalog has eight unassigned agent roles. Their `backend_profile` values are empty. Workflow admission rejects those unresolved profiles. Existing role definitions, permissions, and output contracts remain available in the catalog.
+
+### Historical catalog refresh (2026-09-27)
 
 Seven Codex profiles move from GPT-5.6 Sol/Terra/Luna to GPT-6 Sol/Luna;
 seven Claude profiles move from Opus 5 to `claude-opus-5-5`. The three
@@ -145,7 +149,7 @@ metadata, not an observed provider execution. Deploy the YAML, matrix, rebuilt
 daemon, and rebuilt app together: an older binary rejects the new digest.
 This source refresh does not restart services or modify any frozen Run.
 
-### Previous refresh (2026-09-07)
+### Historical catalog refresh (2026-09-07)
 
 That refresh selected Sol/high for orchestration, architecture and audit,
 Terra/high for proposal writing, Sonnet 5 for code writing, Opus 5 for selected

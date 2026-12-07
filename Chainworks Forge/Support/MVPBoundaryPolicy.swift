@@ -6,7 +6,7 @@ import Foundation
 /// must reference this single canonical source of truth.
 ///
 /// Locked decisions:
-/// - ARCH-080: Canonical MVP provider set is codex, claude_code, gemini
+/// - ARCH-080: Canonical provider families are defined below
 /// - ARCH-086: MVP attachments are reference-only local-path artifacts
 enum MVPBoundaryPolicy {
 
@@ -17,7 +17,6 @@ enum MVPBoundaryPolicy {
     static let canonicalProviderFamilies: Set<String> = [
         "codex_acp",
         "claude_acp",
-        "gemini_acp",
         "auggie",
         "junie",
     ]
@@ -26,7 +25,6 @@ enum MVPBoundaryPolicy {
     static let providerLabels: [String: String] = [
         "codex_acp": "Codex ACP",
         "claude_acp": "Claude ACP",
-        "gemini_acp": "Gemini ACP",
         "auggie": "Auggie",
         "junie": "Junie",
     ]

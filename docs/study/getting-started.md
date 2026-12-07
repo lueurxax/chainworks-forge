@@ -6,7 +6,7 @@
 - **Xcode** 26.3 or higher
 - **Rust** 1.70+ (for control-plane; optional)
 - **Git** (for version control)
-- Providers: Codex, Claude Code, or Gemini (for live execution)
+- Providers: Codex or Claude Code (for live execution)
 
 ## 🚀 First Steps
 
@@ -39,7 +39,7 @@ open "Chainworks Forge.xcodeproj"
 ```bash
 # In Xcode: Product → Run (or Cmd+R)
 # On first launch: Settings → Configure Provider
-# Choose Codex/Claude Code/Gemini (if you have credentials)
+# Choose Codex/Claude Code (if you have credentials)
 # Create an Idea for testing
 ```
 

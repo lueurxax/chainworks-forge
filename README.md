@@ -28,7 +28,7 @@ That pushed the project toward a stricter model:
 
 That is why the runtime story changed as well.
 The project originally leaned on Goose and `goosed` as the practical execution substrate.
-Today, the product is moving away from Goose as the canonical transport model and toward a set of ACP-backed runtimes such as Codex, Claude Code, and Gemini.
+Today, the product is moving away from Goose as the canonical transport model and toward a set of ACP-backed runtimes such as Codex and Claude Code.
 Goose still matters as legacy and compatibility infrastructure, but it is no longer the long-term center of the design.
 
 ## What The App Does
@@ -88,11 +88,9 @@ The current MVP provider set is:
 
 - `Codex`
 - `Claude Code`
-- `Gemini`
 
-Additional adapter families exist in the runtime matrix and reference docs. This
-README lists the MVP-supported path, not every experimental or compatibility
-adapter.
+The default catalog currently contains unassigned roles and fails workflow
+admission. The runtime matrix and reference docs list all registered adapters.
 
 ## Current Status
 
@@ -201,7 +199,7 @@ Chainworks Forge/
 
 - macOS compatible with the app target (`MACOSX_DEPLOYMENT_TARGET = 26.2`)
 - Xcode `26.3` or newer
-- a configured provider runtime if you want live agent execution (`Codex`, `Claude Code`, or `Gemini`)
+- a configured provider runtime if you want live agent execution (for example, `Codex` or `Claude Code`)
 - provider CLIs and ACP-capable runtimes where required by the selected backend profiles
 - optional: an approved remote UI host if you need canonical UI smoke or full sign-off gates
 

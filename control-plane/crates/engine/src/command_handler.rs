@@ -2022,14 +2022,7 @@ fn targeted_retry_provider_fallback(
     let from_provider = retry_payload.get("provider")?.as_str()?.to_string();
     if !matches!(
         from_provider.as_str(),
-        "gemini"
-            | "gemini_acp"
-            | "claude"
-            | "claude_acp"
-            | "codex"
-            | "codex_acp"
-            | "junie"
-            | "junie_acp"
+        "claude" | "claude_acp" | "codex" | "codex_acp" | "junie" | "junie_acp"
     ) {
         return None;
     }
@@ -2269,20 +2262,7 @@ fn targeted_retry_fallback_profile_id<'a>(
             .find(|candidate| profiles.contains_key(*candidate));
     }
     if is_docs_guardian {
-        let candidates: &[&str] = if matches!(from_provider, "gemini" | "gemini_acp") {
-            &[
-                "claude_docs_medium",
-                "claude_design_medium",
-                "codex_architect_high",
-            ]
-        } else {
-            &[
-                "gemini_docs_flash",
-                "claude_docs_medium",
-                "codex_architect_high",
-            ]
-        };
-        return candidates
+        return ["claude_docs_medium", "codex_architect_high"]
             .iter()
             .copied()
             .find(|candidate| profiles.contains_key(*candidate));

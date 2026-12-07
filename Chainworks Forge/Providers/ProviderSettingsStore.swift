@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 import Observation
 
@@ -9,116 +10,123 @@ final class ProviderSettingsStore {
 
     @MainActor
     init(fileURL: URL? = nil, initialSettings: ProviderSettings? = nil) {
-        let resolvedURL = fileURL ?? Self.defaultFileURL()
-        self.fileURL = resolvedURL
+        self.fileURL = fileURL ?? Self.defaultFileURL()
+        self.settings = .empty
         self.diagnosticsMessage = nil
 
         if let initialSettings {
-            self.settings = Self.sanitized(initialSettings)
-            persistOrRecordFailure(
-                summary: "Failed to persist provider settings during initialization"
+            try? persistAndApply(
+                Self.sanitized(initialSettings),
+                failureSummary: "Failed to persist provider settings during initialization"
             )
             return
         }
 
-        let fileExists = FileManager.default.fileExists(atPath: resolvedURL.path)
-        if let loaded = try? Self.load(from: resolvedURL) {
-            let migrated = Self.migratedIfNeeded(loaded)
-            self.settings = Self.sanitized(migrated)
-            if self.settings != loaded {
-                persistOrRecordFailure(
-                    summary: "Failed to persist normalized provider settings"
-                )
+        do {
+            if let loaded = try loadSettings() {
+                settings = loaded
             } else {
-                clearDiagnostics()
-            }
-        } else {
-            self.settings = Self.sanitized(Self.seededDefault())
-            if fileExists {
-                recordFailure(
-                    summary: "Failed to load persisted provider settings; using defaults instead",
-                    error: ProviderSettingsStoreError.loadFailed(resolvedURL.path)
+                try? persistAndApply(
+                    Self.sanitized(Self.seededDefault()),
+                    failureSummary: "Failed to create default provider settings store"
                 )
-                do {
-                    try persist()
-                } catch {
-                    recordFailure(summary: "Failed to persist fallback provider settings", error: error)
-                }
-                return
             }
-            persistOrRecordFailure(summary: "Failed to create default provider settings store")
+        } catch {
+            recordFailure(summary: "Failed to load or migrate provider settings", error: error)
         }
     }
 
     @MainActor
-    func replace(with settings: ProviderSettings) {
-        self.settings = Self.sanitized(settings)
-        persistOrRecordFailure(summary: "Failed to save provider settings")
+    func replace(with settings: ProviderSettings) throws {
+        try persistAndApply(Self.sanitized(settings))
     }
 
     @MainActor
     func upsert(provider: ConfiguredProvider) {
-        var providers = settings.configuredProviders
+        var updated = settings
         let provider = Self.sanitized(provider)
-        if let index = providers.firstIndex(where: { $0.id == provider.id }) {
-            providers[index] = provider
+        if let index = updated.configuredProviders.firstIndex(where: { $0.id == provider.id }) {
+            updated.configuredProviders[index] = provider
         } else {
-            providers.append(provider)
+            updated.configuredProviders.append(provider)
         }
-        settings.configuredProviders = providers.sorted { $0.displayName < $1.displayName }
+        updated.configuredProviders.sort { $0.displayName < $1.displayName }
 
-        if settings.preferredProviderIDsByFamily[provider.family.rawValue] == nil {
-            settings.preferredProviderIDsByFamily[provider.family.rawValue] = provider.id
+        if updated.preferredProviderIDsByFamily[provider.family.rawValue] == nil {
+            updated.preferredProviderIDsByFamily[provider.family.rawValue] = provider.id
         }
-        persistOrRecordFailure(summary: "Failed to save provider settings")
+        try? persistAndApply(updated)
     }
 
     @MainActor
     func removeProvider(id: UUID) {
         guard let provider = settings.configuredProviders.first(where: { $0.id == id }) else { return }
-        settings.configuredProviders.removeAll { $0.id == id }
-        if settings.preferredProviderIDsByFamily[provider.family.rawValue] == id {
-            settings.preferredProviderIDsByFamily[provider.family.rawValue] =
-                settings.configuredProviders.first(where: { $0.family == provider.family && $0.isEnabled })?.id
+        var updated = settings
+        updated.configuredProviders.removeAll { $0.id == id }
+        if updated.preferredProviderIDsByFamily[provider.family.rawValue] == id {
+            updated.preferredProviderIDsByFamily[provider.family.rawValue] =
+                updated.configuredProviders.first(where: { $0.family == provider.family && $0.isEnabled })?.id
         }
-        persistOrRecordFailure(summary: "Failed to save provider settings")
+        try? persistAndApply(updated)
     }
 
     @MainActor
     func setPreferredProvider(id: UUID, for family: ProviderFamily) {
-        settings.preferredProviderIDsByFamily[family.rawValue] = id
-        persistOrRecordFailure(summary: "Failed to save provider settings")
+        var updated = settings
+        updated.preferredProviderIDsByFamily[family.rawValue] = id
+        try? persistAndApply(updated)
     }
 
-    private func persist() throws {
-        let directory = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    private func persist(_ settings: ProviderSettings) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(settings)
+        try write(encoder.encode(settings))
+    }
+
+    private func write(_ data: Data) throws {
+        let directory = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: fileURL, options: .atomic)
     }
 
-    private static func load(from fileURL: URL) throws -> ProviderSettings {
-        let raw = try Data(contentsOf: fileURL)
-        let migrated: Data
+    private func loadSettings() throws -> ProviderSettings? {
+        let raw: Data
         do {
-            migrated = try migrateRawProviderSettings(raw)
+            raw = try Data(contentsOf: fileURL)
         } catch {
-            ForgeLogger.app.error("Provider settings raw migration failed for \(fileURL.path): \(error.localizedDescription)")
-            migrated = raw
+            let failure = error as NSError
+            if failure.domain == NSCocoaErrorDomain,
+               failure.code == NSFileReadNoSuchFileError,
+               (try? FileManager.default.destinationOfSymbolicLink(atPath: fileURL.path)) == nil {
+                return nil
+            }
+            throw error
         }
-        return try JSONDecoder().decode(ProviderSettings.self, from: migrated)
+
+        let migrated = try Self.migrateRawProviderSettings(raw)
+        let loaded = try JSONDecoder().decode(ProviderSettings.self, from: migrated)
+        let normalized = Self.sanitized(loaded)
+        if normalized != loaded {
+            try persist(normalized)
+        } else if migrated != raw {
+            try write(migrated)
+        }
+        return normalized
     }
 
     @MainActor
-    private func persistOrRecordFailure(summary: String) {
+    private func persistAndApply(
+        _ updated: ProviderSettings,
+        failureSummary: String = "Failed to save provider settings"
+    ) throws {
         do {
-            try persist()
-            clearDiagnostics()
+            try persist(updated)
         } catch {
-            recordFailure(summary: summary, error: error)
+            recordFailure(summary: failureSummary, error: error)
+            throw error
         }
+        settings = updated
+        diagnosticsMessage = nil
     }
 
     @MainActor
@@ -128,127 +136,129 @@ final class ProviderSettingsStore {
         ForgeLogger.app.error(message)
     }
 
-    @MainActor
-    private func clearDiagnostics() {
-        diagnosticsMessage = nil
-    }
+    // MARK: - Raw settings migration
 
-    // MARK: - Raw Goose-era Migration (P033)
-
-    /// Pre-decode migration for local `provider-settings.json`.
-    /// Rewrites Goose-era `ProviderFamily` and `ProviderTransport` raw values before
-    /// `JSONDecoder` touches the payload (deleted enum cases cause decode failures).
+    /// Migrates persisted settings before the decoder evaluates provider family enum values.
     static func migrateRawProviderSettings(_ data: Data) throws -> Data {
-        guard var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return data }
-        guard (json["migration_version"] as? Int ?? 0) < 1 else { return data }
-        migrateProviderSettingsFields(&json)
-        json["migration_version"] = 1
-        return try JSONSerialization.data(withJSONObject: json)
+        guard var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw ProviderSettingsStoreError.invalidField("provider settings")
+        }
+        guard try migrateProviderSettingsFields(&json) != nil else { return data }
+        return try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
     }
 
-    /// Pre-decode migration for imported `chainworks-settings.json` (ExportableSettingsPackage shape).
-    /// Rewrites the nested `providerSettings` dict and trims deleted-UUID placeholders.
+    /// Migrates nested settings and removes their retired providers' credential requirements.
     static func migrateRawTransferPackage(_ data: Data) throws -> Data {
-        guard var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return data }
-        guard var nested = json["providerSettings"] as? [String: Any] else { return data }
-        guard (nested["migration_version"] as? Int ?? 0) < 1 else { return data }
-        let deletedIDs = gooseCodexUUIDs(from: nested)
-        migrateProviderSettingsFields(&nested)
-        nested["migration_version"] = 1
+        guard var json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var nested = json["providerSettings"] as? [String: Any] else {
+            throw ProviderSettingsStoreError.invalidField("providerSettings")
+        }
+        guard let removedIDs = try migrateProviderSettingsFields(&nested) else { return data }
         json["providerSettings"] = nested
-        if var placeholders = json["secretPlaceholders"] as? [String] {
-            placeholders.removeAll { key in deletedIDs.contains { key.contains($0) } }
+
+        if !removedIDs.isEmpty, var placeholders = json["secretPlaceholders"] as? [String] {
+            let prefix = "provider."
+            placeholders.removeAll { key in
+                guard key.hasPrefix(prefix),
+                      let id = UUID(uuidString: String(key.dropFirst(prefix.count))) else { return false }
+                return removedIDs.contains(id)
+            }
             json["secretPlaceholders"] = placeholders
         }
-        return try JSONSerialization.data(withJSONObject: json)
+        return try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
     }
 
-    /// Shared raw field rewriter — operates on a `ProviderSettings`-shaped dict.
-    private static func migrateProviderSettingsFields(_ json: inout [String: Any]) {
-        var providers = json["configuredProviders"] as? [[String: Any]] ?? []
-
-        providers = providers.compactMap { provider -> [String: Any]? in
-            var p = provider
-            guard let family = p["family"] as? String else { return p }
-
-            switch family {
-            case "codex":
-                return nil  // Goose-backed Codex deleted — no ACP continuation
-            case "claude":
-                p["family"] = "claudeACP"
-                p["transport"] = "cli"
-                p["endpoint"] = NSNull()
-                if (p["displayName"] as? String) == "Claude Goose" { p["displayName"] = "Claude ACP" }
-                p["capabilities"] = encodedCapabilitiesJSON(.default(for: .claudeACP))
-                p["adapterVersion"] = "acp-v1"
-                p["isEnabled"] = true
-            case "gemini":
-                p["family"] = "geminiACP"
-                p["transport"] = "cli"
-                p["endpoint"] = NSNull()
-                if (p["displayName"] as? String) == "Gemini Goose" { p["displayName"] = "Gemini ACP" }
-                p["capabilities"] = encodedCapabilitiesJSON(.default(for: .geminiACP))
-                p["adapterVersion"] = "acp-v1"
-                p["isEnabled"] = true
-            default:
-                if (p["transport"] as? String) == "goose_server" { p["transport"] = "cli" }
+    /// Returns IDs removed by this migration, or nil when the input is already current.
+    private static func migrateProviderSettingsFields(_ json: inout [String: Any]) throws -> Set<UUID>? {
+        let versionKey = "migration_version"
+        let currentVersion = ProviderSettings.currentMigrationVersion
+        let version: Int
+        if let rawVersion = json[versionKey] {
+            guard let number = rawVersion as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let parsed = number as? Int else {
+                throw ProviderSettingsStoreError.invalidField(versionKey)
             }
-            return p
-        }
-
-        json["configuredProviders"] = providers
-        if json["notificationOnProviderFailure"] == nil {
-            json["notificationOnProviderFailure"] = true
-        }
-        if json["runStartRequiresCleanPreflight"] == nil {
-            json["runStartRequiresCleanPreflight"] = true
-        }
-
-        if var preferred = json["preferredProviderIDsByFamily"] as? [String: Any] {
-            preferred.removeValue(forKey: "codex")
-            if let v = preferred.removeValue(forKey: "claude") { preferred["claudeACP"] = v }
-            if let v = preferred.removeValue(forKey: "gemini") { preferred["geminiACP"] = v }
-            json["preferredProviderIDsByFamily"] = preferred
+            version = parsed
         } else {
-            json["preferredProviderIDsByFamily"] = [:]
+            version = 0
         }
+
+        guard (0...currentVersion).contains(version) else {
+            throw ProviderSettingsStoreError.unsupportedMigrationVersion(version)
+        }
+        guard version < currentVersion else { return nil }
+
+        if version == 0 {
+            json["configuredProviders"] = json["configuredProviders"] ?? []
+            json["preferredProviderIDsByFamily"] = json["preferredProviderIDsByFamily"] ?? [:]
+            json["notificationOnProviderFailure"] = json["notificationOnProviderFailure"] ?? true
+            json["runStartRequiresCleanPreflight"] = json["runStartRequiresCleanPreflight"] ?? true
+        }
+        guard let providers = json["configuredProviders"] as? [[String: Any]] else {
+            throw ProviderSettingsStoreError.invalidField("configuredProviders")
+        }
+        guard let preferred = json["preferredProviderIDsByFamily"] as? [String: Any] else {
+            throw ProviderSettingsStoreError.invalidField("preferredProviderIDsByFamily")
+        }
+
+        let retiredFamilies: Set<String> = ["gemini", "geminiACP", "gemini_acp", "gemini-acp", "gemini_cli", "gemini_cli_acp"]
+        let removedFamilies = version == 0 ? retiredFamilies.union(["codex"]) : retiredFamilies
+        var removedIDs = Set<UUID>()
+        json["configuredProviders"] = try providers.compactMap { provider -> [String: Any]? in
+            guard let family = provider["family"] as? String else { return provider }
+            if removedFamilies.contains(family) {
+                if let rawID = provider["id"] as? String, let id = UUID(uuidString: rawID) {
+                    removedIDs.insert(id)
+                }
+                return nil
+            }
+
+            guard version == 0 else { return provider }
+            var migrated = provider
+            if family == "claude" {
+                migrated["family"] = ProviderFamily.claudeACP.rawValue
+                migrated["transport"] = ProviderTransport.cli.rawValue
+                migrated["endpoint"] = NSNull()
+                if migrated["displayName"] as? String == "Claude Goose" {
+                    migrated["displayName"] = "Claude ACP"
+                }
+                migrated["capabilities"] = try encodedCapabilitiesJSON(.default(for: .claudeACP))
+                migrated["adapterVersion"] = "acp-v1"
+                migrated["isEnabled"] = true
+            } else if migrated["transport"] as? String == "goose_server" {
+                migrated["transport"] = ProviderTransport.cli.rawValue
+            }
+            return migrated
+        }
+
+        var retainedPreferences = preferred.filter { family, rawID in
+            guard !removedFamilies.contains(family) else { return false }
+            guard let rawID = rawID as? String, let id = UUID(uuidString: rawID) else { return true }
+            return !removedIDs.contains(id)
+        }
+        if version == 0,
+           let legacyClaude = retainedPreferences.removeValue(forKey: "claude"),
+           retainedPreferences[ProviderFamily.claudeACP.rawValue] == nil {
+            retainedPreferences[ProviderFamily.claudeACP.rawValue] = legacyClaude
+        }
+        json["preferredProviderIDsByFamily"] = retainedPreferences
+        json[versionKey] = currentVersion
+        return removedIDs
     }
 
-    /// Collects UUID strings from Goose-era Codex rows (for transfer placeholder cleanup).
-    private static func gooseCodexUUIDs(from providerSettingsJSON: [String: Any]) -> [String] {
-        guard let providers = providerSettingsJSON["configuredProviders"] as? [[String: Any]] else { return [] }
-        return providers.compactMap { p -> String? in
-            guard (p["family"] as? String) == "codex", let id = p["id"] as? String else { return nil }
-            return id
-        }
-    }
-
-    private static func encodedCapabilitiesJSON(_ capabilities: ProviderCapabilities) -> [String: Any] {
-        let encoder = JSONEncoder()
-        guard
-            let data = try? encoder.encode(capabilities),
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            return [:]
+    private static func encodedCapabilitiesJSON(_ capabilities: ProviderCapabilities) throws -> [String: Any] {
+        let data = try JSONEncoder().encode(capabilities)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw ProviderSettingsStoreError.invalidField("capabilities")
         }
         return object
     }
 
     private static func sanitized(_ settings: ProviderSettings) -> ProviderSettings {
-        ProviderSettings(
-            configuredProviders: settings.configuredProviders.map { sanitized($0) },
-            preferredProviderIDsByFamily: settings.preferredProviderIDsByFamily,
-            notificationOnProviderFailure: settings.notificationOnProviderFailure,
-            runStartRequiresCleanPreflight: settings.runStartRequiresCleanPreflight
-        )
-    }
-
-    private static func migratedIfNeeded(_ settings: ProviderSettings) -> ProviderSettings {
-        guard settings.configuredProviders.isEmpty,
-              settings.preferredProviderIDsByFamily.isEmpty else {
-            return settings
-        }
-        return seededDefault()
+        var normalized = settings
+        normalized.configuredProviders = settings.configuredProviders.map { sanitized($0) }
+        return normalized
     }
 
     private static func sanitized(_ provider: ConfiguredProvider) -> ConfiguredProvider {
@@ -338,12 +348,15 @@ final class ProviderSettingsStore {
 }
 
 private enum ProviderSettingsStoreError: LocalizedError {
-    case loadFailed(String)
+    case invalidField(String)
+    case unsupportedMigrationVersion(Int)
 
     var errorDescription: String? {
         switch self {
-        case .loadFailed(let path):
-            return "Persisted settings at \(path) could not be decoded"
+        case .invalidField(let field):
+            return "Invalid provider settings field '\(field)'"
+        case .unsupportedMigrationVersion(let version):
+            return "Provider settings migration version \(version) is not supported"
         }
     }
 }

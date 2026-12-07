@@ -107,7 +107,7 @@ pub fn run_runtime_preflight(
     });
 
     // Check 2: Provider is a recognized first-party ACP provider
-    let provider_valid = matches!(provider, "claude" | "codex" | "gemini" | "auggie" | "junie");
+    let provider_valid = matches!(provider, "claude" | "codex" | "auggie" | "junie");
     checks.push(PreflightCheck {
         id: "provider_available".to_string(),
         passed: provider_valid,

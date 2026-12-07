@@ -200,14 +200,13 @@ nonisolated enum InitialFailureClass: Codable, Sendable, Equatable {
 // MARK: - Adapter and provider family
 
 nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
-    case codex, claude, gemini, junie, auggie, fixture
+    case codex, claude, junie, auggie, fixture
     case unknownDiagnostic(String)
 
     var rawValue: String {
         switch self {
         case .codex: return "codex"
         case .claude: return "claude"
-        case .gemini: return "gemini"
         case .junie: return "junie"
         case .auggie: return "auggie"
         case .fixture: return "fixture"
@@ -220,7 +219,6 @@ nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
         switch p079CanonicalEnumRaw(raw) {
         case "codex": self = .codex
         case "claude": self = .claude
-        case "gemini": self = .gemini
         case "junie": self = .junie
         case "auggie": self = .auggie
         case "fixture": self = .fixture
@@ -235,14 +233,13 @@ nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
 }
 
 nonisolated enum OutputContractProviderFamily: Codable, Sendable, Equatable {
-    case codex, claude, gemini, junie, auggie, fixture
+    case codex, claude, junie, auggie, fixture
     case unknownDiagnostic(String)
 
     var rawValue: String {
         switch self {
         case .codex: return "codex"
         case .claude: return "claude"
-        case .gemini: return "gemini"
         case .junie: return "junie"
         case .auggie: return "auggie"
         case .fixture: return "fixture"
@@ -255,7 +252,6 @@ nonisolated enum OutputContractProviderFamily: Codable, Sendable, Equatable {
         switch p079CanonicalEnumRaw(raw) {
         case "codex": self = .codex
         case "claude": self = .claude
-        case "gemini": self = .gemini
         case "junie": self = .junie
         case "auggie": self = .auggie
         case "fixture": self = .fixture

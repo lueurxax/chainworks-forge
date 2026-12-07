@@ -23,7 +23,7 @@ Idea → Run → States → Stages → Agent Executions → Artifacts
 - **Run** — one workflow instance for an idea
 - **RunPlanSnapshot** — frozen compiled workflow (immutable)
 - **Stage** — execution of one state in a run
-- **Agent** — specialized worker (Claude, Gemini, etc.)
+- **Agent** — specialized worker (Claude, Codex, etc.)
 - **Artifact** — output file (proposal, review, code, receipt)
 
 ## 🚀 Build and test
@@ -54,7 +54,7 @@ cd control-plane && cargo build
 Engine/           Compiler, orchestrator, execution, recovery
 Models/           SwiftData models (Run, Idea, Artifact, etc.)
 Views/            UI surfaces (RunsHome, Progress, Timeline, Approvals)
-Providers/        ACP adapters (Claude, Codex, Gemini, etc.)
+Providers/        ACP adapters (Claude, Codex, etc.)
 DSL/              YAML parsing & validation
 Support/          Design tokens, policies, configuration
 ```
@@ -64,7 +64,6 @@ Support/          Design tokens, policies, configuration
 Supported providers in agents.yaml:
 - `claude_acp` → Claude Agent (ACP)
 - `codex_acp` → Codex (ACP)
-- `gemini_acp` → Gemini (ACP)
 - `auggie_acp` → Auggie (ACP)
 - `junie` → Junie
 

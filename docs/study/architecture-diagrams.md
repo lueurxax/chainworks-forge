@@ -117,7 +117,6 @@
 │  Provider Adapters:                        │
 │  - ClaudeACPProviderAdapter                │
 │  - CodexACPProviderAdapter                 │
-│  - GeminiACPProviderAdapter                │
 │  - AuggieProviderAdapter                   │
 │  - JunieProviderAdapter                    │
 └────────────────────────────────────────────┘
@@ -128,7 +127,6 @@
 │                                     │
 │ - Claude Code                      │
 │ - Codex                            │
-│ - Gemini CLI                       │
 │ - Auggie                           │
 │ - Junie                            │
 └────────────────────────────────────┘

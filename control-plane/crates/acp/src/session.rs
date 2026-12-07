@@ -2056,12 +2056,12 @@ mod tests {
 
         let capture = stage_runtime_receipt_capture(
             None,
-            &archive_context("gemini", Some("provider-session-1")),
-            &runtime_receipt("gemini"),
+            &archive_context("auggie", Some("provider-session-1")),
+            &runtime_receipt("auggie"),
         )
         .unwrap();
 
-        assert_eq!(capture.provider, "gemini");
+        assert_eq!(capture.provider, "auggie");
         assert!(Path::new(&capture.staging_root)
             .join("acp-runtime-receipt.json")
             .exists());

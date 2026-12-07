@@ -25,7 +25,7 @@
 │   ├── DSL/                       # YAML parsing, validation, normalization
 │   ├── Models/                    # SwiftData models & repositories
 │   ├── Views/                     # Operator UI surfaces
-│   ├── Providers/                 # ACP adapters (Claude, Codex, Gemini, Auggie, Junie)
+│   ├── Providers/                 # ACP adapters (Claude, Codex, Auggie, Junie)
 │   └── Support/                   # Design tokens, config, policies
 ├── Chainworks ForgeTests/         # Unit & integration tests
 ├── Chainworks ForgeUITests/       # macOS UI tests (remote-only by policy)
@@ -74,7 +74,7 @@
 
 **Runtime Transport:**
 - `RuntimeTransportProtocol` — ACP contract
-- Adapter families: Claude, Gemini, Codex, Auggie, Junie
+- Adapter families: Claude, Codex, Auggie, Junie
 - ACP-only runtime (Goose — legacy)
 
 **Persistence:**
@@ -124,7 +124,7 @@
 - Bounded discovery & settlement optimization
 
 **Providers:**
-- `ACPAdapters/` — Claude, Codex, Gemini, Auggie, Junie adapters
+- `ACPAdapters/` — Claude, Codex, Auggie, Junie adapters
 - `RuntimeTransportFactory.swift` — adapter selection
 
 **Key Services:**
@@ -225,7 +225,7 @@ states:
 ```yaml
 backend_profiles:
   profile_id:
-    provider: [claude|codex|gemini|auggie|junie]
+    provider: [claude|codex|auggie|junie]
     model: model_string
     effort: [experimental|standard|production]
     temperature: 0.0-1.0

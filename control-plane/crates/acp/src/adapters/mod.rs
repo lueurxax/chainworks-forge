@@ -912,7 +912,7 @@ pub trait AcpAdapter: Send + Sync {
     }
 
     fn capability_probe_timeout(&self) -> Duration {
-        crate::transport::handshake_timeout_for_provider(self.provider_name())
+        crate::transport::HANDSHAKE_TIMEOUT
     }
 
     async fn probe_capabilities_from_launch_spec(
@@ -1759,11 +1759,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_probe_timeout_uses_provider_specific_handshake_budget() {
-        assert_eq!(
-            ProbeTimeoutAdapter("gemini").capability_probe_timeout(),
-            Duration::from_secs(120)
-        );
+    fn capability_probe_timeout_uses_shared_handshake_budget() {
         assert_eq!(
             ProbeTimeoutAdapter("claude").capability_probe_timeout(),
             Duration::from_secs(90)
@@ -1782,7 +1778,7 @@ mod tests {
         assert!(provider_session_resurrection_supported_for_provider(Some(
             "claude_code"
         )));
-        for provider in ["codex", "gemini", "auggie", "junie", "unknown"] {
+        for provider in ["codex", "auggie", "junie", "unknown"] {
             assert!(
                 !provider_session_resurrection_supported_for_provider(Some(provider)),
                 "{provider} must fail closed until its ACP adapter exposes attach identity proof"
@@ -1818,11 +1814,11 @@ mod tests {
 
         let mut first_spec = AcpLaunchSpec::new(binary.to_string_lossy());
         first_spec.args.push("--acp".to_string());
-        let first_key = ProbeKey::from_launch_spec("gemini", None, &first_spec, None);
+        let first_key = ProbeKey::from_launch_spec("auggie", None, &first_spec, None);
 
         let mut second_spec = first_spec.clone();
         second_spec.args.push("--debug".to_string());
-        let second_key = ProbeKey::from_launch_spec("gemini", None, &second_spec, None);
+        let second_key = ProbeKey::from_launch_spec("auggie", None, &second_spec, None);
 
         let cache = ProviderCapabilityCache::default();
         cache.insert(
@@ -2060,7 +2056,7 @@ mod tests {
             stage_id: "stage_meta".to_string(),
             attempt_number: 1,
             agent_id: "agent_meta".to_string(),
-            provider: "gemini".to_string(),
+            provider: "auggie".to_string(),
             model: None,
             effort: None,
             workspace_root: workspace_root.to_string_lossy().into_owned(),

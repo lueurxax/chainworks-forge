@@ -11,10 +11,6 @@ fn fixtures_dir() -> String {
     format!("{manifest}/../../../examples")
 }
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
-}
-
 fn write_temp_fixture(filename: &str, content: &str) -> String {
     let unique = TEMP_FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
@@ -398,7 +394,6 @@ fn test_parse_agent_catalog() {
     let profiles = cat.backend_profiles.as_ref().expect("has backend_profiles");
     assert!(profiles.contains_key("claude_orchestrator_high"));
     assert!(profiles.contains_key("codex_builder_high"));
-    assert!(profiles.contains_key("gemini_review_flash"));
 
     let agents = cat.agents.as_ref().expect("has agents");
     let agent_ids: Vec<&str> = agents.iter().map(|a| a.id.as_str()).collect();
@@ -1022,42 +1017,49 @@ fn implementation_agents_consume_control_plane_git_evidence_without_direct_git_t
 }
 
 #[test]
-fn p051_dogfood_workflow_runs_parallel_gemini_xcode_lanes() {
-    let root = repo_root();
-    let wf_path = root
-        .join("docs/evidence/051-shared-xcode-mcp-bridge-pool/dogfood-workflow.yaml")
-        .to_string_lossy()
-        .into_owned();
-    let cat_path = root
-        .join("docs/evidence/051-shared-xcode-mcp-bridge-pool/dogfood-agents.yaml")
-        .to_string_lossy()
-        .into_owned();
-
-    let plan = compiler::compile(&wf_path, &cat_path).expect("should compile P051 dogfood plan");
-    let review_state = &plan.states["state_2_parallel_gemini_xcode_review"];
-
-    assert_eq!(
-        review_state.tasks.len(),
-        2,
-        "dogfood review fan-out is parallel"
+fn p051_parallel_workflow_freezes_two_brokered_xcode_lanes() {
+    let plan = compile_from_strings(
+        r#"
+initial_state: review
+states:
+  review:
+    label: Parallel Xcode review
+    type: end
+    owner: ux_reviewer
+    run:
+      parallel:
+        - agent: ux_reviewer
+          task: Review UX through Xcode
+        - agent: ui_reviewer
+          task: Review UI through Xcode
+"#,
+        r#"
+backend_profiles:
+  xcode_reviewer:
+    provider: claude_acp
+    model: sonnet
+    mcp: [xcode]
+agents:
+  - id: ux_reviewer
+    backend_profile: xcode_reviewer
+  - id: ui_reviewer
+    backend_profile: xcode_reviewer
+"#,
     );
-    for agent_id in ["p051_gemini_ux_xcode", "p051_gemini_ui_xcode"] {
+    let review_state = &plan.states["review"];
+    assert_eq!(review_state.tasks.len(), 2);
+    for agent_id in ["ux_reviewer", "ui_reviewer"] {
         let task = review_state
             .tasks
             .iter()
             .find(|task| task.agent.agent_id == agent_id)
             .unwrap_or_else(|| panic!("missing {agent_id} reviewer task"));
-
-        assert_eq!(task.agent.provider, "gemini", "{agent_id} uses Gemini");
+        assert!(task.parallel, "{agent_id} must run in parallel");
         assert_eq!(
             task.agent.requested_mcp_server_ids,
-            vec!["xcode".to_string()],
-            "{agent_id} requests only brokered Xcode MCP"
+            vec!["xcode".to_string()]
         );
-        assert!(
-            task.agent.xcode_broker_required,
-            "{agent_id} is marked as requiring the Xcode broker"
-        );
+        assert!(task.agent.xcode_broker_required);
     }
 }
 
@@ -1137,7 +1139,6 @@ fn test_compile_full_mvp_live_plan() {
     for (policy_id, backend_profile_id) in [
         ("code_writer_quota_escalation", "claude_builder_high"),
         ("proposal_writer_quota_escalation", "codex_writer_high"),
-        ("gemini_reviewer_quota_escalation", "gemini_review_flash"),
         ("claude_reviewer_quota_escalation", "claude_product_high"),
         ("codex_reviewer_quota_escalation", "codex_architect_high"),
         (
@@ -1145,8 +1146,6 @@ fn test_compile_full_mvp_live_plan() {
             "codex_audit_high",
         ),
         ("security_checker_quota_escalation", "claude_security_high"),
-        ("prepush_reviewer_quota_escalation", "gemini_prepush_flash"),
-        ("docs_guardian_quota_escalation", "gemini_docs_flash"),
     ] {
         assert!(
             plan.escalation_policies.iter().any(|policy| {
@@ -1595,7 +1594,7 @@ agents:
   - id: builder
     backend_profile: builder_profile
     prompt: "Build from adapter-specific launch instructions."
-    gemini:
+    auggie:
       session_new:
         args:
           - xcrun mcpbridge
@@ -1603,7 +1602,7 @@ agents:
     );
 
     assert!(
-        error.contains("agents.builder.gemini.session_new.args[0]"),
+        error.contains("agents.builder.auggie.session_new.args[0]"),
         "adapter-specific raw command path should include the owning agent id: {error}"
     );
     assert!(

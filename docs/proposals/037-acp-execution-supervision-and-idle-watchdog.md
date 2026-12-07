@@ -97,7 +97,6 @@ Canonical supervision truth is derived only from the `RuntimeStreamEvent` stream
 The contract applies equally to:
 
 - `claude_agent_acp`
-- `gemini_cli_acp`
 - `codex_acp`
 - `auggie_cli_acp`
 - `junie_cli_acp`
