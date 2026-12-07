@@ -292,3 +292,12 @@ The DB fixture step retained all 254 tests across 12 targets. The engine step ex
 | Remove unreachable Swift components and share GraphQL, MCP and ACP test records | 615,966 | 1,801 | 546,006 |
 
 The capture materializer reconstructs all 220,366 historical bytes and verifies the source and destination SHA-256 values. Domain passed all 394 tests. The retired MVP plan remains available at its pinned revision. For API tests, reverse expansion preserves all fields of 60 records and all 2,220 ordered assertion and panic sites. Swift reachability checks found no constructors or call sites outside the removed components. The remaining GraphQL redaction DTOs decode the original wire fields. Their dedicated accessibility rendering is follow-up work.
+
+## GraphQL schema and ACP transport, December 7
+
+| Change | Physical lines | Net removed | Code lines |
+| --- | ---: | ---: | ---: |
+| Starting main at `f7b4e60` | 615,966 | — | 546,006 |
+| Share approval resolution, lifecycle mappings, session guards and transport receipt construction | 615,558 | 408 | 545,616 |
+
+GraphQL now has one approval-settlement path for its three resolver surfaces and one inventory for each of four lifecycle enums. ACP uses its existing wire permission-roundtrip type directly and shares receipt contexts, unsafe-repair settlement and prompt result types. Reverse expansion preserves the original ACP tokens, including 12 fixtures and 230 assertions. The GraphQL test module is byte-identical. An independent scan found roughly 980 gross repeated production lines across the two files before helper costs. Distinct authorization, audit, watchdog and subscription contracts account for the remaining branches, so this pass's net reduction falls below the requested thousand-line scale.

@@ -521,6 +521,24 @@ fn session_event_type_metric_label(event_type: &domain::session::SessionEventTyp
 //   session_status_subscription_emit_lag_seconds → db::metrics::record_p046_emit_lag
 //   session_graphql_observability_query_success_rate → incremented inside record_p046_query_duration
 
+fn p046_database_error(error: anyhow::Error) -> Error {
+    warn!("p046 db error: {error:#}");
+    Error::new("db_unavailable")
+}
+
+async fn require_session_observability(ctx: &Context<'_>) -> Result<()> {
+    require_operator_read(ctx).await?;
+    let p046 = ctx.data::<P046Config>()?;
+    if !p046.enabled {
+        db::metrics::increment_counter_with_label(
+            "session_graphql_disabled_schema_guard_total",
+            "graphql_external:blocked",
+        );
+        return Err(Error::new("session observability is not enabled"));
+    }
+    Ok(())
+}
+
 /// P046 resolver deadline: 2 seconds per resolver. Passed into p046_retry_db so all
 /// chained DB calls within a single resolver share the same budget.
 fn p046_resolver_deadline() -> tokio::time::Instant {
@@ -2692,15 +2710,7 @@ impl QueryRoot {
         #[graphql(default = 100)] first: i32,
         after: Option<String>,
     ) -> Result<GqlSessionLineageConnection> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?; // boundary-no-op: shared resolver guard
         let pool = ctx.data::<SqlitePool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -2740,10 +2750,7 @@ impl QueryRoot {
             }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         // Load per-lineage stats (generation_count, latest_event_at, active_generation_status)
         // scoped to the returned page's lineage IDs only — this bounds the DB work to the
         // current page rather than scanning all lineages in the run.
@@ -2781,15 +2788,7 @@ impl QueryRoot {
         ctx: &Context<'_>,
         id: ID,
     ) -> Result<Option<GqlSessionLineage>> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -2801,10 +2800,7 @@ impl QueryRoot {
             async move { session_repo::find_lineage_owner_run(&pool, &id_str).await }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         let owner_run_id_str = match owner {
             None => return Ok(None),
             Some(r) => r,
@@ -2820,10 +2816,8 @@ impl QueryRoot {
             async move { session_repo::find_lineage_by_id(&pool, &id_str).await }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })? {
+        .map_err(p046_database_error)?
+        {
             None => return Ok(None),
             Some(l) => l,
         };
@@ -2883,15 +2877,7 @@ impl QueryRoot {
         #[graphql(default = 100)] first: i32,
         after: Option<String>,
     ) -> Result<GqlSessionGenerationConnection> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?;
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -2919,10 +2905,8 @@ impl QueryRoot {
             async move { session_repo::find_lineage_owner_run(&pool, &lineage_id_str).await }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })? {
+        .map_err(p046_database_error)?
+        {
             Some(r) => r,
             None => {
                 return Ok(GqlSessionGenerationConnection::from_page(
@@ -2966,10 +2950,7 @@ impl QueryRoot {
             }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         db::metrics::increment_counter_with_label(
             "session_graphql_query_total",
             "sessionGenerations:ok",
@@ -2990,15 +2971,7 @@ impl QueryRoot {
         #[graphql(default = 200)] first: i32,
         after: Option<String>,
     ) -> Result<GqlSessionEventConnection> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?;
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -3029,10 +3002,7 @@ impl QueryRoot {
             async move { session_repo::find_lineage_owner_run(&pool, &lineage_id_str).await }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         let empty_page = || db::repos::sessions::SessionEventPage {
             items: vec![],
             has_next_page: false,
@@ -3072,10 +3042,7 @@ impl QueryRoot {
                 }
             })
             .await
-            .map_err(|e| {
-                warn!("p046 db error: {e:#}");
-                Error::new("db_unavailable")
-            })?;
+            .map_err(p046_database_error)?;
 
             if !gen_belongs {
                 return Ok(GqlSessionEventConnection::from_page(empty_page()));
@@ -3099,10 +3066,7 @@ impl QueryRoot {
             }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         db::metrics::increment_counter_with_label(
             "session_graphql_query_total",
             "sessionEvents:ok",
@@ -3120,15 +3084,7 @@ impl QueryRoot {
         ctx: &Context<'_>,
         run_id: ID,
     ) -> Result<GqlSessionKpiSummary> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -3144,10 +3100,7 @@ impl QueryRoot {
             async move { session_repo::aggregate_kpis_for_run(&pool, &run_id_str).await }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         db::metrics::increment_counter_with_label(
             "session_graphql_query_total",
             "sessionKpiSummary:ok",
@@ -3180,15 +3133,7 @@ impl QueryRoot {
         ctx: &Context<'_>,
         run_id: ID,
     ) -> Result<GqlSessionHealthReport> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -3266,15 +3211,7 @@ impl QueryRoot {
     // daemon capability (holds_conditions: every P046 query/subscription requires operator-read).
     #[graphql(visible = "crate::types::session::p046_visible")]
     async fn session_observability_available(&self, ctx: &Context<'_>) -> Result<bool> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         Ok(true)
     }
 
@@ -4484,93 +4421,60 @@ pub struct GqlDaemonStatus {
     pub json: String,
 }
 
-/// GraphQL mirror of [`domain::lifecycle::DaemonLifecycleState`]. Names
-/// match the domain enum exactly so the `#[Enum]` mapping round-trips.
-#[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
-pub enum GqlDaemonLifecycleState {
-    NotStarted,
-    Starting,
-    Ready,
-    Degraded,
-    Restarting,
-    Failed,
-    Shutdown,
+// Each inventory drives both the public GraphQL enum and its exhaustive conversion.
+macro_rules! lifecycle_enum {
+    ($(#[$meta:meta])* $name:ident => $domain:ident { $($variant:ident),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
+        pub enum $name { $($variant),+ }
+
+        impl From<domain::lifecycle::$domain> for $name {
+            fn from(value: domain::lifecycle::$domain) -> Self {
+                match value { $(domain::lifecycle::$domain::$variant => Self::$variant),+ }
+            }
+        }
+    };
 }
 
-impl From<domain::lifecycle::DaemonLifecycleState> for GqlDaemonLifecycleState {
-    fn from(s: domain::lifecycle::DaemonLifecycleState) -> Self {
-        use domain::lifecycle::DaemonLifecycleState::*;
-        match s {
-            NotStarted => Self::NotStarted,
-            Starting => Self::Starting,
-            Ready => Self::Ready,
-            Degraded => Self::Degraded,
-            Restarting => Self::Restarting,
-            Failed => Self::Failed,
-            Shutdown => Self::Shutdown,
-        }
+lifecycle_enum! {
+    /// GraphQL mirror of [`domain::lifecycle::DaemonLifecycleState`]. Names
+    /// match the domain enum exactly so the `#[Enum]` mapping round-trips.
+    GqlDaemonLifecycleState => DaemonLifecycleState {
+        NotStarted,
+        Starting,
+        Ready,
+        Degraded,
+        Restarting,
+        Failed,
+        Shutdown,
     }
 }
 
-#[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
-pub enum GqlDegradedKind {
-    BackgroundExecutorStalled,
-    AcpRuntimeUnavailable,
-    StaleProjection,
-    AuthPrincipalTableUnreadable,
-    DiskSpaceLow,
-}
-
-impl From<domain::lifecycle::DegradedKind> for GqlDegradedKind {
-    fn from(k: domain::lifecycle::DegradedKind) -> Self {
-        use domain::lifecycle::DegradedKind::*;
-        match k {
-            BackgroundExecutorStalled => Self::BackgroundExecutorStalled,
-            AcpRuntimeUnavailable => Self::AcpRuntimeUnavailable,
-            StaleProjection => Self::StaleProjection,
-            AuthPrincipalTableUnreadable => Self::AuthPrincipalTableUnreadable,
-            DiskSpaceLow => Self::DiskSpaceLow,
-        }
+lifecycle_enum! {
+    GqlDegradedKind => DegradedKind {
+        BackgroundExecutorStalled,
+        AcpRuntimeUnavailable,
+        StaleProjection,
+        AuthPrincipalTableUnreadable,
+        DiskSpaceLow,
     }
 }
 
-#[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
-pub enum GqlFailureKind {
-    MigrationFailed,
-    SchemaNewerThanBinary,
-    BackupFailed,
-    CrashLoopBudgetExhausted,
-}
-
-impl From<domain::lifecycle::FailureKind> for GqlFailureKind {
-    fn from(k: domain::lifecycle::FailureKind) -> Self {
-        use domain::lifecycle::FailureKind::*;
-        match k {
-            MigrationFailed => Self::MigrationFailed,
-            SchemaNewerThanBinary => Self::SchemaNewerThanBinary,
-            BackupFailed => Self::BackupFailed,
-            CrashLoopBudgetExhausted => Self::CrashLoopBudgetExhausted,
-        }
+lifecycle_enum! {
+    GqlFailureKind => FailureKind {
+        MigrationFailed,
+        SchemaNewerThanBinary,
+        BackupFailed,
+        CrashLoopBudgetExhausted,
     }
 }
 
-#[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
-pub enum GqlXcodeBrokerHealthState {
-    Disabled,
-    Healthy,
-    Degraded,
-    Failed,
-}
-
-impl From<domain::lifecycle::XcodeBrokerHealthState> for GqlXcodeBrokerHealthState {
-    fn from(s: domain::lifecycle::XcodeBrokerHealthState) -> Self {
-        use domain::lifecycle::XcodeBrokerHealthState::*;
-        match s {
-            Disabled => Self::Disabled,
-            Healthy => Self::Healthy,
-            Degraded => Self::Degraded,
-            Failed => Self::Failed,
-        }
+lifecycle_enum! {
+    GqlXcodeBrokerHealthState => XcodeBrokerHealthState {
+        Disabled,
+        Healthy,
+        Degraded,
+        Failed,
     }
 }
 
@@ -5874,6 +5778,106 @@ fn idempotency_conflict_gql_error(request_id: &Option<String>) -> Error {
     gql_err
 }
 
+// All three approval surfaces settle the same command and re-read its authoritative row.
+async fn resolve_approval(
+    ctx: &Context<'_>,
+    approval_id: ID,
+    rationale: Option<String>,
+    request_id: String,
+    mutation: MutationName,
+    decision: ApprovalResolutionDecision,
+) -> Result<ApprovalsResolveSuccess> {
+    let pool = ctx.data::<SqlitePool>()?;
+    let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
+
+    let principal = ctx
+        .data::<auth::Principal>()
+        .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
+        .clone();
+
+    mutation_allowed(ctx, &principal, mutation).await?;
+
+    // P083: Validate request_id as lowercase UUIDv4 (caller_request_id_v1).
+    validate_caller_request_id_graphql(&request_id)?;
+
+    if matches!(mutation, MutationName::RejectApproval) {
+        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "rejectApproval request_id received");
+    }
+    let caller = graphql_caller_with_request_id(ctx, &principal, mutation.graphql_name());
+    let http_request_id = caller.request_id.clone();
+    if matches!(mutation, MutationName::ApproveApproval) {
+        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "approveApproval request_id received");
+    }
+
+    let aid: domain::ids::ApprovalId = approval_id
+        .parse()
+        .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+
+    // Server-resolve run_id and stage_id from the approval record.
+    let approval = approvals::find_by_id(pool, aid)
+        .await?
+        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
+
+    let cmd = Command::ResolveApproval(ResolveApprovalCmd {
+        approval_id: aid,
+        decision,
+        rationale,
+        run_id: approval.run_id,
+        stage_id: approval.stage_id.clone(),
+        idempotency_key: None,
+        request_id: Some(request_id.clone()),
+    });
+
+    let result = cmd_handler.handle(cmd, caller).await;
+    match result {
+        Ok(commanded) => {
+            let jid = ID::from(commanded.journal_id);
+            // Re-fetch for authoritative readback.
+            let updated = approvals::find_by_id(pool, aid)
+                .await?
+                .ok_or_else(|| Error::new("Approval not found after update"))?;
+            Ok(ApprovalsResolveSuccess {
+                approval: GqlApproval::from(updated),
+                journal_id: jid,
+                conflict_result_code: None,
+            })
+        }
+        Err(e) => {
+            if let Some((journal_id, conflict_result_code)) = approval_resolution_conflict_code(&e)
+            {
+                let current = approvals::find_by_id(pool, aid)
+                    .await?
+                    .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
+                Ok(ApprovalsResolveSuccess {
+                    approval: GqlApproval::from(current),
+                    journal_id,
+                    conflict_result_code: Some(conflict_result_code),
+                })
+            } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
+                // P083: same request_id with a different intent hash.
+                Err(idempotency_conflict_gql_error(&http_request_id))
+            } else {
+                // Log full error chain server-side; expose only INTERNAL + request_id.
+                match mutation {
+                    MutationName::ApproveApproval => {
+                        tracing::error!(error = %e, request_id = %request_id, "approveApproval: internal command error")
+                    }
+                    MutationName::RejectApproval => {
+                        tracing::error!(error = %e, request_id = %request_id, "rejectApproval: internal command error")
+                    }
+                    _ => {
+                        tracing::error!(error = %e, request_id = %request_id, "approvalsResolve: internal command error")
+                    }
+                }
+                let mut gql_err = Error::new("INTERNAL");
+                gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
+                gql_err = gql_err.extend_with(|_, ext| ext.set("requestId", request_id.clone()));
+                Err(gql_err)
+            }
+        }
+    }
+}
+
 #[Object]
 impl MutationRoot {
     /// P072/P083: Approve a stage approval by approval_id. The resolver
@@ -5888,84 +5892,20 @@ impl MutationRoot {
         comment: Option<String>,
         request_id: String,
     ) -> Result<ApproveApprovalPayload> {
-        let pool = ctx.data::<SqlitePool>()?;
-        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
-
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
-            .clone();
-
-        mutation_allowed(ctx, &principal, MutationName::ApproveApproval).await?;
-
-        // P083: Validate request_id as lowercase UUIDv4 (caller_request_id_v1).
-        validate_caller_request_id_graphql(&request_id)?;
-
-        let caller = graphql_caller_with_request_id(ctx, &principal, "approveApproval");
-        // Capture http_request_id for error attribution before caller is consumed.
-        let http_request_id = caller.request_id.clone();
-
-        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "approveApproval request_id received");
-
-        let aid: domain::ids::ApprovalId = approval_id
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-
-        // Server-resolve run_id and stage_id from the approval record.
-        let approval = approvals::find_by_id(pool, aid)
-            .await?
-            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-
-        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-            approval_id: aid,
-            decision: ApprovalResolutionDecision::Approved,
-            rationale: comment,
-            run_id: approval.run_id,
-            stage_id: approval.stage_id.clone(),
-            idempotency_key: None,
-            request_id: Some(request_id.clone()),
-        });
-
-        let result = cmd_handler.handle(cmd, caller).await;
-        match result {
-            Ok(commanded) => {
-                let jid = ID::from(commanded.journal_id);
-                // Re-fetch for authoritative readback.
-                let updated = approvals::find_by_id(pool, aid)
-                    .await?
-                    .ok_or_else(|| Error::new("Approval not found after update"))?;
-                Ok(ApproveApprovalPayload {
-                    approval: GqlApproval::from(updated),
-                    journal_id: jid,
-                    conflict_result_code: None,
-                })
-            }
-            Err(e) => {
-                if let Some((journal_id, conflict_result_code)) =
-                    approval_resolution_conflict_code(&e)
-                {
-                    let current = approvals::find_by_id(pool, aid)
-                        .await?
-                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-                    Ok(ApproveApprovalPayload {
-                        approval: GqlApproval::from(current),
-                        journal_id,
-                        conflict_result_code: Some(conflict_result_code),
-                    })
-                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
-                    // P083: same request_id with a different intent hash.
-                    Err(idempotency_conflict_gql_error(&http_request_id))
-                } else {
-                    // Log full error chain server-side; expose only INTERNAL + request_id.
-                    tracing::error!(error = %e, request_id = %request_id, "approveApproval: internal command error");
-                    let mut gql_err = Error::new("INTERNAL");
-                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
-                    gql_err =
-                        gql_err.extend_with(|_, ext| ext.set("requestId", request_id.clone()));
-                    Err(gql_err)
-                }
-            }
-        }
+        resolve_approval(
+            ctx,
+            approval_id,
+            comment,
+            request_id,
+            MutationName::ApproveApproval,
+            ApprovalResolutionDecision::Approved,
+        )
+        .await
+        .map(|resolved| ApproveApprovalPayload {
+            approval: resolved.approval,
+            journal_id: resolved.journal_id,
+            conflict_result_code: resolved.conflict_result_code,
+        })
     }
 
     /// P072/P083: Reject a stage approval by approval_id with a required reason.
@@ -5978,81 +5918,20 @@ impl MutationRoot {
         reason: String,
         request_id: String,
     ) -> Result<RejectApprovalPayload> {
-        let pool = ctx.data::<SqlitePool>()?;
-        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
-
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
-            .clone();
-
-        mutation_allowed(ctx, &principal, MutationName::RejectApproval).await?;
-
-        // P083: Validate request_id as lowercase UUIDv4 (caller_request_id_v1).
-        validate_caller_request_id_graphql(&request_id)?;
-
-        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "rejectApproval request_id received");
-
-        let caller = graphql_caller_with_request_id(ctx, &principal, "rejectApproval");
-        let http_request_id = caller.request_id.clone();
-
-        let aid: domain::ids::ApprovalId = approval_id
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-
-        // Server-resolve run_id and stage_id from the approval record.
-        let approval = approvals::find_by_id(pool, aid)
-            .await?
-            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-
-        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-            approval_id: aid,
-            decision: ApprovalResolutionDecision::Rejected,
-            rationale: Some(reason),
-            run_id: approval.run_id,
-            stage_id: approval.stage_id.clone(),
-            idempotency_key: None,
-            request_id: Some(request_id.clone()),
-        });
-
-        let result = cmd_handler.handle(cmd, caller).await;
-        match result {
-            Ok(commanded) => {
-                let jid = ID::from(commanded.journal_id);
-                let updated = approvals::find_by_id(pool, aid)
-                    .await?
-                    .ok_or_else(|| Error::new("Approval not found after update"))?;
-                Ok(RejectApprovalPayload {
-                    approval: GqlApproval::from(updated),
-                    journal_id: jid,
-                    conflict_result_code: None,
-                })
-            }
-            Err(e) => {
-                if let Some((journal_id, conflict_result_code)) =
-                    approval_resolution_conflict_code(&e)
-                {
-                    let current = approvals::find_by_id(pool, aid)
-                        .await?
-                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-                    Ok(RejectApprovalPayload {
-                        approval: GqlApproval::from(current),
-                        journal_id,
-                        conflict_result_code: Some(conflict_result_code),
-                    })
-                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
-                    // P083: same request_id with a different intent hash.
-                    Err(idempotency_conflict_gql_error(&http_request_id))
-                } else {
-                    tracing::error!(error = %e, request_id = %request_id, "rejectApproval: internal command error");
-                    let mut gql_err = Error::new("INTERNAL");
-                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
-                    gql_err =
-                        gql_err.extend_with(|_, ext| ext.set("requestId", request_id.clone()));
-                    Err(gql_err)
-                }
-            }
-        }
+        resolve_approval(
+            ctx,
+            approval_id,
+            Some(reason),
+            request_id,
+            MutationName::RejectApproval,
+            ApprovalResolutionDecision::Rejected,
+        )
+        .await
+        .map(|resolved| RejectApprovalPayload {
+            approval: resolved.approval,
+            journal_id: resolved.journal_id,
+            conflict_result_code: resolved.conflict_result_code,
+        })
     }
 
     /// P083 R70: Unified approval resolver. `approve` and `reject` route through
@@ -6065,80 +5944,19 @@ impl MutationRoot {
         caller_request_id: CallerRequestId,
         comment: Option<String>,
     ) -> Result<ApprovalsResolvePayload> {
-        let pool = ctx.data::<SqlitePool>()?;
-        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
-        let caller_request_id = caller_request_id.to_string();
-
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
-            .clone();
-
-        mutation_allowed(ctx, &principal, MutationName::ApprovalsResolve).await?;
-        validate_caller_request_id_graphql(&caller_request_id)?;
-
-        let caller = graphql_caller_with_request_id(ctx, &principal, "approvalsResolve");
-        let http_request_id = caller.request_id.clone();
-
-        let aid: domain::ids::ApprovalId = approval_id
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-        let approval = approvals::find_by_id(pool, aid)
-            .await?
-            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-
-        let decision = match resolution {
-            ApprovalResolution::Approve => ApprovalResolutionDecision::Approved,
-            ApprovalResolution::Reject => ApprovalResolutionDecision::Rejected,
-        };
-
-        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-            approval_id: aid,
-            decision,
-            rationale: comment,
-            run_id: approval.run_id,
-            stage_id: approval.stage_id.clone(),
-            idempotency_key: None,
-            request_id: Some(caller_request_id.clone()),
-        });
-
-        let result = cmd_handler.handle(cmd, caller).await;
-        match result {
-            Ok(commanded) => {
-                let jid = ID::from(commanded.journal_id);
-                let updated = approvals::find_by_id(pool, aid)
-                    .await?
-                    .ok_or_else(|| Error::new("Approval not found after update"))?;
-                Ok(ApprovalsResolvePayload::Success(ApprovalsResolveSuccess {
-                    approval: GqlApproval::from(updated),
-                    journal_id: jid,
-                    conflict_result_code: None,
-                }))
-            }
-            Err(e) => {
-                if let Some((journal_id, conflict_result_code)) =
-                    approval_resolution_conflict_code(&e)
-                {
-                    let current = approvals::find_by_id(pool, aid)
-                        .await?
-                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-                    Ok(ApprovalsResolvePayload::Success(ApprovalsResolveSuccess {
-                        approval: GqlApproval::from(current),
-                        journal_id,
-                        conflict_result_code: Some(conflict_result_code),
-                    }))
-                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
-                    Err(idempotency_conflict_gql_error(&http_request_id))
-                } else {
-                    tracing::error!(error = %e, request_id = %caller_request_id, "approvalsResolve: internal command error");
-                    let mut gql_err = Error::new("INTERNAL");
-                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
-                    gql_err = gql_err
-                        .extend_with(|_, ext| ext.set("requestId", caller_request_id.clone()));
-                    Err(gql_err)
-                }
-            }
-        }
+        resolve_approval(
+            ctx,
+            approval_id,
+            comment,
+            caller_request_id.to_string(),
+            MutationName::ApprovalsResolve,
+            match resolution {
+                ApprovalResolution::Approve => ApprovalResolutionDecision::Approved,
+                ApprovalResolution::Reject => ApprovalResolutionDecision::Rejected,
+            },
+        )
+        .await
+        .map(ApprovalsResolvePayload::Success)
     }
 
     /// P083: Cancel a run through the lifecycle authority.
