@@ -9,14 +9,15 @@ use serde_json::Value;
 use crate::{ExecutionRequest, ResolvedMcpServerTransport};
 
 use super::{
-    chainworks_meta_root_env_value, ensure_chainworks_meta_root_launch_dir,
-    provider_execution_root, resolve_binary_path, AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec,
-    LaunchResourceGuard,
+    chainworks_meta_root_env_value, default_provider_path_dirs,
+    ensure_chainworks_meta_root_launch_dir, provider_execution_root, AcpAdapter, AcpLaunchSpec,
+    AcpSessionNewSpec, LaunchResourceGuard,
 };
 
 const BINARY_ENV_VAR: &str = "CHAINWORKS_ANTIGRAVITY_ACP_BINARY";
 const STRIPPED_ENV: [&str; 3] = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH"];
 
+#[derive(Default)]
 pub struct AntigravityInstallation {
     pub path: Option<String>,
     pub available: bool,
@@ -32,9 +33,21 @@ impl AntigravityAdapter {
 
     pub fn installation() -> AntigravityInstallation {
         let binary = std::env::var(BINARY_ENV_VAR).unwrap_or_else(|_| "agy".to_string());
-        let path = resolve_binary_path(&binary)
-            // Pin relative overrides and PATH entries in the daemon's cwd.
-            .and_then(|path| std::path::absolute(path).ok())
+        if binary.contains('/') {
+            return Self::installation_at(Path::new(&binary));
+        }
+
+        default_provider_path_dirs(std::env::var_os("PATH"), dirs::home_dir())
+            .into_iter()
+            .map(|dir| Self::installation_at(&dir.join(&binary)))
+            .find(|candidate| candidate.available)
+            .unwrap_or_default()
+    }
+
+    fn installation_at(path: &Path) -> AntigravityInstallation {
+        // Pin relative overrides and PATH entries in the daemon's cwd.
+        let path = std::path::absolute(path)
+            .ok()
             .filter(|path| path.is_file())
             .and_then(|path| path.into_os_string().into_string().ok());
         let available = path.as_deref().is_some_and(|path| {

@@ -2101,6 +2101,11 @@ async fn p111_antigravity_provider_cap_blocks_its_fifth_assignment() {
     .await;
 }
 
+#[tokio::test]
+async fn p111_zero_antigravity_provider_cap_leaves_assignment_pending() {
+    check_provider_cap("antigravity", "antigravity", "antigravity_acp", 0).await;
+}
+
 async fn check_provider_cap(
     family: &str,
     running_provider: &str,

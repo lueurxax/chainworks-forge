@@ -149,14 +149,22 @@ fn p111_antigravity_runtime_uses_account_and_launch_contract() {
 
 #[test]
 fn p111_antigravity_pins_relative_override_and_path_before_probe_and_launch() {
-    for use_override in [true, false] {
+    for (use_override, shadow_on_path) in [(true, false), (false, false), (false, true)] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let binary = root.join("relative-bin").join("agy");
         std::fs::create_dir(binary.parent().unwrap()).unwrap();
         std::fs::write(&binary, FIXTURE).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut path = vec!["relative-bin".into()];
+        let mut path = Vec::new();
+        if shadow_on_path {
+            let shadow = root.join("non-executable").join("agy");
+            std::fs::create_dir(shadow.parent().unwrap()).unwrap();
+            std::fs::write(&shadow, FIXTURE).unwrap();
+            std::fs::set_permissions(&shadow, std::fs::Permissions::from_mode(0o600)).unwrap();
+            path.push("non-executable".into());
+        }
+        path.push("relative-bin".into());
         path.extend(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
         ));
@@ -177,7 +185,7 @@ fn p111_antigravity_pins_relative_override_and_path_before_probe_and_launch() {
         let output = process.output().unwrap();
         assert!(
             output.status.success(),
-            "use_override={use_override}: {}\n{}",
+            "use_override={use_override}, shadow_on_path={shadow_on_path}: {}\n{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );
@@ -230,7 +238,10 @@ async fn p111_fixture_child() {
     }
 
     let expected_executable = std::env::var_os("CHAINWORKS_P111_EXPECTED_EXECUTABLE");
-    if expected_executable.is_some() {
+    if let Some(expected) = &expected_executable {
+        let installation = acp::adapters::antigravity::AntigravityAdapter::installation();
+        assert_eq!(installation.path.as_deref(), expected.to_str());
+        assert!(installation.available);
         let competing_binary = worktree.join("relative-bin").join("agy");
         std::fs::create_dir(competing_binary.parent().unwrap()).unwrap();
         std::fs::write(&competing_binary, FIXTURE).unwrap();

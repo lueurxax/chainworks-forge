@@ -93,8 +93,9 @@ struct P111ProviderSettingsMigrationTests {
         try input.write(to: url)
         try FileManager.default.copyItem(at: url, to: backup)
 
-        let first = ProviderSettingsStore(fileURL: url)
-        #expect(first.settings.configuredProviders == [codex])
+        let firstReadback = try startupSettingsReadback(at: url)
+        #expect(firstReadback.configuredProviders == [codex])
+        #expect(firstReadback.preferredProviderIDsByFamily == ["codexACP": codexID])
 
         let replacement = ConfiguredProvider(
             id: previousCodexID, family: .codexACP, displayName: "Legacy Seeded Codex",
@@ -109,13 +110,69 @@ struct P111ProviderSettingsMigrationTests {
         try legacyOverwrite.write(to: url, options: .atomic)
         try Data(contentsOf: backup).write(to: url, options: .atomic)
 
-        let recovered = ProviderSettingsStore(fileURL: url)
-        #expect(recovered.diagnosticsMessage == nil)
-        #expect(recovered.settings == first.settings)
-        #expect(recovered.settings.configuredProviders == [codex])
-        #expect(recovered.settings.preferredProviderIDsByFamily == ["codexACP": codexID])
+        let recovered = try startupSettingsReadback(at: url)
+        #expect(recovered == firstReadback)
+        #expect(recovered.configuredProviders == [codex])
+        #expect(recovered.preferredProviderIDsByFamily == ["codexACP": codexID])
         #expect(try jsonObject(Data(contentsOf: url))["migration_version"] as? Int == 2)
         #expect(try Data(contentsOf: backup) == input)
+    }
+
+    private func startupSettingsReadback(at url: URL) throws -> ProviderSettings {
+        var registeredSettingsBytes: Data?
+        let error = Chainworks_ForgeApp.preparePackagedStartup(
+            environment: [:], providerSettingsFileURL: url
+        ) {
+            registeredSettingsBytes = try? Data(contentsOf: url)
+        }
+        #expect(error == nil)
+        let bytes = try #require(registeredSettingsBytes)
+        #expect(try jsonObject(bytes)["migration_version"] as? Int == 2)
+        return try JSONDecoder().decode(ProviderSettings.self, from: bytes)
+    }
+
+    @Test
+    func packagedStartupSurfacesMigrationFailureBeforeDaemonRegistration() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("provider-settings.json")
+        let malformed = Data("{".utf8)
+        try malformed.write(to: url)
+
+        var registered = false
+        let error = Chainworks_ForgeApp.preparePackagedStartup(
+            environment: [:], providerSettingsFileURL: url
+        ) {
+            registered = true
+        }
+        #expect(error?.contains("Failed to load or migrate provider settings") == true)
+        #expect(!registered)
+        #expect(try Data(contentsOf: url) == malformed)
+    }
+
+    @Test
+    func packagedStartupPreservesTestHostIsolation() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("provider-settings.json")
+        let legacy = try legacySettings(version: 1, removedFamily: "geminiACP")
+        try legacy.write(to: url)
+
+        for (environment, shouldRegister) in [
+            (["XCTestConfigurationFilePath": "/fixture"], false),
+            (["CHAINWORKS_UI_TEST_SESSION_ID": "fixture"], true),
+            (["CHAINWORKS_IN_MEMORY_STORE": "1"], true),
+        ] {
+            var registered = false
+            let error = Chainworks_ForgeApp.preparePackagedStartup(
+                environment: environment, providerSettingsFileURL: url
+            ) {
+                registered = true
+            }
+            #expect(error == nil)
+            #expect(registered == shouldRegister)
+            #expect(try Data(contentsOf: url) == legacy)
+        }
     }
 
     @Test
