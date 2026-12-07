@@ -68,6 +68,13 @@ cargo() {
   command cargo "$@"
 }
 
+materialize_historical_migrations() {
+  (
+    cd "$ROOT_DIR/control-plane"
+    cargo run --quiet --locked -p db --bin materialize-migrations
+  )
+}
+
 PROJECT_PATH="$ROOT_DIR/Chainworks Forge.xcodeproj"
 SCHEME_NAME="Chainworks Forge"
 
@@ -3016,6 +3023,7 @@ case "$GATE" in
     ;;
   proposal-017|p017)
     log "Workflow conflict gate: workflow authority, conflict truth, and lead mediation"
+    materialize_historical_migrations
     check_idle_environment allow_app
 
     # Phase 0 Contract Freeze: verify existence of required backend artifacts
@@ -6420,6 +6428,7 @@ PLIST
     ;;
   proposal-075|p075)
     log "Proposal 075 gate: local persistence write budget, evidence spooling, and fail-closed registry"
+    materialize_historical_migrations
 
     log "P075: db crate persistence contract tests (write_class, writer, allowlist, registry, spool refs)"
     (
@@ -7729,6 +7738,7 @@ PY
     ;;
   proposal-084|p084)
     log "Proposal 084 gate: executable rollout gates and observability contract"
+    materialize_historical_migrations
     python3 - <<'PY'
 import json
 import subprocess
@@ -7997,6 +8007,7 @@ PY
     ;;
   proposal-081|p081)
     log "Proposal 081 gate: boundary-first API and auth contract matrix (Phase 1+2)"
+    materialize_historical_migrations
 
     log "P081: boundary coverage guardrail"
     "$ROOT_DIR/scripts/check-boundary-coverage.sh"
@@ -9572,6 +9583,7 @@ PY
     ;;
   proposal-083|p083)
     log "Execution-truth retained gate: proposal-083|p083 alias validates migrations, repos, metrics, engine, and rollback-disposition"
+    materialize_historical_migrations
     python3 - "$ROOT_DIR" <<'PY'
 import re
 import sys
@@ -10084,6 +10096,7 @@ PY
     ;;
   proposal-086|p086|p086-continuation-preflight)
     log "Proposal 086 Phase 0 preflight: migration shape, MCP/artifact schemas, and Rust unit tests"
+    materialize_historical_migrations
     python3 - "$ROOT_DIR" <<'PY'
 import json
 import re
@@ -11111,6 +11124,7 @@ PY
     ;;
   proposal-087|p087)
     log "Proposal 087 gate: read-path liveness and storage tiering"
+    materialize_historical_migrations
     python3 - <<'PY'
 from pathlib import Path
 import sys

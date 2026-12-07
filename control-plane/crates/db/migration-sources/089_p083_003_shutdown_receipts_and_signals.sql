@@ -44,18 +44,7 @@ CREATE TABLE IF NOT EXISTS shutdown_signal_side_effects (
   generation INTEGER NOT NULL,
   intent_state TEXT NOT NULL CHECK(intent_state IN (
     'planned',
-    'issued',
-    'observed',
-    'suppressed',
-    'identity_mismatch'
-  )),
-  issued_at_monotonic_ms INTEGER,
-  issued_at_wall_clock TEXT,
-  observed_exit_at_monotonic_ms INTEGER,
-  baseline_sample_id TEXT,
-  error_code TEXT,
-  UNIQUE(provider_session_id, shutdown_epoch, signal_kind, generation)
-);
+-- @include fragments/089_p083_003_shutdown_receipts_and_signals-08.sql
 
 CREATE UNIQUE INDEX IF NOT EXISTS shutdown_signal_side_effect_unique
   ON shutdown_signal_side_effects(provider_session_id, shutdown_epoch, signal_kind, generation);

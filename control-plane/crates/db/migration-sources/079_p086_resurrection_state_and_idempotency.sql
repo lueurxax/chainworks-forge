@@ -92,20 +92,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uniq_continuations_active_idempotency_run_scop
 
 CREATE UNIQUE INDEX IF NOT EXISTS uniq_continuations_single_active_resurrection
   ON agent_work_continuations(agent_execution_id)
-  WHERE mode = 'provider_session_resurrection'
-    AND status IN (
-      'accepted',
-      'queued',
-      'starting',
-      'running',
-      'preflight_passed',
-      'prompt_sent',
-      'observing',
-      'worktree_observed',
-      'needs_continuation_reconciliation',
-      'finalizing',
-      'cancelling'
-    );
+-- @include fragments/083_p086_deadline_invariant-01.sql
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_idempotency_ledger_uniq_prompt_related_run_key
   ON continuation_terminal_idempotency_ledger(run_id, idempotency_key)
@@ -117,17 +104,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_idempotency_ledger_uniq_pre_promp
 
 CREATE INDEX IF NOT EXISTS idx_agent_work_continuations_resurrection_deadline_active
   ON agent_work_continuations(resurrection_deadline_at)
-  WHERE mode = 'provider_session_resurrection'
-    AND status IN (
-      'accepted',
-      'queued',
-      'starting',
-      'running',
-      'preflight_passed',
-      'prompt_sent',
-      'observing',
-      'worktree_observed',
-      'needs_continuation_reconciliation',
-      'finalizing',
-      'cancelling'
-    );
+-- @include fragments/083_p086_deadline_invariant-01.sql
