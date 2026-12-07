@@ -17,7 +17,6 @@ use tracing::{info, warn};
 use crate::adapters::auggie::AuggieAdapter;
 use crate::adapters::claude::ClaudeAgentAdapter;
 use crate::adapters::codex::CodexAdapter;
-use crate::adapters::gemini::GeminiCliAdapter;
 use crate::adapters::junie::JunieAdapter;
 use crate::adapters::{
     AcpAdapter, AcpLaunchObserver, AcpProviderLaunchGate, LaunchResourceGuard,
@@ -175,13 +174,11 @@ impl AcpRuntimeManager {
 
         let claude = Arc::new(ClaudeAgentAdapter::new()) as Arc<dyn AcpAdapter>;
         let codex = Arc::new(CodexAdapter::new()) as Arc<dyn AcpAdapter>;
-        let gemini = Arc::new(GeminiCliAdapter::new()) as Arc<dyn AcpAdapter>;
         let auggie = Arc::new(AuggieAdapter::new()) as Arc<dyn AcpAdapter>;
         let junie = Arc::new(JunieAdapter::new()) as Arc<dyn AcpAdapter>;
 
         adapters.insert(claude.provider_name().to_string(), claude);
         adapters.insert(codex.provider_name().to_string(), codex);
-        adapters.insert(gemini.provider_name().to_string(), gemini);
         adapters.insert(auggie.provider_name().to_string(), auggie);
         adapters.insert(junie.provider_name().to_string(), junie);
 
@@ -2103,7 +2100,6 @@ mod tests {
         let manager = AcpRuntimeManager::new();
 
         assert!(manager.get_adapter("claude_acp").is_some());
-        assert!(manager.get_adapter("gemini_acp").is_some());
         assert!(manager.get_adapter("codex_acp").is_some());
     }
 }

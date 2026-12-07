@@ -1,7 +1,6 @@
 pub mod auggie;
 pub mod claude;
 pub mod codex;
-pub mod gemini;
 pub mod junie;
 
 #[cfg(all(test, unix))]

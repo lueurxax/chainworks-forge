@@ -20,7 +20,6 @@ enum ProviderAdapterFactory {
         [
             .codexACP: CodexACPProviderAdapter(),
             .claudeACP: ClaudeACPProviderAdapter(),
-            .geminiACP: GeminiACPProviderAdapter(),
             .auggie: AuggieProviderAdapter(),
             .junie: JunieProviderAdapter()
         ]
@@ -78,8 +77,6 @@ enum ProviderAdapterSupport {
             familyModels = ["gpt-5.6"]
         case .claudeACP:
             familyModels = ["sonnet", "opus"]
-        case .geminiACP:
-            familyModels = ["gemini-3.1-pro-preview", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
         case .auggie:
             familyModels = ["auggie-default"]
         case .junie:

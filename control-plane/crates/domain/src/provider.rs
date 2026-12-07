@@ -9,16 +9,14 @@ use thiserror::Error;
 #[serde(rename_all = "snake_case")]
 pub enum ProviderFamily {
     Claude,
-    Gemini,
     Codex,
     Auggie,
     Junie,
 }
 
 impl ProviderFamily {
-    pub const ALL: [ProviderFamily; 5] = [
+    pub const ALL: [ProviderFamily; 4] = [
         ProviderFamily::Claude,
-        ProviderFamily::Gemini,
         ProviderFamily::Codex,
         ProviderFamily::Auggie,
         ProviderFamily::Junie,
@@ -27,7 +25,6 @@ impl ProviderFamily {
     pub fn as_str(self) -> &'static str {
         match self {
             ProviderFamily::Claude => "claude",
-            ProviderFamily::Gemini => "gemini",
             ProviderFamily::Codex => "codex",
             ProviderFamily::Auggie => "auggie",
             ProviderFamily::Junie => "junie",
@@ -40,7 +37,6 @@ impl ProviderFamily {
             "claude" | "claude_acp" | "claude_agent" | "claude_agent_acp" => {
                 Ok(ProviderFamily::Claude)
             }
-            "gemini" | "gemini_acp" | "gemini_cli" | "gemini_cli_acp" => Ok(ProviderFamily::Gemini),
             "codex" | "codex_acp" | "codex_cli" | "codex_cli_acp" | "openai_codex" => {
                 Ok(ProviderFamily::Codex)
             }
@@ -101,7 +97,6 @@ impl InvokeAgentCapacityConfig {
     pub fn default_provider_caps() -> BTreeMap<ProviderFamily, usize> {
         BTreeMap::from([
             (ProviderFamily::Claude, 8),
-            (ProviderFamily::Gemini, 4),
             (ProviderFamily::Codex, 10),
             (ProviderFamily::Auggie, 1),
             (ProviderFamily::Junie, 1),
@@ -139,10 +134,6 @@ mod tests {
             ("claude_acp", ProviderFamily::Claude),
             ("claude_agent", ProviderFamily::Claude),
             ("claude_agent_acp", ProviderFamily::Claude),
-            ("gemini", ProviderFamily::Gemini),
-            ("gemini_acp", ProviderFamily::Gemini),
-            ("gemini_cli", ProviderFamily::Gemini),
-            ("gemini_cli_acp", ProviderFamily::Gemini),
             ("codex", ProviderFamily::Codex),
             ("codex_acp", ProviderFamily::Codex),
             ("codex_cli", ProviderFamily::Codex),
@@ -206,7 +197,6 @@ mod tests {
         assert_eq!(config.per_run_active_agent_executions, 4);
         assert_eq!(config.xcode_mcp_active_invocations, 4);
         assert_eq!(config.provider_cap(ProviderFamily::Claude), 8);
-        assert_eq!(config.provider_cap(ProviderFamily::Gemini), 4);
         assert_eq!(config.provider_cap(ProviderFamily::Codex), 10);
         assert_eq!(config.provider_cap(ProviderFamily::Auggie), 1);
         assert_eq!(config.provider_cap(ProviderFamily::Junie), 1);
