@@ -78,3 +78,6 @@ scripts/packaging.env
 
 # Materialized by the P082 gate and its Rust fixture test.
 /docs/evidence/rollout-contract/operator-readback/p082-full-surface.fixture.json
+
+# Reconstructed by scripts/materialize-xcode-historical-capture.py.
+/docs/evidence/xcode-headless-contract-2026-09-19/mcp-2024-11-05.json
