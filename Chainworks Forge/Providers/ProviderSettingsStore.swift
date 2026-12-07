@@ -205,7 +205,7 @@ final class ProviderSettingsStore {
         let retiredFamilies: Set<String> = ["gemini", "geminiACP", "gemini_acp", "gemini-acp", "gemini_cli", "gemini_cli_acp"]
         let removedFamilies = version == 0 ? retiredFamilies.union(["codex"]) : retiredFamilies
         var removedIDs = Set<UUID>()
-        json["configuredProviders"] = try providers.compactMap { provider -> [String: Any]? in
+        let survivingProviders = try providers.compactMap { provider -> [String: Any]? in
             guard let family = provider["family"] as? String else { return provider }
             if removedFamilies.contains(family) {
                 if let rawID = provider["id"] as? String, let id = UUID(uuidString: rawID) {
@@ -232,10 +232,22 @@ final class ProviderSettingsStore {
             return migrated
         }
 
-        var retainedPreferences = preferred.filter { family, rawID in
-            guard !removedFamilies.contains(family) else { return false }
+        let survivingIDs = Set(survivingProviders.compactMap { provider in
+            (provider["id"] as? String).flatMap(UUID.init(uuidString:))
+        })
+        json["configuredProviders"] = survivingProviders
+
+        var retainedPreferences = preferred
+        for family in removedFamilies {
+            if let rawID = retainedPreferences.removeValue(forKey: family) as? String,
+               let id = UUID(uuidString: rawID) {
+                removedIDs.insert(id)
+            }
+        }
+        retainedPreferences = retainedPreferences.filter { _, rawID in
+            // Leave malformed values for the typed decoder to reject.
             guard let rawID = rawID as? String, let id = UUID(uuidString: rawID) else { return true }
-            return !removedIDs.contains(id)
+            return survivingIDs.contains(id)
         }
         if version == 0,
            let legacyClaude = retainedPreferences.removeValue(forKey: "claude"),
@@ -244,7 +256,7 @@ final class ProviderSettingsStore {
         }
         json["preferredProviderIDsByFamily"] = retainedPreferences
         json[versionKey] = currentVersion
-        return removedIDs
+        return removedIDs.subtracting(survivingIDs)
     }
 
     private static func encodedCapabilitiesJSON(_ capabilities: ProviderCapabilities) throws -> [String: Any] {

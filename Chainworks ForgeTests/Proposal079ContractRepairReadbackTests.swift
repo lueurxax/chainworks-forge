@@ -130,8 +130,8 @@ struct Proposal079ContractRepairReadbackTests {
             .replacingOccurrences(of: #""status": "recovered""#, with: #""status": "RECOVERED""#)
             .replacingOccurrences(of: #""presentation_category": "recovered""#, with: #""presentation_category": "RECOVERED""#)
             .replacingOccurrences(of: #""recommended_next_action": null"#, with: #""recommended_next_action": "MANUAL_INVESTIGATION""#)
-            .replacingOccurrences(of: #""provider_family": "codex""#, with: #""provider_family": "FIXTURE""#)
-            .replacingOccurrences(of: #""adapter_family": "codex""#, with: #""adapter_family": "FIXTURE""#)
+            .replacingOccurrences(of: #""provider_family": "codex""#, with: #""provider_family": "fixture""#)
+            .replacingOccurrences(of: #""adapter_family": "codex""#, with: #""adapter_family": "fixture""#)
             .replacingOccurrences(of: #""initial_failure_class": "missing_required_outputs""#, with: #""initial_failure_class": "MISSING_REQUIRED_OUTPUTS""#)
             .replacingOccurrences(of: #""result": "accepted""#, with: #""result": "ACCEPTED""#)
 
@@ -148,7 +148,13 @@ struct Proposal079ContractRepairReadbackTests {
     @Test("Run detail preserves unfamiliar repair provider and adapter identifiers")
     @MainActor
     func runDetailPreservesUnfamiliarRepairFamilies() throws {
-        for (provider, adapter) in [("gemini", "gemini"), ("FutureProvider.v2", "FutureAdapter.v2")] {
+        let unfamiliarFamilies = [
+            ("gemini", "gemini"),
+            ("FutureProvider.v2", "FutureAdapter.v2"),
+            ("FiXtUrE", "CLAUDE"),
+            ("CLAUDE", "FiXtUrE"),
+        ]
+        for (provider, adapter) in unfamiliarFamilies {
             let json = P079Fixtures.notAttempted
                 .replacingOccurrences(of: #""provider_family": "codex""#, with: #""provider_family": "\#(provider)""#)
                 .replacingOccurrences(of: #""adapter_family": "codex""#, with: #""adapter_family": "\#(adapter)""#)

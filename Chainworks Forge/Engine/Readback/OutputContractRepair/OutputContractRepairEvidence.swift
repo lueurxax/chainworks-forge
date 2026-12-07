@@ -216,7 +216,7 @@ nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
+        switch raw {
         case "codex": self = .codex
         case "claude": self = .claude
         case "junie": self = .junie
@@ -249,7 +249,7 @@ nonisolated enum OutputContractProviderFamily: Codable, Sendable, Equatable {
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
+        switch raw {
         case "codex": self = .codex
         case "claude": self = .claude
         case "junie": self = .junie
