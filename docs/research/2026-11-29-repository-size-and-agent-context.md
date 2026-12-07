@@ -268,3 +268,7 @@ For 79 domain enums and 417 variants, both implementations emitted identical byt
 At `dc6eac303`, all 498 tracked Rust files have a static inclusion path from one of 138 Cargo targets across supported configurations. All 123 Swift files belong to Xcode targets. One 3,406-line headless example exposes a developer CLI and 37 named tests.
 
 The September report index retains the original Git objects and SHA-256 digests. Both raw Xcode protocol captures remain directly readable. Across this round the repository shrank by 6,861 physical lines. The cumulative reduction from 704,994 is 77,173 (10.95%). Another 134,326 lines would reach 493,495.
+
+## Xcode Headless I1 retirement, December 7
+
+Starting at 627,821 physical lines, moving coverage to the runtime brought the tree to 628,419 (+598). Removing the example and its exclusive fixtures brought it to 624,914 (−3,505), including this entry. The net reduction was 2,907 lines. The [37-test migration record](../evidence/xcode-headless-i1-test-migration.md) identifies the surviving checks and experiment-specific cases. Domain retains the original Apple capture.
