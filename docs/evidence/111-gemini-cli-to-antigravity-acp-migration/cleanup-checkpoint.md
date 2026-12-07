@@ -1,6 +1,6 @@
 # P111 cleanup checkpoint
 
-Source revision: `07afcae0cdf022daf799341c4e2b38d098dfc660`. This revision follows deletion `b69efda93` and its evidence-only follow-up `3ec4d9974`. It contains no Antigravity implementation. The default workflow still fails admission at the first deliberately unbound former-provider role.
+Initial source revision: `07afcae0cdf022daf799341c4e2b38d098dfc660`; reviewed correction: `90de9a4dd`. This revision follows deletion `b69efda93` and its evidence-only follow-up `3ec4d9974`. It contains no Antigravity implementation. The default workflow still fails admission at the first deliberately unbound former-provider role.
 
 ## Verification
 
@@ -85,3 +85,7 @@ Other-worker files with matches at inventory time: `Chainworks Forge/Providers/P
 - `control-plane/crates/graphql-server/src/schema.rs`: historical SQLite repair rows, queried after ordinary projection rebuild. Known Fixture remains distinct from unknown provider identity.
 
 The runtime worker inventory above was captured before the final settings/readback edits. These four files complete its listed ownership exclusions. Full command output is retained in the execution workspace and temporary gate logs; no credentials or user settings contents are embedded in this record.
+
+## Review closure
+
+Independent runtime/catalog review passed. Settings/readback review found dangling preference/credential references and case-folding of raw unknown identities. Correction `90de9a4dd` removes orphan references while retaining every surviving provider credential, and matches raw family IDs exactly. Joint regression RED reported 3 failed and 33 passed; the corrected canonical `p111-swift` gate passed all 36 tests. Scoped re-review accepted both findings with no remaining blocking issue. Antigravity implementation had not begun at this checkpoint.
