@@ -2,11 +2,13 @@
 mod generation;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use chrono::Utc;
 use db::repos::{artifact_contracts, ideas, runs};
 use domain::artifact_contracts::{ActiveArtifactGenerationInput, ArtifactContractOverrideInput};
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{ArtifactId, IdeaId, RunId};
 use domain::run::{Run, RunStatus};
 
@@ -145,17 +147,11 @@ use pool_fixture::registered_pool as test_pool;
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
-        id: run_id,
-        idea_id,
         status: RunStatus::WaitingApproval,
-        workflow_id: "wf".into(),
-        workflow_title: "Workflow".into(),
-        workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
         current_state: Some("state_11_manual_release".into()),
         chainworks_meta_root: Some("/tmp/chainworks/run-1".into()),
-        ..test_records::run()
+        ..workflow::running_run(run_id, idea_id, "wf", "Workflow", Utc::now())
     }
 }
 
@@ -169,12 +165,8 @@ async fn seed_run_with_meta(pool: &sqlx::SqlitePool, meta_root: Option<String>) 
     ideas::insert(
         pool,
         &Idea {
-            id: idea_id,
-            title: "Idea".into(),
             body: "Body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
+            ..workflow::active_idea(idea_id, "Idea", Utc::now())
         },
     )
     .await

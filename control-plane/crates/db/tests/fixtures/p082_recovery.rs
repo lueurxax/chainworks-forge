@@ -600,3 +600,38 @@ pub(super) fn cancelled_agent_entry(
     }
     entry
 }
+
+/// Readback expectations require every listed field to be a present JSON string.
+macro_rules! assert_text_fields {
+    ($row:expr, $($field:literal => $expected:expr),+ $(,)?) => {{
+        let row = &$row;
+        $(
+            assert_eq!(
+                row.get($field).and_then(serde_json::Value::as_str),
+                Some($expected),
+                "readback field {}", $field
+            );
+        )+
+    }};
+}
+pub(super) use assert_text_fields;
+
+#[track_caller]
+pub(super) fn assert_redacted(output: &str, forbidden: &[&str]) {
+    for value in forbidden {
+        assert!(
+            !output.contains(value),
+            "recovery readback exposed {value:?}"
+        );
+    }
+}
+
+#[track_caller]
+pub(super) fn assert_vocabulary(values: &[&str], approved: &[&str], legacy: &[&str]) {
+    for value in approved {
+        assert!(values.contains(value), "missing approved value {value:?}");
+    }
+    for value in legacy {
+        assert!(!values.contains(value), "unexpected legacy value {value:?}");
+    }
+}

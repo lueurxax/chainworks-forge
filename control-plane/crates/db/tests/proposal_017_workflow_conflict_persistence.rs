@@ -1,11 +1,13 @@
+use std::ops::AsyncFnOnce;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use chrono::{Duration, Utc};
 use db::repos::{ideas, runs, stages, workflow_conflicts};
-use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{IdeaId, RunId, StageExecutionId};
-use domain::run::{Run, RunStatus};
+use domain::run::Run;
 use domain::stage::{StageExecution, StageStatus};
 use domain::workflow_conflict::{
     candidate_transition_hash, workflow_conflict_fingerprint, AdvisoryHintExtraction,
@@ -20,43 +22,34 @@ use pool_fixture::registered_pool as test_pool;
 
 async fn seed_run_and_stage(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId) {
     let now = Utc::now();
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "P017 idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: now,
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "P017 idea", now);
     ideas::insert(pool, &idea).await.unwrap();
 
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "workflow-conflict-test-workflow".into(),
-        workflow_title: "Workflow Conflict Test Workflow".into(),
-        workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/artifacts".into(),
-        started_at: now,
         current_state: Some("state_4_proposal_reviewed".into()),
-        ..test_records::run()
+        ..workflow::running_run(
+            RunId::new(),
+            idea.id,
+            "workflow-conflict-test-workflow",
+            "Workflow Conflict Test Workflow",
+            now,
+        )
     };
     runs::insert(pool, &run).await.unwrap();
 
     let stage = StageExecution {
-        id: StageExecutionId::new(),
-        run_id: run.id,
-        stage_id: "state_4_proposal_reviewed".into(),
-        label: "Proposal reviewed".into(),
         status: StageStatus::Blocked,
-        iteration: 1,
-        attempt_number: 1,
-        started_at: now,
         owner_agent: Some("proposal_reviewer".into()),
         provider: Some("codex".into()),
         model: Some("test-model".into()),
-        ..test_records::stage_execution()
+        ..workflow::running_stage(
+            StageExecutionId::new(),
+            run.id,
+            "state_4_proposal_reviewed",
+            "Proposal reviewed",
+            now,
+        )
     };
     stages::insert(pool, &stage).await.unwrap();
     (run.id, stage.id)
@@ -435,6 +428,29 @@ async fn p017_workflow_conflict_resolution_records_operator_feedback_metrics() {
     }));
 }
 
+/// Exercise one metric emitter in its own transaction, then read the committed event.
+async fn recorded_metric(
+    name: &str,
+    emit: impl AsyncFnOnce(
+        &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        RunId,
+        chrono::DateTime<Utc>,
+    ) -> anyhow::Result<()>,
+) -> workflow_conflicts::WorkflowConflictMetricEvent {
+    let pool = test_pool().await;
+    let (run_id, _) = seed_run_and_stage(&pool).await;
+    let now = Utc::now();
+    let mut tx = pool.begin().await.unwrap();
+    emit(&mut tx, run_id, now).await.unwrap();
+    tx.commit().await.unwrap();
+    workflow_conflicts::list_metric_events_for_run(&pool, run_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|event| event.metric_name == name)
+        .unwrap_or_else(|| panic!("missing committed metric {name}"))
+}
+
 /// P017 R2 / OPS-001: phase_c_validation_outcome_total has at least one
 /// production caller and inserts a metric_event with the right labels.
 #[tokio::test]
@@ -466,32 +482,20 @@ async fn p017_phase_c_validation_outcome_metric_emits() {
 /// attempt number, lead agent id).
 #[tokio::test]
 async fn p017_lead_mediation_attempt_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, _stage_execution_id) = seed_run_and_stage(&pool).await;
-    let now = Utc::now();
-
-    let mut tx = pool.begin().await.unwrap();
-    workflow_conflicts::record_lead_mediation_attempt_tx(
-        &mut tx,
-        &run_id.to_string(),
-        Some("conflict-X"),
-        "med-attempt-1",
-        "lead-agent-1",
-        "validated_awaiting_confirmation",
-        2,
-        now,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
+    let attempt_event = recorded_metric("lead_mediation_attempt_total", async |tx, run_id, now| {
+        workflow_conflicts::record_lead_mediation_attempt_tx(
+            tx,
+            &run_id.to_string(),
+            Some("conflict-X"),
+            "med-attempt-1",
+            "lead-agent-1",
+            "validated_awaiting_confirmation",
+            2,
+            now,
+        )
         .await
-        .unwrap();
-    let attempt_event = events
-        .iter()
-        .find(|event| event.metric_name == "lead_mediation_attempt_total")
-        .expect("lead_mediation_attempt_total metric event must exist");
+    })
+    .await;
     assert_eq!(attempt_event.conflict_id.as_deref(), Some("conflict-X"));
     assert_eq!(
         attempt_event.labels_json["result"],
@@ -509,30 +513,19 @@ async fn p017_lead_mediation_attempt_metric_emits() {
 /// warning kind, decision, and source surface labels.
 #[tokio::test]
 async fn p017_external_catalog_warning_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, _stage_execution_id) = seed_run_and_stage(&pool).await;
-    let now = Utc::now();
-
-    let mut tx = pool.begin().await.unwrap();
-    workflow_conflicts::record_external_catalog_warning_tx(
-        &mut tx,
-        &run_id.to_string(),
-        "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED",
-        "enabled",
-        "legacy_discovery_override",
-        now,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
-    let warning_event = events
-        .iter()
-        .find(|event| event.metric_name == "external_catalog_warning_total")
-        .expect("external_catalog_warning_total metric event must exist");
+    let warning_event =
+        recorded_metric("external_catalog_warning_total", async |tx, run_id, now| {
+            workflow_conflicts::record_external_catalog_warning_tx(
+                tx,
+                &run_id.to_string(),
+                "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED",
+                "enabled",
+                "legacy_discovery_override",
+                now,
+            )
+            .await
+        })
+        .await;
     assert_eq!(
         warning_event.labels_json["warning_kind"],
         "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED"
@@ -581,29 +574,21 @@ async fn p017_phase_c_validation_failure_metric_emits_without_run() {
 /// resume / orchestrator replay finds an active mediation already exists.
 #[tokio::test]
 async fn p017_duplicate_mediation_session_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, _stage_execution_id) = seed_run_and_stage(&pool).await;
-    let now = Utc::now();
-    let mut tx = pool.begin().await.unwrap();
-    workflow_conflicts::record_duplicate_mediation_session_tx(
-        &mut tx,
-        &run_id.to_string(),
-        "conflict-X",
-        "med-X",
-        "try_initiate",
-        now,
+    let event = recorded_metric(
+        "duplicate_mediation_session_total",
+        async |tx, run_id, now| {
+            workflow_conflicts::record_duplicate_mediation_session_tx(
+                tx,
+                &run_id.to_string(),
+                "conflict-X",
+                "med-X",
+                "try_initiate",
+                now,
+            )
+            .await
+        },
     )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
-    let event = events
-        .iter()
-        .find(|e| e.metric_name == "duplicate_mediation_session_total")
-        .expect("duplicate_mediation_session_total must exist");
+    .await;
     assert_eq!(event.conflict_id.as_deref(), Some("conflict-X"));
     assert_eq!(event.labels_json["mediation_record_id"], "med-X");
     assert_eq!(event.labels_json["detection_source"], "try_initiate");
@@ -613,32 +598,21 @@ async fn p017_duplicate_mediation_session_metric_emits() {
 /// expected→present fields with the correct labels.
 #[tokio::test]
 async fn p017_report_readback_completeness_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, _stage_execution_id) = seed_run_and_stage(&pool).await;
-    let now = Utc::now();
-    let expected = ["a", "b", "c", "d"];
-    let present = ["a", "b", "c"];
-    let mut tx = pool.begin().await.unwrap();
-    workflow_conflicts::record_report_readback_completeness_tx(
-        &mut tx,
-        &run_id.to_string(),
-        Some("conflict-Y"),
-        &expected,
-        &present,
-        "mcp.workflow_conflict_json",
-        now,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
+    let event = recorded_metric("report_readback_completeness", async |tx, run_id, now| {
+        let expected = ["a", "b", "c", "d"];
+        let present = ["a", "b", "c"];
+        workflow_conflicts::record_report_readback_completeness_tx(
+            tx,
+            &run_id.to_string(),
+            Some("conflict-Y"),
+            &expected,
+            &present,
+            "mcp.workflow_conflict_json",
+            now,
+        )
         .await
-        .unwrap();
-    let event = events
-        .iter()
-        .find(|e| e.metric_name == "report_readback_completeness")
-        .expect("report_readback_completeness must exist");
+    })
+    .await;
     assert_eq!(event.unit, "ratio");
     assert!(
         (event.value - 0.75).abs() < 1e-6,
@@ -652,29 +626,21 @@ async fn p017_report_readback_completeness_metric_emits() {
 /// emits with the inventory_result + enforcement_decision labels.
 #[tokio::test]
 async fn p017_phase_c_lead_inventory_external_catalog_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, _stage_execution_id) = seed_run_and_stage(&pool).await;
-    let now = Utc::now();
-    let mut tx = pool.begin().await.unwrap();
-    workflow_conflicts::record_phase_c_lead_inventory_external_catalog_tx(
-        &mut tx,
-        Some(&run_id.to_string()),
-        "zero_active_externals",
-        "waive_warning_window",
-        Some("examples/agents/test.yaml"),
-        now,
+    let event = recorded_metric(
+        "phase_c_lead_inventory_external_catalog_total",
+        async |tx, run_id, now| {
+            workflow_conflicts::record_phase_c_lead_inventory_external_catalog_tx(
+                tx,
+                Some(&run_id.to_string()),
+                "zero_active_externals",
+                "waive_warning_window",
+                Some("examples/agents/test.yaml"),
+                now,
+            )
+            .await
+        },
     )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
-    let event = events
-        .iter()
-        .find(|e| e.metric_name == "phase_c_lead_inventory_external_catalog_total")
-        .expect("phase_c_lead_inventory_external_catalog_total must exist");
+    .await;
     assert_eq!(
         event.labels_json["inventory_result"],
         "zero_active_externals"
@@ -689,29 +655,21 @@ async fn p017_phase_c_lead_inventory_external_catalog_metric_emits() {
 /// the per-mediation reason label.
 #[tokio::test]
 async fn p017_mediation_late_output_ignored_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, _stage_execution_id) = seed_run_and_stage(&pool).await;
-    let now = Utc::now();
-    let mut tx = pool.begin().await.unwrap();
-    workflow_conflicts::record_mediation_late_output_ignored_tx(
-        &mut tx,
-        &run_id.to_string(),
-        Some("conflict-Z"),
-        "med-Z",
-        "mediation_terminal_or_missing",
-        now,
+    let event = recorded_metric(
+        "mediation_late_output_ignored_total",
+        async |tx, run_id, now| {
+            workflow_conflicts::record_mediation_late_output_ignored_tx(
+                tx,
+                &run_id.to_string(),
+                Some("conflict-Z"),
+                "med-Z",
+                "mediation_terminal_or_missing",
+                now,
+            )
+            .await
+        },
     )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
-    let event = events
-        .iter()
-        .find(|e| e.metric_name == "mediation_late_output_ignored_total")
-        .expect("mediation_late_output_ignored_total must exist");
+    .await;
     assert_eq!(event.conflict_id.as_deref(), Some("conflict-Z"));
     assert_eq!(event.labels_json["mediation_record_id"], "med-Z");
     assert_eq!(event.labels_json["reason"], "mediation_terminal_or_missing");
@@ -721,29 +679,21 @@ async fn p017_mediation_late_output_ignored_metric_emits() {
 /// a focused metric-emission test, not only a helper definition.
 #[tokio::test]
 async fn p017_mediation_retry_budget_exhausted_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, _stage_execution_id) = seed_run_and_stage(&pool).await;
-    let now = Utc::now();
-    let mut tx = pool.begin().await.unwrap();
-    workflow_conflicts::record_mediation_retry_budget_exhausted_tx(
-        &mut tx,
-        &run_id.to_string(),
-        "mediation-1",
-        Some("codex-default"),
-        "provider_quota",
-        now,
+    let event = recorded_metric(
+        "mediation_retry_budget_exhausted_total",
+        async |tx, run_id, now| {
+            workflow_conflicts::record_mediation_retry_budget_exhausted_tx(
+                tx,
+                &run_id.to_string(),
+                "mediation-1",
+                Some("codex-default"),
+                "provider_quota",
+                now,
+            )
+            .await
+        },
     )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
-    let event = events
-        .iter()
-        .find(|e| e.metric_name == "mediation_retry_budget_exhausted_total")
-        .expect("mediation_retry_budget_exhausted_total must exist");
+    .await;
     assert_eq!(event.unit, "count");
     assert_eq!(event.labels_json["mediation_record_id"], "mediation-1");
     assert_eq!(event.labels_json["provider_profile_id"], "codex-default");
@@ -754,31 +704,23 @@ async fn p017_mediation_retry_budget_exhausted_metric_emits() {
 /// must be emitted as a runtime metric event with workflow/conflict labels.
 #[tokio::test]
 async fn p017_phase_b_dogfood_mediation_completion_rate_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, _stage_execution_id) = seed_run_and_stage(&pool).await;
-    let now = Utc::now();
-    let mut tx = pool.begin().await.unwrap();
-    workflow_conflicts::record_phase_b_dogfood_mediation_completion_rate_tx(
-        &mut tx,
-        Some(&run_id.to_string()),
-        "full-mvp-live",
-        "same_run_continue",
-        1.0,
-        10,
-        "phase_b_dogfood_exit_record",
-        now,
+    let event = recorded_metric(
+        "phase_b_dogfood_mediation_completion_rate",
+        async |tx, run_id, now| {
+            workflow_conflicts::record_phase_b_dogfood_mediation_completion_rate_tx(
+                tx,
+                Some(&run_id.to_string()),
+                "full-mvp-live",
+                "same_run_continue",
+                1.0,
+                10,
+                "phase_b_dogfood_exit_record",
+                now,
+            )
+            .await
+        },
     )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
-    let event = events
-        .iter()
-        .find(|e| e.metric_name == "phase_b_dogfood_mediation_completion_rate")
-        .expect("phase_b_dogfood_mediation_completion_rate must exist");
+    .await;
     assert_eq!(event.unit, "ratio");
     assert!((event.value - 1.0).abs() < 1e-6);
     assert_eq!(event.labels_json["workflow_id"], "full-mvp-live");
@@ -790,30 +732,22 @@ async fn p017_phase_b_dogfood_mediation_completion_rate_metric_emits() {
 /// must be emitted as a runtime metric event with action/result labels.
 #[tokio::test]
 async fn p017_phase_b_dogfood_operator_guidance_sufficient_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, _stage_execution_id) = seed_run_and_stage(&pool).await;
-    let now = Utc::now();
-    let mut tx = pool.begin().await.unwrap();
-    workflow_conflicts::record_phase_b_dogfood_operator_guidance_sufficient_tx(
-        &mut tx,
-        Some(&run_id.to_string()),
-        "lead_mediation_guidance",
-        "sufficient",
-        10,
-        "phase_b_dogfood_exit_record",
-        now,
+    let event = recorded_metric(
+        "phase_b_dogfood_operator_guidance_sufficient_total",
+        async |tx, run_id, now| {
+            workflow_conflicts::record_phase_b_dogfood_operator_guidance_sufficient_tx(
+                tx,
+                Some(&run_id.to_string()),
+                "lead_mediation_guidance",
+                "sufficient",
+                10,
+                "phase_b_dogfood_exit_record",
+                now,
+            )
+            .await
+        },
     )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
-    let event = events
-        .iter()
-        .find(|e| e.metric_name == "phase_b_dogfood_operator_guidance_sufficient_total")
-        .expect("phase_b_dogfood_operator_guidance_sufficient_total must exist");
+    .await;
     assert_eq!(event.unit, "count");
     assert_eq!(event.value, 10.0);
     assert_eq!(event.labels_json["action_class"], "lead_mediation_guidance");
