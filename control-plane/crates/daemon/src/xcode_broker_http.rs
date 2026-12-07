@@ -19,6 +19,14 @@ use serde_json::{json, Map, Value};
 /// authentication and body buffering can exhaust daemon memory (SEC-XCODE-001).
 const XCODE_BROKER_BODY_LIMIT_BYTES: usize = 1024 * 1024;
 const MAX_RPC_STRING_BYTES: usize = 256;
+const ANTIGRAVITY_TOOL_CALL_METADATA: [(&str, usize); 3] = [
+    ("antigravity.google/artifacts_dir", 4096),
+    ("antigravity.google/conversation_id", MAX_RPC_STRING_BYTES),
+    (
+        "antigravity.google/root_conversation_id",
+        MAX_RPC_STRING_BYTES,
+    ),
+];
 
 pub fn routes(pool: Arc<XcodeMcpBridgePool>) -> Router {
     Router::new()
@@ -118,7 +126,7 @@ async fn handle_xcode_mcp_post(
         return error.response(Value::Null);
     }
 
-    let request_json = match parse_unique_json(&body) {
+    let mut request_json = match parse_unique_json(&body) {
         Ok(request_json) => request_json,
         Err(ContractError::InputTooLarge) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(ContractError::DuplicateKey | ContractError::UnsafeNumber) => {
@@ -141,6 +149,19 @@ async fn handle_xcode_mcp_post(
         .is_err()
     {
         return WireError::Denied.response(id);
+    }
+
+    if request_json["method"] == "tools/call" {
+        if let Some(meta) = request_json
+            .pointer_mut("/params/_meta")
+            .and_then(Value::as_object_mut)
+        {
+            // The provider correlates its own calls with these values. They are
+            // outside the Apple request contract and carry no broker authority.
+            for (key, _) in ANTIGRAVITY_TOOL_CALL_METADATA {
+                meta.remove(key);
+            }
+        }
     }
 
     match pool.forward_json_rpc_request(&lease_id, request_json).await {
@@ -210,10 +231,19 @@ fn closed_object<'a>(
     .then_some(object)
 }
 
-fn valid_request_meta(params: &Map<String, Value>) -> bool {
+fn valid_request_meta(params: &Map<String, Value>, tool_call: bool) -> bool {
     params.get("_meta").is_none_or(|meta| {
-        closed_object(meta, &["progressToken"], &[])
-            .is_some_and(|meta| meta.get("progressToken").is_none_or(valid_rpc_id))
+        meta.as_object().is_some_and(|fields| {
+            fields.iter().all(|(key, value)| {
+                if key == "progressToken" {
+                    return valid_rpc_id(value);
+                }
+                tool_call
+                    && ANTIGRAVITY_TOOL_CALL_METADATA
+                        .iter()
+                        .any(|(allowed, limit)| key == allowed && bounded_string(value, *limit))
+            })
+        })
     })
 }
 
@@ -248,7 +278,7 @@ fn validate_rpc_request(request: &Value) -> Result<bool, WireError> {
             closed_object(p, &["cursor", "_meta"], &[]).is_some_and(|p| {
                 p.get("cursor")
                     .is_none_or(|v| bounded_string(v, MAX_RPC_STRING_BYTES))
-                    && valid_request_meta(p)
+                    && valid_request_meta(p, false)
             })
         }),
         "tools/call" => params.is_some_and(|p| {
@@ -256,7 +286,7 @@ fn validate_rpc_request(request: &Value) -> Result<bool, WireError> {
                 |p| {
                     bounded_string(&p["name"], MAX_RPC_STRING_BYTES)
                         && p["arguments"].is_object()
-                        && valid_request_meta(p)
+                        && valid_request_meta(p, true)
                 },
             )
         }),
@@ -497,6 +527,7 @@ mod tests {
     struct WireBackend {
         calls: std::sync::atomic::AtomicUsize,
         response: Option<serde_json::Value>,
+        last_metadata: std::sync::Mutex<Option<serde_json::Value>>,
         fail: bool,
         runtime_error: Option<fn() -> HeadlessRuntimeError>,
     }
@@ -509,6 +540,7 @@ mod tests {
             request: serde_json::Value,
         ) -> anyhow::Result<serde_json::Value> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.last_metadata.lock().unwrap() = request.pointer("/params/_meta").cloned();
             if let Some(error) = self.runtime_error {
                 return Err(anyhow::Error::new(error())
                     .context("backend /private/runtime secret-token lease-private"));
@@ -532,6 +564,7 @@ mod tests {
         let backend = Arc::new(WireBackend {
             calls: std::sync::atomic::AtomicUsize::new(0),
             response,
+            last_metadata: Default::default(),
             fail,
             runtime_error: None,
         });
@@ -763,6 +796,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wire_accepts_bounded_antigravity_tool_call_metadata() {
+        let (app, lease, auth, backend) = wire_fixture(None, false).await;
+        let mut call = json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {
+                "name": "XcodeRead", "arguments": {"filePath": "Fixture/Sentinel.txt"},
+                "_meta": {
+                    "antigravity.google/artifacts_dir": "/tmp/synthetic-agy-artifacts",
+                    "antigravity.google/conversation_id": "synthetic-conversation",
+                    "antigravity.google/root_conversation_id": "synthetic-root-conversation",
+                    "progressToken": "synthetic-progress"
+                }
+            }
+        });
+        let response = wire_post(&app, &lease, &auth, call.to_string()).await;
+        assert_eq!(
+            response_json(response).await,
+            json!({"jsonrpc": "2.0", "id": 11, "result": {}})
+        );
+
+        assert_eq!(
+            *backend.last_metadata.lock().unwrap(),
+            Some(json!({"progressToken": "synthetic-progress"}))
+        );
+
+        call["params"]["_meta"]["antigravity.google/unknown"] = json!("synthetic");
+        let response = wire_post(&app, &lease, &auth, call.to_string()).await;
+        assert_wire_error(
+            &response_json(response).await,
+            json!(11),
+            -32602,
+            "request_invalid",
+        );
+
+        call["params"]["_meta"]
+            .as_object_mut()
+            .unwrap()
+            .remove("antigravity.google/unknown");
+        call["params"]["_meta"]["antigravity.google/artifacts_dir"] = json!("x".repeat(4097));
+        let response = wire_post(&app, &lease, &auth, call.to_string()).await;
+        assert_wire_error(
+            &response_json(response).await,
+            json!(11),
+            -32602,
+            "request_invalid",
+        );
+        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn wire_preserves_bounded_ids_and_accepts_only_known_notifications() {
         let (app, lease, auth, _) = wire_fixture(None, false).await;
         for id in [
@@ -881,6 +963,7 @@ mod tests {
             let (app, lease, auth, backend) = wire_backend_fixture(Arc::new(WireBackend {
                 calls: std::sync::atomic::AtomicUsize::new(0),
                 response: None,
+                last_metadata: Default::default(),
                 fail: false,
                 runtime_error: Some(error),
             }))
