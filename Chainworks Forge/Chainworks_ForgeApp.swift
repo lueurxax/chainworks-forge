@@ -45,27 +45,33 @@ struct Chainworks_ForgeApp: App {
         registerDaemon: () -> Void
     ) -> String? {
         guard !isTestHost(for: environment) else { return nil }
-        if !isUIAutomationHost(for: environment),
-           environment["CHAINWORKS_IN_MEMORY_STORE"] != "1",
-           let issue = ProviderSettingsStore(fileURL: providerSettingsFileURL).diagnosticsMessage {
-            return issue
-        }
+        let skipProviderSettings = isUIAutomationHost(for: environment)
+            || environment["CHAINWORKS_IN_MEMORY_STORE"] == "1"
+        let issue = skipProviderSettings ? nil
+            : ProviderSettingsStore(fileURL: providerSettingsFileURL).diagnosticsMessage
         registerDaemon()
-        return nil
+        return issue
     }
 
     var body: some Scene {
         WindowGroup {
             if Self.isTestHost {
                 UnitTestHostRootView()
-            } else if let providerSettingsStartupIssue {
-                ContentUnavailableView(
-                    "Provider settings unavailable",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(providerSettingsStartupIssue)
-                )
             } else {
                 ContentView(notificationService: notificationService)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if let providerSettingsStartupIssue {
+                            Label(providerSettingsStartupIssue, systemImage: "exclamationmark.triangle")
+                                .font(.callout)
+                                .foregroundStyle(ForgeStatusColor.warning)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal)
+                                .padding(.vertical, 8)
+                                .background(.bar)
+                        }
+                    }
             }
         }
         .commands {

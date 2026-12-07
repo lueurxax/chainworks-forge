@@ -132,22 +132,24 @@ struct P111ProviderSettingsMigrationTests {
     }
 
     @Test
-    func packagedStartupSurfacesMigrationFailureBeforeDaemonRegistration() throws {
+    func packagedStartupSurfacesMigrationWriteFailureAndRegistersDaemon() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("provider-settings.json")
-        let malformed = Data("{".utf8)
-        try malformed.write(to: url)
+        let legacy = try legacySettings(version: 1, removedFamily: "geminiACP")
+        try legacy.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
 
-        var registered = false
+        var bytesAtRegistration: Data?
         let error = Chainworks_ForgeApp.preparePackagedStartup(
             environment: [:], providerSettingsFileURL: url
         ) {
-            registered = true
+            bytesAtRegistration = try? Data(contentsOf: url)
         }
         #expect(error?.contains("Failed to load or migrate provider settings") == true)
-        #expect(!registered)
-        #expect(try Data(contentsOf: url) == malformed)
+        #expect(bytesAtRegistration == legacy)
+        #expect(try Data(contentsOf: url) == legacy)
     }
 
     @Test
