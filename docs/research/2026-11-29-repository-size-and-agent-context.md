@@ -326,3 +326,11 @@ The original ten Cargo selectors retain independent literal expectations through
 | Resolve the current Cargo package at build-script and CLI execution time, with relocation regressions | 614,057 | -90 | 544,180 |
 
 A reused compiled build script retained its original checkout path and could omit thirteen SQL files from a new checkout. Both entrypoints now use Cargo's runtime package directory; standalone CLI use retains its previous fallback. Two regressions execute the same compiled entrypoint in two separate package roots and verify every pinned SHA-384. Both fail against their original entrypoint. A real warm-cache checkout also recovered all thirteen files without compiler-cache bypasses. This corrective step increases the measured source size.
+
+## Retire the unused plan-evidence producer, December 7
+
+| Change | Physical lines | Net removed | Code lines |
+| --- | ---: | ---: | ---: |
+| Remove the retired Junie plan pipeline and enforce retirement at ACP start/reuse | 612,574 | 1,483 | 543,020 |
+
+The collector's private content redactor, path helpers, protected directory creator and DB updater had no remaining consumers. Historical domain, DB, GraphQL, MCP and Swift readers consume stored evidence without these functions. Live transport/prompt sanitizers and every P090 classifier remain unchanged. The ACP guard prevents registered retired adapters or mismatched reuse from reviving the deleted producer; active and custom fixture adapters still work. Thirty-one tests exclusively covering the retired producer were removed; 186 retained executor unit bodies are byte-identical. All 612 engine unit tests pass; ACP passes 262 unit tests in serial and all integration targets; one manual latency case remains ignored. The parallel ACP unit run exposed an existing shared-environment race. Compatibility tests cover stored plan metadata and an actual queued Junie startup-error receipt with fixture identity and complete DB/file readback; the old directory symlink check now protects the live output writer.

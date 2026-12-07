@@ -159,6 +159,15 @@ struct XcodeShimRuntimeConfig {
     socket_path: String,
     shim_dir: String,
 }
+// boundary-no-op: Provider retirement changes no API principal, authorization or audit contract.
+fn reject_retired_provider(provider: &str) -> Result<()> {
+    if let Ok(family) = ProviderFamily::resolve(provider) {
+        if !family.is_admitted_for_new_runs() {
+            bail!("No adapter registered for provider '{}'", family.as_str());
+        }
+    }
+    Ok(())
+}
 
 fn canonical_acp_provider(provider: &str) -> String {
     ProviderFamily::canonicalize_known_alias(provider).unwrap_or_else(|| provider.to_string())
@@ -316,6 +325,7 @@ impl AcpRuntimeManager {
 
     async fn adapter_for(&self, provider: &str) -> Result<Arc<dyn AcpAdapter>> {
         let provider = canonical_acp_provider(provider);
+        reject_retired_provider(&provider)?;
         self.adapters
             .get(&provider)
             .cloned()
@@ -904,6 +914,7 @@ impl AcpRuntimeManager {
         {
             bail!("headless_generation_mismatch");
         }
+        reject_retired_provider(&req.provider)?;
         if let Some(cleanup) = lease_cleanup {
             cleanup
                 .attacher
@@ -2030,5 +2041,258 @@ mod tests {
         assert!(manager.get_adapter("codex_acp").is_some());
         assert!(manager.get_adapter("auggie_acp").is_none());
         assert!(manager.get_adapter("junie_acp").is_none());
+    }
+
+    struct AdmissionProbeAdapter {
+        provider: &'static str,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl AcpAdapter for AdmissionProbeAdapter {
+        fn provider_name(&self) -> &str {
+            self.provider
+        }
+
+        async fn execute(&self, req: ExecutionRequest) -> Result<ExecutionResult> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(ExecutionResult::new(
+                req.agent_execution_id.unwrap(),
+                AgentStatus::Completed,
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn retired_providers_cannot_start_even_when_adapters_are_registered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut accepted = Vec::new();
+        for (alias, canonical) in [
+            ("junie", "junie"),
+            ("junie_acp", "junie"),
+            ("auggie", "auggie"),
+            ("auggie_acp", "auggie"),
+        ] {
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut manager = AcpRuntimeManager::new_with_adapters(Vec::new());
+            manager.register(Arc::new(AdmissionProbeAdapter {
+                provider: canonical,
+                calls: calls.clone(),
+            }));
+            let req = ExecutionRequest {
+                agent_execution_id: Some(AgentExecutionId::new()),
+                provider: alias.into(),
+                workspace_root: tmp.path().to_string_lossy().into_owned(),
+                ..crate::test_requests::execution_request()
+            };
+            match manager.start_session(req).await {
+                Ok(_) => accepted.push(alias),
+                Err(error) => assert_eq!(
+                    error.to_string(),
+                    format!("No adapter registered for provider '{canonical}'")
+                ),
+            }
+            if calls.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+                accepted.push(canonical);
+            }
+        }
+        assert!(
+            accepted.is_empty(),
+            "retired providers reached registered adapters: {accepted:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn active_and_unknown_fixture_adapters_still_execute() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (alias, canonical) in [
+            ("claude_acp", "claude"),
+            ("codex_acp", "codex"),
+            ("gemini_acp", "gemini"),
+            ("fixture-custom", "fixture-custom"),
+        ] {
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let manager =
+                AcpRuntimeManager::new_with_adapters(vec![Arc::new(AdmissionProbeAdapter {
+                    provider: canonical,
+                    calls: calls.clone(),
+                })]);
+            let execution_id = AgentExecutionId::new();
+            let result = manager
+                .execute(ExecutionRequest {
+                    agent_execution_id: Some(execution_id),
+                    provider: alias.into(),
+                    workspace_root: tmp.path().to_string_lossy().into_owned(),
+                    ..crate::test_requests::execution_request()
+                })
+                .await
+                .unwrap();
+            assert_eq!(result.agent_execution_id, execution_id);
+            assert_eq!(result.status, AgentStatus::Completed);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+    }
+
+    struct ReuseAdmissionLeaseAttacher(Arc<TokioMutex<Vec<String>>>);
+
+    #[async_trait::async_trait]
+    impl XcodeBrokerLeaseAttacher for ReuseAdmissionLeaseAttacher {
+        async fn attach_brokered_xcode_leases(
+            &self,
+            req: &ExecutionRequest,
+        ) -> Result<BrokeredXcodeLeaseAttachment> {
+            Ok(BrokeredXcodeLeaseAttachment::new(req.clone()))
+        }
+
+        async fn rebind_brokered_xcode_leases(
+            &self,
+            _lease_ids: &[String],
+            req: &ExecutionRequest,
+        ) -> Result<()> {
+            self.0.lock().await.push(format!("rebind:{}", req.provider));
+            Ok(())
+        }
+
+        async fn release_brokered_xcode_leases(&self, lease_ids: &[String]) -> Result<()> {
+            self.0.lock().await.extend_from_slice(lease_ids);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn retired_reuse_request_preserves_identity_errors_and_live_claude_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("prompts.txt");
+        let script = tmp.path().join("reuse.py");
+        std::fs::write(
+            &script,
+            [
+                include_str!("../tests/fixtures/protocol.py"),
+                r#"
+initialize()
+open_session("live-claude", "session/new")
+while True:
+    message = recv()
+    if message is None or message.get("method") == "session/close":
+        break
+    if message.get("method") == "session/prompt":
+        with open(sys.argv[1], "a") as marker:
+            marker.write("prompt\n")
+        finish_prompt(message, "live-claude")
+"#,
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let req = ExecutionRequest {
+            agent_execution_id: Some(AgentExecutionId::new()),
+            provider: "claude".into(),
+            workspace_root: tmp.path().to_string_lossy().into_owned(),
+            session_generation_id: Some("retirement-generation".into()),
+            keep_session_alive: true,
+            ..crate::test_requests::execution_request()
+        };
+        let child = tokio::process::Command::new("python3")
+            .arg("-u")
+            .arg(&script)
+            .arg(&marker)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let session = crate::session::AcpSession::start(child, &req, &Default::default())
+            .await
+            .unwrap();
+        let manager = AcpRuntimeManager::new();
+        manager.live_sessions.lock().await.insert(
+            "retirement-generation".into(),
+            AcpSessionHandle::new(session),
+        );
+        let lease_events = Arc::new(TokioMutex::new(Vec::new()));
+        manager.live_xcode_leases.lock().await.insert(
+            "retirement-generation".into(),
+            BrokeredXcodeLeaseCleanup {
+                attacher: Arc::new(ReuseAdmissionLeaseAttacher(lease_events.clone())),
+                lease_ids: vec!["retirement-lease".into()],
+            },
+        );
+        for (alias, canonical) in [("junie_acp", "junie"), ("auggie", "auggie")] {
+            let retired = ExecutionRequest {
+                provider: alias.into(),
+                reuse_existing_session: true,
+                ..req.clone()
+            };
+            let missing = manager
+                .prompt_session("missing-generation", retired.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                missing.to_string(),
+                "No live ACP session registered for generation id 'missing-generation'"
+            );
+            let mismatch = manager
+                .prompt_session(
+                    "retirement-generation",
+                    ExecutionRequest {
+                        provider_session_id: Some("wrong-provider-session".into()),
+                        ..retired.clone()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(mismatch
+                .to_string()
+                .starts_with("Live ACP session provider_session_id mismatch"));
+            let missing_root = manager
+                .prompt_session(
+                    "retirement-generation",
+                    ExecutionRequest {
+                        worktree_strategy: Some("shared_implementation_worktree".into()),
+                        ..retired.clone()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(missing_root
+                .to_string()
+                .contains("missing_required_worktree"));
+            let error = manager
+                .execute(retired)
+                .await
+                .expect_err("retired provider must not reuse live Claude handle");
+            assert_eq!(
+                error.to_string(),
+                format!("No adapter registered for provider '{canonical}'")
+            );
+            assert!(
+                manager
+                    .has_live_session("retirement-generation", Some("live-claude"))
+                    .await
+            );
+            assert!(
+                !marker.exists(),
+                "retired request reached the provider prompt"
+            );
+            assert!(
+                lease_events.lock().await.is_empty(),
+                "retired request rebound or released a lease"
+            );
+        }
+        let result = manager
+            .execute(ExecutionRequest {
+                reuse_existing_session: true,
+                ..req
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.status, AgentStatus::Completed);
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "prompt\n");
+        assert_eq!(*lease_events.lock().await, ["rebind:claude"]);
+        manager
+            .close_session("retirement-generation")
+            .await
+            .unwrap();
     }
 }

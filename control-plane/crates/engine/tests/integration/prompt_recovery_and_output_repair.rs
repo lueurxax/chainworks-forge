@@ -1201,11 +1201,16 @@ async fn assert_host_interruption_prompt_result(
     );
 }
 
-#[tokio::test]
-async fn proposal_088_code_writer_stale_implementation_active_enters_receipt_path_not_auto_requeue()
-{
-    use acp::AcpRuntimeManager;
-
+async fn failed_code_writer_invocation(
+    provider: &str,
+    acp: Arc<acp::AcpRuntimeManager>,
+) -> (
+    tempfile::TempDir,
+    sqlx::SqlitePool,
+    RunId,
+    StageExecutionId,
+    anyhow::Error,
+) {
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("p088-stale-implementation-active.sqlite");
     let pool = file_backed_test_pool(&db_path).await;
@@ -1239,9 +1244,6 @@ async fn proposal_088_code_writer_stale_implementation_active_enters_receipt_pat
     stages::insert(&pool, &stage).await.unwrap();
 
     let (events, work_queue, orchestrator) = runtime_parts(&pool);
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        P088StaleImplementationActiveAdapter,
-    )]));
     let executor =
         BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp, events);
 
@@ -1255,7 +1257,7 @@ async fn proposal_088_code_writer_stale_implementation_active_enters_receipt_pat
                 "stage_id": "implementation_active",
                 "stage_execution_id": stage_exec_id.to_string(),
                 "agent_id": "code_writer",
-                "provider": "p088_stale_implementation_active",
+                "provider": provider,
                 "prompt": "implement and write required summary",
                 "legacy_broad_discovery_policy": "workflow_opt_in",
                 "session_reuse_scope": "same_agent_family_within_run",
@@ -1290,7 +1292,22 @@ async fn proposal_088_code_writer_stale_implementation_active_enters_receipt_pat
     let error = executor
         .process_next_item()
         .await
-        .expect_err("stale active code_writer should fail the invoke item after P088 receipt");
+        .expect_err("code_writer launch failure must return after persisting its receipt");
+    (tmp, pool, run_id, stage_exec_id, error)
+}
+
+#[tokio::test]
+async fn proposal_088_code_writer_stale_implementation_active_enters_receipt_path_not_auto_requeue()
+{
+    use acp::AcpRuntimeManager;
+
+    let (_tmp, pool, run_id, stage_exec_id, error) = failed_code_writer_invocation(
+        "p088_stale_implementation_active",
+        Arc::new(AcpRuntimeManager::new_with_adapters(vec![Arc::new(
+            P088StaleImplementationActiveAdapter,
+        )])),
+    )
+    .await;
     assert!(
         error
             .to_string()
@@ -1658,4 +1675,79 @@ async fn proposal_090_startup_repair_publishes_recovered_committed_active_pointe
     .await
     .expect("startup recovery must publish accepted active pointer");
     assert_eq!(active_generation, "recovered-tests-generation");
+}
+
+#[tokio::test]
+async fn legacy_queued_junie_preserves_startup_error_receipt_in_db_and_file() {
+    let (_tmp, pool, run_id, stage_exec_id, error) =
+        failed_code_writer_invocation("junie", Arc::new(acp::AcpRuntimeManager::new())).await;
+    assert_eq!(
+        error.to_string(),
+        "No adapter registered for provider 'junie'"
+    );
+    let rows = code_writer_completion_receipts::list_canonical_by_run(&pool, run_id)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let receipt = &rows[0].receipt;
+    let executions = agent_executions::find_by_stage(&pool, stage_exec_id)
+        .await
+        .unwrap();
+    assert_eq!(executions.len(), 1);
+    assert_eq!(executions[0].status, AgentStatus::Failed);
+    assert_eq!(receipt.stage_execution_id, stage_exec_id);
+    assert_eq!(receipt.agent_execution_id, executions[0].id);
+    assert_eq!(receipt.provider, "junie");
+    assert_eq!(
+        receipt.completion_boundary_subtype.as_deref(),
+        Some("junie_final_response_missing")
+    );
+    assert_eq!(
+        receipt.runtime_preflight_phase.as_deref(),
+        Some("not_recorded")
+    );
+    assert!(receipt.strict_final_payload_enabled);
+    assert!(!receipt.completion_turn_attempted);
+    assert!(!receipt.staged_repair_settlement_enabled);
+    assert!(receipt.repair_failure_envelope_json.is_none());
+    let envelope: serde_json::Value =
+        serde_json::from_str(receipt.engine_failure_envelope_json.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        envelope,
+        serde_json::json!({
+            "schema_version": "code_writer_engine_failure.v1",
+            "source": "engine_synthesized",
+            "run_id": run_id.to_string(),
+            "stage_execution_id": receipt.stage_execution_id.to_string(),
+            "agent_execution_id": receipt.agent_execution_id.to_string(),
+            "session_generation_id": receipt.session_generation_id,
+            "completion_boundary_subtype": "junie_final_response_missing",
+            "reason": "completion_boundary_subtype"
+        })
+    );
+    let capture: serde_json::Value = serde_json::from_str(
+        receipt
+            .final_completion_payload_capture_json
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture["failure_envelope_authority"], "engine_synthesized");
+    let file: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(receipt.receipt_artifact_path.as_deref().unwrap()).unwrap(),
+    )
+    .unwrap();
+    let mut snapshot = serde_json::to_value(receipt).unwrap();
+    // The artifact precedes its own path and failed-evidence path assignment.
+    snapshot["receipt_artifact_path"] = serde_json::Value::Null;
+    snapshot["failed_stage_evidence_path"] = serde_json::Value::Null;
+    assert_eq!(file["receipt"], snapshot);
+    assert_eq!(
+        file["text_captures"],
+        serde_json::to_value(&rows[0].text_captures).unwrap()
+    );
+    assert_eq!(
+        file["output_decisions"],
+        serde_json::to_value(&rows[0].output_decisions).unwrap()
+    );
 }

@@ -350,3 +350,39 @@ async fn proposal_079_blocked_unsafe_continuation_rejected_by_schema() {
         "blocked_unsafe_continuation must be rejected by final_output_settlement CHECK constraint (EXTRA-003)"
     );
 }
+
+#[tokio::test]
+async fn historical_junie_plan_evidence_remains_readable() {
+    let pool = setup_db().await;
+    let (run_id, stage_id) = seed_run(&pool).await;
+    let execution_id = AgentExecutionId::new();
+    let raw = r#"{
+        "paths": ["output_contract_repair/old-execution/plan_evidence/plan.md"],
+        "redactions_applied": ["[redacted:credential]", "[redacted:abs_path]"],
+        "truncated_at_cap": true,
+        "accepted_as_output": false
+    }"#;
+    let mut event = make_event_row(run_id, stage_id, execution_id);
+    event.provider_family = "junie".into();
+    event.adapter_family = "junie".into();
+    event.provider_plan_evidence_json = Some(raw.into());
+    ocr_repo::insert_repair_event(&pool, &event).await.unwrap();
+    let row = ocr_repo::get_repair_event_by_agent_execution_id(&pool, &execution_id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.provider_family, "junie");
+    assert_eq!(row.provider_plan_evidence_json.as_deref(), Some(raw));
+    let evidence: domain::output_contract_repair::ProviderPlanEvidence =
+        serde_json::from_str(row.provider_plan_evidence_json.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        evidence.paths,
+        ["output_contract_repair/old-execution/plan_evidence/plan.md"]
+    );
+    assert_eq!(
+        evidence.redactions_applied,
+        ["[redacted:credential]", "[redacted:abs_path]"]
+    );
+    assert!(evidence.truncated_at_cap);
+    assert!(!evidence.accepted_as_output);
+}

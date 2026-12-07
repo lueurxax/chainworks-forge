@@ -248,31 +248,6 @@ pub async fn update_repair_event_subobjects(
     Ok(())
 }
 
-/// P079 MISSING-004: update the plan-evidence JSON on an existing evidence row.
-/// Called after plan files have been collected and redacted.
-pub async fn update_plan_evidence(
-    pool: &SqlitePool,
-    repair_attempt_id: &str,
-    provider_plan_evidence_json: &str,
-    updated_at: &str,
-) -> Result<()> {
-    sqlx::query(
-        r#"
-        UPDATE output_contract_repair_events
-        SET provider_plan_evidence_json = ?,
-            evidence_version = evidence_version + 1,
-            updated_at = ?
-        WHERE repair_attempt_id = ?
-        "#,
-    )
-    .bind(provider_plan_evidence_json)
-    .bind(updated_at)
-    .bind(repair_attempt_id)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 pub async fn mark_projection_stale(
     pool: &SqlitePool,
     repair_attempt_id: &str,
