@@ -1,0 +1,6 @@
+WHERE (?1 IS NULL OR h.run_id      = ?1)
+  AND  (?2 IS NULL OR h.stage_id    = ?2)
+  AND  (?3 IS NULL OR h.work_item_id = ?3)
+  AND  (?4 IS NULL OR h.stale_class = ?4)
+  AND  (?5 IS NULL OR json_extract(h.readback_json, '$.hold_reason') = ?5)
+  AND  (?6 = 1 OR COALESCE(json_extract(h.readback_json, '$.repair_outcome'), '') != 'success')

@@ -912,23 +912,14 @@ mod tests {
             invocation_owner_key: "owner".into(),
             provider_session_id: Some("provider-session".into()),
             binding_fingerprint: "fingerprint".into(),
-            rehydrated_from_checkpoint_artifact_id: None,
             working_directory: "/tmp/ws".into(),
             workspace_mode: "read_only".into(),
             runtime_provider: "claude".into(),
             runtime_model: "sonnet".into(),
             status: SessionGenerationStatus::Active,
             turn_count: 1,
-            estimated_input_tokens: 0,
-            latest_cached_input_tokens: None,
-            latest_output_tokens: None,
-            latest_model_context_window: None,
-            cumulative_prompt_tokens: 0,
-            cumulative_cost_cents: 0,
             created_at: now,
-            last_activity_at: None,
-            ended_at: None,
-            end_reason: None,
+            ..crate::test_records::session_generation()
         }
     }
 

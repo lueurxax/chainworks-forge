@@ -2207,24 +2207,17 @@ fn persisted_mediation_copy_validation_rejects_coordinated_frozen_authority_subs
         conflict_id: "conflict-canonical".into(),
         conflict_fingerprint: "sha256:mission-context-conflict".into(),
         run_id: run.id.to_string(),
-        stage_execution_id: None,
-        lineage_id: None,
         current_state_id: lead_state.id.clone(),
         reason: WorkflowConflictReason::NoDeclarativeTransitionMatched,
         operator_label: "No declarative transition matched".into(),
         status: WorkflowConflictStatus::LeadMediationPending,
-        candidate_transitions: Vec::new(),
         candidate_transition_hash: "sha256:empty".into(),
-        advisory_evidence_refs: Vec::new(),
         lead_agent_id: Some(lead_state.owner.agent_id.clone()),
         mediation_record_id: Some("mediation-conflict-canonical".into()),
         created_at: now,
         updated_at: now,
-        resolved_at: None,
-        superseded_by_conflict_id: None,
-        resolution_record_json: None,
-        terminal_failure_reason: None,
         diagnostic_redaction_tier: "operator_safe".into(),
+        ..crate::test_records::workflow_conflict()
     };
     let mediation = LeadConflictMediationRecord {
         id: "mediation-conflict-canonical".into(),
@@ -2233,22 +2226,9 @@ fn persisted_mediation_copy_validation_rejects_coordinated_frozen_authority_subs
         conflict_fingerprint: conflict.conflict_fingerprint.clone(),
         lead_agent_id: lead_state.owner.agent_id.clone(),
         status: LeadMediationStatus::Queued,
-        settlement_result: None,
-        recovery_action: None,
-        chosen_action: None,
-        chosen_next_state_id: None,
-        chosen_next_state_label: None,
-        operator_rationale: None,
-        sanitized_progress: None,
-        validation_errors_json: None,
-        cost_summary_json: None,
-        metric_event_id: None,
-        superseded_by_event_ref: None,
-        agent_execution_id: None,
-        confirmation_subject_id: None,
         created_at: now,
         updated_at: now,
-        settled_at: None,
+        ..crate::test_records::lead_mediation()
     };
     let p017_truth = p017_mediation_copy_truth(&plan, &run, &conflict, &mediation).unwrap();
     let (policy, lead_tier) = plan
@@ -2542,6 +2522,55 @@ async fn test_pool() -> SqlitePool {
     pool
 }
 
+fn start_run_catalog(lead_prompt: &str) -> String {
+    use std::fmt::Write;
+
+    let mut catalog = String::from(
+        r#"
+schema_version: 1
+permission_profiles:
+  ORCH: {}
+contracts:
+  LeadResolutionContract:
+    format: json
+    required_fields: [resolution_mode]
+backend_profiles:
+"#,
+    );
+    for (profile, model) in [
+        ("codex_orchestrator_high", "gpt-6.1-sol"),
+        ("codex_architect_high", "gpt-6.1-sol"),
+        ("codex_audit_high", "gpt-6.1-sol"),
+        ("codex_writer_high", "gpt-6.1-sol"),
+        ("codex_builder_high", "gpt-6.1-sol"),
+        ("codex_orchestrator_acp", "gpt-6.1-sol"),
+        ("codex_ops_low", "gpt-6-luna"),
+        ("astra_orchestrator_critical", "gpt-6-astra"),
+        ("astra_audit_critical", "gpt-6-astra"),
+        ("astra_builder_critical", "gpt-6-astra"),
+    ] {
+        writeln!(
+            catalog,
+            "  {profile}:
+    provider: codex_acp
+    model: {model}
+    effort: high"
+        )
+        .unwrap();
+    }
+    catalog.push_str(
+        r#"agents:
+  - id: lead
+    system_role: lead
+    backend_profile: codex_orchestrator_high
+    permission_profile: ORCH
+    lead_resolution_contract: LeadResolutionContract
+"#,
+    );
+    writeln!(catalog, "    prompt: {lead_prompt}").unwrap();
+    catalog
+}
+
 fn start_run_fixture(root: &std::path::Path, idea_id: IdeaId) -> Command {
     let workflow = root.join("workflow.yaml");
     let catalog = root.join("catalog.yaml");
@@ -2560,67 +2589,7 @@ states:
 "#,
     )
     .unwrap();
-    std::fs::write(
-        &catalog,
-        r#"
-schema_version: 1
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields: [resolution_mode]
-backend_profiles:
-  codex_orchestrator_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_architect_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_audit_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_writer_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_builder_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_orchestrator_acp:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_ops_low:
-    provider: codex_acp
-    model: gpt-6-luna
-    effort: high
-  astra_orchestrator_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-  astra_audit_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-  astra_builder_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-agents:
-  - id: lead
-    system_role: lead
-    backend_profile: codex_orchestrator_high
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-    prompt: Lead the run.
-"#,
-    )
-    .unwrap();
+    std::fs::write(&catalog, start_run_catalog("Lead the run.")).unwrap();
     std::fs::copy(
         repository_root().join("examples/agents/codex-model-variant-matrix.v1.json"),
         root.join("codex-model-variant-matrix.v1.json"),
@@ -2681,63 +2650,8 @@ states:
     .unwrap();
     std::fs::write(
         root.join("catalog.yaml"),
-        r#"
-schema_version: 1
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields: [resolution_mode]
-backend_profiles:
-  codex_orchestrator_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_architect_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_audit_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_writer_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_builder_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_orchestrator_acp:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_ops_low:
-    provider: codex_acp
-    model: gpt-6-luna
-    effort: high
-  astra_orchestrator_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-  astra_audit_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-  astra_builder_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-agents:
-  - id: lead
-    system_role: lead
-    backend_profile: codex_orchestrator_high
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-    prompt: Orchestrate the test.
-  - id: architect
+        start_run_catalog("Orchestrate the test.")
+            + r#"  - id: architect
     backend_profile: codex_architect_high
     permission_profile: ORCH
     prompt: Architect the test.

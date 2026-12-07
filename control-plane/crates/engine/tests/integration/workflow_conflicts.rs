@@ -11,24 +11,16 @@ fn make_workflow_conflict(
         conflict_id: uuid::Uuid::new_v4().to_string(),
         conflict_fingerprint: format!("sha256:test-{}", uuid::Uuid::new_v4()),
         run_id: run_id.to_string(),
-        stage_execution_id: None,
-        lineage_id: None,
         current_state_id: current_state_id.to_string(),
         reason: WorkflowConflictReason::NoDeclarativeTransitionMatched,
         operator_label: "No workflow transition matched".into(),
         status,
         candidate_transitions,
         candidate_transition_hash: candidate_hash,
-        advisory_evidence_refs: Vec::new(),
-        lead_agent_id: None,
-        mediation_record_id: None,
         created_at: now,
         updated_at: now,
-        resolved_at: None,
-        superseded_by_conflict_id: None,
-        resolution_record_json: None,
-        terminal_failure_reason: None,
         diagnostic_redaction_tier: "operator_safe".into(),
+        ..crate::test_records::workflow_conflict()
     }
 }
 
@@ -550,23 +542,16 @@ async fn workflow_conflict_resolution_extends_loop_budget_atomically() {
         ),
         run_id: run_id.to_string(),
         stage_execution_id: Some(completed_stage_id.to_string()),
-        lineage_id: None,
         current_state_id: "state_9_implementation_reviewed".into(),
         reason,
         operator_label: "No declarative workflow transition matched".into(),
         status: WorkflowConflictStatus::Unresolved,
         candidate_transitions: candidates,
         candidate_transition_hash: candidate_hash,
-        advisory_evidence_refs: vec![],
-        lead_agent_id: None,
-        mediation_record_id: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),
-        resolved_at: None,
-        superseded_by_conflict_id: None,
-        resolution_record_json: None,
-        terminal_failure_reason: None,
         diagnostic_redaction_tier: "operator_safe".into(),
+        ..crate::test_records::workflow_conflict()
     };
     let conflict_id = conflict.conflict_id.clone();
     workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
@@ -654,22 +639,10 @@ async fn p017_mediation_record_lifecycle() {
         conflict_fingerprint: "fp-001".to_string(),
         lead_agent_id: "lead_agent".to_string(),
         status: domain::mediation::LeadMediationStatus::Pending,
-        settlement_result: None,
-        recovery_action: None,
-        chosen_action: None,
-        chosen_next_state_id: None,
-        chosen_next_state_label: None,
-        operator_rationale: None,
         sanitized_progress: Some("Queued for lead mediation".to_string()),
-        validation_errors_json: None,
-        cost_summary_json: None,
-        metric_event_id: None,
-        superseded_by_event_ref: None,
-        agent_execution_id: None,
-        confirmation_subject_id: None,
         created_at: now,
         updated_at: now,
-        settled_at: None,
+        ..crate::test_records::lead_mediation()
     };
 
     db::repos::lead_conflict_mediations::insert(&pool, &mediation)
@@ -785,22 +758,11 @@ async fn p017_mediation_cancel_run_cascade() {
         conflict_fingerprint: "fp-cancel-001".into(),
         lead_agent_id: "lead_agent".into(),
         status: domain::mediation::LeadMediationStatus::Running,
-        settlement_result: None,
-        recovery_action: None,
-        chosen_action: None,
-        chosen_next_state_id: None,
-        chosen_next_state_label: None,
-        operator_rationale: None,
         sanitized_progress: Some("Lead is mediating".into()),
-        validation_errors_json: None,
-        cost_summary_json: None,
-        metric_event_id: None,
-        superseded_by_event_ref: None,
         agent_execution_id: Some(agent_exec_id.to_string()),
-        confirmation_subject_id: None,
         created_at: now,
         updated_at: now,
-        settled_at: None,
+        ..crate::test_records::lead_mediation()
     };
     db::repos::lead_conflict_mediations::insert(&pool, &mediation)
         .await
@@ -906,22 +868,9 @@ async fn p017_mediation_execution_fields_equivalence() {
         conflict_fingerprint: "fp-equiv-001".into(),
         lead_agent_id: "lead_agent".into(),
         status: domain::mediation::LeadMediationStatus::Running,
-        settlement_result: None,
-        recovery_action: None,
-        chosen_action: None,
-        chosen_next_state_id: None,
-        chosen_next_state_label: None,
-        operator_rationale: None,
-        sanitized_progress: None,
-        validation_errors_json: None,
-        cost_summary_json: None,
-        metric_event_id: None,
-        superseded_by_event_ref: None,
-        agent_execution_id: None,
-        confirmation_subject_id: None,
         created_at: now,
         updated_at: now,
-        settled_at: None,
+        ..crate::test_records::lead_mediation()
     };
     db::repos::lead_conflict_mediations::insert(&pool, &mediation)
         .await
@@ -1083,22 +1032,11 @@ async fn p017_confirmation_lifecycle_and_expiry() {
         conflict_fingerprint: "fp-002".to_string(),
         lead_agent_id: "lead_agent".to_string(),
         status: domain::mediation::LeadMediationStatus::OperatorConfirmationRequired,
-        settlement_result: None,
-        recovery_action: None,
-        chosen_action: None,
-        chosen_next_state_id: None,
-        chosen_next_state_label: None,
-        operator_rationale: None,
         sanitized_progress: Some("Awaiting operator confirmation".to_string()),
-        validation_errors_json: None,
-        cost_summary_json: None,
-        metric_event_id: None,
-        superseded_by_event_ref: None,
-        agent_execution_id: None,
         confirmation_subject_id: Some("conf-002".to_string()),
         created_at: now,
         updated_at: now,
-        settled_at: None,
+        ..crate::test_records::lead_mediation()
     };
     db::repos::lead_conflict_mediations::insert(&pool, &mediation)
         .await
@@ -1321,22 +1259,10 @@ async fn p017_settlement_service_expire_path() {
         conflict_fingerprint: "fp-expire".to_string(),
         lead_agent_id: "lead_agent".to_string(),
         status: domain::mediation::LeadMediationStatus::OperatorConfirmationRequired,
-        settlement_result: None,
-        recovery_action: None,
-        chosen_action: None,
-        chosen_next_state_id: None,
-        chosen_next_state_label: None,
-        operator_rationale: None,
         sanitized_progress: Some("Awaiting confirmation".to_string()),
-        validation_errors_json: None,
-        cost_summary_json: None,
-        metric_event_id: None,
-        superseded_by_event_ref: None,
-        agent_execution_id: None,
-        confirmation_subject_id: None,
         created_at: now,
         updated_at: now,
-        settled_at: None,
+        ..crate::test_records::lead_mediation()
     };
     db::repos::lead_conflict_mediations::insert(&pool, &mediation)
         .await

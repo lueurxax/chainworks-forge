@@ -619,15 +619,10 @@ agents:
             contract_id: "approved_proposal".into(),
             format: ArtifactFormat::Markdown,
             file_path: ".chainworks/proposals/approved/proposal.md".into(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "engine".into(),
-            model: None,
             created_at: Utc::now(),
             is_pinned: true,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         },
     )
     .await
@@ -753,15 +748,11 @@ async fn insert_handoff_proposal(
             contract_id: "proposal_current".into(),
             format,
             file_path: path.into(),
-            checksum_sha256: None,
             size_bytes: Some(size),
             provider: "codex".into(),
-            model: None,
             created_at: Utc::now(),
             is_pinned: true,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         },
     )
     .await
@@ -1064,15 +1055,9 @@ async fn insert_transition_assessment(
         contract_id: contract_id.into(),
         format: ArtifactFormat::Json,
         file_path: raw_path.to_string_lossy().into_owned(),
-        checksum_sha256: None,
-        size_bytes: None,
         provider: "test".into(),
-        model: None,
         created_at: Utc::now(),
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
+        ..crate::test_records::artifact()
     };
     artifacts::insert(pool, &artifact).await.unwrap();
     artifact
@@ -1286,15 +1271,9 @@ async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_
         contract_id: "implementation_review_summary_v1".into(),
         format: ArtifactFormat::Json,
         file_path: review_summary_path.to_string_lossy().into_owned(),
-        checksum_sha256: None,
-        size_bytes: None,
         provider: "test".into(),
-        model: None,
         created_at: Utc::now(),
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
+        ..crate::test_records::artifact()
     };
     artifacts::insert(&pool, &review_artifact).await.unwrap();
     artifact_contracts::upsert_generation_and_rebuild(
@@ -1307,14 +1286,9 @@ async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_
             raw_path: review_artifact.file_path.clone(),
             raw_status: "needs_code_fixes".into(),
             generation_id: format!("test-review-summary:{}", review_artifact.id),
-            source_agent_execution_id: None,
             source_stage_execution_id: Some(completed_review_stage.id.to_string()),
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..crate::test_records::artifact_generation()
         },
     )
     .await
@@ -1474,15 +1448,9 @@ async fn test_daemon_vs_swift_report_behavioral_parity() {
             contract_id: art_def["contract_id"].as_str().unwrap().to_string(),
             format: ArtifactFormat::Json,
             file_path: format!("/tmp/parity/{}", art_def["name"].as_str().unwrap()),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "claude".to_string(),
-            model: None,
             created_at: now,
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         artifacts::insert(&pool, &art).await.unwrap();
     }

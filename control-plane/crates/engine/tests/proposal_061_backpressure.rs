@@ -270,25 +270,14 @@ async fn insert_starting_session(
             lineage_id: lineage_id.to_owned(),
             generation: 1,
             invocation_owner_key: invocation_owner_key.into(),
-            provider_session_id: None,
             binding_fingerprint: "binding".into(),
-            rehydrated_from_checkpoint_artifact_id: None,
             working_directory: "/tmp/workspace".into(),
             workspace_mode: "read_only".into(),
             runtime_provider: "claude".into(),
             runtime_model: "default".into(),
             status: SessionGenerationStatus::Active,
-            turn_count: 0,
-            estimated_input_tokens: 0,
-            latest_cached_input_tokens: None,
-            latest_output_tokens: None,
-            latest_model_context_window: None,
-            cumulative_prompt_tokens: 0,
-            cumulative_cost_cents: 0,
             created_at: started_at,
-            last_activity_at: None,
-            ended_at: None,
-            end_reason: None,
+            ..crate::test_records::session_generation()
         },
     )
     .await
@@ -2261,23 +2250,14 @@ async fn assert_host_interruption_fanout(fail_second_cleanup: bool) {
                 invocation_owner_key: format!("owner-{i}"),
                 provider_session_id: Some(format!("provider-{i}")),
                 binding_fingerprint: "fixture".into(),
-                rehydrated_from_checkpoint_artifact_id: None,
                 working_directory: "/tmp".into(),
                 workspace_mode: "read_only".into(),
                 runtime_provider: "claude".into(),
                 runtime_model: "default".into(),
                 status: SessionGenerationStatus::Active,
                 turn_count: 1,
-                estimated_input_tokens: 0,
-                latest_cached_input_tokens: None,
-                latest_output_tokens: None,
-                latest_model_context_window: None,
-                cumulative_prompt_tokens: 0,
-                cumulative_cost_cents: 0,
                 created_at: now,
-                last_activity_at: None,
-                ended_at: None,
-                end_reason: None,
+                ..crate::test_records::session_generation()
             },
         )
         .await
@@ -2553,10 +2533,8 @@ async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_ov
             source_stage_execution_id: Some(stage_execution_id.to_string()),
             source_session_generation_id: Some("generation-new".into()),
             source_work_item_id: Some(source_work_item_id.into()),
-            supersedes_generation_id: None,
             output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..crate::test_records::artifact_generation()
         },
     )
     .await
@@ -2579,10 +2557,8 @@ async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_ov
             source_stage_execution_id: Some(stage_execution_id.to_string()),
             source_session_generation_id: Some("generation-old".into()),
             source_work_item_id: Some(source_work_item_id.into()),
-            supersedes_generation_id: None,
             output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..crate::test_records::artifact_generation()
         },
     )
     .await

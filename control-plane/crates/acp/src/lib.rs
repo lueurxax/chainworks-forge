@@ -394,6 +394,44 @@ pub struct ExecutionResult {
     pub runtime_tool_path_preflight_json: Option<String>,
 }
 
+impl ExecutionResult {
+    /// Starts a result with an explicit execution identity and status, before attaching evidence.
+    pub fn new(agent_execution_id: AgentExecutionId, status: AgentStatus) -> Self {
+        Self {
+            agent_execution_id,
+            status,
+            artifact_paths: Vec::new(),
+            discovered_artifacts: Vec::new(),
+            pre_prompt_expected_outputs: Vec::new(),
+            transcript_text: None,
+            completion_text_capture: Default::default(),
+            cost_cents: None,
+            usage: None,
+            provider_session_id: None,
+            reused_existing_session: false,
+            session_generation_id: None,
+            mcp_observation: None,
+            actual_mcp_extensions: Vec::new(),
+            actual_mcp_runtime_ids: Vec::new(),
+            mcp_session_startup_latency_ms: None,
+            xcode_shim_warning_events: Vec::new(),
+            close_diagnostic: None,
+            provider_session_store_capture: None,
+            provider_session_store_recovery: None,
+            acp_pre_initialize_local_latency_ms: None,
+            acp_initialize_latency_ms: None,
+            acp_session_new_latency_ms: None,
+            acp_prompt_duration_ms: None,
+            acp_pre_prompt_metadata_latency_ms: None,
+            acp_pre_prompt_metadata_timeout: false,
+            acp_pre_prompt_metadata_digest_bytes: 0,
+            legacy_broad_discovery_snapshot: None,
+            runtime_receipt: None,
+            runtime_tool_path_preflight_json: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderSessionStoreCapture {
     pub provider: String,

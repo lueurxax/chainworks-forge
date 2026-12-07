@@ -149,15 +149,9 @@ async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
         contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
         format: ArtifactFormat::Json,
         file_path: raw_path.to_string_lossy().into_owned(),
-        checksum_sha256: None,
-        size_bytes: None,
         provider: "test".into(),
-        model: None,
         created_at: Utc::now(),
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
+        ..crate::test_records::artifact()
     };
     artifacts::insert(&pool, &artifact).await.unwrap();
     let summary = parse_implementation_self_assessment_v2(

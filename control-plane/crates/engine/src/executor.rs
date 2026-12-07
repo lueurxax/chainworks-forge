@@ -2418,6 +2418,20 @@ struct ContinuationWorkerLease<'a> {
 }
 
 impl ContinuationWorkerLease<'_> {
+    async fn set_phase(
+        &self,
+        phase: ResurrectionPhase,
+        timeout: Option<&str>,
+    ) -> anyhow::Result<u64> {
+        db::repos::agent_work_continuations::update_resurrection_phase(
+            self.pool,
+            self.continuation_id,
+            phase,
+            timeout,
+        )
+        .await
+    }
+
     async fn heartbeat(&self) -> anyhow::Result<u64> {
         db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
             self.pool,
@@ -2454,6 +2468,64 @@ impl ContinuationWorkerLease<'_> {
         .await?;
         self.heartbeat().await?;
         self.record_effect("provider_send", 3).await
+    }
+}
+
+/// Updates both the private attach receipt and its redacted artifact.
+struct ResurrectionReceipt<'a> {
+    pool: &'a SqlitePool,
+    continuation_id: &'a str,
+    artifact_id: &'a str,
+    raw: serde_json::Value,
+}
+
+impl ResurrectionReceipt<'_> {
+    async fn write(&self, at: &str) -> anyhow::Result<()> {
+        db::repos::p086_resurrection_raw_receipts::upsert(
+            self.pool,
+            self.continuation_id,
+            &serde_json::to_string(&self.raw)?,
+            at,
+        )
+        .await?;
+
+        let artifact_id = self.artifact_id;
+        let artifact_uuid = uuid::Uuid::parse_str(artifact_id)
+            .with_context(|| format!("parse P086 attach receipt artifact id {artifact_id}"))?;
+        let Some(artifact) = artifacts::find_by_id(self.pool, artifact_uuid.into()).await? else {
+            return Ok(());
+        };
+        let redacted = BackgroundExecutor::p086_redacted_resurrection_attach_receipt(&self.raw);
+        let bytes = serde_json::to_vec_pretty(&redacted)?;
+        let checksum = sha256_digest(&bytes);
+        std::fs::write(&artifact.file_path, &bytes).with_context(|| {
+            format!(
+                "refresh P086 resurrection attach receipt artifact {}",
+                artifact.file_path
+            )
+        })?;
+        sqlx::query("UPDATE artifacts SET checksum_sha256 = ?1, size_bytes = ?2 WHERE id = ?3")
+            .bind(checksum)
+            .bind(bytes.len() as i64)
+            .bind(artifact_id)
+            .execute(self.pool)
+            .await
+            .context("refresh P086 attach receipt artifact metadata")?;
+        Ok(())
+    }
+
+    async fn write_phase(
+        &mut self,
+        phase: ResurrectionPhase,
+        at: &str,
+        failure: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.raw["resurrection_phase"] = phase.to_string().into();
+        if let Some(reason) = failure {
+            self.raw["failure_class"] = reason.into();
+        }
+        self.raw["resurrection_last_heartbeat_at"] = at.into();
+        self.write(at).await
     }
 }
 
@@ -5414,48 +5486,6 @@ impl BackgroundExecutor {
         redacted
     }
 
-    async fn refresh_p086_resurrection_attach_receipt(
-        &self,
-        continuation_id: &str,
-        attach_receipt_artifact_id: Option<&str>,
-        raw_receipt_json: &serde_json::Value,
-        written_at: &str,
-    ) -> anyhow::Result<Option<String>> {
-        db::repos::p086_resurrection_raw_receipts::upsert(
-            &self.pool,
-            continuation_id,
-            &serde_json::to_string(raw_receipt_json)?,
-            written_at,
-        )
-        .await?;
-
-        let Some(artifact_id) = attach_receipt_artifact_id else {
-            return Ok(None);
-        };
-        let artifact_uuid = uuid::Uuid::parse_str(artifact_id)
-            .with_context(|| format!("parse P086 attach receipt artifact id {artifact_id}"))?;
-        let Some(artifact) = artifacts::find_by_id(&self.pool, artifact_uuid.into()).await? else {
-            return Ok(None);
-        };
-        let redacted = Self::p086_redacted_resurrection_attach_receipt(raw_receipt_json);
-        let bytes = serde_json::to_vec_pretty(&redacted)?;
-        let checksum = sha256_digest(&bytes);
-        std::fs::write(&artifact.file_path, &bytes).with_context(|| {
-            format!(
-                "refresh P086 resurrection attach receipt artifact {}",
-                artifact.file_path
-            )
-        })?;
-        sqlx::query("UPDATE artifacts SET checksum_sha256 = ?1, size_bytes = ?2 WHERE id = ?3")
-            .bind(&checksum)
-            .bind(bytes.len() as i64)
-            .bind(artifact_id)
-            .execute(&self.pool)
-            .await
-            .context("refresh P086 attach receipt artifact metadata")?;
-        Ok(Some(checksum))
-    }
-
     fn p086_continuation_request_context(
         continuation: &domain::continuation::ContinuationRecord,
     ) -> serde_json::Value {
@@ -5747,6 +5777,22 @@ impl BackgroundExecutor {
         )
         .await?;
         Ok(artifact_id)
+    }
+
+    async fn settle_continuation_without_result(
+        &self,
+        evidence: ContinuationEvidence<'_>,
+        status: &str,
+        reason: &str,
+    ) -> anyhow::Result<()> {
+        self.settle_p086_continuation_with_materialized_artifacts(
+            evidence,
+            status,
+            Some(reason),
+            None,
+            None,
+        )
+        .await
     }
 
     async fn settle_p086_continuation_with_materialized_artifacts(
@@ -6919,7 +6965,7 @@ impl BackgroundExecutor {
         use db::repos::agent_work_continuations::{
             claim_for_continuation_worker, find_by_id, find_continuation_execution_context,
             insert_side_effect_ledger_row, update_continuation_session, update_continuation_status,
-            update_resurrection_phase, ContinuationClaimOutcome,
+            ContinuationClaimOutcome,
         };
         use serde_json::json;
 
@@ -7057,12 +7103,10 @@ impl BackgroundExecutor {
                 )
                 .await?;
             } else {
-                self.settle_p086_continuation_with_materialized_artifacts(
+                self.settle_continuation_without_result(
                     evidence,
                     "cancelled",
-                    Some("cancelled_before_provider_send"),
-                    None,
-                    None,
+                    "cancelled_before_provider_send",
                 )
                 .await?;
             }
@@ -7083,15 +7127,9 @@ impl BackgroundExecutor {
                     "input_context_preflight_failed: {}",
                     redact_runtime_message(&error.to_string()),
                 );
-                self.settle_p086_continuation_with_materialized_artifacts(
-                    evidence,
-                    "failed",
-                    Some(&reason),
-                    None,
-                    None,
-                )
-                .await?;
-                return Ok(());
+                return self
+                    .settle_continuation_without_result(evidence, "failed", &reason)
+                    .await;
             }
         };
 
@@ -7125,15 +7163,13 @@ impl BackgroundExecutor {
                     continuation_id,
                     "ProcessContinuation: no session_generation_id; settling no_progress"
                 );
-                self.settle_p086_continuation_with_materialized_artifacts(
-                    evidence,
-                    "no_progress",
-                    Some("no_session_generation_id"),
-                    None,
-                    None,
-                )
-                .await?;
-                return Ok(());
+                return self
+                    .settle_continuation_without_result(
+                        evidence,
+                        "no_progress",
+                        "no_session_generation_id",
+                    )
+                    .await;
             };
             session_generation_id
         };
@@ -7269,31 +7305,19 @@ impl BackgroundExecutor {
                 .clone()
                 .filter(|value| !value.trim().is_empty())
             else {
-                update_resurrection_phase(
-                    &self.pool,
-                    continuation_id,
-                    ResurrectionPhase::FailedClosed,
-                    Some("attach_timeout"),
-                )
-                .await?;
-                self.settle_p086_continuation_with_materialized_artifacts(
-                    evidence,
-                    "failed",
-                    Some("provider_session_id_required"),
-                    None,
-                    None,
-                )
-                .await?;
-                return Ok(());
+                lease
+                    .set_phase(ResurrectionPhase::FailedClosed, Some("attach_timeout"))
+                    .await?;
+                return self
+                    .settle_continuation_without_result(
+                        evidence,
+                        "failed",
+                        "provider_session_id_required",
+                    )
+                    .await;
             };
 
-            update_resurrection_phase(
-                &self.pool,
-                continuation_id,
-                ResurrectionPhase::Launching,
-                None,
-            )
-            .await?;
+            lease.set_phase(ResurrectionPhase::Launching, None).await?;
             let canonical_worktree_root =
                 worktree_root.as_deref().unwrap_or(workspace_root.as_str());
             let output_only_source_baseline = if output_only_recovery {
@@ -7351,13 +7375,9 @@ impl BackgroundExecutor {
                     } else {
                         "provider_rejected"
                     };
-                    update_resurrection_phase(
-                        &self.pool,
-                        continuation_id,
-                        ResurrectionPhase::FailedClosed,
-                        Some("attach_timeout"),
-                    )
-                    .await?;
+                    lease
+                        .set_phase(ResurrectionPhase::FailedClosed, Some("attach_timeout"))
+                        .await?;
                     self.record_p086_metric(
                         &cont,
                         "provider_session_resurrection_attach_failure_total",
@@ -7369,24 +7389,14 @@ impl BackgroundExecutor {
                         1,
                     )
                     .await?;
-                    self.settle_p086_continuation_with_materialized_artifacts(
-                        evidence,
-                        "failed",
-                        Some(failure_class),
-                        None,
-                        None,
-                    )
-                    .await?;
-                    return Ok(());
+                    return self
+                        .settle_continuation_without_result(evidence, "failed", failure_class)
+                        .await;
                 }
             };
-            update_resurrection_phase(
-                &self.pool,
-                continuation_id,
-                ResurrectionPhase::AttachedUnprompted,
-                None,
-            )
-            .await?;
+            lease
+                .set_phase(ResurrectionPhase::AttachedUnprompted, None)
+                .await?;
             self.record_p086_metric(
                 &cont,
                 "provider_session_resurrection_attach_success_total",
@@ -7527,7 +7537,6 @@ impl BackgroundExecutor {
                     serde_json::Value::Null,
                 ),
             ]);
-            let mut current_receipt_json = raw_receipt_json.clone();
             if let Err(error) = db::repos::p086_resurrection_raw_receipts::upsert(
                 &self.pool,
                 continuation_id,
@@ -7550,7 +7559,7 @@ impl BackgroundExecutor {
             }
 
             let redacted_receipt_json =
-                Self::p086_redacted_resurrection_attach_receipt(&current_receipt_json);
+                Self::p086_redacted_resurrection_attach_receipt(&raw_receipt_json);
             let (attach_receipt_artifact_id, attach_receipt_sha256) = match self
                 .persist_p086_continuation_json_artifact(
                     evidence,
@@ -7591,6 +7600,13 @@ impl BackgroundExecutor {
                 "P086 provider-session resurrection attach receipt persisted"
             );
 
+            let mut receipt = ResurrectionReceipt {
+                pool: &self.pool,
+                continuation_id,
+                artifact_id: &attach_receipt_artifact_id,
+                raw: raw_receipt_json,
+            };
+
             let has_pending = db::repos::agent_work_continuations::has_pending_approval_for_run(
                 &self.pool,
                 &cont.run_id,
@@ -7598,34 +7614,20 @@ impl BackgroundExecutor {
             .await?;
             if has_pending {
                 let _ = self.acp.close_session(&session_generation_id).await;
-                update_resurrection_phase(
-                    &self.pool,
-                    continuation_id,
-                    ResurrectionPhase::FailedClosed,
-                    Some("unprompted_timeout"),
-                )
-                .await?;
-                self.settle_p086_continuation_with_materialized_artifacts(
-                    evidence,
-                    "failed",
-                    Some("approval_required"),
-                    None,
-                    None,
-                )
-                .await?;
-                return Ok(());
+                lease
+                    .set_phase(ResurrectionPhase::FailedClosed, Some("unprompted_timeout"))
+                    .await?;
+                return self
+                    .settle_continuation_without_result(evidence, "failed", "approval_required")
+                    .await;
             }
 
             let inserted = lease.reserve_provider_send().await?;
             if inserted == 0 {
                 let _ = self.acp.close_session(&session_generation_id).await;
-                update_resurrection_phase(
-                    &self.pool,
-                    continuation_id,
-                    ResurrectionPhase::FailedClosed,
-                    Some("prompt_timeout"),
-                )
-                .await?;
+                lease
+                    .set_phase(ResurrectionPhase::FailedClosed, Some("prompt_timeout"))
+                    .await?;
                 update_continuation_status(
                     &self.pool,
                     continuation_id,
@@ -7643,27 +7645,12 @@ impl BackgroundExecutor {
             )
             .await?;
             let prompt_sent_at = chrono::Utc::now().to_rfc3339();
-            update_resurrection_phase(
-                &self.pool,
-                continuation_id,
-                ResurrectionPhase::Prompting,
-                None,
-            )
-            .await?;
+            lease.set_phase(ResurrectionPhase::Prompting, None).await?;
             update_continuation_status(&self.pool, continuation_id, "prompt_sent", None).await?;
-            current_receipt_json["prompt_sent_at"] =
-                serde_json::Value::String(prompt_sent_at.clone());
-            current_receipt_json["resurrection_phase"] =
-                serde_json::Value::String("prompting".to_string());
-            current_receipt_json["resurrection_last_heartbeat_at"] =
-                serde_json::Value::String(prompt_sent_at.clone());
-            self.refresh_p086_resurrection_attach_receipt(
-                continuation_id,
-                Some(&attach_receipt_artifact_id),
-                &current_receipt_json,
-                &prompt_sent_at,
-            )
-            .await?;
+            receipt.raw["prompt_sent_at"] = serde_json::Value::String(prompt_sent_at.clone());
+            receipt
+                .write_phase(ResurrectionPhase::Prompting, &prompt_sent_at, None)
+                .await?;
             self.record_p086_metric(
                 &cont,
                 "provider_session_resurrection_prompt_sent_total",
@@ -7686,48 +7673,28 @@ impl BackgroundExecutor {
                 .await;
             let _ = self.acp.close_session(&session_generation_id).await;
             let settling_at = chrono::Utc::now().to_rfc3339();
-            update_resurrection_phase(
-                &self.pool,
-                continuation_id,
-                ResurrectionPhase::Settling,
-                None,
-            )
-            .await?;
-            current_receipt_json["resurrection_phase"] =
-                serde_json::Value::String("settling".to_string());
-            current_receipt_json["resurrection_last_heartbeat_at"] =
-                serde_json::Value::String(settling_at.clone());
-            self.refresh_p086_resurrection_attach_receipt(
-                continuation_id,
-                Some(&attach_receipt_artifact_id),
-                &current_receipt_json,
-                &settling_at,
-            )
-            .await?;
+            lease.set_phase(ResurrectionPhase::Settling, None).await?;
+            receipt
+                .write_phase(ResurrectionPhase::Settling, &settling_at, None)
+                .await?;
 
             match exec_result {
                 Ok(result) => {
                     if let Some(recovery) = result.provider_session_store_recovery.as_ref() {
-                        current_receipt_json["session_store_recovery_result"] =
+                        receipt.raw["session_store_recovery_result"] =
                             serde_json::Value::String(recovery.result.clone());
-                        current_receipt_json["session_store_transcript_path"] =
+                        receipt.raw["session_store_transcript_path"] =
                             json!(recovery.transcript_path);
-                        current_receipt_json["session_store_transcript_digest"] =
+                        receipt.raw["session_store_transcript_digest"] =
                             json!(recovery.transcript_digest);
-                        current_receipt_json["session_store_read_at"] = json!(recovery.read_at);
-                        current_receipt_json["session_store_ownership_source"] =
+                        receipt.raw["session_store_read_at"] = json!(recovery.read_at);
+                        receipt.raw["session_store_ownership_source"] =
                             json!(recovery.ownership_source);
-                        current_receipt_json["session_store_latest_turn_id"] =
+                        receipt.raw["session_store_latest_turn_id"] =
                             json!(recovery.latest_turn_id);
-                        current_receipt_json["session_store_latest_tool_activity_at"] =
+                        receipt.raw["session_store_latest_tool_activity_at"] =
                             json!(recovery.latest_tool_activity_at);
-                        self.refresh_p086_resurrection_attach_receipt(
-                            continuation_id,
-                            Some(&attach_receipt_artifact_id),
-                            &current_receipt_json,
-                            &chrono::Utc::now().to_rfc3339(),
-                        )
-                        .await?;
+                        receipt.write(&chrono::Utc::now().to_rfc3339()).await?;
                     }
                     if result.status == AgentStatus::Completed
                         && !Self::p086_result_contains_all_correlation_terms(
@@ -7757,27 +7724,17 @@ impl BackgroundExecutor {
                             output_only_source_baseline.as_ref(),
                         )
                         .await?;
-                        update_resurrection_phase(
-                            &self.pool,
-                            continuation_id,
-                            ResurrectionPhase::FailedClosed,
-                            None,
-                        )
-                        .await?;
+                        lease
+                            .set_phase(ResurrectionPhase::FailedClosed, None)
+                            .await?;
                         let failed_at = chrono::Utc::now().to_rfc3339();
-                        current_receipt_json["resurrection_phase"] =
-                            serde_json::Value::String("failed_closed".to_string());
-                        current_receipt_json["failure_class"] =
-                            serde_json::Value::String("provider_rejected".to_string());
-                        current_receipt_json["resurrection_last_heartbeat_at"] =
-                            serde_json::Value::String(failed_at.clone());
-                        self.refresh_p086_resurrection_attach_receipt(
-                            continuation_id,
-                            Some(&attach_receipt_artifact_id),
-                            &current_receipt_json,
-                            &failed_at,
-                        )
-                        .await?;
+                        receipt
+                            .write_phase(
+                                ResurrectionPhase::FailedClosed,
+                                &failed_at,
+                                Some("provider_rejected"),
+                            )
+                            .await?;
                         return Ok(());
                     }
                     for next_status in ["observing", "worktree_observed", "finalizing"] {
@@ -7804,24 +7761,10 @@ impl BackgroundExecutor {
                     )
                     .await?;
                     let completed_at = chrono::Utc::now().to_rfc3339();
-                    update_resurrection_phase(
-                        &self.pool,
-                        continuation_id,
-                        ResurrectionPhase::Completed,
-                        None,
-                    )
-                    .await?;
-                    current_receipt_json["resurrection_phase"] =
-                        serde_json::Value::String("completed".to_string());
-                    current_receipt_json["resurrection_last_heartbeat_at"] =
-                        serde_json::Value::String(completed_at.clone());
-                    self.refresh_p086_resurrection_attach_receipt(
-                        continuation_id,
-                        Some(&attach_receipt_artifact_id),
-                        &current_receipt_json,
-                        &completed_at,
-                    )
-                    .await?;
+                    lease.set_phase(ResurrectionPhase::Completed, None).await?;
+                    receipt
+                        .write_phase(ResurrectionPhase::Completed, &completed_at, None)
+                        .await?;
                 }
                 Err(err) => {
                     warn!(
@@ -7847,27 +7790,17 @@ impl BackgroundExecutor {
                         output_only_source_baseline.as_ref(),
                     )
                     .await?;
-                    update_resurrection_phase(
-                        &self.pool,
-                        continuation_id,
-                        ResurrectionPhase::FailedClosed,
-                        Some("settle_timeout"),
-                    )
-                    .await?;
+                    lease
+                        .set_phase(ResurrectionPhase::FailedClosed, Some("settle_timeout"))
+                        .await?;
                     let failed_at = chrono::Utc::now().to_rfc3339();
-                    current_receipt_json["resurrection_phase"] =
-                        serde_json::Value::String("failed_closed".to_string());
-                    current_receipt_json["failure_class"] =
-                        serde_json::Value::String(failure_class.to_string());
-                    current_receipt_json["resurrection_last_heartbeat_at"] =
-                        serde_json::Value::String(failed_at.clone());
-                    self.refresh_p086_resurrection_attach_receipt(
-                        continuation_id,
-                        Some(&attach_receipt_artifact_id),
-                        &current_receipt_json,
-                        &failed_at,
-                    )
-                    .await?;
+                    receipt
+                        .write_phase(
+                            ResurrectionPhase::FailedClosed,
+                            &failed_at,
+                            Some(failure_class),
+                        )
+                        .await?;
                 }
             }
             return Ok(());
@@ -7885,15 +7818,13 @@ impl BackgroundExecutor {
                 session_generation_id,
                 "ProcessContinuation: no live ACP session; settling no_progress"
             );
-            self.settle_p086_continuation_with_materialized_artifacts(
-                evidence,
-                "no_progress",
-                Some("live_handle_not_found"),
-                None,
-                None,
-            )
-            .await?;
-            return Ok(());
+            return self
+                .settle_continuation_without_result(
+                    evidence,
+                    "no_progress",
+                    "live_handle_not_found",
+                )
+                .await;
         }
         if let Some(binding) = self
             .acp
@@ -7969,15 +7900,9 @@ impl BackgroundExecutor {
         )
         .await?;
         if has_pending {
-            self.settle_p086_continuation_with_materialized_artifacts(
-                evidence,
-                "failed",
-                Some("approval_required"),
-                None,
-                None,
-            )
-            .await?;
-            return Ok(());
+            return self
+                .settle_continuation_without_result(evidence, "failed", "approval_required")
+                .await;
         }
 
         let inserted = lease.reserve_provider_send().await?;
@@ -8109,14 +8034,8 @@ impl BackgroundExecutor {
                 } else {
                     "provider_error"
                 };
-                self.settle_p086_continuation_with_materialized_artifacts(
-                    evidence,
-                    "failed",
-                    Some(failure_reason),
-                    None,
-                    None,
-                )
-                .await?;
+                self.settle_continuation_without_result(evidence, "failed", failure_reason)
+                    .await?;
             }
         }
 

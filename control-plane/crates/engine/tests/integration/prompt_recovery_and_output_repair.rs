@@ -15,43 +15,20 @@ impl acp::adapters::AcpAdapter for ActivePromptCloseOnceAdapter {
             anyhow::bail!("ACP session closed during active prompt");
         }
         Ok(acp::ExecutionResult {
-            agent_execution_id: req
-                .agent_execution_id
-                .expect("test request should carry agent execution id"),
-            status: AgentStatus::Completed,
-            artifact_paths: Vec::new(),
             discovered_artifacts: vec![acp::DiscoveredArtifact {
                 name: "prompt_recovery_report".into(),
                 content: br#"{"summary":"fresh retry completed"}"#.to_vec(),
                 source_path: None,
                 source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
             }],
-            pre_prompt_expected_outputs: Vec::new(),
-            completion_text_capture: Default::default(),
             transcript_text: Some("recovered".into()),
-            cost_cents: None,
-            usage: None,
             provider_session_id: Some("recovered-provider-session".into()),
-            reused_existing_session: false,
             session_generation_id: req.session_generation_id.clone(),
-            mcp_observation: None,
-            actual_mcp_extensions: Vec::new(),
-            actual_mcp_runtime_ids: Vec::new(),
-            mcp_session_startup_latency_ms: None,
-            xcode_shim_warning_events: Vec::new(),
-            close_diagnostic: None,
-            provider_session_store_capture: None,
-            provider_session_store_recovery: None,
-            acp_pre_initialize_local_latency_ms: None,
-            acp_initialize_latency_ms: None,
-            acp_session_new_latency_ms: None,
-            acp_prompt_duration_ms: None,
-            acp_pre_prompt_metadata_latency_ms: None,
-            acp_pre_prompt_metadata_timeout: false,
-            acp_pre_prompt_metadata_digest_bytes: 0,
-            legacy_broad_discovery_snapshot: None,
-            runtime_receipt: None,
-            runtime_tool_path_preflight_json: None,
+            ..acp::ExecutionResult::new(
+                req.agent_execution_id
+                    .expect("test request should carry agent execution id"),
+                AgentStatus::Completed,
+            )
         })
     }
 }

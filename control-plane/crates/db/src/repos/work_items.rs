@@ -23,6 +23,17 @@ fn indexable_due_timestamp(now: DateTime<Utc>) -> String {
     (now - chrono::Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+// These queue operations use the registered writer and log elapsed time only after commit.
+macro_rules! commit_work_item_change {
+    ($begin:expr, $commit_context:literal, $operation:ident($($arg:expr),* $(,)? ) $(,)?) => {{
+        let started = Instant::now();
+        let mut tx = $begin.await?;
+        let result = $operation(&mut tx, $($arg),*).await?;
+        tx.commit_and_log(started).await.context($commit_context)?;
+        Ok(result)
+    }};
+}
+
 pub async fn enqueue(pool: &SqlitePool, item: &WorkItem) -> Result<()> {
     let tx_started = Instant::now();
     let mut tx = begin_repository_transaction(pool, "work_items.enqueue").await?;
@@ -812,75 +823,40 @@ pub async fn requeue_running_advance_by_run(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    let tx_started = Instant::now();
-    let mut tx =
-        begin_repository_transaction(pool, "work_items.requeue_running_advance_by_run").await?;
-    let requeued = requeue_running_advance_by_run_tx(&mut tx, run_id, scheduled_at, reason).await?;
-    tx.commit()
-        .await
-        .context("commit requeue running AdvanceRun work items by run")?;
-    log_write_transaction("work_items.requeue_running_advance_by_run", tx_started);
-    Ok(requeued)
+    commit_work_item_change!(
+        begin_repository_transaction(pool, "work_items.requeue_running_advance_by_run"),
+        "commit requeue running AdvanceRun work items by run",
+        requeue_running_advance_by_run_tx(run_id, scheduled_at, reason),
+    )
 }
 
-pub async fn requeue_running_advance_by_run_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-    run_id: RunId,
-    scheduled_at: DateTime<Utc>,
-    reason: &str,
-) -> Result<u64> {
-    let rows = sqlx::query(
-        r#"SELECT id, payload_json
-           FROM work_items
-           WHERE run_id = ?1
-             AND kind = ?2
-             AND status = ?3"#,
-    )
-    .bind(run_id.to_string())
-    .bind(WorkItemKind::AdvanceRun.to_string())
-    .bind(WorkItemStatus::Running.to_string())
-    .fetch_all(&mut **tx)
-    .await
-    .context("select running AdvanceRun work items by run")?;
-    let mut requeued = 0;
-    for row in rows {
-        let id: String = row.get("id");
-        let payload: String = row.get("payload_json");
-        match classify_advance_payload_scope(&payload) {
-            AdvancePayloadScope::LegacyRunScoped => {
-                let result = sqlx::query(
-                    r#"UPDATE work_items
-                       SET status = ?1,
-                           scheduled_at = ?2,
-                           attempt_count = attempt_count + 1,
-                           last_error = ?3
-                       WHERE id = ?4
-                         AND status = ?5"#,
-                )
-                .bind(WorkItemStatus::Pending.to_string())
-                .bind(scheduled_at.to_rfc3339())
-                .bind(reason)
-                .bind(id)
-                .bind(WorkItemStatus::Running.to_string())
-                .execute(&mut **tx)
-                .await
-                .context("requeue run-scoped AdvanceRun work item")?;
-                requeued += result.rows_affected();
+#[derive(Clone, Copy)]
+enum AdvanceOwner<'a> {
+    Run,
+    Retry(&'a str, StageExecutionId),
+}
+
+impl AdvanceOwner<'_> {
+    fn matches(self, payload: &str) -> AdvancePayloadAuthorityMatch {
+        match self {
+            Self::Retry(authority, target) => {
+                advance_payload_matches_authority(payload, authority, target)
             }
-            AdvancePayloadScope::Targeted => {}
-            AdvancePayloadScope::Malformed(code) => {
-                quarantine_advance_work_item_tx(tx, &id, code).await?;
-            }
+            Self::Run => match classify_advance_payload_scope(payload) {
+                AdvancePayloadScope::LegacyRunScoped => AdvancePayloadAuthorityMatch::Match,
+                AdvancePayloadScope::Targeted => AdvancePayloadAuthorityMatch::NoMatch,
+                AdvancePayloadScope::Malformed(code) => {
+                    AdvancePayloadAuthorityMatch::Malformed(code)
+                }
+            },
         }
     }
-    Ok(requeued)
 }
 
-pub async fn requeue_running_advance_by_retry_authority_tx(
+async fn requeue_advances_tx(
     tx: &mut Transaction<'_, Sqlite>,
     run_id: RunId,
-    retry_authority_id: &str,
-    target_stage_execution_id: StageExecutionId,
+    owner: AdvanceOwner<'_>,
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
@@ -896,17 +872,16 @@ pub async fn requeue_running_advance_by_retry_authority_tx(
     .bind(WorkItemStatus::Running.to_string())
     .fetch_all(&mut **tx)
     .await
-    .context("select running targeted AdvanceRun work items")?;
+    .context(match owner {
+        AdvanceOwner::Run => "select running AdvanceRun work items by run",
+        AdvanceOwner::Retry(..) => "select running targeted AdvanceRun work items",
+    })?;
 
     let mut requeued = 0;
     for row in rows {
         let id: String = row.get("id");
         let payload: String = row.get("payload_json");
-        match advance_payload_matches_authority(
-            &payload,
-            retry_authority_id,
-            target_stage_execution_id,
-        ) {
+        match owner.matches(&payload) {
             AdvancePayloadAuthorityMatch::Match => {}
             AdvancePayloadAuthorityMatch::NoMatch => continue,
             AdvancePayloadAuthorityMatch::Malformed(code) => {
@@ -930,10 +905,100 @@ pub async fn requeue_running_advance_by_retry_authority_tx(
         .bind(WorkItemStatus::Running.to_string())
         .execute(&mut **tx)
         .await
-        .context("requeue targeted AdvanceRun work item")?;
+        .context(match owner {
+            AdvanceOwner::Run => "requeue run-scoped AdvanceRun work item",
+            AdvanceOwner::Retry(..) => "requeue targeted AdvanceRun work item",
+        })?;
         requeued += result.rows_affected();
     }
     Ok(requeued)
+}
+
+async fn cancel_advances_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    run_id: RunId,
+    owner: AdvanceOwner<'_>,
+    completed_at: DateTime<Utc>,
+    reason: &str,
+) -> Result<u64> {
+    let rows = sqlx::query(
+        r#"SELECT id, payload_json
+           FROM work_items
+           WHERE run_id = ?1
+             AND kind = ?2
+             AND status IN (?3, ?4)"#,
+    )
+    .bind(run_id.to_string())
+    .bind(WorkItemKind::AdvanceRun.to_string())
+    .bind(WorkItemStatus::Pending.to_string())
+    .bind(WorkItemStatus::Running.to_string())
+    .fetch_all(&mut **tx)
+    .await
+    .context(match owner {
+        AdvanceOwner::Run => "select pending/running AdvanceRun work items by run",
+        AdvanceOwner::Retry(..) => "select pending/running targeted AdvanceRun work items",
+    })?;
+
+    let mut cancelled = 0;
+    for row in rows {
+        let id: String = row.get("id");
+        let payload: String = row.get("payload_json");
+        match owner.matches(&payload) {
+            AdvancePayloadAuthorityMatch::Match => {}
+            AdvancePayloadAuthorityMatch::NoMatch => continue,
+            AdvancePayloadAuthorityMatch::Malformed(code) => {
+                quarantine_advance_work_item_tx(tx, &id, code).await?;
+                continue;
+            }
+        }
+        let result = sqlx::query(
+            r#"UPDATE work_items
+               SET status = ?1, completed_at = ?2, last_error = ?3
+               WHERE id = ?4
+                 AND status IN (?5, ?6)"#,
+        )
+        .bind(WorkItemStatus::Cancelled.to_string())
+        .bind(completed_at.to_rfc3339())
+        .bind(reason)
+        .bind(id)
+        .bind(WorkItemStatus::Pending.to_string())
+        .bind(WorkItemStatus::Running.to_string())
+        .execute(&mut **tx)
+        .await
+        .context(match owner {
+            AdvanceOwner::Run => "cancel run-scoped AdvanceRun work item",
+            AdvanceOwner::Retry(..) => "cancel targeted AdvanceRun work item",
+        })?;
+        cancelled += result.rows_affected();
+    }
+    Ok(cancelled)
+}
+
+pub async fn requeue_running_advance_by_run_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    run_id: RunId,
+    scheduled_at: DateTime<Utc>,
+    reason: &str,
+) -> Result<u64> {
+    requeue_advances_tx(tx, run_id, AdvanceOwner::Run, scheduled_at, reason).await
+}
+
+pub async fn requeue_running_advance_by_retry_authority_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    run_id: RunId,
+    retry_authority_id: &str,
+    target_stage_execution_id: StageExecutionId,
+    scheduled_at: DateTime<Utc>,
+    reason: &str,
+) -> Result<u64> {
+    requeue_advances_tx(
+        tx,
+        run_id,
+        AdvanceOwner::Retry(retry_authority_id, target_stage_execution_id),
+        scheduled_at,
+        reason,
+    )
+    .await
 }
 
 pub async fn complete_targeted_advance_runs_with_existing_invokes(
@@ -941,23 +1006,14 @@ pub async fn complete_targeted_advance_runs_with_existing_invokes(
     completed_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    let tx_started = Instant::now();
-    let mut tx = begin_repository_transaction(
-        pool,
-        "work_items.complete_targeted_advance_runs_with_existing_invokes",
+    commit_work_item_change!(
+        begin_repository_transaction(
+            pool,
+            "work_items.complete_targeted_advance_runs_with_existing_invokes",
+        ),
+        "commit targeted AdvanceRun existing-invoke completion",
+        complete_targeted_advance_runs_with_existing_invokes_tx(completed_at, reason),
     )
-    .await?;
-    let completed =
-        complete_targeted_advance_runs_with_existing_invokes_tx(&mut tx, completed_at, reason)
-            .await?;
-    tx.commit()
-        .await
-        .context("commit targeted AdvanceRun existing-invoke completion")?;
-    log_write_transaction(
-        "work_items.complete_targeted_advance_runs_with_existing_invokes",
-        tx_started,
-    );
-    Ok(completed)
 }
 
 pub async fn complete_targeted_advance_runs_with_existing_invokes_tx(
@@ -1030,27 +1086,14 @@ pub async fn requeue_stale_running_targeted_advance_items(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    let tx_started = Instant::now();
-    let mut tx = begin_repository_transaction(
-        pool,
-        "work_items.requeue_stale_running_targeted_advance_items",
+    commit_work_item_change!(
+        begin_repository_transaction(
+            pool,
+            "work_items.requeue_stale_running_targeted_advance_items",
+        ),
+        "commit stale targeted AdvanceRun watchdog requeue",
+        requeue_stale_running_targeted_advance_items_tx(stale_before, scheduled_at, reason),
     )
-    .await?;
-    let requeued = requeue_stale_running_targeted_advance_items_tx(
-        &mut tx,
-        stale_before,
-        scheduled_at,
-        reason,
-    )
-    .await?;
-    tx.commit()
-        .await
-        .context("commit stale targeted AdvanceRun watchdog requeue")?;
-    log_write_transaction(
-        "work_items.requeue_stale_running_targeted_advance_items",
-        tx_started,
-    );
-    Ok(requeued)
 }
 
 pub async fn requeue_stale_running_targeted_advance_items_tx(
@@ -1099,17 +1142,11 @@ pub async fn requeue_stale_running_advance_items(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    let tx_started = Instant::now();
-    let mut tx =
-        begin_repository_transaction(pool, "work_items.requeue_stale_running_advance_items")
-            .await?;
-    let requeued =
-        requeue_stale_running_advance_items_tx(&mut tx, stale_before, scheduled_at, reason).await?;
-    tx.commit()
-        .await
-        .context("commit stale running AdvanceRun watchdog requeue")?;
-    log_write_transaction("work_items.requeue_stale_running_advance_items", tx_started);
-    Ok(requeued)
+    commit_work_item_change!(
+        begin_repository_transaction(pool, "work_items.requeue_stale_running_advance_items"),
+        "commit stale running AdvanceRun watchdog requeue",
+        requeue_stale_running_advance_items_tx(stale_before, scheduled_at, reason),
+    )
 }
 
 pub async fn requeue_stale_running_advance_items_tx(
@@ -1261,22 +1298,14 @@ pub async fn requeue_running_steward_analysis_on_startup(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    let tx_started = Instant::now();
-    let mut tx = begin_repository_transaction(
-        pool,
-        "work_items.requeue_running_steward_analysis_on_startup",
+    commit_work_item_change!(
+        begin_repository_transaction(
+            pool,
+            "work_items.requeue_running_steward_analysis_on_startup",
+        ),
+        "commit requeue running StewardAnalysis work items",
+        requeue_running_steward_analysis_on_startup_tx(scheduled_at, reason),
     )
-    .await?;
-    let requeued =
-        requeue_running_steward_analysis_on_startup_tx(&mut tx, scheduled_at, reason).await?;
-    tx.commit()
-        .await
-        .context("commit requeue running StewardAnalysis work items")?;
-    log_write_transaction(
-        "work_items.requeue_running_steward_analysis_on_startup",
-        tx_started,
-    );
-    Ok(requeued)
 }
 
 pub async fn requeue_running_steward_analysis_on_startup_tx(
@@ -1314,16 +1343,11 @@ pub async fn requeue_running_invoke_agent_on_startup(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    let tx_started = Instant::now();
-    let mut tx =
-        begin_repository_transaction(pool, "work_items.requeue_running_invoke_on_startup").await?;
-    let requeued =
-        requeue_running_invoke_agent_on_startup_tx(&mut tx, scheduled_at, reason).await?;
-    tx.commit()
-        .await
-        .context("commit requeue running InvokeAgent work items")?;
-    log_write_transaction("work_items.requeue_running_invoke_on_startup", tx_started);
-    Ok(requeued)
+    commit_work_item_change!(
+        begin_repository_transaction(pool, "work_items.requeue_running_invoke_on_startup"),
+        "commit requeue running InvokeAgent work items",
+        requeue_running_invoke_agent_on_startup_tx(scheduled_at, reason),
+    )
 }
 
 fn p082_source_command_journal_id_from_payload(payload: &serde_json::Value) -> Option<String> {
@@ -2066,28 +2090,19 @@ pub async fn requeue_stale_starting_invoke_agent_sessions(
     xcode_stale_cutoff: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    let tx_started = Instant::now();
-    let mut tx = begin_repository_transaction(
-        pool,
-        "work_items.requeue_stale_starting_invoke_agent_sessions",
+    commit_work_item_change!(
+        begin_repository_transaction(
+            pool,
+            "work_items.requeue_stale_starting_invoke_agent_sessions",
+        ),
+        "commit stale ACP startup InvokeAgent requeue",
+        requeue_stale_starting_invoke_agent_sessions_tx(
+            scheduled_at,
+            standard_stale_cutoff,
+            xcode_stale_cutoff,
+            reason,
+        ),
     )
-    .await?;
-    let requeued = requeue_stale_starting_invoke_agent_sessions_tx(
-        &mut tx,
-        scheduled_at,
-        standard_stale_cutoff,
-        xcode_stale_cutoff,
-        reason,
-    )
-    .await?;
-    tx.commit()
-        .await
-        .context("commit stale ACP startup InvokeAgent requeue")?;
-    log_write_transaction(
-        "work_items.requeue_stale_starting_invoke_agent_sessions",
-        tx_started,
-    );
-    Ok(requeued)
 }
 
 pub async fn requeue_stale_pre_session_invoke_agents(
@@ -2097,26 +2112,16 @@ pub async fn requeue_stale_pre_session_invoke_agents(
     xcode_stale_cutoff: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    let tx_started = Instant::now();
-    let mut tx =
-        begin_repository_transaction(pool, "work_items.requeue_stale_pre_session_invoke_agents")
-            .await?;
-    let requeued = requeue_stale_pre_session_invoke_agents_tx(
-        &mut tx,
-        scheduled_at,
-        standard_stale_cutoff,
-        xcode_stale_cutoff,
-        reason,
+    commit_work_item_change!(
+        begin_repository_transaction(pool, "work_items.requeue_stale_pre_session_invoke_agents"),
+        "commit stale pre-session InvokeAgent requeue",
+        requeue_stale_pre_session_invoke_agents_tx(
+            scheduled_at,
+            standard_stale_cutoff,
+            xcode_stale_cutoff,
+            reason,
+        ),
     )
-    .await?;
-    tx.commit()
-        .await
-        .context("commit stale pre-session InvokeAgent requeue")?;
-    log_write_transaction(
-        "work_items.requeue_stale_pre_session_invoke_agents",
-        tx_started,
-    );
-    Ok(requeued)
 }
 
 pub async fn requeue_stale_pre_session_invoke_agents_tx(
@@ -2501,16 +2506,11 @@ pub async fn cancel_pending_or_running_advance_by_run(
     completed_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    let tx_started = Instant::now();
-    let mut tx =
-        begin_repository_transaction(pool, "work_items.cancel_advance_for_parked_cursor").await?;
-    let cancelled =
-        cancel_pending_or_running_advance_by_run_tx(&mut tx, run_id, completed_at, reason).await?;
-    tx.commit()
-        .await
-        .context("commit cancel pending/running AdvanceRun work items by run")?;
-    log_write_transaction("work_items.cancel_advance_for_parked_cursor", tx_started);
-    Ok(cancelled)
+    commit_work_item_change!(
+        begin_repository_transaction(pool, "work_items.cancel_advance_for_parked_cursor"),
+        "commit cancel pending/running AdvanceRun work items by run",
+        cancel_pending_or_running_advance_by_run_tx(run_id, completed_at, reason),
+    )
 }
 
 pub async fn cancel_pending_or_running_advance_by_run_tx(
@@ -2519,50 +2519,7 @@ pub async fn cancel_pending_or_running_advance_by_run_tx(
     completed_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    let rows = sqlx::query(
-        r#"SELECT id, payload_json
-           FROM work_items
-           WHERE run_id = ?1
-             AND kind = ?2
-             AND status IN (?3, ?4)"#,
-    )
-    .bind(run_id.to_string())
-    .bind(WorkItemKind::AdvanceRun.to_string())
-    .bind(WorkItemStatus::Pending.to_string())
-    .bind(WorkItemStatus::Running.to_string())
-    .fetch_all(&mut **tx)
-    .await
-    .context("select pending/running AdvanceRun work items by run")?;
-    let mut cancelled = 0;
-    for row in rows {
-        let id: String = row.get("id");
-        let payload: String = row.get("payload_json");
-        match classify_advance_payload_scope(&payload) {
-            AdvancePayloadScope::LegacyRunScoped => {
-                let result = sqlx::query(
-                    r#"UPDATE work_items
-                       SET status = ?1, completed_at = ?2, last_error = ?3
-                       WHERE id = ?4
-                         AND status IN (?5, ?6)"#,
-                )
-                .bind(WorkItemStatus::Cancelled.to_string())
-                .bind(completed_at.to_rfc3339())
-                .bind(reason)
-                .bind(id)
-                .bind(WorkItemStatus::Pending.to_string())
-                .bind(WorkItemStatus::Running.to_string())
-                .execute(&mut **tx)
-                .await
-                .context("cancel run-scoped AdvanceRun work item")?;
-                cancelled += result.rows_affected();
-            }
-            AdvancePayloadScope::Targeted => {}
-            AdvancePayloadScope::Malformed(code) => {
-                quarantine_advance_work_item_tx(tx, &id, code).await?;
-            }
-        }
-    }
-    Ok(cancelled)
+    cancel_advances_tx(tx, run_id, AdvanceOwner::Run, completed_at, reason).await
 }
 
 pub async fn cancel_pending_or_running_advance_by_retry_authority_tx(
@@ -2573,55 +2530,14 @@ pub async fn cancel_pending_or_running_advance_by_retry_authority_tx(
     completed_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    let rows = sqlx::query(
-        r#"SELECT id, payload_json
-           FROM work_items
-           WHERE run_id = ?1
-             AND kind = ?2
-             AND status IN (?3, ?4)"#,
+    cancel_advances_tx(
+        tx,
+        run_id,
+        AdvanceOwner::Retry(retry_authority_id, target_stage_execution_id),
+        completed_at,
+        reason,
     )
-    .bind(run_id.to_string())
-    .bind(WorkItemKind::AdvanceRun.to_string())
-    .bind(WorkItemStatus::Pending.to_string())
-    .bind(WorkItemStatus::Running.to_string())
-    .fetch_all(&mut **tx)
     .await
-    .context("select pending/running targeted AdvanceRun work items")?;
-
-    let mut cancelled = 0;
-    for row in rows {
-        let id: String = row.get("id");
-        let payload: String = row.get("payload_json");
-        match advance_payload_matches_authority(
-            &payload,
-            retry_authority_id,
-            target_stage_execution_id,
-        ) {
-            AdvancePayloadAuthorityMatch::Match => {}
-            AdvancePayloadAuthorityMatch::NoMatch => continue,
-            AdvancePayloadAuthorityMatch::Malformed(code) => {
-                quarantine_advance_work_item_tx(tx, &id, code).await?;
-                continue;
-            }
-        }
-        let result = sqlx::query(
-            r#"UPDATE work_items
-               SET status = ?1, completed_at = ?2, last_error = ?3
-               WHERE id = ?4
-                 AND status IN (?5, ?6)"#,
-        )
-        .bind(WorkItemStatus::Cancelled.to_string())
-        .bind(completed_at.to_rfc3339())
-        .bind(reason)
-        .bind(id)
-        .bind(WorkItemStatus::Pending.to_string())
-        .bind(WorkItemStatus::Running.to_string())
-        .execute(&mut **tx)
-        .await
-        .context("cancel targeted AdvanceRun work item")?;
-        cancelled += result.rows_affected();
-    }
-    Ok(cancelled)
 }
 
 pub async fn requeue_running_invoke_agent_by_stage_for_host_interruption(
@@ -2631,22 +2547,16 @@ pub async fn requeue_running_invoke_agent_by_stage_for_host_interruption(
     stage_execution_id: StageExecutionId,
     scheduled_at: DateTime<Utc>,
 ) -> Result<Vec<String>> {
-    let tx_started = Instant::now();
-    let mut tx =
-        begin_repository_transaction(pool, "work_items.requeue_host_interruption_invoke").await?;
-    let requeued = requeue_running_invoke_agent_by_stage_for_host_interruption_tx(
-        &mut tx,
-        run_id,
-        stage_id,
-        stage_execution_id,
-        scheduled_at,
+    commit_work_item_change!(
+        begin_repository_transaction(pool, "work_items.requeue_host_interruption_invoke"),
+        "commit host interruption InvokeAgent requeue",
+        requeue_running_invoke_agent_by_stage_for_host_interruption_tx(
+            run_id,
+            stage_id,
+            stage_execution_id,
+            scheduled_at,
+        ),
     )
-    .await?;
-    tx.commit()
-        .await
-        .context("commit host interruption InvokeAgent requeue")?;
-    log_write_transaction("work_items.requeue_host_interruption_invoke", tx_started);
-    Ok(requeued)
 }
 
 pub async fn requeue_running_invoke_agent_by_stage_for_host_interruption_tx(
@@ -2879,24 +2789,17 @@ pub async fn requeue_running_invoke_agent_after_active_prompt_close(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<bool> {
-    let tx_started = Instant::now();
-    let mut tx =
-        begin_repository_transaction(pool, "work_items.requeue_active_prompt_closed_invoke")
-            .await?;
-    let requeued = requeue_running_invoke_agent_after_active_prompt_close_tx(
-        &mut tx,
-        work_item_id,
-        claim_key,
-        failed_session_generation_id,
-        scheduled_at,
-        reason,
+    commit_work_item_change!(
+        begin_repository_transaction(pool, "work_items.requeue_active_prompt_closed_invoke"),
+        "commit active prompt close InvokeAgent requeue",
+        requeue_running_invoke_agent_after_active_prompt_close_tx(
+            work_item_id,
+            claim_key,
+            failed_session_generation_id,
+            scheduled_at,
+            reason,
+        ),
     )
-    .await?;
-    tx.commit()
-        .await
-        .context("commit active prompt close InvokeAgent requeue")?;
-    log_write_transaction("work_items.requeue_active_prompt_closed_invoke", tx_started);
-    Ok(requeued)
 }
 
 pub async fn requeue_running_invoke_agent_after_active_prompt_close_tx(

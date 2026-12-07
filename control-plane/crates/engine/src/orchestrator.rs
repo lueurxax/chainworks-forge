@@ -115,6 +115,110 @@ fn p094_assessment_blocker_items(assessment: &serde_json::Value) -> Vec<&serde_j
     .collect()
 }
 
+// System-generated boundary evidence keeps the same identity in the contract
+// projection and artifact index, including when an approval supersedes a request.
+struct BoundaryArtifactGeneration {
+    name: &'static str,
+    generation_id: String,
+    canonical_path: String,
+    raw_path: String,
+    supersedes: Option<String>,
+}
+
+impl BoundaryArtifactGeneration {
+    async fn record(
+        self,
+        pool: &SqlitePool,
+        run_id: RunId,
+        stage_id: &str,
+        stage_execution_id: StageExecutionId,
+        status: &str,
+        bytes: &[u8],
+    ) -> Result<ArtifactId> {
+        let artifact_id = ArtifactId::new();
+        let contract_id = format!("{}_v1", self.name);
+        artifact_contracts::upsert_verified_generation_and_rebuild(
+            pool,
+            domain::artifact_contracts::ActiveArtifactGenerationInput {
+                run_id,
+                artifact_id,
+                contract_id: contract_id.clone(),
+                canonical_path: self.canonical_path,
+                raw_path: self.raw_path.clone(),
+                raw_status: status.to_owned(),
+                generation_id: self.generation_id,
+                source_agent_execution_id: None,
+                source_stage_execution_id: Some(stage_execution_id.to_string()),
+                source_session_generation_id: None,
+                source_work_item_id: None,
+                supersedes_generation_id: self.supersedes,
+                output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
+                partial: false,
+                warnings: vec![],
+            },
+        )
+        .await?;
+        artifacts::insert(
+            pool,
+            &Artifact {
+                id: artifact_id,
+                run_id,
+                stage_id: stage_id.to_owned(),
+                agent_id: "quality_gate_boundary_evaluator".into(),
+                name: self.name.into(),
+                contract_id,
+                format: ArtifactFormat::Json,
+                file_path: self.raw_path,
+                checksum_sha256: Some(format!("{:x}", Sha256::digest(bytes))),
+                size_bytes: Some(bytes.len() as i64),
+                provider: "system.quality_gate_boundary".into(),
+                model: None,
+                created_at: Utc::now(),
+                is_pinned: false,
+                report_kind: None,
+                report_version: None,
+                agent_execution_id: None,
+            },
+        )
+        .await?;
+        Ok(artifact_id)
+    }
+}
+
+fn boundary_artifact_path(
+    run: &domain::run::Run,
+    plan: &workflow::plan::RunPlan,
+    name: &str,
+) -> Result<String> {
+    let path = plan
+        .artifact_paths
+        .get(name)
+        .map(|template| {
+            resolve_path_template(
+                template,
+                &run.workspace_root,
+                run.chainworks_meta_root.as_deref(),
+            )
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "{}/quality-gate/{}.json",
+                run.artifact_root.trim_end_matches('/'),
+                name.replace('_', "-")
+            )
+        });
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "create {} directory {}",
+                name.replace('_', " "),
+                parent.display()
+            )
+        })?;
+    }
+    Ok(path)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct P094NoProgressProof {
     signature: String,
@@ -4439,80 +4543,27 @@ impl Orchestrator {
             db::metrics::record_p094_repeated_blocker_no_progress(signature);
         }
 
-        let target_path = plan
-            .artifact_paths
-            .get("blocker_boundary_status")
-            .map(|template| {
-                resolve_path_template(
-                    template,
-                    &run.workspace_root,
-                    run.chainworks_meta_root.as_deref(),
-                )
-            })
-            .unwrap_or_else(|| {
-                format!(
-                    "{}/quality-gate/blocker-boundary-status.json",
-                    run.artifact_root.trim_end_matches('/')
-                )
-            });
-        if let Some(parent) = std::path::Path::new(&target_path).parent() {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!(
-                    "create blocker boundary status directory {}",
-                    parent.display()
-                )
-            })?;
-        }
+        let target_path = boundary_artifact_path(run, plan, "blocker_boundary_status")?;
         let bytes = serde_json::to_vec_pretty(&evaluation.payload)
             .context("serialize blocker_boundary_status_v1")?;
         std::fs::write(&target_path, &bytes)
             .with_context(|| format!("write blocker boundary status {target_path}"))?;
 
-        let artifact_id = ArtifactId::new();
         let generation_id = format!("{}-p094-boundary-status", stage.id);
-        artifact_contracts::upsert_verified_generation_and_rebuild(
+        let artifact_id = BoundaryArtifactGeneration {
+            name: "blocker_boundary_status",
+            generation_id: generation_id.clone(),
+            canonical_path: target_path.clone(),
+            raw_path: target_path,
+            supersedes: None,
+        }
+        .record(
             &self.pool,
-            domain::artifact_contracts::ActiveArtifactGenerationInput {
-                run_id,
-                artifact_id,
-                contract_id: "blocker_boundary_status_v1".into(),
-                canonical_path: target_path.clone(),
-                raw_path: target_path.clone(),
-                raw_status: evaluation.status.clone(),
-                generation_id: generation_id.clone(),
-                source_agent_execution_id: None,
-                source_stage_execution_id: Some(stage.id.to_string()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
-                output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                partial: false,
-                warnings: vec![],
-            },
-        )
-        .await?;
-
-        artifacts::insert(
-            &self.pool,
-            &Artifact {
-                id: artifact_id,
-                run_id,
-                stage_id: stage.stage_id.clone(),
-                agent_id: "quality_gate_boundary_evaluator".to_string(),
-                name: "blocker_boundary_status".to_string(),
-                contract_id: "blocker_boundary_status_v1".to_string(),
-                format: ArtifactFormat::Json,
-                file_path: target_path,
-                checksum_sha256: Some(format!("{:x}", Sha256::digest(&bytes))),
-                size_bytes: Some(bytes.len() as i64),
-                provider: "system.quality_gate_boundary".to_string(),
-                model: None,
-                created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
-            },
+            run_id,
+            &stage.stage_id,
+            stage.id,
+            &evaluation.status,
+            &bytes,
         )
         .await?;
 
@@ -4520,30 +4571,8 @@ impl Orchestrator {
             evaluation.status.as_str(),
             "blocked_no_progress" | "awaiting_human_boundary_approval"
         ) {
-            let request_path = plan
-                .artifact_paths
-                .get("blocker_boundary_approval_request")
-                .map(|template| {
-                    resolve_path_template(
-                        template,
-                        &run.workspace_root,
-                        run.chainworks_meta_root.as_deref(),
-                    )
-                })
-                .unwrap_or_else(|| {
-                    format!(
-                        "{}/quality-gate/blocker-boundary-approval-request.json",
-                        run.artifact_root.trim_end_matches('/')
-                    )
-                });
-            if let Some(parent) = std::path::Path::new(&request_path).parent() {
-                std::fs::create_dir_all(parent).with_context(|| {
-                    format!(
-                        "create blocker boundary approval request directory {}",
-                        parent.display()
-                    )
-                })?;
-            }
+            let request_path =
+                boundary_artifact_path(run, plan, "blocker_boundary_approval_request")?;
             let request_payload = serde_json::json!({
                 "schema_version": "blocker_boundary_approval_request_v1",
                 "status": "requested",
@@ -4572,51 +4601,20 @@ impl Orchestrator {
                 format!("write blocker boundary approval request {request_path}")
             })?;
 
-            let request_artifact_id = ArtifactId::new();
-            let request_generation_id = format!("{}-p094-boundary-approval-request", stage.id);
-            artifact_contracts::upsert_verified_generation_and_rebuild(
+            BoundaryArtifactGeneration {
+                name: "blocker_boundary_approval_request",
+                generation_id: format!("{}-p094-boundary-approval-request", stage.id),
+                canonical_path: request_path.clone(),
+                raw_path: request_path,
+                supersedes: None,
+            }
+            .record(
                 &self.pool,
-                domain::artifact_contracts::ActiveArtifactGenerationInput {
-                    run_id,
-                    artifact_id: request_artifact_id,
-                    contract_id: "blocker_boundary_approval_request_v1".into(),
-                    canonical_path: request_path.clone(),
-                    raw_path: request_path.clone(),
-                    raw_status: "requested".into(),
-                    generation_id: request_generation_id,
-                    source_agent_execution_id: None,
-                    source_stage_execution_id: Some(stage.id.to_string()),
-                    source_session_generation_id: None,
-                    source_work_item_id: None,
-                    supersedes_generation_id: None,
-                    output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                    partial: false,
-                    warnings: vec![],
-                },
-            )
-            .await?;
-
-            artifacts::insert(
-                &self.pool,
-                &Artifact {
-                    id: request_artifact_id,
-                    run_id,
-                    stage_id: stage.stage_id.clone(),
-                    agent_id: "quality_gate_boundary_evaluator".to_string(),
-                    name: "blocker_boundary_approval_request".to_string(),
-                    contract_id: "blocker_boundary_approval_request_v1".to_string(),
-                    format: ArtifactFormat::Json,
-                    file_path: request_path,
-                    checksum_sha256: Some(format!("{:x}", Sha256::digest(&request_bytes))),
-                    size_bytes: Some(request_bytes.len() as i64),
-                    provider: "system.quality_gate_boundary".to_string(),
-                    model: None,
-                    created_at: Utc::now(),
-                    is_pinned: false,
-                    report_kind: None,
-                    report_version: None,
-                    agent_execution_id: None,
-                },
+                run_id,
+                &stage.stage_id,
+                stage.id,
+                "requested",
+                &request_bytes,
             )
             .await?;
         }
@@ -4797,53 +4795,22 @@ impl Orchestrator {
             format!("write linked blocker boundary approval request {request_path}")
         })?;
 
-        let artifact_id = ArtifactId::new();
-        artifact_contracts::upsert_verified_generation_and_rebuild(
+        BoundaryArtifactGeneration {
+            name: "blocker_boundary_approval_request",
+            generation_id: format!(
+                "{approval_stage_execution_id}-p094-boundary-approval-request-linked"
+            ),
+            canonical_path: active_request.canonical_path,
+            raw_path: request_path,
+            supersedes: Some(active_request.generation_id),
+        }
+        .record(
             &self.pool,
-            domain::artifact_contracts::ActiveArtifactGenerationInput {
-                run_id: approval.run_id,
-                artifact_id,
-                contract_id: "blocker_boundary_approval_request_v1".into(),
-                canonical_path: active_request.canonical_path.clone(),
-                raw_path: request_path.clone(),
-                raw_status: "requested".into(),
-                generation_id: format!(
-                    "{}-p094-boundary-approval-request-linked",
-                    approval_stage_execution_id
-                ),
-                source_agent_execution_id: None,
-                source_stage_execution_id: Some(approval_stage_execution_id.to_string()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: Some(active_request.generation_id),
-                output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                partial: false,
-                warnings: vec![],
-            },
-        )
-        .await?;
-
-        artifacts::insert(
-            &self.pool,
-            &Artifact {
-                id: artifact_id,
-                run_id: approval.run_id,
-                stage_id: approval.stage_id.clone(),
-                agent_id: "quality_gate_boundary_evaluator".to_string(),
-                name: "blocker_boundary_approval_request".to_string(),
-                contract_id: "blocker_boundary_approval_request_v1".to_string(),
-                format: ArtifactFormat::Json,
-                file_path: request_path,
-                checksum_sha256: Some(format!("{:x}", Sha256::digest(&request_bytes))),
-                size_bytes: Some(request_bytes.len() as i64),
-                provider: "system.quality_gate_boundary".to_string(),
-                model: None,
-                created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
-            },
+            approval.run_id,
+            &approval.stage_id,
+            approval_stage_execution_id,
+            "requested",
+            &request_bytes,
         )
         .await?;
 
@@ -9849,15 +9816,9 @@ mod tests {
             contract_id: "proposal_current".into(),
             format: ArtifactFormat::Json,
             file_path: source_rel,
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "test".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
 
         let snapshot = orchestrator
@@ -10028,14 +9989,9 @@ mod tests {
                 raw_path: request_path.to_string_lossy().into_owned(),
                 raw_status: "requested".into(),
                 generation_id: "request-before-approval".into(),
-                source_agent_execution_id: None,
                 source_stage_execution_id: Some("boundary-evaluator-stage".into()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
                 output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                partial: false,
-                warnings: vec![],
+                ..crate::test_records::artifact_generation()
             },
         )
         .await
@@ -10156,14 +10112,9 @@ mod tests {
                 raw_path: status_path.to_string_lossy().into_owned(),
                 raw_status: "awaiting_human_boundary_approval".into(),
                 generation_id: "prior-boundary-status".into(),
-                source_agent_execution_id: None,
                 source_stage_execution_id: Some("stage-prior".into()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
                 output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                partial: false,
-                warnings: vec![],
+                ..crate::test_records::artifact_generation()
             },
         )
         .await
@@ -12686,24 +12637,15 @@ mod tests {
             conflict_id: uuid::Uuid::new_v4().to_string(),
             conflict_fingerprint: "p017-agent-context-finalizer-failure".into(),
             run_id: run_id.to_string(),
-            stage_execution_id: None,
-            lineage_id: None,
             current_state_id: plan.initial_state.clone(),
             operator_label: "No declarative transition matched".into(),
             reason: WorkflowConflictReason::NoDeclarativeTransitionMatched,
             status: WorkflowConflictStatus::Unresolved,
-            candidate_transitions: Vec::new(),
             candidate_transition_hash: "sha256:empty".into(),
-            advisory_evidence_refs: Vec::new(),
-            lead_agent_id: None,
-            mediation_record_id: None,
             created_at: now,
             updated_at: now,
-            resolved_at: None,
-            superseded_by_conflict_id: None,
-            resolution_record_json: None,
-            terminal_failure_reason: None,
             diagnostic_redaction_tier: "operator_safe".into(),
+            ..crate::test_records::workflow_conflict()
         };
         workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
             .await
@@ -13698,14 +13640,8 @@ mod tests {
                 raw_path: "review/prepush.json".into(),
                 raw_status: "PASS_WITH_NOTES".into(),
                 generation_id: "gen-1".into(),
-                source_agent_execution_id: None,
-                source_stage_execution_id: None,
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
                 output_settlement: domain::agent::AgentOutputSettlement::None,
-                partial: false,
-                warnings: vec![],
+                ..crate::test_records::artifact_generation()
             },
         )
         .await
@@ -13841,14 +13777,8 @@ mod tests {
                 raw_path: "review/prepush.json".into(),
                 raw_status: "PASS_WITH_NOTES".into(),
                 generation_id: "gen-exists".into(),
-                source_agent_execution_id: None,
-                source_stage_execution_id: None,
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
                 output_settlement: domain::agent::AgentOutputSettlement::None,
-                partial: false,
-                warnings: vec![],
+                ..crate::test_records::artifact_generation()
             },
         )
         .await
@@ -14429,12 +14359,8 @@ permission_profiles:
                 generation_id: "advisory-run-state".into(),
                 source_agent_execution_id: Some("agent-exec-review".into()),
                 source_stage_execution_id: Some(stage.id.to_string()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
                 output_settlement: domain::agent::AgentOutputSettlement::None,
-                partial: false,
-                warnings: vec![],
+                ..crate::test_records::artifact_generation()
             },
         )
         .await

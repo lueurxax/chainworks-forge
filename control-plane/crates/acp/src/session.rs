@@ -388,54 +388,12 @@ impl AcpSession {
             return None;
         }
         let recovery = recover_codex_task_complete_from_cleanup_paths(&self.cleanup_paths, req)?;
-        let mcp_observation = self.transport.mcp_observation();
-        let actual_mcp_extensions = mcp_observation
-            .as_ref()
-            .map(|observation| observation.actual_extensions.clone())
-            .unwrap_or_default();
-        let actual_mcp_runtime_ids = mcp_observation
-            .as_ref()
-            .map(|observation| observation.actual_runtime_ids.clone())
-            .unwrap_or_default();
-        let runtime_receipt = recovered_task_complete_runtime_receipt(
-            self.transport.runtime_receipt().cloned(),
+        Some(self.recovered_execution_result(
+            req,
+            self.transport.session_id().to_string(),
+            recovery,
             &error_message,
-        );
-
-        Some(ExecutionResult {
-            agent_execution_id: req.agent_execution_id.unwrap_or_else(AgentExecutionId::new),
-            status: domain::agent::AgentStatus::Completed,
-            artifact_paths: Vec::new(),
-            discovered_artifacts: recovery.discovered_artifacts,
-            pre_prompt_expected_outputs: Vec::new(),
-            transcript_text: Some(recovery.text),
-            completion_text_capture: recovery.completion_text_capture,
-            cost_cents: None,
-            usage: None,
-            provider_session_id: Some(self.transport.session_id().to_string()),
-            reused_existing_session: false,
-            session_generation_id: None,
-            mcp_observation,
-            actual_mcp_extensions,
-            actual_mcp_runtime_ids,
-            mcp_session_startup_latency_ms: self.transport.mcp_session_startup_latency_ms(),
-            xcode_shim_warning_events: Vec::new(),
-            close_diagnostic: None,
-            provider_session_store_capture: None,
-            provider_session_store_recovery: recovery.metadata,
-            acp_pre_initialize_local_latency_ms: Some(
-                self.transport.acp_pre_initialize_local_latency_ms(),
-            ),
-            acp_initialize_latency_ms: Some(self.transport.acp_initialize_latency_ms()),
-            acp_session_new_latency_ms: Some(self.transport.acp_session_new_latency_ms()),
-            acp_prompt_duration_ms: None,
-            acp_pre_prompt_metadata_latency_ms: None,
-            acp_pre_prompt_metadata_timeout: false,
-            acp_pre_prompt_metadata_digest_bytes: 0,
-            legacy_broad_discovery_snapshot: None,
-            runtime_receipt,
-            runtime_tool_path_preflight_json: None,
-        })
+        ))
     }
 
     fn recover_claude_task_complete_after_prompt_error(
@@ -459,6 +417,16 @@ impl AcpSession {
             &req.expected_outputs,
             recovery_target.as_ref(),
         )?;
+        Some(self.recovered_execution_result(req, provider_session_id, recovery, &error_message))
+    }
+
+    fn recovered_execution_result(
+        &self,
+        req: &ExecutionRequest,
+        provider_session_id: String,
+        recovery: ProviderSessionStoreTaskCompleteRecovery,
+        error_message: &str,
+    ) -> ExecutionResult {
         let mcp_observation = self.transport.mcp_observation();
         let actual_mcp_extensions = mcp_observation
             .as_ref()
@@ -470,43 +438,30 @@ impl AcpSession {
             .unwrap_or_default();
         let runtime_receipt = recovered_task_complete_runtime_receipt(
             self.transport.runtime_receipt().cloned(),
-            &error_message,
+            error_message,
         );
 
-        Some(ExecutionResult {
-            agent_execution_id: req.agent_execution_id.unwrap_or_else(AgentExecutionId::new),
-            status: domain::agent::AgentStatus::Completed,
-            artifact_paths: Vec::new(),
+        ExecutionResult {
             discovered_artifacts: recovery.discovered_artifacts,
-            pre_prompt_expected_outputs: Vec::new(),
             transcript_text: Some(recovery.text),
             completion_text_capture: recovery.completion_text_capture,
-            cost_cents: None,
-            usage: None,
             provider_session_id: Some(provider_session_id),
-            reused_existing_session: false,
-            session_generation_id: None,
             mcp_observation,
             actual_mcp_extensions,
             actual_mcp_runtime_ids,
             mcp_session_startup_latency_ms: self.transport.mcp_session_startup_latency_ms(),
-            xcode_shim_warning_events: Vec::new(),
-            close_diagnostic: None,
-            provider_session_store_capture: None,
             provider_session_store_recovery: recovery.metadata,
             acp_pre_initialize_local_latency_ms: Some(
                 self.transport.acp_pre_initialize_local_latency_ms(),
             ),
             acp_initialize_latency_ms: Some(self.transport.acp_initialize_latency_ms()),
             acp_session_new_latency_ms: Some(self.transport.acp_session_new_latency_ms()),
-            acp_prompt_duration_ms: None,
-            acp_pre_prompt_metadata_latency_ms: None,
-            acp_pre_prompt_metadata_timeout: false,
-            acp_pre_prompt_metadata_digest_bytes: 0,
-            legacy_broad_discovery_snapshot: None,
             runtime_receipt,
-            runtime_tool_path_preflight_json: None,
-        })
+            ..ExecutionResult::new(
+                req.agent_execution_id.unwrap_or_else(AgentExecutionId::new),
+                domain::agent::AgentStatus::Completed,
+            )
+        }
     }
 
     fn recover_claude_task_complete_after_missing_completion_capture(

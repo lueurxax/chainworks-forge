@@ -415,3 +415,57 @@ async fn p083_mode_commands_replay_original_journal_without_repeating_writes() {
         }
     }
 }
+
+#[tokio::test]
+async fn lifecycle_failure_commits_its_journal_and_rolls_back_if_the_journal_write_fails() {
+    let request_id = "11111111-1111-4111-8111-111111111111";
+    let reject_lease = "CREATE TRIGGER reject_update BEFORE UPDATE ON command_idempotency
+                        BEGIN SELECT RAISE(ABORT, 'fixture rejected update'); END";
+    let reject_journal = "CREATE TRIGGER reject_update BEFORE UPDATE ON command_journal
+                          BEGIN SELECT RAISE(ABORT, 'fixture rejected update'); END";
+    for fault in [None, Some(reject_lease), Some(reject_journal)] {
+        let pool = test_pool().await;
+        if let Some(trigger) = fault {
+            sqlx::query(trigger).execute(&pool).await.unwrap();
+        }
+        let run_id = RunId::new();
+        let caller = CallerContext::mcp("operator", &PrincipalClass::Operator, "runs.retry")
+            .with_request_id(request_id);
+        let error = make_handler(pool.clone())
+            .handle(
+                Command::RetryRun(domain::commands::RetryRunCmd {
+                    run_id,
+                    request_id: request_id.into(),
+                }),
+                caller,
+            )
+            .await
+            .err()
+            .expect("retrying a missing run must fail");
+        let journal: Vec<(String, String)> =
+            sqlx::query_as("SELECT result_status, error FROM command_journal")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let leases: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT lease_state, failure_code FROM command_idempotency")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        if fault == Some(reject_journal) {
+            assert!(format!("{error:#}").contains("fixture rejected update"));
+            assert!(journal.is_empty());
+            assert!(leases.is_empty());
+        } else {
+            let message = format!("RUN_NOT_FOUND: run {run_id} does not exist");
+            assert_eq!(error.to_string(), message);
+            assert_eq!(journal, [("failed".into(), message)]);
+            let expected = if fault.is_some() {
+                ("pending".into(), None)
+            } else {
+                ("failed".into(), Some("run_not_found".into()))
+            };
+            assert_eq!(leases, [expected]);
+        }
+    }
+}

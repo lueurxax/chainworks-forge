@@ -272,3 +272,13 @@ The September report index retains the original Git objects and SHA-256 digests.
 ## Xcode Headless I1 retirement, December 7
 
 Starting at 627,821 physical lines, moving coverage to the runtime brought the tree to 628,419 (+598). Removing the example and its exclusive fixtures brought it to 624,914 (−3,505), including this entry. The net reduction was 2,907 lines. The [37-test migration record](../evidence/xcode-headless-i1-test-migration.md) identifies the surviving checks and experiment-specific cases. Domain retains the original Apple capture.
+
+## Rust command handling, SQLite repositories and fixtures, December 7
+
+| Change | Physical lines | Net removed | Code lines |
+| --- | ---: | ---: | ---: |
+| Starting main at `a74a205` | 624,914 | — | 554,571 |
+| Share DB fixtures and recovery assertions | 623,906 | 1,008 | 553,604 |
+| Share engine journal and execution paths, SQLite queries and test records | 622,620 | 1,286 | 552,365 |
+
+The DB fixture step retained all 254 tests across 12 targets. The engine step exercises redaction and preservation on all 31 command variants and injects SQLite failures to check journal and lease atomicity. The heartbeat readback queries returned identical rows in 400 before-and-after comparisons.

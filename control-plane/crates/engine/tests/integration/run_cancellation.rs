@@ -883,14 +883,11 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
             raw_path: "review/active-prepush.json".into(),
             raw_status: "PASS".into(),
             generation_id: active_generation_id.into(),
-            source_agent_execution_id: None,
             source_stage_execution_id: Some(stage_execution_id.to_string()),
             source_session_generation_id: Some("generation-active".into()),
             source_work_item_id: Some("p082-r17-active-work".into()),
-            supersedes_generation_id: None,
             output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..crate::test_records::artifact_generation()
         },
     )
     .await

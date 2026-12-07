@@ -1346,10 +1346,8 @@ async fn proposal_058_retry_stage_supersedes_old_claim_before_retry_work_is_clai
             source_stage_execution_id: Some(old_stage_execution_id.to_string()),
             source_session_generation_id: Some("generation-1".into()),
             source_work_item_id: Some(source_work_item_id),
-            supersedes_generation_id: None,
             output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..crate::test_records::artifact_generation()
         },
     )
     .await
