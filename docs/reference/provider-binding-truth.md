@@ -112,11 +112,11 @@ bytes produce unavailable presentation; Swift contains no fallback matrix.
 
 ### Current catalog admission
 
-The P111 catalog requires Antigravity alongside Codex and Claude. On
+The default catalog requires Antigravity alongside Codex and Claude. On
 2026-12-07, `agy` 1.5.25 offered `gemini-4-hydrogen` with `low`, `medium`,
 `high`, and `xhigh` in the approved account. The ACP probe acknowledged
 the exact model and `thought_level` values for these bindings. It opened
-and closed sessions without sending a model prompt. [P111 protocol evidence](../proposals/111-gemini-cli-to-antigravity-acp-migration.md#3-restore-the-application-with-antigravity)
+and closed sessions without sending a model prompt. [Replacement evidence](../evidence/111-gemini-cli-to-antigravity-acp-migration/restoration-checkpoint.md)
 
 | Backend profile | Model | Effort | Assignment |
 | --- | --- | --- | --- |
@@ -369,6 +369,8 @@ This applies to:
 - latest run summary.
 
 ## Historical truth after drift
+
+Completed attempts retain their literal stored provider identity after removal. Historical Gemini is never relabeled Fixture or Antigravity. Continue affected work through a new Run using the current catalog. Repair readback uses typed `UNKNOWN` plus raw provider/adapter strings; see [repair readback](output-contracts-failure-evidence-and-recovery.md#p079-graphql-and-mcp-readback).
 
 Current machine settings may change after a run completes.
 

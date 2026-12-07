@@ -38,6 +38,8 @@ historical compatibility machinery, not the daemon's production selection.
 
 ## Routes And Tools
 
+Authenticated `initialize` accepts empty `elicitation.form` and `elicitation.url` advertisements within the closed capability shape. Provider callbacks remain denied. Before forwarding admitted `tools/call`, the broker strips bounded Antigravity metadata: `antigravity.google/artifacts_dir` (4096 bytes), `antigravity.google/conversation_id` and `antigravity.google/root_conversation_id` (256 bytes each). Frozen tool permissions, workspace binding, authorization and lease checks remain authoritative.
+
 - `GET /xcode-mcp/health` returns coarse subsystem state, not private diagnostics.
 - `POST /xcode-mcp/{lease_id}` authenticates before disclosing route state,
   enforces bounded unique-key JSON-RPC and a closed request shape.

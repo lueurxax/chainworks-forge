@@ -1,0 +1,11 @@
+{
+  "code_commit": "46cc685bd",
+  "unsigned_daemon_sha256": "6ad1394a12f64fc730260d19ca06292074c9a7ab0ece4b00646d0110019a5e28",
+  "signed_daemon_sha256": "3315c7480571dc01ae458951d100f7adfdc1e626be928141f7afe09bc3ded7de",
+  "app_executable_sha256": "6f356df602d23d3a5d6861a90cf2b9f8e81583b8949ce9d8a9b9384880e3a470",
+  "catalog_sha256": "70cdc6f5fdcdea022e66cc88f428e0f91b32066cc9d3ae4f911f38e940e7fa2e",
+  "team_id": "R859U8DTY9",
+  "signature_verified": true,
+  "build_stamp": "46cc685bd",
+  "notarization": "not requested; local installation only"
+}

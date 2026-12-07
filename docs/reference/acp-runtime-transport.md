@@ -272,16 +272,16 @@ does not enter the JSON-RPC ACP handshake.
 
 ### Antigravity account and launch
 
-The daemon resolves `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` or `agy` through the
-ACP provider search path. The daemon user's interactive setup is
-`agy acp --login`. Runtime launches use `agy acp` in the assigned execution
+Catalog provider `antigravity_acp` selects runtime profile `antigravity_cli_acp`: `control_capable`, `acp_stdio`, `acp_native`, with streaming and tools required. The daemon resolves `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` or `agy` before changing to the execution root. Bare names select the first executable regular file in inherited PATH, user local/Cargo bin directories, then standard directories. Explicit paths resolve directly. Health, fingerprinting, HTTP capability probing and launch use the same absolute selection.
+
+The daemon user's interactive setup is `agy acp --login`. Runtime launches use `agy acp` in the assigned execution
 root and pass the resolved metadata directory using `--add-dir` when it lies
 outside that root. HTTP MCP uses `--process-per-session`. The Xcode broker
 checks that the same launch specification advertises HTTP before acquiring a lease.
 
 The adapter uses the daemon user's normal account state. It reads
-`~/.gemini/antigravity-cli/settings.json` and rejects direct Gemini API billing
-or enabled `useG1Credits`. It removes `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and
+`~/.gemini/antigravity-cli/settings.json`. It rejects `modelProvider: gemini`
+and requires `useG1Credits` to be absent or false. It removes `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and
 `AGY_ADC_AUTH` from the process environment. The operator signs in with the
 approved subscription. The adapter sends the configured model and
 `thought_level` in that order after `session/new`. A rejection fails the

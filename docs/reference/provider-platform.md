@@ -1,6 +1,6 @@
 # Provider Platform
 
-Stable reference for the multi-provider, settings, diagnostics, and pilot-readiness baseline.
+Stable reference for provider settings, setup, and diagnostics.
 
 ## Purpose
 
@@ -91,7 +91,6 @@ The provider-platform baseline consists of:
 | `PreflightService` / diagnostics | Validate provider/platform/workspace readiness before start |
 | `SettingsTransferService` | Import/export secret-safe settings packages |
 | `SupportBundleExporter` | Export diagnostic bundles distinct from settings transfer |
-| `FirstRunSetupWizard` | Guided machine bootstrap |
 | `SettingsView` System Readiness segment | Operator-facing health summary for the provider/platform slice (formerly `PilotReadinessView`, now under Settings in the consolidated operator shell) |
 
 ## Durable configuration model
@@ -120,14 +119,15 @@ Two persisted non-secret stores plus Keychain form the configuration baseline:
 
 Secrets never live in YAML or plain app storage.
 
+### Provider settings schema migration
+
+Standard app startup opens `provider-settings.json` in Application Support before daemon registration. Raw version-0 and version-1 JSON is migrated before family decoding: retired Gemini rows, dangling preferences and obsolete imported credential placeholders are removed while other providers and UUIDs survive. Validated cleanup atomically persists version 2; later saves and exports retain the marker. Import applies the same cleanup to nested provider settings before secret validation. Failures preserve the original bytes and show a persistent diagnostic alongside the operator shell. Daemon registration, Runs and history remain available.
+
 ## Configuration precedence
 
-After the provider-platform baseline lands, persisted settings become the canonical runtime source of truth.
+Local settings retain machine preferences. Live execution uses daemon-owned catalog resolution and frozen provider bindings; see [provider-binding-truth.md](provider-binding-truth.md).
 
-Environment variables are allowed only as:
-
-- first-run seeding,
-- or explicit development override.
+For local settings, environment variables support initial seeding and explicit development overrides. Daemon executable and capacity overrides follow the [ACP runtime](acp-runtime-transport.md#antigravity-account-and-launch) and [scheduler](rust-control-plane.md#capacity-aware-scheduling) contracts.
 
 The serialized configuration sources are:
 
@@ -138,6 +138,8 @@ The serialized configuration sources are:
 Diagnostics and preflight must show which source is active.
 
 ## Provider registry and health
+
+Settings → System Readiness reads `daemonStatus.antigravityInstallation { path available }` from the authenticated daemon. Diagnostic detail shows the selected executable. An unavailable status read renders Unknown. The daemon shares that resolver between health and dispatch. [ACP launch](acp-runtime-transport.md#antigravity-account-and-launch) owns launch and account validation.
 
 `ConfiguredProvider` is durable configuration.
 `ProviderHealthSnapshot` is derived runtime state.
@@ -279,30 +281,10 @@ Support bundles:
 - can include reports, logs, provider verification summary, configuration summary without secrets, artifact index, app version, and adapter versions,
 - are not interchangeable with settings transfer.
 
-## First-run and pilot-readiness surfaces
+## Provider setup and readiness surfaces
 
-The provider-platform baseline includes:
+Provider accounts and CLI installations are set up as the daemon user before execution. [Antigravity account setup](#antigravity-account-setup) describes the replacement provider. Settings → System Readiness shows provider installation and daemon health; diagnostics detail exposes the daemon-selected executable path. The current operator navigation is described in [macos-operator-navigation.md](macos-operator-navigation.md#settings).
 
-- `FirstRunSetupWizard`
-- `ProviderSettingsView`
-- `PreflightReportView`
-- `SettingsView` System Readiness segment (successor to the former `PilotReadinessView`)
-- `ProviderSetupEvidencePanel`
-
-Those surfaces cover:
-
-- workspace/YAML selection,
-- provider configuration,
-- provider verification,
-- ACP runtime readiness and provider diagnostics,
-- sample-run bootstrap (Diagnostic-only),
-- current provider/YAML/workspace health,
-- configuration source,
-- last successful run,
-- blocked runs,
-- pending approvals (Diagnostic-only).
-
-The goal is to make the system operable on a fresh machine, not just understandable to someone already living in the codebase.
 ## Boundaries
 
 This reference intentionally stops at provider/platform readiness.

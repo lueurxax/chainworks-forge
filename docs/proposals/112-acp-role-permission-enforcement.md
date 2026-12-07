@@ -14,9 +14,9 @@ The former Gemini adapter selected `bypassPermissions`. The ordinary ACP transpo
 
 Sources: [Gemini session configuration](https://github.com/lueurxax/chainworks-forge/blob/3993a954a89efd725868b79cc08999b01711721b/control-plane/crates/acp/src/adapters/gemini.rs) at extraction revision `3993a954`; [shared permission handling](../../control-plane/crates/acp/src/transport.rs); [execution request](../../control-plane/crates/acp/src/lib.rs); [role definitions](../../examples/agents/agents.yaml).
 
-P111 retains existing permission behavior. This proposal owns the separate strengthening of that behavior. Additional provider adoption requires its own capability evidence; this draft does not require changing every adapter as part of P111.
+The [shared ACP permission boundary](../reference/acp-runtime-transport.md) and [frozen MCP policy](../reference/per-agent-mcp-policy-and-runtime-validation.md) retain existing behavior. This proposal owns its separate strengthening. Additional provider adoption requires its own capability evidence.
 
-## Requirements moved from P111
+## Role enforcement requirements
 
 1. Carry the invocation's frozen, resolved role policy to the ACP enforcement boundary before the first prompt.
 2. For `RO_REVIEW`, permit writes to the resolved review/summary directories and deny source writes through both file tools and shell commands, as defined by the role policy.

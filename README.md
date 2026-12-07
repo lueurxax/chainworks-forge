@@ -224,7 +224,7 @@ open "Chainworks Forge.xcodeproj"
 ./scripts/test-gate.sh build
 ```
 
-Then run the app from Xcode. On first launch, use `Settings` to configure providers, diagnostics, and remediation. If you want live execution, make sure the selected ACP/provider runtime is installed and authenticated, and that any compatibility services you still rely on are running.
+Then run the app from Xcode. Set up provider accounts as the daemon user and open Settings → System Readiness to check installed providers and daemon health. See [provider setup](docs/reference/provider-platform.md).
 
 ### Default Engineering Gate
 

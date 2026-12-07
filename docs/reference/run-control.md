@@ -68,7 +68,7 @@ Cancellation settles in two phases with durable evidence so operator and report 
 2. all `Running` agent executions for the run transition to terminal `Cancelled`,
 3. a `CancellationSettlementEntry` is built per running agent execution with a shared non-empty `action_id` and `session_close_succeeded: None`; when P082 cancellation readback exists without a running `agent_execution`, a synthetic entry records that readback,
 4. entries are serialized as JSON into `run.cancellation_settlement_log`,
-5. all `Running` work items are marked `Cancelled` (`WorkItemStatus::Cancelled`),
+5. all `Running` work items and pending `invoke_agent` items for the run are marked `Cancelled` in the same transaction, so queued provider work cannot start when another Run releases capacity; completed items, unrelated Runs and pending control work are preserved,
 6. active `agent_work_continuations` rows for the run are marked `cancelling` with `failure_reason="run_cancel_requested"`,
 7. all `Running` stages with terminal agent executions are marked `Failed`,
 8. `run.status` stays `Cancelling`.

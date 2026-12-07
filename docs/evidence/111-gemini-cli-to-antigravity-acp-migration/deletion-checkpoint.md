@@ -1,6 +1,6 @@
 # P111 Gemini CLI deletion checkpoint
 
-The deletion checkpoint is `b69efda931b5c68bbbb1c94ebbc7e496bb2a7e4a` (`Remove Gemini CLI provider before replacement`). Its parent is the installed daemon revision `f430d755592f8d21403361f85ac549b39b8d56bd`. The original checkpoint, `9414cef62df37bb5eb1aabd4b655311dcf034ce2` on parent `3993a954a89efd725868b79cc08999b01711721b`, is preserved on `codex/p111-deletion-original-checkpoint`. The rebase carries forward the installed runtime and migrations 101 and 102, which have identical Git blobs in the deployed baseline and rebased deletion checkpoint. [P111](../../proposals/111-gemini-cli-to-antigravity-acp-migration.md)
+The deletion checkpoint is `b69efda931b5c68bbbb1c94ebbc7e496bb2a7e4a` (`Remove Gemini CLI provider before replacement`). Its parent is the installed daemon revision `f430d755592f8d21403361f85ac549b39b8d56bd`. The original checkpoint, `9414cef62df37bb5eb1aabd4b655311dcf034ce2` on parent `3993a954a89efd725868b79cc08999b01711721b`, is preserved on `codex/p111-deletion-original-checkpoint`. The rebase carries forward the installed runtime and migrations 101 and 102, which have identical Git blobs in the deployed baseline and rebased deletion checkpoint. Historical specification: `46cc685bd:docs/proposals/111-gemini-cli-to-antigravity-acp-migration.md`. [Current ACP contract](../../reference/acp-runtime-transport.md)
 
 ## Expected build and catalog failures
 

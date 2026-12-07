@@ -788,6 +788,8 @@ Each startup repair pass writes `p091_orphan_repair_passes` with mode, kill-swit
 
 ## Capacity-aware Scheduling
 
+The daemon loads capacity overrides once at startup and supplies one configuration to queue admission, execution, command handling and host interruption. `CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_ANTIGRAVITY=0` queues Antigravity work without dispatch; its default is four. Global and per-Run limits continue to apply.
+
 The executor uses a capacity-aware claim/start gate for `InvokeAgent`: it checks global,
 provider, and per-run active execution caps before mutating ownership, and leaves
 capacity-blocked work pending.

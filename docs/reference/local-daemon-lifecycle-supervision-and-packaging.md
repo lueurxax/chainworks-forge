@@ -147,6 +147,12 @@ $HOME/Library/Application Support/Chainworks Forge/daemon.port
 
 The Swift client reads `daemon.port` before connecting and falls back to port 4000 only when the file is absent.
 
+## Retired-provider upgrade and recovery
+
+Stop outgoing dispatch and settle owned processes, continuations and leases through the installed lifecycle controls. Quit the old app, disable managed restart entries and retain a pre-migration settings copy. Keep the host stopped through provider removal and cleanup. Install a matched app, daemon and catalog, and retarget managed launch entries before first restored-app launch. Build the production app with `./scripts/test-gate.sh build Release` and use the packaged signing contract below.
+
+If an old app overwrites migrated settings, stop it, restore the saved copy and let the restored application reapply version-2 cleanup. Remove only files owned by Gemini CLI; Antigravity’s account state under `~/.gemini/` is shared replacement state. This is forward recovery; retired-provider execution support is absent.
+
 ## SQLite startup safety
 
 Startup runs migration preflight before normal pool open.

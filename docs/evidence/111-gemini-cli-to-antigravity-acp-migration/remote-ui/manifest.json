@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "892cfe213f7ae36f9ff33ab6d4157c586e3c1fc0ed85e631eaa049d37bb7e59a",
+      "bytes": 783
+    },
+    {
+      "path": "build-readback.json",
+      "sha256": "ab842ca337b293364d78ae839b2537616238daff9d6a30cc9a2d448c4dd4fe19",
+      "bytes": 385
+    },
+    {
+      "path": "export-cleanup.json",
+      "sha256": "8621ff04f582be400360ff448cbb9964b705e8cfb8af9f6ed55c552a87f01ffe",
+      "bytes": 201
+    },
+    {
+      "path": "export-fixture-1.json",
+      "sha256": "3305a763f6fa240922b244ed06195e91a9bbbbe3eceac5bfc35b53d1ff4518a8",
+      "bytes": 59
+    },
+    {
+      "path": "preservation.json",
+      "sha256": "e2e55f9b57c9584dc3264ff83bc1a90ea7d749ad3ebef4467bbacc9f4755e6ac",
+      "bytes": 399
+    },
+    {
+      "path": "provenance.json",
+      "sha256": "e75c19bc50bcd6cea01ae9f630f9c543edb2a63b9ddc62f93244dd816616c383",
+      "bytes": 261
+    },
+    {
+      "path": "summary.json",
+      "sha256": "5a8de45246c95eafa054dbf516349508675f46b4517330f9dc82cbdcc4cdbf98",
+      "bytes": 379
+    }
+  ]
+}
