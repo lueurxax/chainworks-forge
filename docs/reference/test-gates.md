@@ -96,7 +96,7 @@ Command:
 
 ### `build`
 
-Compile-only gate.
+Compile-only gate. It defaults to Debug and accepts `./scripts/test-gate.sh build Release` for packaging builds.
 
 Scope:
 

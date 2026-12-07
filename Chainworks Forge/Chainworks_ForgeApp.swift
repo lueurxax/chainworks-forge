@@ -23,6 +23,7 @@ struct Chainworks_ForgeApp: App {
 
     @NSApplicationDelegateAdaptor(AutomationFallbackAppDelegate.self) private var automationFallbackAppDelegate
     @State private var notificationService = NotificationService.shared
+    private let providerSettingsStartupIssue: String?
 
     init() {
         if Self.shouldDisableWindowRestoration {
@@ -32,15 +33,37 @@ struct Chainworks_ForgeApp: App {
         if Self.isUIAutomationHost {
             ProcessInfo.processInfo.disableAutomaticTermination("Chainworks Forge UI automation session")
         }
-        if !Self.isTestHost {
-            Self.registerPackagedDaemonAgentIfAvailable()
+        providerSettingsStartupIssue = Self.preparePackagedStartup(
+            environment: Self.processEnvironment,
+            registerDaemon: Self.registerPackagedDaemonAgentIfAvailable
+        )
+    }
+
+    static func preparePackagedStartup(
+        environment: [String: String],
+        providerSettingsFileURL: URL? = nil,
+        registerDaemon: () -> Void
+    ) -> String? {
+        guard !isTestHost(for: environment) else { return nil }
+        if !isUIAutomationHost(for: environment),
+           environment["CHAINWORKS_IN_MEMORY_STORE"] != "1",
+           let issue = ProviderSettingsStore(fileURL: providerSettingsFileURL).diagnosticsMessage {
+            return issue
         }
+        registerDaemon()
+        return nil
     }
 
     var body: some Scene {
         WindowGroup {
             if Self.isTestHost {
                 UnitTestHostRootView()
+            } else if let providerSettingsStartupIssue {
+                ContentUnavailableView(
+                    "Provider settings unavailable",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text(providerSettingsStartupIssue)
+                )
             } else {
                 ContentView(notificationService: notificationService)
             }

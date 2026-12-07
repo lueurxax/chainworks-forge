@@ -347,13 +347,16 @@ fn valid_initialize_params(params: &Value) -> bool {
             &[],
         )
         .is_some_and(|capabilities| {
-            capabilities.iter().all(|(name, value)| {
-                if name == "roots" {
-                    closed_object(value, &["listChanged"], &[])
-                        .is_some_and(|roots| roots.get("listChanged").is_none_or(Value::is_boolean))
-                } else {
-                    closed_object(value, &[], &[]).is_some()
-                }
+            capabilities.iter().all(|(name, value)| match name.as_str() {
+                "roots" => closed_object(value, &["listChanged"], &[])
+                    .is_some_and(|roots| roots.get("listChanged").is_none_or(Value::is_boolean)),
+                // These advertisements carry no callback permission.
+                "elicitation" => closed_object(value, &["form", "url"], &[]).is_some_and(|modes| {
+                    modes
+                        .values()
+                        .all(|mode| closed_object(mode, &[], &[]).is_some())
+                }),
+                _ => closed_object(value, &[], &[]).is_some(),
             })
         })
 }
@@ -793,6 +796,45 @@ mod tests {
             );
         }
         assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn wire_accepts_known_empty_elicitation_advertisements() {
+        let (app, lease, auth, backend) = wire_fixture(None, false).await;
+        let mut initialize = json!({
+            "jsonrpc": "2.0", "id": 12, "method": "initialize", "params": {
+                "protocolVersion": "2025-11-25",
+                "clientInfo": {"name": "Antigravity", "version": "1.5.25"},
+                "capabilities": {
+                    "elicitation": {"form": {}, "url": {}},
+                    "roots": {"listChanged": true}
+                }
+            }
+        });
+        for allowed in [json!({"form": {}, "url": {}}), json!({})] {
+            initialize["params"]["capabilities"]["elicitation"] = allowed;
+            let response = wire_post(&app, &lease, &auth, initialize.to_string()).await;
+            assert_eq!(
+                response_json(response).await,
+                json!({"jsonrpc": "2.0", "id": 12, "result": {}})
+            );
+        }
+
+        for denied in [
+            json!({"url": {"other": true}}),
+            json!({"form": true}),
+            json!({"unexpected": {}}),
+        ] {
+            initialize["params"]["capabilities"]["elicitation"] = denied;
+            let response = wire_post(&app, &lease, &auth, initialize.to_string()).await;
+            assert_wire_error(
+                &response_json(response).await,
+                json!(12),
+                -32602,
+                "request_invalid",
+            );
+        }
+        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

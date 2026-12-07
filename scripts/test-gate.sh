@@ -2058,6 +2058,7 @@ make_stamp() {
 
 run_build() {
   local gate_name="$1"
+  local configuration="${2:-Debug}"
   local stamp derived_data
   local -a signing_args=()
   stamp="$(make_stamp)"
@@ -2071,6 +2072,7 @@ run_build() {
   xcodebuild \
     -project "$PROJECT_PATH" \
     -scheme "$SCHEME_NAME" \
+    -configuration "$configuration" \
     -destination "$DESTINATION" \
     -derivedDataPath "$derived_data" \
     ${signing_args[@]+"${signing_args[@]}"} \
@@ -2631,7 +2633,7 @@ Usage: ./scripts/test-gate.sh <gate>
 Available gates:
   list            Show available gates
   guardrails      Run cheap source-tree guardrails only
-  build           Build the app only
+  build [Debug|Release]  Build the app only (default: Debug)
   fast            Guardrails + build + high-ROI unit/runtime tests
   ui-smoke        Focused operator-shell UI smoke tests
   proposal-006    Proposal 006 settings/provider/readiness gate
@@ -2891,6 +2893,14 @@ case "$GATE" in
     "$ROOT_DIR/scripts/check-boundary-coverage.sh"
     ;;
   build)
+    build_configuration="${2-Debug}"
+    if (( $# > 2 )); then
+      die "Usage: ./scripts/test-gate.sh build [Debug|Release]"
+    fi
+    case "$build_configuration" in
+      Debug|Release) ;;
+      *) die "Build configuration must be Debug or Release" ;;
+    esac
     check_idle_environment allow_app
     if [[ -n "$BEFORE_CRASH_LOG" ]]; then
       log "Latest crash log before run: $BEFORE_CRASH_LOG"
@@ -2898,7 +2908,7 @@ case "$GATE" in
       log "No prior Chainworks Forge crash logs found"
     fi
     guard_direct_run_insertion
-    run_build "build"
+    run_build "build" "$build_configuration"
     ;;
   fast)
     check_idle_environment allow_app

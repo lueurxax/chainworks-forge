@@ -4,6 +4,7 @@
 //! Runtime preflight: Verifies provider availability and profile configuration
 //! before a mediation-eligible run starts.
 
+use domain::provider::ProviderFamily;
 use serde::{Deserialize, Serialize};
 
 use super::lead_resolver::{LeadResolution, PhaseBLeadResolver};
@@ -106,8 +107,10 @@ pub fn run_runtime_preflight(
         },
     });
 
-    // Check 2: Provider is a recognized first-party ACP provider
-    let provider_valid = matches!(provider, "claude" | "codex" | "auggie" | "junie");
+    // Phase C requires the canonical bare provider name.
+    let provider_valid = ProviderFamily::ALL
+        .iter()
+        .any(|family| family.as_str() == provider);
     checks.push(PreflightCheck {
         id: "provider_available".to_string(),
         passed: provider_valid,
@@ -292,6 +295,25 @@ mod tests {
         );
         assert_eq!(result.outcome, PhaseCValidationOutcome::Pass);
         assert!(result.checks.iter().all(|c| c.passed));
+    }
+
+    #[test]
+    fn runtime_preflight_recognizes_only_the_bare_antigravity_family() {
+        let (agents, catalog) = make_test_catalog("lead_agent", "antigravity_review", None);
+        for (provider, expected) in [
+            ("antigravity", true),
+            ("antigravity_acp", false),
+            ("Antigravity", false),
+            ("antigravity ", false),
+        ] {
+            let result = run_runtime_preflight("lead_agent", provider, None, &agents, &catalog);
+            let check = result
+                .checks
+                .iter()
+                .find(|check| check.id == "provider_available")
+                .unwrap();
+            assert_eq!(check.passed, expected, "{provider:?}");
+        }
     }
 
     #[test]
