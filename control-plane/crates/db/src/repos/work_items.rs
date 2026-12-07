@@ -4506,7 +4506,7 @@ pub async fn cancel_running_by_run(pool: &SqlitePool, run_id: RunId) -> Result<(
         "work_items.cancel_running_by_run",
     )
     .await?;
-    cancel_running_by_run_tx(&mut tx, run_id, Utc::now()).await?;
+    cancel_execution_work_by_run_tx(&mut tx, run_id, Utc::now()).await?;
     tx.commit()
         .await
         .context("commit cancel running work items by run")?;
@@ -4514,25 +4514,27 @@ pub async fn cancel_running_by_run(pool: &SqlitePool, run_id: RunId) -> Result<(
     Ok(())
 }
 
-pub async fn cancel_running_by_run_tx(
+pub async fn cancel_execution_work_by_run_tx(
     tx: &mut Transaction<'_, Sqlite>,
     run_id: RunId,
     completed_at: DateTime<Utc>,
 ) -> Result<u64> {
     let cancelled = WorkItemStatus::Cancelled.to_string();
     let running = WorkItemStatus::Running.to_string();
+    let pending = WorkItemStatus::Pending.to_string();
     let result = sqlx::query(
         r#"UPDATE work_items
            SET status = ?1, completed_at = ?2
-           WHERE run_id = ?3 AND status = ?4"#,
+           WHERE run_id = ?3 AND (status = ?4 OR (status = ?5 AND kind = 'invoke_agent'))"#,
     )
     .bind(cancelled)
     .bind(completed_at.to_rfc3339())
     .bind(run_id.to_string())
     .bind(running)
+    .bind(pending)
     .execute(&mut **tx)
     .await
-    .context("cancel running work items by run")?;
+    .context("cancel active execution work items by run")?;
     Ok(result.rows_affected())
 }
 

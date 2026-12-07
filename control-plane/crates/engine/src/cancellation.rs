@@ -504,7 +504,7 @@ pub async fn begin_settlement_tx(
     };
 
     agent_executions::cancel_running_by_run_tx(tx, run_id, requested_at).await?;
-    work_items::cancel_running_by_run_tx(tx, run_id, requested_at).await?;
+    work_items::cancel_execution_work_by_run_tx(tx, run_id, requested_at).await?;
     let expired_approvals =
         approvals::expire_pending_by_run_tx(tx, run_id, requested_at, Some("run_cancelled".into()))
             .await?;
