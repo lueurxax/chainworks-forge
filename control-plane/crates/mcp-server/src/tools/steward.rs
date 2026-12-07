@@ -196,11 +196,9 @@ mod tests {
                 id: idea_id,
                 title: "idea".into(),
                 body: "body".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: IdeaStatus::Active,
                 created_at: now,
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await

@@ -1499,20 +1499,13 @@ mod tests {
         );
         let req = ExecutionRequest {
             run_id: domain::ids::RunId::new(),
-            stage_execution_id: None,
             stage_id: "state_9_implementation_reviewed".into(),
             attempt_number: 1,
-            agent_execution_id: None,
             agent_id: "proposal_implementation_auditor".into(),
             provider: "codex".into(),
             model: Some("gpt-5.6".into()),
-            effort: None,
             workspace_root: temp.path().to_string_lossy().into_owned(),
             prompt: "audit".into(),
-            worktree_root: None,
-            worktree_write_enabled: false,
-            worktree_strategy: None,
-            expected_output_paths: Vec::new(),
             expected_outputs: vec![domain::discovery::ExpectedOutputSpec {
                 output_name: "audit_report".into(),
                 output_role: domain::discovery::ExpectedOutputRole::Machine,
@@ -1527,26 +1520,9 @@ mod tests {
                 authorized_roots: Vec::new(),
                 source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
             }],
-            keep_session_alive: false,
-            reuse_existing_session: false,
-            session_generation_id: None,
-            provider_session_id: None,
-            provider_runtime_home: None,
-            approved_metadata_root: None,
-            p079_repair_canonical_paths: None,
-            input_manifest: None,
-            mcp_servers: Vec::new(),
-            chainworks_meta_root: None,
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
             owner_kind: "stage_execution".to_string(),
-            owner_id: None,
-            origin_stage_id: None,
-            origin_stage_execution_id: None,
-            mediation_record_id: None,
-            toolchain_home: None,
-            toolchain_go_scope_enabled: false,
+            ..crate::test_requests::execution_request()
         };
 
         let recovery = recover_codex_task_complete_from_runtime_home(&runtime_home, &req)

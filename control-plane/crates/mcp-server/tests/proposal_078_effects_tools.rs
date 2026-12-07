@@ -66,11 +66,9 @@ async fn seed_effect(
             id: idea_id,
             title: "P078 idea".into(),
             body: "Body".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await

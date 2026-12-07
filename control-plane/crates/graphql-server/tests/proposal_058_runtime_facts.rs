@@ -383,7 +383,6 @@ async fn proposal_058_graphql_run_escalation_readback_exposes_live_parity_fields
         id: "ledger-p058-graphql-live-fields".into(),
         run_id,
         stage_id: "state_1".into(),
-        stage_execution_id: None,
         agent_id: "code_writer".into(),
         policy_id: "policy_escalation_v1".into(),
         policy_hash: "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
@@ -393,11 +392,9 @@ async fn proposal_058_graphql_run_escalation_readback_exposes_live_parity_fields
         current_tier_kind_raw: Some("same_backend_retry".into()),
         chain_attempt_index: 1,
         trigger_raw: Some("contract_output_failure".into()),
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
         created_at: now,
         updated_at: now,
+        ..crate::test_records::escalation_ledger()
     };
     db::repos::escalation::insert_ledger(&pool, &ledger)
         .await
@@ -607,10 +604,7 @@ async fn proposal_058_artifact_projection_populates_source_generation_fields() {
             provider: "claude".into(),
             model: Some("sonnet".into()),
             created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         },
     )
     .await
@@ -691,3 +685,6 @@ async fn proposal_058_artifact_projection_populates_source_generation_fields() {
     );
     assert_eq!(artifact["sourceGenerationVerified"], false);
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

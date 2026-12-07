@@ -53,11 +53,9 @@ async fn seed_run(pool: &sqlx::SqlitePool) -> RunId {
             id: idea_id,
             title: "P082 readback".into(),
             body: "P082 readback test".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1255,15 +1253,12 @@ async fn p082_reports_get_run_report_artifact_includes_plural_readbacks() {
             contract_id: "run_report_v1".to_string(),
             format: ArtifactFormat::Json,
             file_path: "/tmp/p082-run-report.json".to_string(),
-            checksum_sha256: None,
             size_bytes: Some(2),
             provider: "system".to_string(),
-            model: None,
             created_at: now,
-            is_pinned: false,
             report_kind: Some("run_report".to_string()),
             report_version: Some(1),
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         },
     )
     .await
@@ -1364,15 +1359,12 @@ async fn p082_reports_get_run_report_artifact_empty_for_agent_and_observer() {
             contract_id: "run_report_v1".to_string(),
             format: ArtifactFormat::Json,
             file_path: "/tmp/p082-run-report-agent.json".to_string(),
-            checksum_sha256: None,
             size_bytes: Some(2),
             provider: "system".to_string(),
-            model: None,
             created_at: now,
-            is_pinned: false,
             report_kind: Some("run_report".to_string()),
             report_version: Some(1),
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         },
     )
     .await
@@ -1535,15 +1527,9 @@ async fn p082_release_receipt_lane_includes_readbacks_and_no_command_affordances
         contract_id: "delivery_receipt".into(),
         format: ArtifactFormat::Json,
         file_path: "/tmp/p082-release-receipt-test.json".into(),
-        checksum_sha256: None,
-        size_bytes: None,
         provider: "claude".into(),
-        model: None,
         created_at: Utc::now(),
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
+        ..crate::test_records::artifact()
     };
     artifacts::insert(&run.pool, &artifact)
         .await
@@ -1643,11 +1629,9 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
             id: idea_id,
             title: "SEC-HIGH-002 redaction test".into(),
             body: "sensitive run fields must be redacted".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: chrono::Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -1792,14 +1776,8 @@ async fn sec_high_001_reports_get_omits_canonical_artifact_contracts_for_non_ope
             raw_path: "/Users/user/private/review/prepush.json".into(),
             raw_status: "block".into(),
             generation_id: "sec-high-001-gen".into(),
-            source_agent_execution_id: None,
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
+            ..crate::test_records::artifact_generation()
         },
     )
     .await

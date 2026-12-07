@@ -2261,15 +2261,10 @@ mod tests {
             contract_id: name.into(),
             format: ArtifactFormat::Json,
             file_path: format!("/tmp/art/{name}.json"),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "custom".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: report_kind.map(|s| s.to_string()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         }
     }
 
@@ -2696,15 +2691,11 @@ mod tests {
             contract_id: "session_transcript".into(),
             format: ArtifactFormat::Markdown,
             file_path: "/tmp/session_transcript.md".into(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "claude".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("session_transcript".into()),
             report_version: Some(1),
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         let transcript_artifact_id = transcript_artifact.id.to_string();
         artifacts::insert(&pool, &transcript_artifact)
@@ -2848,15 +2839,10 @@ mod tests {
             contract_id: "validation_failure_record".into(),
             format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("validation_failure".into()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         validation::insert(
@@ -3013,15 +2999,11 @@ mod tests {
                 contract_id: "failed_stage_evidence".into(),
                 format: ArtifactFormat::Json,
                 file_path: payload_path.to_string_lossy().to_string(),
-                checksum_sha256: None,
-                size_bytes: None,
                 provider: "system".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("failed_stage_evidence".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -3078,15 +3060,11 @@ mod tests {
                 format: ArtifactFormat::Json,
                 // Crafted to point outside artifact_root — containment must block this.
                 file_path: outside_path.to_string_lossy().to_string(),
-                checksum_sha256: None,
-                size_bytes: None,
                 provider: "system".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("failed_stage_evidence".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await

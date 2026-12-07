@@ -59,11 +59,9 @@ async fn seed_continuation_readback(
             id: idea_id,
             title: "P086 idea".into(),
             body: "Body".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -117,7 +115,6 @@ async fn seed_continuation_readback(
             invocation_owner_key: "code_writer:state_10".into(),
             provider_session_id: Some("provider-session-p086".into()),
             binding_fingerprint: "binding-p086".into(),
-            rehydrated_from_checkpoint_artifact_id: None,
             working_directory: "/tmp/ws/.chainworks/worktrees/p086".into(),
             workspace_mode: "worktree".into(),
             runtime_provider: "claude".into(),
@@ -125,15 +122,12 @@ async fn seed_continuation_readback(
             status: SessionGenerationStatus::Active,
             turn_count: 1,
             estimated_input_tokens: 100,
-            latest_cached_input_tokens: None,
             latest_output_tokens: Some(20),
-            latest_model_context_window: None,
             cumulative_prompt_tokens: 100,
             cumulative_cost_cents: 1,
             created_at: now,
             last_activity_at: Some(now),
-            ended_at: None,
-            end_reason: None,
+            ..crate::test_records::session_generation()
         },
     )
     .await

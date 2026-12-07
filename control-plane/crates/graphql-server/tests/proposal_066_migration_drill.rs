@@ -87,11 +87,9 @@ async fn seed_drill_corpus(
             id: idea_id,
             title: "P066 migration drill".into(),
             body: "drill".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
