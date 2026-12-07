@@ -1,6 +1,6 @@
 # Historical Xcode Headless Captures
 
-These files record the September 19–20, 2026 Xcode Headless experiments and development verification. The [integration record](xcode-headless-completion-2026-09-20.md) and [runtime reference](../reference/xcode-headless-runtime.md) describe the scope of that proof and the remaining deployment checks. Raw MCP schema captures required by the [contract tests](../../control-plane/crates/domain/tests/xcode_contract.rs) and [I1 CLI](../../control-plane/crates/acp/examples/xcode_headless_i1/cli.rs) are still in [the contract evidence directory](xcode-headless-contract-2026-09-19/README.md).
+These files record the September 19–20, 2026 Xcode Headless experiments and development verification. The [integration record](xcode-headless-completion-2026-09-20.md) and [runtime reference](../reference/xcode-headless-runtime.md) describe the scope of that proof and the remaining deployment checks. The [test migration](xcode-headless-i1-test-migration.md) maps all 37 I1 cases to the working runtime or their retired experiment features. The [contract tests](../../control-plane/crates/domain/tests/xcode_contract.rs) read the original [Apple capture](../../control-plane/crates/acp/tests/fixtures/xcode_headless_i1/apple-contract.json) directly. Both dated [raw MCP schemas](xcode-headless-contract-2026-09-19/README.md) remain available.
 
 Links resolve at commit `ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77`. The link text is relative to `docs/evidence/`. To read a capture from a local clone, run:
 
