@@ -318,3 +318,11 @@ The materializer reconstructs thirteen original migration paths and verifies the
 | Replace the test-only Rust protocol mirror and repeated gate writers with the actual Python gate owner | 613,967 | 578 | 544,102 |
 
 The original ten Cargo selectors retain independent literal expectations through a test-only bridge, with a new native-owner regression. Typed Rust marker readback and WAL checkpoint behavior remain unchanged. The gate now records its long-lived Bash owner and reads Darwin's actual process-birth structure. Signal, timeout, descendant-drain, boundary and durability checks cover the real gate. All 643 engine unit tests, managed workspace all-targets checks and guardrails pass. P041 integration retains the same 18 passing tests and three existing replay failures before and after this change; their missing pinned policy and later fixture/runtime-authority drift are separate from the control-file refactor.
+
+## Warm-cache migration materialization, December 7
+
+| Change | Physical lines | Net removed | Code lines |
+| --- | ---: | ---: | ---: |
+| Resolve the current Cargo package at build-script and CLI execution time, with relocation regressions | 614,057 | -90 | 544,180 |
+
+A reused compiled build script retained its original checkout path and could omit thirteen SQL files from a new checkout. Both entrypoints now use Cargo's runtime package directory; standalone CLI use retains its previous fallback. Two regressions execute the same compiled entrypoint in two separate package roots and verify every pinned SHA-384. Both fail against their original entrypoint. A real warm-cache checkout also recovered all thirteen files without compiler-cache bypasses. This corrective step increases the measured source size.
