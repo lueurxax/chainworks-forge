@@ -35,18 +35,7 @@ CREATE TABLE evidence_spool_refs_v2 (
                          CHECK(agent_execution_id IS NULL OR (length(agent_execution_id) > 0 AND length(agent_execution_id) <= 512)),
   agent_id             TEXT
                          CHECK(agent_id IS NULL OR (length(agent_id) > 0 AND length(agent_id) <= 512)),
-  kind                 TEXT    NOT NULL
-                         CHECK(kind IN (
-                           'transcript',
-                           'tool_trace',
-                           'stdout',
-                           'stderr',
-                           'receipt',
-                           'runtime_event',
-                           'model_delta',
-                           'delivery_readback'
-                         )),
-  relative_path        TEXT    NOT NULL
+-- @include fragments/048_p075_evidence_path_constraints-10.sql
                          CHECK(
                            length(relative_path) > 0 AND
                            length(relative_path) <= 2048 AND
@@ -97,18 +86,4 @@ INSERT INTO evidence_spool_refs_v2
 DROP TABLE evidence_spool_refs;
 
 ALTER TABLE evidence_spool_refs_v2 RENAME TO evidence_spool_refs;
-
-CREATE INDEX IF NOT EXISTS idx_evidence_spool_refs_run_created
-  ON evidence_spool_refs(run_id, created_at);
-
-CREATE INDEX IF NOT EXISTS idx_evidence_spool_refs_stage_execution
-  ON evidence_spool_refs(stage_execution_id);
-
-CREATE INDEX IF NOT EXISTS idx_evidence_spool_refs_agent_execution
-  ON evidence_spool_refs(agent_execution_id);
-
-CREATE INDEX IF NOT EXISTS idx_evidence_spool_refs_kind
-  ON evidence_spool_refs(kind);
-
-CREATE UNIQUE INDEX IF NOT EXISTS uniq_evidence_spool_refs_run_relative_path
-  ON evidence_spool_refs(run_id, relative_path);
+-- @include fragments/048_p075_evidence_path_constraints-07.sql

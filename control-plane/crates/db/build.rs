@@ -1,4 +1,10 @@
+#[path = "build-support/materialize.rs"]
+mod historical_migrations;
+
 fn main() {
-    // sqlx::migrate! embeds directory contents; additions must invalidate Cargo's cache.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     println!("cargo:rerun-if-changed=migrations");
+    println!("cargo:rerun-if-changed=migration-sources");
+    println!("cargo:rerun-if-changed=build-support");
+    historical_migrations::materialize(root).expect("materialize historical SQL migrations");
 }

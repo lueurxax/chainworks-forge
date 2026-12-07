@@ -1101,8 +1101,10 @@ mod tests {
         // references a temp-artifact-inventory table/column. This module defines
         // only in-memory types; no SQLite migration, SwiftData model, persisted
         // row, background sweeper, or startup recovery may exist for P089.
-        let migrations_dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../db/migrations");
+        let db_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../db");
+        crate::migration_inventory::materialize(&db_root)
+            .expect("materialize historical SQL inventory");
+        let migrations_dir = db_root.join("migrations");
         let entries = std::fs::read_dir(&migrations_dir).unwrap_or_else(|e| {
             panic!("migrations dir must be readable at {migrations_dir:?}: {e}")
         });

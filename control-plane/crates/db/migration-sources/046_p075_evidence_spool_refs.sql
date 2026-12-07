@@ -26,18 +26,7 @@ CREATE TABLE IF NOT EXISTS evidence_spool_refs (
   stage_id             TEXT,
   agent_execution_id   TEXT,
   agent_id             TEXT,
-  kind                 TEXT    NOT NULL
-                         CHECK(kind IN (
-                           'transcript',
-                           'tool_trace',
-                           'stdout',
-                           'stderr',
-                           'receipt',
-                           'runtime_event',
-                           'model_delta',
-                           'delivery_readback'
-                         )),
-  relative_path        TEXT    NOT NULL
+-- @include fragments/048_p075_evidence_path_constraints-10.sql
                          CHECK(length(relative_path) > 0),
   size_bytes           INTEGER NOT NULL
                          CHECK(size_bytes >= 0),
@@ -59,18 +48,4 @@ CREATE TABLE IF NOT EXISTS evidence_spool_refs (
                            'pending_delete'
                          ))
 );
-
-CREATE INDEX IF NOT EXISTS idx_evidence_spool_refs_run_created
-  ON evidence_spool_refs(run_id, created_at);
-
-CREATE INDEX IF NOT EXISTS idx_evidence_spool_refs_stage_execution
-  ON evidence_spool_refs(stage_execution_id);
-
-CREATE INDEX IF NOT EXISTS idx_evidence_spool_refs_agent_execution
-  ON evidence_spool_refs(agent_execution_id);
-
-CREATE INDEX IF NOT EXISTS idx_evidence_spool_refs_kind
-  ON evidence_spool_refs(kind);
-
-CREATE UNIQUE INDEX IF NOT EXISTS uniq_evidence_spool_refs_run_relative_path
-  ON evidence_spool_refs(run_id, relative_path);
+-- @include fragments/048_p075_evidence_path_constraints-07.sql

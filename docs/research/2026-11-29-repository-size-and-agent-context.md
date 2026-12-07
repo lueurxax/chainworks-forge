@@ -301,3 +301,12 @@ The capture materializer reconstructs all 220,366 historical bytes and verifies 
 | Share approval resolution, lifecycle mappings, session guards and transport receipt construction | 615,558 | 408 | 545,616 |
 
 GraphQL now has one approval-settlement path for its three resolver surfaces and one inventory for each of four lifecycle enums. ACP uses its existing wire permission-roundtrip type directly and shares receipt contexts, unsafe-repair settlement and prompt result types. Reverse expansion preserves the original ACP tokens, including 12 fixtures and 230 assertions. The GraphQL test module is byte-identical. An independent scan found roughly 980 gross repeated production lines across the two files before helper costs. Distinct authorization, audit, watchdog and subscription contracts account for the remaining branches, so this pass's net reduction falls below the requested thousand-line scale.
+
+## Architectural duplication and historical migrations, December 7
+
+| Change | Physical lines | Net removed | Code lines |
+| --- | ---: | ---: | ---: |
+| Starting main at `c727762` | 615,558 | — | 545,616 |
+| Share immutable SQL fence and migration fragments through a Rust materializer | 614,545 | 1,013 | 544,472 |
+
+The materializer reconstructs thirteen original migration paths and verifies their frozen SHA-384 SQLx checksums. All 102 migrations retain their original bytes. DB builds prepare the sources before SQLx embeds them, and the domain inventory test prepares its own raw SQL scan. Independent checks cover concurrent writers, unchanged mtimes, damaged outputs, corrupt sources and stale temporary files. An original-Git version-101 database upgrades to 102 with its historical data. Production builds use Rust and the existing SHA-2 dependency.
