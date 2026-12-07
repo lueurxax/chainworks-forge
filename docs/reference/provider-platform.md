@@ -70,12 +70,11 @@ account store.
 Set `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` to an absolute executable path
 when the daemon needs a specific installation. Otherwise it searches for
 `agy` in its inherited PATH, then in `~/.local/bin`, `~/.cargo/bin`, and
-standard system and package-manager directories. Swift diagnostics apply
-the same lookup order and show the selected executable if it is runnable.
-If you launch the app and daemon with separate environments, configure
-the same override and PATH for consistent diagnostics. Swift's executable
-check verifies local availability. ACP session startup verifies account
-access and model selection. [ACP transport](acp-runtime-transport.md) · [Catalog assignments](provider-binding-truth.md#current-catalog-admission)
+standard system and package-manager directories. Relative paths resolve
+against the daemon's working directory before it starts a provider
+session. System Readiness reads executable availability and the selected
+path from the authenticated daemon status. ACP session startup verifies
+account access and model selection. [ACP transport](acp-runtime-transport.md) · [Catalog assignments](provider-binding-truth.md#current-catalog-admission)
 
 ## Core components
 

@@ -11413,6 +11413,14 @@ mcp:
         .await
         .unwrap();
 
+    // The due-index intentionally claims work at least one second behind now.
+    sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE run_id = ?2 AND kind = 'invoke_agent'")
+        .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
+        .bind(run_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
     let result = executor.process_next_item().await;
     if let Some(previous_registry) = previous_registry {
         std::env::set_var("CHAINWORKS_CODEX_CONFIG_PATH", previous_registry);

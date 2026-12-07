@@ -504,7 +504,7 @@ async fn repair_indexes_and_triggers(pool: &sqlx::SqlitePool) -> Vec<(String, Op
 }
 
 async fn p111_assert_linked_history_survives_upgrade(use_production_preflight: bool) {
-    use db::migrate::{run_preflight, MIGRATOR};
+    use db::migrate::{binary_schema_version, run_preflight, MIGRATOR};
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
     let dir = tempfile::tempdir().unwrap();
@@ -559,7 +559,7 @@ async fn p111_assert_linked_history_survives_upgrade(use_production_preflight: b
         let outcome = run_preflight(&format!("sqlite://{}", path.display()), None)
             .await
             .unwrap();
-        assert_eq!(outcome.schema_version, 103);
+        assert_eq!(outcome.schema_version, binary_schema_version());
         assert!(outcome.backup_path.unwrap().is_file());
     } else {
         MIGRATOR.run(&pool).await.unwrap();

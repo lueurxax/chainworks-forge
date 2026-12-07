@@ -4462,6 +4462,7 @@ fn p080_invalid_cursor_error(cursor_reason: &'static str) -> async_graphql::Erro
 /// the canonical snake-case serialization (matching `/health` wire
 /// format) without re-serializing the typed fields.
 #[derive(SimpleObject, Clone)]
+#[graphql(complex)]
 pub struct GqlDaemonStatus {
     pub state: GqlDaemonLifecycleState,
     pub schema_version: i32,
@@ -4482,6 +4483,25 @@ pub struct GqlDaemonStatus {
     /// degraded?, failure?}`). Kept for clients that prefer the
     /// snake-case wire shape identical to `/health`.
     pub json: String,
+}
+
+#[derive(SimpleObject)]
+struct GqlAntigravityInstallation {
+    path: Option<String>,
+    available: bool,
+}
+
+#[ComplexObject]
+impl GqlDaemonStatus {
+    /// Executable selected in the daemon environment. Kept out of public probe JSON.
+    async fn antigravity_installation(&self, ctx: &Context<'_>) -> Result<GqlAntigravityInstallation> {
+        let reporter = ctx.data::<LifecycleReporter>()?;
+        let installation = reporter.antigravity_installation();
+        Ok(GqlAntigravityInstallation {
+            path: installation.path,
+            available: installation.available,
+        })
+    }
 }
 
 /// GraphQL mirror of [`domain::lifecycle::DaemonLifecycleState`]. Names
@@ -16386,6 +16406,49 @@ mod tests {
             false
         );
         assert_eq!(parsed["xcode_broker_health"]["stale_lease_count"], 1);
+    }
+
+    #[test]
+    fn p111_daemon_installation_reads_its_own_override() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let executable = root.join("daemon-agy");
+        fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "schema::tests::p111_daemon_installation_fixture", "--ignored"])
+            .current_dir(&root)
+            .env("CHAINWORKS_ANTIGRAVITY_ACP_BINARY", "./daemon-agy")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[tokio::test]
+    #[ignore = "fixture entry point dispatched with its own daemon environment"]
+    async fn p111_daemon_installation_fixture() {
+        let schema = Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
+            .data(auth::PrincipalTable::test_fixture())
+            .data(test_reporter())
+            .finish();
+        let query = "{ daemonStatus { json antigravityInstallation { path available } } }";
+        let denied = schema.execute(Request::new(query).data(observer_principal())).await;
+        assert!(denied.errors.iter().any(|error| error.message.contains("forbidden")), "{denied:?}");
+
+        let path = std::env::current_dir().unwrap().join("daemon-agy");
+        for (permissions, available) in [(0o700, true), (0o600, false)] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(permissions)).unwrap();
+            let response = schema.execute(Request::new(query).data(operator_principal())).await;
+            assert!(response.errors.is_empty(), "{response:?}");
+            let json = response.data.into_json().unwrap();
+            assert_eq!(json["daemonStatus"]["antigravityInstallation"], serde_json::json!({
+                "path": path,
+                "available": available,
+            }));
+            assert!(!json["daemonStatus"]["json"].as_str().unwrap().contains("daemon-agy"));
+        }
     }
 
     #[tokio::test]
