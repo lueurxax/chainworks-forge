@@ -574,6 +574,8 @@ private actor DebugPackagedDaemonProcess {
     }
 }
 
+#endif
+
 struct P083RunCommandState: Equatable {
     let hasSelectedRun: Bool
     let hasPendingApproval: Bool
@@ -664,6 +666,7 @@ struct P083RunCommands: Commands {
     }
 }
 
+#if os(macOS) && DEBUG
 private enum DebugPackagedDaemonError: LocalizedError {
     case missingExecutable(String)
 
