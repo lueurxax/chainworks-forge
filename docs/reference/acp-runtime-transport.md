@@ -239,6 +239,7 @@ In the current catalog:
 
 - Claude-backed operator and writer profiles bind to `claude_agent_acp`
 - Codex-backed implementation and authoring profiles bind to `codex_acp`
+- Antigravity review, docs, pre-push, builder, and ops profiles bind to `antigravity_cli_acp`
 - Auggie and Junie remain ACP-only families where configured
 
 The current resolver path is:
@@ -257,16 +258,36 @@ backend_profile
 
 The Rust control plane owns live ACP subprocess execution. Provider adapters
 are normalized into canonical provider families (`claude`, `codex`,
-`auggie`, `junie`) for consistent capacity management and backpressure:
+`auggie`, `junie`, `antigravity`) for consistent capacity management and backpressure:
 
 - `ClaudeAgentAdapter` (canonical: `claude`)
 - `CodexAdapter` (canonical: `codex`)
 - `AuggieAdapter` (canonical: `auggie`)
 - `JunieAdapter` (canonical: `junie`)
+- `AntigravityAdapter` (canonical: `antigravity`)
 
 Shared ACP plumbing lives in `control-plane/crates/acp/src/transport.rs`.
 Junie must be launched in explicit ACP mode with `--acp true`; plain `junie`
 does not enter the JSON-RPC ACP handshake.
+
+### Antigravity account and launch
+
+The daemon resolves `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` or `agy` through the
+ACP provider search path. The daemon user's interactive setup is
+`agy acp --login`. Runtime launches use `agy acp` in the assigned execution
+root and pass the resolved metadata directory using `--add-dir` when it lies
+outside that root. HTTP MCP uses `--process-per-session`. The Xcode broker
+checks that the same launch specification advertises HTTP before acquiring a lease.
+
+The adapter uses the daemon user's normal account state. It reads
+`~/.gemini/antigravity-cli/settings.json` and rejects direct Gemini API billing
+or enabled `useG1Credits`. It removes `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and
+`AGY_ADC_AUTH` from the process environment. The operator signs in with the
+approved subscription. The adapter sends the configured model and
+`thought_level` in that order after `session/new`. A rejection fails the
+assignment before the prompt. Active Antigravity executions share a
+family cap of four by default, configurable via
+`CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_ANTIGRAVITY`.
 
 ### Bounded Tool Output And Safe Search
 
@@ -452,7 +473,7 @@ The implemented ACP baseline currently guarantees:
 2. runtime profile choice is frozen into run-start binding truth,
 3. operator/report/recovery surfaces read persisted Forge truth rather than adapter-local heuristics,
 4. unknown adapter families fail closed,
-5. repo-owned catalog data can target Claude, Codex, Auggie, and Junie ACP families,
+5. repo-owned catalog data can target Claude, Codex, Auggie, Junie, and Antigravity ACP families,
 6. Junie has a retained structured-output canary gate that validates native structured-output capability and the ACP `code_writer` settlement/materialization handoff on current proof-critical files.
 7. Junie `code_writer` preflight rows do not consume provider capacity until the post-preflight launch lease is persisted.
 

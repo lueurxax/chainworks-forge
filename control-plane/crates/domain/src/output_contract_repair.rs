@@ -157,6 +157,7 @@ pub enum AdapterFamily {
     Claude,
     Junie,
     Auggie,
+    Antigravity,
     Fixture,
 }
 
@@ -167,6 +168,7 @@ impl std::fmt::Display for AdapterFamily {
             Self::Claude => "claude",
             Self::Junie => "junie",
             Self::Auggie => "auggie",
+            Self::Antigravity => "antigravity",
             Self::Fixture => "fixture",
         };
         write!(f, "{s}")
@@ -180,6 +182,7 @@ pub enum ProviderFamily {
     Claude,
     Junie,
     Auggie,
+    Antigravity,
     Fixture,
 }
 

@@ -112,7 +112,30 @@ bytes produce unavailable presentation; Swift contains no fallback matrix.
 
 ### Current catalog admission
 
-During provider removal, the default catalog has eight unassigned agent roles. Their `backend_profile` values are empty. Workflow admission rejects those unresolved profiles. Existing role definitions, permissions, and output contracts remain available in the catalog.
+The P111 catalog requires Antigravity alongside Codex and Claude. On
+2026-12-07, `agy` 1.5.25 offered `gemini-4-hydrogen` with `low`, `medium`,
+`high`, and `xhigh` in the approved account. The ACP probe acknowledged
+the exact model and `thought_level` values for these bindings. It opened
+and closed sessions without sending a model prompt. [P111 protocol evidence](../proposals/111-gemini-cli-to-antigravity-acp-migration.md#3-restore-the-application-with-antigravity)
+
+| Backend profile | Model | Effort | Assignment |
+| --- | --- | --- | --- |
+| `antigravity_review` | `gemini-4-hydrogen` | `high` | UX, UI, and macOS proposal review |
+| `antigravity_docs` | `gemini-4-hydrogen` | `medium` | Docs Guardian |
+| `antigravity_prepush` | `gemini-4-hydrogen` | `high` | Pre-push review |
+| `antigravity_builder` | `gemini-4-hydrogen` | `high` | Three implementation escalation chains |
+| `antigravity_ops` | `gemini-4-hydrogen` | `low` | Release agents and the catalog binding for the deterministic router |
+
+The review, docs, and pre-push chains with Antigravity primaries pause after
+their single configured attempt. The Claude and Codex reviewer chains and
+the implementation chains also pause immediately after their Antigravity
+tier. Implementation escalation uses the original invocation's frozen MCP
+request. The default `claude_builder_high` code-writer invocation requests
+only Xcode. Proposal selection still runs in the daemon as a deterministic
+system task. Release tasks run after human approval.
+
+The focused `./scripts/test-gate.sh p111-catalog` gate checks production
+admission, frozen bindings, and policy order without starting providers.
 
 ### Historical catalog refresh (2026-09-27)
 
@@ -169,7 +192,7 @@ stage 10 narrows the code-writer selector so docs keep the docs chain.
 Pre-push review has its own chain; side-effecting release agents have none.
 
 Claude/Gemini `effort` and all `temperature` overrides are omitted because
-the current adapters do not forward them. Retained `max_turns` is catalog
+the adapters at that revision did not forward them. Retained `max_turns` is catalog
 metadata, not proof of an enforced provider-call budget. This is a model
 allocation change: it does not change quota pools, implement provider
 entitlements, or fix unrelated lifecycle/output-contract failures.

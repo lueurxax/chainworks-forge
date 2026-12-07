@@ -700,6 +700,7 @@ pub enum GqlProviderFamily {
     Codex,
     Auggie,
     Junie,
+    Antigravity,
     Fixture,
     Unknown,
 }
@@ -711,6 +712,7 @@ pub enum GqlAdapterFamily {
     Codex,
     Auggie,
     Junie,
+    Antigravity,
     Fixture,
     Unknown,
 }
@@ -721,6 +723,7 @@ fn gql_provider_family(s: &str) -> GqlProviderFamily {
         "codex" => GqlProviderFamily::Codex,
         "auggie" => GqlProviderFamily::Auggie,
         "junie" => GqlProviderFamily::Junie,
+        "antigravity" => GqlProviderFamily::Antigravity,
         "fixture" => GqlProviderFamily::Fixture,
         _ => GqlProviderFamily::Unknown,
     }
@@ -732,6 +735,7 @@ fn gql_adapter_family(s: &str) -> GqlAdapterFamily {
         "codex" => GqlAdapterFamily::Codex,
         "auggie" => GqlAdapterFamily::Auggie,
         "junie" => GqlAdapterFamily::Junie,
+        "antigravity" => GqlAdapterFamily::Antigravity,
         "fixture" => GqlAdapterFamily::Fixture,
         _ => GqlAdapterFamily::Unknown,
     }

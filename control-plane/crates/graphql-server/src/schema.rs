@@ -10803,6 +10803,13 @@ mod tests {
             ("historical", "gemini", "gemini", "UNKNOWN", "UNKNOWN"),
             ("test-fixture", "fixture", "fixture", "FIXTURE", "FIXTURE"),
             ("distinct-families", "codex", "junie", "CODEX", "JUNIE"),
+            (
+                "antigravity",
+                "antigravity",
+                "antigravity",
+                "ANTIGRAVITY",
+                "ANTIGRAVITY",
+            ),
         ];
         for (role, provider, adapter, _, _) in cases {
             let mut execution = make_agent_execution(stage.id, role, provider, started_at);

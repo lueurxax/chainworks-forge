@@ -123,6 +123,13 @@ pub struct AcpSessionConfig<'a> {
     /// Required session config options. A send or provider rejection fails
     /// session startup instead of silently falling back to provider defaults.
     pub required_config_options: Vec<(String, String)>,
+    /// Send configured wire values without resolving or approximating labels
+    /// advertised before the option sequence has been applied.
+    pub required_config_options_are_exact: bool,
+
+    /// Some providers accept model and mode in the initial request as extensions
+    /// to ACP. Others select options only after session creation.
+    pub include_model_and_mode_in_session_new: bool,
 
     /// Some ACP providers expose a mode catalog in `session/new` but do not
     /// apply `session/new.params.mode`. For those providers, send
@@ -154,6 +161,8 @@ impl Default for AcpSessionConfig<'_> {
             exact_best_effort_config_options: Vec::new(),
             config_options: Vec::new(),
             required_config_options: Vec::new(),
+            required_config_options_are_exact: false,
+            include_model_and_mode_in_session_new: true,
             set_mode_after_session_new: false,
             permission_grant_debounce: Duration::ZERO,
         }
@@ -169,9 +178,11 @@ pub fn build_session_new_params(
         "mcpServers": mcp_servers_wire_value(&req.mcp_servers)
             .context("ACP: serialize resolved MCP server payloads")?,
         "cwd": effective_cwd,
-        "model": config.model,
-        "mode": config.mode,
     });
+    if config.include_model_and_mode_in_session_new {
+        sn_params["model"] = Value::String(config.model.to_string());
+        sn_params["mode"] = Value::String(config.mode.to_string());
+    }
     if let (Some(extra), Some(base_obj)) = (&config.extra, sn_params.as_object_mut()) {
         if let Some(extra_obj) = extra.as_object() {
             for (k, v) in extra_obj {
@@ -5136,8 +5147,12 @@ impl AcpTransportSession {
         }
 
         for (config_id, value) in &config.required_config_options {
-            let resolved_value = resolve_session_config_option_value(&sn_result, config_id, value)
-                .unwrap_or_else(|| value.to_string());
+            let resolved_value = if config.required_config_options_are_exact {
+                value.clone()
+            } else {
+                resolve_session_config_option_value(&sn_result, config_id, value)
+                    .unwrap_or_else(|| value.to_string())
+            };
             let sco_id = next_id("session-set-required-config-option");
             send_ndjson(
                 &mut stdin,

@@ -20,6 +20,7 @@ enum ProviderAdapterFactory {
         [
             .codexACP: CodexACPProviderAdapter(),
             .claudeACP: ClaudeACPProviderAdapter(),
+            .antigravityACP: AntigravityACPProviderAdapter(),
             .auggie: AuggieProviderAdapter(),
             .junie: JunieProviderAdapter()
         ]
@@ -77,6 +78,8 @@ enum ProviderAdapterSupport {
             familyModels = ["gpt-5.6"]
         case .claudeACP:
             familyModels = ["sonnet", "opus"]
+        case .antigravityACP:
+            familyModels = [ProviderDefaults.defaultModel(for: .antigravityACP)]
         case .auggie:
             familyModels = ["auggie-default"]
         case .junie:
@@ -124,6 +127,29 @@ enum ProviderAdapterSupport {
 }
 
 enum ProcessSupport {
+    // Same order as the control plane's default_provider_path_dirs.
+    nonisolated static func daemonProviderPathDirectories(
+        basePath: String?,
+        homeDirectory: String?
+    ) -> [String] {
+        let inherited = (basePath ?? "").split(separator: ":").map(String.init)
+        let home = homeDirectory.flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+        let defaults = [
+            "\(home)/.local/bin",
+            "\(home)/.cargo/bin",
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "/usr/local/sbin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+        var seen = Set<String>()
+        return (inherited + defaults).filter { seen.insert($0).inserted }
+    }
+
     nonisolated static func which(_ executable: String) -> String? {
         resolveExecutable(executable)
     }

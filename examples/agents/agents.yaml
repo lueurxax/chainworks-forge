@@ -1,6 +1,7 @@
 # Model refresh 2026-09-27; see docs/reference/provider-binding-truth.md.
 # New runs use the sibling pinned matrix; existing snapshots retain their assignments.
 # Claude effort is omitted because its adapter does not forward it.
+# Antigravity account options verified 2026-12-07; see docs/reference/provider-binding-truth.md.
 schema_version: 1
 app:
   name: Chainworks
@@ -13,6 +14,7 @@ app:
   required_providers:
     - codex_acp
     - claude_acp
+    - antigravity_acp
 x_p060_score_weights: &p060_score_weights
   force_include: 5
   stack_matches: 4
@@ -555,6 +557,14 @@ runtime_profiles:
       - permission_callbacks
     transport_kind: acp_stdio
     mcp_realization_path: acp_native
+  antigravity_cli_acp:
+    capability_class: control_capable
+    adapter_family: antigravity_cli_acp
+    requires:
+      - streaming
+      - tools
+    transport_kind: acp_stdio
+    mcp_realization_path: acp_native
   codex_acp:
     capability_class: control_capable
     adapter_family: codex_acp
@@ -705,6 +715,30 @@ backend_profiles:
     mcp:
     - context7
     runtime_profile: claude_agent_acp
+  antigravity_review:
+    provider: antigravity_acp
+    runtime_profile: antigravity_cli_acp
+    model: gemini-4-hydrogen
+    effort: high
+    max_turns: 12
+    structured_output: required
+    mcp: []
+  antigravity_docs:
+    provider: antigravity_acp
+    runtime_profile: antigravity_cli_acp
+    model: gemini-4-hydrogen
+    effort: medium
+    max_turns: 12
+    structured_output: required
+    mcp: []
+  antigravity_ops:
+    provider: antigravity_acp
+    runtime_profile: antigravity_cli_acp
+    model: gemini-4-hydrogen
+    effort: low
+    max_turns: 8
+    structured_output: required
+    mcp: []
   codex_orchestrator_acp:
     provider: codex_acp
     model: gpt-6-sol
@@ -721,6 +755,24 @@ backend_profiles:
     structured_output: required
     mcp: []
     runtime_profile: codex_acp
+  antigravity_builder:
+    provider: antigravity_acp
+    model: gemini-4-hydrogen
+    effort: high
+    max_turns: 24
+    structured_output: required
+    mcp:
+    - context7
+    - xcode
+    runtime_profile: antigravity_cli_acp
+  antigravity_prepush:
+    provider: antigravity_acp
+    model: gemini-4-hydrogen
+    effort: high
+    max_turns: 12
+    structured_output: required
+    mcp: []
+    runtime_profile: antigravity_cli_acp
   astra_orchestrator_critical:
     provider: codex_acp
     model: gpt-6-astra
@@ -1174,9 +1226,9 @@ escalation_policies:
     kind: backend_profile
     backend_profile_id: claude_builder_high
     max_attempts: 1
-  - tier_id: tier_2_astra_builder_critical
+  - tier_id: tier_1_antigravity_builder
     kind: backend_profile
-    backend_profile_id: astra_builder_critical
+    backend_profile_id: antigravity_builder
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1197,9 +1249,9 @@ escalation_policies:
     kind: backend_profile
     backend_profile_id: claude_builder_high
     max_attempts: 1
-  - tier_id: tier_2_astra_builder_critical
+  - tier_id: tier_1_antigravity_builder
     kind: backend_profile
-    backend_profile_id: astra_builder_critical
+    backend_profile_id: antigravity_builder
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1221,9 +1273,9 @@ escalation_policies:
     kind: backend_profile
     backend_profile_id: claude_builder_high
     max_attempts: 1
-  - tier_id: tier_2_astra_builder_critical
+  - tier_id: tier_1_antigravity_builder
     kind: backend_profile
-    backend_profile_id: astra_builder_critical
+    backend_profile_id: antigravity_builder
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1254,6 +1306,25 @@ escalation_policies:
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
+- policy_id: antigravity_reviewer_quota_escalation
+  schema_version: escalation_policy_v1
+  enabled_default: true
+  applies_to:
+    backend_profile_id: antigravity_review
+  max_chain_attempts: 3
+  max_chain_wall_clock_seconds: 7200
+  triggers:
+  - provider_quota_exhausted
+  - transport_failure
+  - contract_output_failure
+  - stale_no_output
+  tiers:
+  - tier_id: tier_0_antigravity_review
+    kind: backend_profile
+    backend_profile_id: antigravity_review
+    max_attempts: 1
+  - tier_id: human_pause
+    kind: pause
 - policy_id: claude_reviewer_quota_escalation
   schema_version: escalation_policy_v1
   enabled_default: true
@@ -1271,9 +1342,9 @@ escalation_policies:
     kind: backend_profile
     backend_profile_id: claude_product_high
     max_attempts: 1
-  - tier_id: tier_2_codex_architect_high
+  - tier_id: tier_1_antigravity_review
     kind: backend_profile
-    backend_profile_id: codex_architect_high
+    backend_profile_id: antigravity_review
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1297,6 +1368,10 @@ escalation_policies:
   - tier_id: tier_1_claude_product_high
     kind: backend_profile
     backend_profile_id: claude_product_high
+    max_attempts: 1
+  - tier_id: tier_2_antigravity_review
+    kind: backend_profile
+    backend_profile_id: antigravity_review
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1351,6 +1426,44 @@ escalation_policies:
   - tier_id: tier_2_astra_audit_critical
     kind: backend_profile
     backend_profile_id: astra_audit_critical
+    max_attempts: 1
+  - tier_id: human_pause
+    kind: pause
+- policy_id: prepush_reviewer_quota_escalation
+  schema_version: escalation_policy_v1
+  enabled_default: true
+  applies_to:
+    backend_profile_id: antigravity_prepush
+  max_chain_attempts: 3
+  max_chain_wall_clock_seconds: 7200
+  triggers:
+  - provider_quota_exhausted
+  - transport_failure
+  - contract_output_failure
+  - stale_no_output
+  tiers:
+  - tier_id: tier_0_antigravity_prepush
+    kind: backend_profile
+    backend_profile_id: antigravity_prepush
+    max_attempts: 1
+  - tier_id: human_pause
+    kind: pause
+- policy_id: docs_guardian_quota_escalation
+  schema_version: escalation_policy_v1
+  enabled_default: true
+  applies_to:
+    backend_profile_id: antigravity_docs
+  max_chain_attempts: 3
+  max_chain_wall_clock_seconds: 7200
+  triggers:
+  - provider_quota_exhausted
+  - transport_failure
+  - contract_output_failure
+  - stale_no_output
+  tiers:
+  - tier_id: tier_0_antigravity_docs
+    kind: backend_profile
+    backend_profile_id: antigravity_docs
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1462,7 +1575,7 @@ agents:
   - id: proposal_reviewer_ux
     title: Proposal Reviewer / UX
     mode: proposal_review.ux
-    backend_profile: ""
+    backend_profile: antigravity_review
     permission_profile: RO_REVIEW
     skill_ref: proposal_review_router_skill
     skill_role: ux_designer
@@ -1504,7 +1617,7 @@ agents:
   - id: proposal_reviewer_ui
     title: Proposal Reviewer / UI
     mode: proposal_review.ui
-    backend_profile: ""
+    backend_profile: antigravity_review
     permission_profile: RO_REVIEW
     skill_ref: proposal_review_router_skill
     skill_role: architect
@@ -1588,7 +1701,7 @@ agents:
   - id: proposal_review_router
     title: Proposal Review Router
     mode: system.routing
-    backend_profile: ""
+    backend_profile: antigravity_ops
     permission_profile: RO_REVIEW
     skill_ref: proposal_review_router_skill
     inputs:
@@ -1631,7 +1744,7 @@ agents:
   - id: proposal_reviewer_macos
     title: Proposal Reviewer / macOS
     mode: proposal_review.macos
-    backend_profile: ""
+    backend_profile: antigravity_review
     permission_profile: RO_REVIEW
     skill_ref: proposal_review_router_skill
     skill_role: ui_designer
@@ -2023,7 +2136,7 @@ agents:
   - id: commit_and_push_to_github
     title: Commit and Push to GitHub
     mode: release_git
-    backend_profile: ""
+    backend_profile: antigravity_ops
     permission_profile: RELEASE_GIT
     skill_ref: github_commit_push
     worktree_policy:
@@ -2054,7 +2167,7 @@ agents:
   - id: prepush_code_reviewer
     title: Pre-push Code Reviewer
     mode: prepush_review
-    backend_profile: ""
+    backend_profile: antigravity_prepush
     permission_profile: RO_PREPUSH_VERIFY
     skill_ref: prepush_review_core
     required_tools:
@@ -2080,7 +2193,7 @@ agents:
   - id: build_archive_and_push_connect
     title: Build Archive and Push to Connect
     mode: release_publish
-    backend_profile: ""
+    backend_profile: antigravity_ops
     permission_profile: RELEASE_PUBLISH
     skill_ref: connect_publisher
     worktree_policy:
@@ -2109,7 +2222,7 @@ agents:
   - id: docs_guardian
     title: Docs Guardian
     mode: docs
-    backend_profile: ""
+    backend_profile: antigravity_docs
     permission_profile: DOC_WRITE
     skill_ref: docs_quality_guardian
     worktree_policy:

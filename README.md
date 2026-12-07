@@ -88,9 +88,10 @@ The current MVP provider set is:
 
 - `Codex`
 - `Claude Code`
+- `Antigravity`
 
-The default catalog currently contains unassigned roles and fails workflow
-admission. The runtime matrix and reference docs list all registered adapters.
+The default catalog requires all three. The runtime matrix and reference docs
+list the optional adapters.
 
 ## Current Status
 
@@ -201,6 +202,7 @@ Chainworks Forge/
 - Xcode `26.3` or newer
 - a configured provider runtime if you want live agent execution (for example, `Codex` or `Claude Code`)
 - provider CLIs and ACP-capable runtimes where required by the selected backend profiles
+- `agy` signed in as the daemon user for the default catalog. See [Antigravity account setup](docs/reference/provider-platform.md#antigravity-account-setup).
 - optional: an approved remote UI host if you need canonical UI smoke or full sign-off gates
 
 ### Clone The Repository

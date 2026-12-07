@@ -145,6 +145,24 @@ struct Proposal079ContractRepairReadbackTests {
         #expect(ev.providerFallback?.result == .accepted)
     }
 
+    @Test("Run detail recognizes Antigravity repair provider and adapter")
+    @MainActor
+    func runDetailRecognizesAntigravityRepairFamilies() throws {
+        let json = P079Fixtures.notAttempted
+            .replacingOccurrences(of: #""provider_family": "codex""#, with: #""provider_family": "antigravity""#)
+            .replacingOccurrences(of: #""adapter_family": "codex""#, with: #""adapter_family": "antigravity""#)
+        let executionJSON = #"{"id":"agent-001","output_contract_repair":\#(json)}"#
+        let execution = try JSONDecoder().decode(
+            P031StageAgentExecutionReadModel.self,
+            from: Data(executionJSON.utf8)
+        )
+        let evidence = try #require(execution.outputContractRepair)
+        #expect(evidence.providerFamily == .antigravity)
+        #expect(evidence.adapterFamily == .antigravity)
+        #expect(evidence.providerFamily.rawValue == "antigravity")
+        #expect(evidence.adapterFamily.rawValue == "antigravity")
+    }
+
     @Test("Run detail preserves unfamiliar repair provider and adapter identifiers")
     @MainActor
     func runDetailPreservesUnfamiliarRepairFamilies() throws {
