@@ -81,10 +81,6 @@
       "reason": "Setup wizard remains outside P031 workflow-truth UI scope."
     },
     {
-      "path": "Chainworks Forge/Views/ForegroundBannerView.swift",
-      "reason": "Global banner component is shared presentation plumbing."
-    },
-    {
       "path": "Chainworks Forge/Views/IdeaListView.swift",
       "reason": "Idea list is outside P031 governed run/stage/artifact/report workflow surfaces."
     },
@@ -147,10 +143,6 @@
     {
       "path": "Chainworks Forge/Views/StartRunSheet.swift",
       "reason": "Start-run sheet remains outside P031 because write controls are removed from governed UI."
-    },
-    {
-      "path": "Chainworks Forge/Views/StrategyBadge.swift",
-      "reason": "Strategy badge is shared diagnostic presentation."
     }
   ],
   "allowed_static_guard_matches": [

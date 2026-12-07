@@ -1120,41 +1120,15 @@ fn python3_fixture_command() -> String {
 fn adapter_test_request(tmp: &tempfile::TempDir, provider: &str) -> acp::ExecutionRequest {
     acp::ExecutionRequest {
         run_id: domain::ids::RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_test".into(),
         attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "test-agent".into(),
         provider: provider.into(),
-        model: None,
-        effort: None,
         workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
         owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..crate::test_requests::execution_request()
     }
 }
 
@@ -5689,3 +5663,8 @@ mod p079_posture_tests {
         );
     }
 }
+
+#[path = "../test-support/request.rs"]
+mod test_requests;
+
+use acp::ExecutionRequest;

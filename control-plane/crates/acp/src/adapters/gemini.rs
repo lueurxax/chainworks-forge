@@ -133,42 +133,20 @@ mod tests {
     fn request_with_meta_root(workspace_root: &str, meta_root: Option<&str>) -> ExecutionRequest {
         ExecutionRequest {
             run_id: RunId::new(),
-            stage_execution_id: None,
             stage_id: "stage".into(),
             attempt_number: 1,
-            agent_execution_id: None,
             agent_id: "docs_guardian".into(),
             provider: "gemini".into(),
-            model: None,
-            effort: None,
             workspace_root: workspace_root.into(),
             prompt: "prompt".into(),
             worktree_root: Some(format!("{workspace_root}/.chainworks/worktrees/impl")),
             worktree_write_enabled: true,
             worktree_strategy: Some("shared_implementation_worktree".into()),
-            expected_output_paths: Vec::new(),
-            expected_outputs: Vec::new(),
-            keep_session_alive: false,
-            reuse_existing_session: false,
-            session_generation_id: None,
-            provider_session_id: None,
-            provider_runtime_home: None,
-            mcp_servers: Vec::new(),
             chainworks_meta_root: meta_root.map(str::to_string),
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
             owner_kind: "stage_execution".to_string(),
-            owner_id: None,
-            origin_stage_id: None,
-            origin_stage_execution_id: None,
-            mediation_record_id: None,
-            toolchain_home: None,
-            toolchain_go_scope_enabled: false,
 
-            approved_metadata_root: None,
-            p079_repair_canonical_paths: None,
-            input_manifest: None,
+            ..crate::test_requests::execution_request()
         }
     }
 

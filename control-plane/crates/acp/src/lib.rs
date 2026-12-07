@@ -821,3 +821,7 @@ pub enum DiscoveredArtifactSourceKind {
     ChainworksOutput,
     ExactPath,
 }
+
+#[cfg(test)]
+#[path = "../test-support/request.rs"]
+mod test_requests;

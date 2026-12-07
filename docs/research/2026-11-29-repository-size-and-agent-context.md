@@ -282,3 +282,13 @@ Starting at 627,821 physical lines, moving coverage to the runtime brought the t
 | Share engine journal and execution paths, SQLite queries and test records | 622,620 | 1,286 | 552,365 |
 
 The DB fixture step retained all 254 tests across 12 targets. The engine step exercises redaction and preservation on all 31 command variants and injects SQLite failures to check journal and lease atomicity. The heartbeat readback queries returned identical rows in 400 before-and-after comparisons.
+
+## Swift, API fixtures and historical evidence, December 7
+
+| Change | Physical lines | Net removed | Code lines |
+| --- | ---: | ---: | ---: |
+| Starting main at `91fbc51` | 622,620 | — | 552,365 |
+| Deduplicate the historical Xcode protocol capture and archive the retired Swift/Goose MVP plan | 617,767 | 4,853 | 547,654 |
+| Remove unreachable Swift components and share GraphQL, MCP and ACP test records | 615,966 | 1,801 | 546,006 |
+
+The capture materializer reconstructs all 220,366 historical bytes and verifies the source and destination SHA-256 values. Domain passed all 394 tests. The retired MVP plan remains available at its pinned revision. For API tests, reverse expansion preserves all fields of 60 records and all 2,220 ordered assertion and panic sites. Swift reachability checks found no constructors or call sites outside the removed components. The remaining GraphQL redaction DTOs decode the original wire fields. Their dedicated accessibility rendering is follow-up work.

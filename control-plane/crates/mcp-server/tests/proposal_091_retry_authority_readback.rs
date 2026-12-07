@@ -51,11 +51,9 @@ async fn seed_retry_authority(pool: &sqlx::SqlitePool) -> (RunId, String) {
             id: idea_id,
             title: "P091 idea".into(),
             body: "Retry authority readback".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await

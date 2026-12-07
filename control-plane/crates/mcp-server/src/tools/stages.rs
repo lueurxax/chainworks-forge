@@ -576,11 +576,9 @@ mod tests {
                 id: idea_id,
                 title: "Test idea".into(),
                 body: "body".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: IdeaStatus::Active,
                 created_at: Utc::now(),
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await
@@ -646,23 +644,16 @@ mod tests {
             ),
             run_id: run_id.to_string(),
             stage_execution_id: Some(completed_stage_id.to_string()),
-            lineage_id: None,
             current_state_id: state_id.into(),
             reason,
             operator_label: "No declarative workflow transition matched".into(),
             status: WorkflowConflictStatus::OperatorConfirmationRequired,
             candidate_transitions: candidates,
             candidate_transition_hash: candidate_hash,
-            advisory_evidence_refs: Vec::new(),
-            lead_agent_id: None,
-            mediation_record_id: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
-            resolved_at: None,
-            superseded_by_conflict_id: None,
-            resolution_record_json: None,
-            terminal_failure_reason: None,
             diagnostic_redaction_tier: "operator_safe".into(),
+            ..crate::test_records::workflow_conflict()
         };
         let conflict_id = conflict.conflict_id.clone();
         workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)

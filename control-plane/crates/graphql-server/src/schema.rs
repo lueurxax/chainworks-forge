@@ -8317,6 +8317,7 @@ fn runtime_event_id(
     format!("rte_{:x}", hasher.finalize())
 }
 
+// boundary-no-op: share test data construction for existing boundary assertions.
 #[cfg(test)]
 mod tests {
     use crate::test_fixtures::artifact_readback::{
@@ -10269,15 +10270,11 @@ mod tests {
                 contract_id: "proposal_markdown_v1".into(),
                 format: ArtifactFormat::Markdown,
                 file_path: "/tmp/proposal.md".into(),
-                checksum_sha256: None,
                 size_bytes: Some(42),
                 provider: "codex".into(),
                 model: Some("gpt-5.5".into()),
                 created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -10825,15 +10822,10 @@ mod tests {
             contract_id: "validation_failure_record".into(),
             format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("validation_failure".into()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         let record = validation_failure_record(
@@ -11221,15 +11213,10 @@ mod tests {
             contract_id: "validation_failure_record".into(),
             format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("validation_failure".into()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         let record = validation_failure_record(
@@ -11937,15 +11924,12 @@ mod tests {
                 contract_id: "release_report_v1".into(),
                 format: ArtifactFormat::Json,
                 file_path: "/tmp/report.json".into(),
-                checksum_sha256: None,
                 size_bytes: Some(64),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -12027,15 +12011,10 @@ mod tests {
                 contract_id: "proposal_markdown_v1".into(),
                 format: ArtifactFormat::Markdown,
                 file_path: artifact_path.to_string_lossy().into_owned(),
-                checksum_sha256: None,
                 size_bytes: Some(24),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -12112,15 +12091,10 @@ mod tests {
                 contract_id: "proposal_markdown_v1".into(),
                 format: ArtifactFormat::Markdown,
                 file_path: artifact_path.to_string_lossy().into_owned(),
-                checksum_sha256: None,
                 size_bytes: Some(29),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -12195,15 +12169,10 @@ mod tests {
                 contract_id: "proposal_markdown_v1".into(),
                 format: ArtifactFormat::Markdown,
                 file_path: artifact_path.to_string_lossy().into_owned(),
-                checksum_sha256: None,
                 size_bytes: Some(payload.len() as i64),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -12291,18 +12260,13 @@ mod tests {
                     contract_id: "proposal_markdown_v1".into(),
                     format: ArtifactFormat::Markdown,
                     file_path: artifact_path.to_string_lossy().into_owned(),
-                    checksum_sha256: None,
                     // Stale discovery metadata can under-report size. The
                     // response budget must be enforced from actual preview
                     // bytes, not only the indexed size.
                     size_bytes: Some(0),
                     provider: "test".into(),
-                    model: None,
                     created_at: Utc::now(),
-                    is_pinned: false,
-                    report_kind: None,
-                    report_version: None,
-                    agent_execution_id: None,
+                    ..crate::test_records::artifact()
                 },
             )
             .await
@@ -12403,15 +12367,10 @@ mod tests {
                     contract_id: "proposal_markdown_v1".into(),
                     format: ArtifactFormat::Markdown,
                     file_path: artifact_path.to_string_lossy().into_owned(),
-                    checksum_sha256: None,
                     size_bytes: Some(payload.len() as i64),
                     provider: "test".into(),
-                    model: None,
                     created_at: Utc::now(),
-                    is_pinned: false,
-                    report_kind: None,
-                    report_version: None,
-                    agent_execution_id: None,
+                    ..crate::test_records::artifact()
                 },
             )
             .await
@@ -12492,15 +12451,12 @@ mod tests {
                 contract_id: "release_report_v1".into(),
                 format: ArtifactFormat::Json,
                 file_path: "/tmp/report.json".into(),
-                checksum_sha256: None,
                 size_bytes: Some(64),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -12905,15 +12861,10 @@ mod tests {
             contract_id: "validation_failure_record".into(),
             format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("validation_failure".into()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         let record = validation_failure_record(
@@ -13322,11 +13273,9 @@ mod tests {
                 id: idea_id,
                 title: "P050 GraphQL proof".into(),
                 body: "body".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: IdeaStatus::Active,
                 created_at: Utc::now(),
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await
@@ -14450,15 +14399,12 @@ mod tests {
                     .join("report.json")
                     .to_string_lossy()
                     .into_owned(),
-                checksum_sha256: None,
                 size_bytes: Some(64),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -14478,15 +14424,10 @@ mod tests {
                     contract_id: "proposal_markdown_v1".into(),
                     format: ArtifactFormat::Markdown,
                     file_path: path.to_string_lossy().into_owned(),
-                    checksum_sha256: None,
                     size_bytes: Some(P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES as i64),
                     provider: "test".into(),
-                    model: None,
                     created_at: Utc::now(),
-                    is_pinned: false,
-                    report_kind: None,
-                    report_version: None,
-                    agent_execution_id: None,
+                    ..crate::test_records::artifact()
                 },
             )
             .await
@@ -14505,15 +14446,10 @@ mod tests {
                 contract_id: "proposal_markdown_v1".into(),
                 format: ArtifactFormat::Markdown,
                 file_path: outside_path.to_string_lossy().into_owned(),
-                checksum_sha256: None,
                 size_bytes: Some(16),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -14654,15 +14590,12 @@ mod tests {
                 contract_id: "release_report_v1".into(),
                 format: ArtifactFormat::Json,
                 file_path: "/tmp/release-report.json".into(),
-                checksum_sha256: None,
                 size_bytes: Some(128),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await

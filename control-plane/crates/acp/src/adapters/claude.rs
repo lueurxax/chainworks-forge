@@ -276,7 +276,6 @@ mod tests {
 
     fn request(provider_session_id: Option<&str>) -> ExecutionRequest {
         ExecutionRequest {
-            agent_execution_id: None,
             run_id: RunId::new(),
             stage_execution_id: Some("stage-exec".to_string()),
             stage_id: "implementation".to_string(),
@@ -284,34 +283,13 @@ mod tests {
             agent_id: "code_writer".to_string(),
             provider: "claude".to_string(),
             model: Some("fixture-model".to_string()),
-            effort: None,
             workspace_root: "/tmp/workspace".to_string(),
             prompt: "prompt".to_string(),
-            worktree_root: None,
-            worktree_write_enabled: false,
-            worktree_strategy: None,
-            expected_output_paths: Vec::new(),
-            expected_outputs: Vec::new(),
-            keep_session_alive: false,
-            reuse_existing_session: false,
-            session_generation_id: None,
             provider_session_id: provider_session_id.map(str::to_string),
-            provider_runtime_home: None,
-            mcp_servers: Vec::new(),
-            chainworks_meta_root: None,
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
             owner_kind: "stage_execution".to_string(),
             owner_id: Some("stage-exec".to_string()),
-            origin_stage_id: None,
-            origin_stage_execution_id: None,
-            mediation_record_id: None,
-            toolchain_home: None,
-            toolchain_go_scope_enabled: false,
-            approved_metadata_root: None,
-            p079_repair_canonical_paths: None,
-            input_manifest: None,
+            ..crate::test_requests::execution_request()
         }
     }
 

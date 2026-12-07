@@ -339,11 +339,9 @@ async fn p058_sec004_non_operator_summary_excludes_dominant_pause_reason() {
             id: idea_id,
             title: "sec004 test".into(),
             body: "authz".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -426,11 +424,9 @@ async fn p058_sec001_run_resource_agent_cannot_see_snapshot_fields() {
             id: idea_id,
             title: "sec001 run-resource test".into(),
             body: "escalation policy leak prevention".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await

@@ -3805,15 +3805,11 @@ mod tests {
             contract_id: "run_report".into(),
             format: ArtifactFormat::Json,
             file_path: "/tmp/p082-run-report.json".into(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("run_report".into()),
             report_version: Some(1),
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
 
         let value = tools::reports::artifact_report_json(
@@ -3855,15 +3851,10 @@ mod tests {
             contract_id: "validation_failure_record".into(),
             format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("validation_failure".into()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         validation::insert(
@@ -3983,15 +3974,11 @@ mod tests {
                 contract_id: "failed_stage_evidence".into(),
                 format: ArtifactFormat::Json,
                 file_path: payload_path.to_string_lossy().to_string(),
-                checksum_sha256: None,
-                size_bytes: None,
                 provider: "system".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("failed_stage_evidence".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await

@@ -107,15 +107,11 @@ async fn proposal_057_runs_get_exposes_canonical_artifact_contract_parity() {
             raw_path: "review/prepush.json".into(),
             raw_status: "PASS_WITH_NOTES".into(),
             generation_id: "gen-runs-get".into(),
-            source_agent_execution_id: None,
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement:
                 domain::agent::AgentOutputSettlement::ValidOutputsFromFailedExecution,
             partial: true,
             warnings: vec!["accepted by degraded-output policy".into()],
+            ..crate::test_records::artifact_generation()
         },
     )
     .await
@@ -363,14 +359,8 @@ async fn artifacts_override_contract_attaches_ambient_mcp_request_id_to_journal(
             raw_path: "review/audit.json".into(),
             raw_status: "needs_code_fixes".into(),
             generation_id: "gen-1".into(),
-            source_agent_execution_id: None,
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
+            ..crate::test_records::artifact_generation()
         },
     )
     .await
@@ -419,3 +409,6 @@ async fn artifacts_override_contract_attaches_ambient_mcp_request_id_to_journal(
          into command_journal.request_id via mcp_caller"
     );
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
