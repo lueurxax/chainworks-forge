@@ -200,7 +200,7 @@ nonisolated enum InitialFailureClass: Codable, Sendable, Equatable {
 // MARK: - Adapter and provider family
 
 nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
-    case codex, claude, junie, auggie, fixture
+    case codex, claude, junie, auggie, antigravity, fixture
     case unknownDiagnostic(String)
 
     var rawValue: String {
@@ -209,6 +209,7 @@ nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
         case .claude: return "claude"
         case .junie: return "junie"
         case .auggie: return "auggie"
+        case .antigravity: return "antigravity"
         case .fixture: return "fixture"
         case .unknownDiagnostic(let raw): return raw
         }
@@ -221,6 +222,7 @@ nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
         case "claude": self = .claude
         case "junie": self = .junie
         case "auggie": self = .auggie
+        case "antigravity": self = .antigravity
         case "fixture": self = .fixture
         default: self = .unknownDiagnostic(raw)
         }
@@ -233,7 +235,7 @@ nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
 }
 
 nonisolated enum OutputContractProviderFamily: Codable, Sendable, Equatable {
-    case codex, claude, junie, auggie, fixture
+    case codex, claude, junie, auggie, antigravity, fixture
     case unknownDiagnostic(String)
 
     var rawValue: String {
@@ -242,6 +244,7 @@ nonisolated enum OutputContractProviderFamily: Codable, Sendable, Equatable {
         case .claude: return "claude"
         case .junie: return "junie"
         case .auggie: return "auggie"
+        case .antigravity: return "antigravity"
         case .fixture: return "fixture"
         case .unknownDiagnostic(let raw): return raw
         }
@@ -254,6 +257,7 @@ nonisolated enum OutputContractProviderFamily: Codable, Sendable, Equatable {
         case "claude": self = .claude
         case "junie": self = .junie
         case "auggie": self = .auggie
+        case "antigravity": self = .antigravity
         case "fixture": self = .fixture
         default: self = .unknownDiagnostic(raw)
         }

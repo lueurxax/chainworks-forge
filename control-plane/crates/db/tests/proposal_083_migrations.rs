@@ -1385,6 +1385,19 @@ fn p083_metric_domain_conformance_valid_labels_do_not_collapse() {
         "provider=claude must not collapse to unknown"
     );
 
+    let key = "provider_session_lifecycle_total:provider=antigravity,lifecycle_state=live";
+    let before = get_counter(key);
+    record_p083_provider_session_lifecycle("antigravity", "live");
+    assert_eq!(get_counter(key), before + 1);
+
+    record_p083_provider_session_lifecycle("unknown-provider", "live");
+    assert_eq!(
+        get_counter(
+            "provider_session_lifecycle_total:provider=unknown-provider,lifecycle_state=live"
+        ),
+        0
+    );
+
     let key = "command_idempotency_lease_acquire_total:command=runs.cancel,outcome=acquired";
     let before = get_counter(key);
     record_p083_command_idempotency_lease_acquire("runs.cancel", "acquired");

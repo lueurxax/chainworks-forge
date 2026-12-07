@@ -17,6 +17,7 @@ enum MVPBoundaryPolicy {
     static let canonicalProviderFamilies: Set<String> = [
         "codex_acp",
         "claude_acp",
+        "antigravity_acp",
         "auggie",
         "junie",
     ]
@@ -25,6 +26,7 @@ enum MVPBoundaryPolicy {
     static let providerLabels: [String: String] = [
         "codex_acp": "Codex ACP",
         "claude_acp": "Claude ACP",
+        "antigravity_acp": "Antigravity",
         "auggie": "Auggie",
         "junie": "Junie",
     ]

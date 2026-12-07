@@ -12,14 +12,16 @@ pub enum ProviderFamily {
     Codex,
     Auggie,
     Junie,
+    Antigravity,
 }
 
 impl ProviderFamily {
-    pub const ALL: [ProviderFamily; 4] = [
+    pub const ALL: [ProviderFamily; 5] = [
         ProviderFamily::Claude,
         ProviderFamily::Codex,
         ProviderFamily::Auggie,
         ProviderFamily::Junie,
+        ProviderFamily::Antigravity,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -28,6 +30,7 @@ impl ProviderFamily {
             ProviderFamily::Codex => "codex",
             ProviderFamily::Auggie => "auggie",
             ProviderFamily::Junie => "junie",
+            ProviderFamily::Antigravity => "antigravity",
         }
     }
 
@@ -42,6 +45,9 @@ impl ProviderFamily {
             }
             "auggie" | "auggie_acp" => Ok(ProviderFamily::Auggie),
             "junie" | "junie_acp" => Ok(ProviderFamily::Junie),
+            "antigravity" | "antigravity_acp" | "antigravity_cli_acp" => {
+                Ok(ProviderFamily::Antigravity)
+            }
             _ => Err(UnknownProviderFamily {
                 alias: raw.to_string(),
             }),
@@ -100,6 +106,7 @@ impl InvokeAgentCapacityConfig {
             (ProviderFamily::Codex, 10),
             (ProviderFamily::Auggie, 1),
             (ProviderFamily::Junie, 1),
+            (ProviderFamily::Antigravity, 4),
         ])
     }
 
@@ -153,6 +160,17 @@ mod tests {
                 expected.as_str()
             );
         }
+    }
+
+    #[test]
+    fn p111_antigravity_has_its_own_scheduled_family() {
+        for alias in ["antigravity", "antigravity_acp", "antigravity_cli_acp"] {
+            let family = ProviderFamily::resolve(alias).unwrap();
+            assert_eq!(family.as_str(), "antigravity");
+            assert!(ProviderFamily::ALL.contains(&family));
+            assert_eq!(InvokeAgentCapacityConfig::default().provider_cap(family), 4);
+        }
+        assert!(ProviderFamily::resolve("gemini_acp").is_err());
     }
 
     #[test]

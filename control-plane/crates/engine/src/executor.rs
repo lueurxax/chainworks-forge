@@ -14396,46 +14396,13 @@ impl BackgroundExecutor {
                                             Some(domain::validation::ValidationFailureClass::ProviderModeMismatch) => "provider_mode_mismatch",
                                             _ => "output_contract_mismatch",
                                         };
-                                        let provider_lower = provider.to_lowercase();
-                                        // SEC-P079-MED-006: track whether the provider string is a
-                                        // recognized canonical value. Unknown provider names must not
-                                        // inherit the fixture/enforced posture; they are forced
-                                        // advisory-only (fail-closed) below.
-                                        let p079_unknown_provider = !matches!(
-                                            provider_lower.as_str(),
-                                            "claude"
-                                                | "claude-code"
-                                                | "anthropic"
-                                                | "codex"
-                                                | "openai"
-                                                | "junie"
-                                                | "auggie"
-                                                | "fixture"
-                                                | "test"
-                                                | "mock"
-                                        );
-                                        let provider_family = match provider_lower.as_str() {
-                                            "claude" | "claude-code" | "anthropic" => "claude",
-                                            "codex" | "openai" => "codex",
-                                            "junie" => "junie",
-                                            "auggie" => "auggie",
-                                            // Unknown providers: DB requires a valid CHECK value,
-                                            // but advisory posture is forced below so repair
-                                            // dispatch never proceeds.
-                                            _ => "fixture",
-                                        };
-                                        // SEC-P079-001: record whether this provider's session runs in
-                                        // enforcement-capable mode. All current providers (codex, claude,
-                                        // junie, auggie) use full-access/bypassPermissions, so
-                                        // permission enforcement is advisory only — the transport posture
-                                        // intercepts only voluntary permission requests.
-                                        // SEC-P079-MED-006: unknown providers are also forced advisory
-                                        // (fail-closed) to prevent bypass via unrecognized provider aliases.
-                                        // Assigned to the outer variable so the dispatch gate can read it.
-                                        p079_permission_enforcement_advisory = p079_unknown_provider
-                                            || !p079_provider_supports_enforced_permissions(
-                                                provider_family,
-                                            );
+                                        let provider_family = p079_repair_provider_family(&provider);
+                                        // SEC-P079-001/MED-006: only the fixture has enforceable permissions.
+                                        // An unrecognized provider must never inherit its enforcement posture.
+                                        p079_permission_enforcement_advisory = provider_family
+                                            .is_none_or(|family| !p079_provider_supports_enforced_permissions(family));
+                                        // Unknown families use the legacy CHECK-compatible storage value.
+                                        let provider_family = provider_family.unwrap_or("fixture");
                                         let now_ts = chrono::Utc::now().to_rfc3339();
                                         let required_outputs_json = serde_json::to_string(
                                             &declared_outputs.iter().map(|o| serde_json::json!({
@@ -15047,11 +15014,9 @@ impl BackgroundExecutor {
                                                 break 'p079_repair_dispatch;
                                             }
                                             // SEC-P079-001: fail-closed permission posture guard.
-                                            // When the provider runs with full-access or bypassPermissions
-                                            // (all current production providers), the ACP transport can only
-                                            // intercept voluntary session/request_permission messages — it
-                                            // cannot prevent direct file writes. Repair is blocked until the
-                                            // runtime provides enforceable server-side restrictions.
+                                            // Current production adapters can intercept voluntary ACP
+                                            // permission requests. Repair requires enforceable runtime
+                                            // restrictions on direct filesystem, tool, and network access.
                                             if p079_permission_enforcement_advisory {
                                                 // advisory_posture_not_enforceable: production same-session repair
                                                 // is blocked until the provider runtime exposes server-side
@@ -15061,8 +15026,7 @@ impl BackgroundExecutor {
                                                     stage_id = %stage_id,
                                                     agent_execution_id = %agent_exec_id,
                                                     "P079 repair dispatch: advisory_posture_not_enforceable — \
-                                                     provider runs with full-access/bypassPermissions; enforceable \
-                                                     sandbox required before production repair dispatch \
+                                                     enforceable runtime restrictions required before repair dispatch \
                                                      (SEC-P079-HIGH-003)"
                                                 );
                                                 if let Some(ref attempt_id) = p079_repair_attempt_id
@@ -23362,13 +23326,21 @@ fn p079_replace_case_insensitive(s: &str, pattern: &str, replacement: &str) -> S
     result
 }
 
+fn p079_repair_provider_family(provider: &str) -> Option<&'static str> {
+    match provider.to_ascii_lowercase().as_str() {
+        "claude-code" | "anthropic" => Some("claude"),
+        "openai" => Some("codex"),
+        "fixture" | "test" | "mock" => Some("fixture"),
+        _ => ProviderFamily::resolve(provider).ok().map(ProviderFamily::as_str),
+    }
+}
+
 /// P079 SEC-P079-001: returns true only for providers that support an OS-level or
 /// ACP-level enforced restricted permission mode for repair turns.
 ///
 /// The `"fixture"` family is deterministic/controlled and never writes outside its
 /// declared output paths, so it qualifies as "enforced" for test purposes. All
-/// production providers (codex, claude, junie, auggie) use full-access or
-/// bypassPermissions — the transport posture can only intercept voluntary
+/// production adapters use advisory permissions. The transport can only intercept voluntary
 /// `session/request_permission` messages; it cannot block direct file writes.
 ///
 /// Advisory-only permission posture is not an enforceable sandbox. Until a provider
@@ -32200,7 +32172,7 @@ plain progress line without gate evidence";
     #[test]
     fn p079_provider_supports_enforced_permissions_returns_false_for_production_providers() {
         // SEC-P079-001: no production provider supports enforced permissions; all are advisory-only.
-        for provider in &["claude", "codex", "junie", "auggie"] {
+        for provider in &["claude", "codex", "junie", "auggie", "antigravity"] {
             assert!(
                 !p079_provider_supports_enforced_permissions(provider),
                 "Provider '{provider}' should return false (advisory-only) until enforcement is implemented"

@@ -419,3 +419,289 @@ async fn proposal_079_blocked_unsafe_continuation_rejected_by_schema() {
         "blocked_unsafe_continuation must be rejected by final_output_settlement CHECK constraint (EXTRA-003)"
     );
 }
+
+fn antigravity_event(run_id: RunId, stage_id: StageExecutionId) -> OutputContractRepairEventRow {
+    let mut event = make_event_row(run_id, stage_id, AgentExecutionId::new());
+    event.provider_family = "antigravity".into();
+    event.adapter_family = "antigravity".into();
+    event
+}
+
+async fn insert_and_read_antigravity_repair(
+    pool: &sqlx::SqlitePool,
+    run_id: RunId,
+    stage_id: StageExecutionId,
+) {
+    let mut event = antigravity_event(run_id, stage_id);
+    let agent_id: AgentExecutionId = event.agent_execution_id.parse().unwrap();
+    let lease = make_lease_row(&event.repair_attempt_id, run_id, stage_id, agent_id);
+    event.lease_id = Some(lease.lease_key.clone());
+
+    ocr_repo::insert_repair_event_and_lease(pool, &event, &lease)
+        .await
+        .expect("atomic Antigravity event and lease insert");
+
+    let stored = ocr_repo::get_repair_event_by_repair_attempt_id(pool, &event.repair_attempt_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.provider_family, "antigravity");
+    assert_eq!(stored.adapter_family, "antigravity");
+    assert_eq!(stored.lease_id.as_deref(), Some(lease.lease_key.as_str()));
+    let stored_lease = ocr_repo::get_lease_by_key(pool, &lease.lease_key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored_lease.repair_event_id, stored.repair_attempt_id);
+    assert_eq!(
+        stored_lease.parent_agent_execution_id,
+        stored.agent_execution_id
+    );
+
+    // Reusing an existing lease key fails on the second insert and rolls back
+    // the new event. The previous event+lease pair remains intact.
+    let mut conflicting_event = antigravity_event(run_id, stage_id);
+    let mut conflicting_lease = lease;
+    conflicting_lease.repair_event_id = conflicting_event.repair_attempt_id.clone();
+    conflicting_lease.parent_agent_execution_id = conflicting_event.agent_execution_id.clone();
+    conflicting_event.lease_id = Some(conflicting_lease.lease_key.clone());
+    assert!(
+        ocr_repo::insert_repair_event_and_lease(pool, &conflicting_event, &conflicting_lease)
+            .await
+            .is_err()
+    );
+    assert!(ocr_repo::get_repair_event_by_repair_attempt_id(
+        pool,
+        &conflicting_event.repair_attempt_id
+    )
+    .await
+    .unwrap()
+    .is_none());
+}
+
+#[tokio::test]
+async fn p111_fresh_schema_records_true_antigravity_identity_atomically() {
+    let pool = setup_db().await;
+    let (run_id, stage_id) = seed_run(&pool).await;
+    insert_and_read_antigravity_repair(&pool, run_id, stage_id).await;
+
+    for (provider, adapter) in [("unknown", "antigravity"), ("antigravity", "unknown")] {
+        let mut event = antigravity_event(run_id, stage_id);
+        event.provider_family = provider.into();
+        event.adapter_family = adapter.into();
+        assert!(ocr_repo::insert_repair_event(&pool, &event).await.is_err());
+    }
+}
+
+async fn repair_indexes_and_triggers(pool: &sqlx::SqlitePool) -> Vec<(String, Option<String>)> {
+    sqlx::query_as(
+        "SELECT name, sql FROM sqlite_schema WHERE tbl_name GLOB 'output_contract_repair_*' \
+         AND type IN ('index', 'trigger') ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn p111_assert_linked_history_survives_upgrade(use_production_preflight: bool) {
+    use db::migrate::{run_preflight, MIGRATOR};
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p111-upgrade.sqlite");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true)
+                .foreign_keys(true)
+                .journal_mode(SqliteJournalMode::Wal),
+        )
+        .await
+        .unwrap();
+    MIGRATOR.run_to(102, &pool).await.unwrap();
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .unwrap();
+
+    let (run_id, stage_id) = seed_run(&pool).await;
+    let parent_id = AgentExecutionId::new();
+    let mut event = make_event_row(run_id, stage_id, parent_id);
+    let mut lease = make_lease_row(&event.repair_attempt_id, run_id, stage_id, parent_id);
+    lease.lease_kind = LeaseKind::Fallback;
+    event.lease_id = Some(lease.lease_key.clone());
+    ocr_repo::insert_repair_event_and_lease(&pool, &event, &lease)
+        .await
+        .unwrap();
+    let child_id = AgentExecutionId::new().to_string();
+    ocr_repo::insert_fallback_parent_link(
+        &pool,
+        &domain::output_contract_repair::FallbackParentLink {
+            fallback_agent_execution_id: child_id.clone(),
+            parent_failed_agent_execution_id: parent_id.to_string(),
+            repair_event_id: event.repair_attempt_id.clone(),
+            lease_key: lease.lease_key.clone(),
+            fallback_packet_hash: "original-packet-hash".into(),
+            fallback_principal_id: "original-principal".into(),
+            fallback_principal_capability_hash: "original-capability-hash".into(),
+            fallback_result: Some("accepted".into()),
+            created_at: event.created_at.clone(),
+            updated_at: event.updated_at.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let schema_objects = repair_indexes_and_triggers(&pool).await;
+
+    if use_production_preflight {
+        let outcome = run_preflight(&format!("sqlite://{}", path.display()), None)
+            .await
+            .unwrap();
+        assert_eq!(outcome.schema_version, 103);
+        assert!(outcome.backup_path.unwrap().is_file());
+    } else {
+        MIGRATOR.run(&pool).await.unwrap();
+    }
+
+    assert_eq!(repair_indexes_and_triggers(&pool).await, schema_objects);
+    let linked: (String, String, String, String, String, String, String) = sqlx::query_as(
+        "SELECT e.repair_attempt_id, e.provider_family, e.adapter_family, l.lease_key, \
+                f.fallback_agent_execution_id, f.parent_failed_agent_execution_id, f.fallback_packet_hash \
+         FROM output_contract_repair_events e \
+         JOIN output_contract_repair_leases l ON l.repair_event_id=e.repair_attempt_id AND l.lease_key=e.lease_id \
+         JOIN output_contract_repair_fallback_parent_links f ON f.repair_event_id=e.repair_attempt_id AND f.lease_key=l.lease_key",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        linked,
+        (
+            event.repair_attempt_id,
+            "gemini".into(),
+            "gemini".into(),
+            lease.lease_key,
+            child_id,
+            parent_id.to_string(),
+            "original-packet-hash".into()
+        )
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "ok"
+    );
+
+    // Reuse the pool that was open at v102, including for the production
+    // path where the schema change is made by a different connection.
+    insert_and_read_antigravity_repair(&pool, run_id, stage_id).await;
+}
+
+#[tokio::test]
+async fn p111_upgrade_preserves_linked_gemini_history_with_foreign_keys_enabled() {
+    p111_assert_linked_history_survives_upgrade(false).await;
+}
+
+#[tokio::test]
+async fn p111_preflight_upgrade_preserves_linked_gemini_history() {
+    p111_assert_linked_history_survives_upgrade(true).await;
+}
+
+#[tokio::test]
+async fn p111_upgrade_rejects_an_unrecognized_original_family_constraint() {
+    use db::migrate::MIGRATOR;
+
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    MIGRATOR.run_to(102, &pool).await.unwrap();
+
+    // Simulate a v102 database with a locally modified CHECK and a normal
+    // SQLx tracker. Migration 103 must fail instead of recording a no-op.
+    sqlx::raw_sql(
+        "PRAGMA writable_schema = ON; \
+         UPDATE sqlite_schema SET sql = replace(sql, \
+            'adapter_family IN (''codex'',''claude'',''gemini'',''junie'',''auggie'',''fixture'')', \
+            'adapter_family IN (''codex'',''claude'',''gemini'',''junie'',''auggie'',''fixture'',''custom'')') \
+         WHERE type = 'table' AND name = 'output_contract_repair_events'; \
+         PRAGMA writable_schema = RESET;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let table_sql = "SELECT sql FROM sqlite_schema WHERE name = 'output_contract_repair_events'";
+    let original: String = sqlx::query_scalar(table_sql)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(original.contains("'custom'"));
+
+    let err = MIGRATOR.run(&pool).await.unwrap_err();
+    assert!(
+        err.to_string().contains("expected_p079_family_checks"),
+        "{err}"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(table_sql)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        original
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT max(version) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        102
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("PRAGMA writable_schema")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn p111_p079_metrics_record_antigravity_as_a_bounded_provider_label() {
+    use db::metrics::{get_counter_with_label, record_p079_output_repair_attempt};
+
+    let metric = "p079_output_repair_attempt_total";
+    record_p079_output_repair_attempt("unknown-provider", "output_contract_mismatch");
+    record_p079_output_repair_attempt("antigravity", "output_contract_mismatch");
+    assert_eq!(
+        get_counter_with_label(
+            metric,
+            "provider_family=antigravity,initial_failure_class=output_contract_mismatch"
+        ),
+        1
+    );
+    assert_eq!(
+        get_counter_with_label(
+            metric,
+            "provider_family=other,initial_failure_class=output_contract_mismatch"
+        ),
+        1
+    );
+}

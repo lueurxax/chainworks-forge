@@ -2084,11 +2084,33 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
 
 #[tokio::test]
 async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_provider() {
+    check_provider_cap("claude", "claude_acp", "claude_agent_acp", 1).await;
+}
+
+#[tokio::test]
+async fn p111_antigravity_provider_cap_blocks_its_fifth_assignment() {
+    let family = ProviderFamily::resolve("antigravity_acp").unwrap();
+    let capacity = DomainInvokeAgentCapacityConfig::default().provider_cap(family);
+    assert_eq!(capacity, 4);
+    check_provider_cap(
+        "antigravity",
+        "antigravity_acp",
+        "antigravity_cli_acp",
+        capacity,
+    )
+    .await;
+}
+
+async fn check_provider_cap(
+    family: &str,
+    running_provider: &str,
+    pending_provider: &str,
+    provider_cap: usize,
+) {
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
-    let running_claude_stage = StageExecutionId::new();
-    let pending_claude_stage = StageExecutionId::new();
+    let pending_capped_stage = StageExecutionId::new();
     let pending_codex_stage = StageExecutionId::new();
 
     ideas::insert(
@@ -2110,28 +2132,36 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
         .await
         .unwrap();
     for (stage_execution_id, stage_id) in [
-        (running_claude_stage, "running_claude"),
-        (pending_claude_stage, "pending_claude"),
+        (pending_capped_stage, "pending_capped"),
         (pending_codex_stage, "pending_codex"),
     ] {
         stages::insert(&pool, &make_stage(run_id, stage_execution_id, stage_id))
             .await
             .unwrap();
     }
-    agent_executions::insert(
-        &pool,
-        &make_running_execution(running_claude_stage, "claude_acp"),
-    )
-    .await
-    .unwrap();
+    for index in 0..provider_cap {
+        let running_stage = StageExecutionId::new();
+        stages::insert(
+            &pool,
+            &make_stage(run_id, running_stage, &format!("running_provider_{index}")),
+        )
+        .await
+        .unwrap();
+        agent_executions::insert(
+            &pool,
+            &make_running_execution(running_stage, running_provider),
+        )
+        .await
+        .unwrap();
+    }
     work_items::enqueue(
         &pool,
         &make_invoke_work_item(
-            "claude-pending",
+            "provider-capped-pending",
             run_id,
-            pending_claude_stage,
-            "pending_claude",
-            "claude_agent_acp",
+            pending_capped_stage,
+            "pending_capped",
+            pending_provider,
             -2,
         ),
     )
@@ -2155,13 +2185,13 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
         max_active_total: 6,
         max_active_per_run: 10,
         max_active_xcode_mcp: 4,
-        provider_caps: HashMap::from([("claude".into(), 1), ("codex".into(), 3)]),
+        provider_caps: HashMap::from([(family.into(), provider_cap), ("codex".into(), 3)]),
     };
 
     let claimed = claim_next_invoke_agent_with_start_with_capacity(&pool, &capacity)
         .await
         .unwrap()
-        .expect("codex should still be claimable while claude is at cap");
+        .expect("codex should be claimable while the other provider is at capacity");
 
     assert_eq!(claimed.work_item_id, "codex-pending");
 
@@ -2169,8 +2199,8 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
         .await
         .unwrap();
     assert!(
-        pending.iter().any(|item| item.id == "claude-pending"),
-        "provider-capped Claude item should remain pending"
+        pending.iter().any(|item| item.id == "provider-capped-pending"),
+        "provider-capped item should remain pending"
     );
     assert!(
         !pending.iter().any(|item| item.id == "codex-pending"),
@@ -2187,7 +2217,7 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
     let summaries = scheduler::list_queue_summaries(&pool).await.unwrap();
     assert!(
         summaries.iter().any(|summary| {
-            summary.provider_family.as_deref() == Some("claude")
+            summary.provider_family.as_deref() == Some(family)
                 && summary.top_reason == "provider_capacity"
                 && summary.global_queue_depth == 1
         }),

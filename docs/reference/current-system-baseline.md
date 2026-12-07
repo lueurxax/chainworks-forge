@@ -178,6 +178,7 @@ The current MVP provider families are:
 2. `codex`
 3. `auggie`
 4. `junie`
+5. `antigravity`
 
 That provider set is baseline truth across settings, run start, binding freeze, diagnostics, and sign-off.
 

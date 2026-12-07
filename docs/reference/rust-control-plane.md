@@ -388,20 +388,21 @@ Legacy recursive broad discovery is post-prompt only, disabled by default, and r
 
 Each provider adapter specifies an `AcpSessionConfig` with:
 
-| Field | Claude | Codex | Auggie / Junie |
-|---|---|---|---|
-| `model` | `"default"` | `"o4-mini"` | varies |
-| `mode` | `"bypassPermissions"` | `"full-access"` | `"bypassPermissions"` |
-| `extra` | `_meta.claudeCode.options` | `None` | `None` |
+| Field | Claude | Codex | Auggie / Junie | Antigravity |
+|---|---|---|---|---|
+| `model` | `"default"` | `"o4-mini"` | varies | Configured through the ACP `model` option |
+| `mode` | `"bypassPermissions"` | `"full-access"` | `"bypassPermissions"` | CLI default |
+| `extra` | `_meta.claudeCode.options` | `None` | `None` | `None` |
 
 ### Registered adapters
 
-The `AcpRuntimeManager` (`crates/acp/src/manager.rs`) pre-registers four adapters:
+The `AcpRuntimeManager` (`crates/acp/src/manager.rs`) pre-registers five adapters:
 
 | Adapter | Provider name | Binary env var |
 |---|---|---|
 | `ClaudeAgentAdapter` | `claude` | `CHAINWORKS_CLAUDE_ACP_BINARY` |
 | `CodexAdapter` | `codex` | `CHAINWORKS_CODEX_ACP_BINARY` |
+| `AntigravityAdapter` | `antigravity` | `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` |
 | `AuggieAdapter` | `auggie` | `CHAINWORKS_AUGGIE_ACP_BINARY` |
 | `JunieAdapter` | `junie` | `CHAINWORKS_JUNIE_ACP_BINARY` |
 
@@ -472,8 +473,8 @@ work rather than by adding external infrastructure:
 - 10 active runs are allowed only when executor backpressure keeps active agent executions bounded.
 - Active run count is not active agent execution count; surplus agent work remains queued.
 - Active execution target: 20 total.
-- Default provider caps: Codex 10, Claude 8, Auggie 1, Junie 1.
-- Provider aliases are normalized to canonical families: `claude`, `codex`, `auggie`, `junie`.
+- Default provider caps are Codex 10, Claude 8, Antigravity 4, Auggie 1, and Junie 1.
+- Provider aliases are normalized to canonical families `claude`, `codex`, `antigravity`, `auggie`, and `junie`.
 - Capacity pressure leaves work pending/backpressured; capacity alone must not mark work failed.
 - Capacity state is durable, visible to operators, and supports backpressure alerts via GraphQL subscriptions and MCP notifications.
 
@@ -791,7 +792,7 @@ The executor uses a capacity-aware claim/start gate for `InvokeAgent`: it checks
 provider, and per-run active execution caps before mutating ownership, and leaves
 capacity-blocked work pending.
 
-- **Default Caps**: Global 20, per-run 4, Claude 8, Codex 10, Auggie 1, Junie 1.
+- **Default caps** are 20 globally and 4 per Run. Provider caps are Claude 8, Codex 10, Antigravity 4, Auggie 1, and Junie 1.
 - **Junie Preflight Boundary**: Junie `code_writer` rows with
   `runtime_preflight_provider_launched=false` do not consume provider capacity;
   the ACP provider launch gate persists launch state after preflight and before
@@ -876,6 +877,7 @@ Provider binary paths (required when executing agents):
 
 - `CHAINWORKS_CLAUDE_ACP_BINARY` -- path to Claude Agent ACP binary
 - `CHAINWORKS_CODEX_ACP_BINARY` -- path to Codex ACP binary
+- `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` overrides the Antigravity executable. The default is `agy`.
 - `CHAINWORKS_AUGGIE_ACP_BINARY` -- path to Auggie ACP binary
 - `CHAINWORKS_JUNIE_ACP_BINARY` -- path to Junie ACP binary
 

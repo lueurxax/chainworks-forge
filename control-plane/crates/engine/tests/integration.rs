@@ -13896,6 +13896,17 @@ sys.exit(0)
 #[cfg(unix)]
 #[tokio::test]
 async fn invoke_agent_repairs_missing_required_output_in_same_live_session() {
+    check_output_contract_repair("fixture", "fixture").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn p111_antigravity_invalid_output_preserves_family_and_skips_repair() {
+    check_output_contract_repair("antigravity_acp", "antigravity").await;
+}
+
+#[cfg(unix)]
+async fn check_output_contract_repair(provider: &str, adapter_family: &'static str) {
     use acp::adapters::{
         claude::ClaudeAgentAdapter, AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec,
         LaunchResourceGuard,
@@ -13939,10 +13950,14 @@ session_id = "contract-repair-session"
 send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":session_id}})
 
 msg = recv()
-send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":"I forgot the required output."}]}}}})
+send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":__FIRST_OUTPUT__}]}}}})
 send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn","sessionId":session_id}})
 
 msg = recv()
+if msg is None or msg.get("method") == "session/close":
+    sys.exit(0)
+with open("repair-prompt-sent", "w") as marker:
+    marker.write("repair")
 prompt_text = msg.get("params",{}).get("prompt",[{}])[0].get("text","")
 if "Output Contract Repair" not in prompt_text:
     sys.exit(2)
@@ -13954,21 +13969,30 @@ msg = recv()
 if msg and msg.get("method") == "session/close":
     sys.exit(0)
 sys.exit(0)
-"#,
+"#.replace(
+            "__FIRST_OUTPUT__",
+            &serde_json::to_string(if adapter_family == "antigravity" {
+                "<<<CHAINWORKS_OUTPUT:implementation_review_summary>>>{}<<<END_CHAINWORKS_OUTPUT>>>"
+            } else {
+                "I forgot the required output."
+            })
+            .unwrap(),
+        ),
     )
     .unwrap();
     let mut perms = std::fs::metadata(&script).unwrap().permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(&script, perms).unwrap();
 
-    struct FixtureNamedClaudeAdapter {
+    struct NamedFixtureAdapter {
+        provider_name: &'static str,
         inner: ClaudeAgentAdapter,
     }
 
     #[async_trait::async_trait]
-    impl AcpAdapter for FixtureNamedClaudeAdapter {
+    impl AcpAdapter for NamedFixtureAdapter {
         fn provider_name(&self) -> &str {
-            "fixture"
+            self.provider_name
         }
 
         fn prepare_launch_spec(
@@ -13987,7 +14011,8 @@ sys.exit(0)
         }
     }
 
-    let fixture_adapter = Arc::new(FixtureNamedClaudeAdapter {
+    let fixture_adapter = Arc::new(NamedFixtureAdapter {
+        provider_name: adapter_family,
         inner: ClaudeAgentAdapter::new_with_binary(script.to_str().unwrap()),
     }) as Arc<dyn acp::adapters::AcpAdapter>;
     let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![fixture_adapter]));
@@ -14019,17 +14044,25 @@ sys.exit(0)
         events,
     );
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("contract_repair_stage".into()),
-            serde_json::json!({
+    let now = Utc::now();
+    work_items::enqueue(
+        &pool,
+        &db::work_item::WorkItem {
+            id: "contract-repair".into(),
+            kind: WorkItemKind::InvokeAgent,
+            run_id: Some(run_id),
+            stage_id: Some("contract_repair_stage".into()),
+            status: WorkItemStatus::Pending,
+            created_at: now,
+            scheduled_at: now - chrono::Duration::seconds(2),
+            attempt_count: 0,
+            last_error: None,
+            payload_json: serde_json::json!({
                 "run_id": run_id.to_string(),
                 "stage_id": "contract_repair_stage",
                 "stage_execution_id": stage_exec_id.to_string(),
                 "agent_id": "lead_orchestrator",
-                "provider": "fixture",
+                "provider": provider,
                 "prompt": "aggregate implementation reviews",
                 "legacy_broad_discovery_policy": "workflow_opt_in",
                 "session_reuse_scope": "same_agent_family_within_run",
@@ -14046,12 +14079,47 @@ sys.exit(0)
                         "required_fields": ["status", "open_blockers", "must_fix", "recommended_next_step"]
                     }
                 }]
-            }),
-        )
-        .await
-        .unwrap();
+            })
+            .to_string(),
+        },
+    )
+    .await
+    .unwrap();
 
     assert!(executor.process_next_item().await.unwrap());
+
+    if adapter_family == "antigravity" {
+        use db::repos::output_contract_repair;
+        let executions = agent_executions::find_by_stage(&pool, stage_exec_id)
+            .await
+            .unwrap();
+        assert_eq!(executions.len(), 1);
+        assert_ne!(executions[0].status, AgentStatus::Completed);
+        let repair = output_contract_repair::get_repair_event_by_agent_execution_id(
+            &pool,
+            &executions[0].id.to_string(),
+        )
+        .await
+        .unwrap()
+        .expect("invalid Antigravity output must leave repair evidence");
+        assert_eq!(repair.provider_family, "antigravity");
+        assert_eq!(repair.adapter_family, "antigravity");
+        assert_eq!(repair.status, "skipped");
+        let lease =
+            output_contract_repair::get_lease_by_key(&pool, repair.lease_id.as_deref().unwrap())
+                .await
+                .unwrap()
+                .expect("repair evidence must retain a linked lease");
+        assert_eq!(lease.repair_event_id, repair.repair_attempt_id);
+        assert_eq!(
+            lease.lease_state,
+            domain::output_contract_repair::LeaseState::Settled
+        );
+        assert_eq!(lease.settled_result.as_deref(), Some("skipped_ineligible"));
+        assert!(!tmp.path().join("repair-prompt-sent").exists());
+        assert!(!output_path.exists());
+        return;
+    }
 
     let settled = stages::find_by_id(&pool, stage_exec_id)
         .await

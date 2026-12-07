@@ -108,6 +108,19 @@ mod tests {
     }
 
     #[test]
+    fn p111_antigravity_capacity_uses_its_own_override() {
+        let config = invoke_agent_capacity_config_from_lookup(|key| match key {
+            "CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_ANTIGRAVITY" => Some("2".into()),
+            _ => None,
+        });
+
+        let family = ProviderFamily::resolve("antigravity_acp").unwrap();
+        assert_eq!(config.provider_cap(family), 2);
+        assert_eq!(config.global_active_agent_executions, 20);
+        assert_eq!(config.per_run_active_agent_executions, 4);
+    }
+
+    #[test]
     fn proposal_061_capacity_config_clamps_unreasonable_overrides() {
         let config = invoke_agent_capacity_config_from_lookup(|key| match key {
             "CHAINWORKS_INVOKE_AGENT_GLOBAL_CAP" => Some("999999".into()),

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-Chainworks Forge is a macOS SwiftUI **control plane for agent-driven workflows**. The primary object is a **Run**, not a chat thread. A run takes one idea, compiles a frozen workflow snapshot from YAML, routes work through specialized agents (Codex / Claude Code via ACP), pauses at explicit approval gates, stores durable artifacts on disk, and leaves behind a structured report.
+Chainworks Forge is a macOS SwiftUI **control plane for agent-driven workflows**. The primary object is a **Run**, not a chat thread. A run takes one idea, compiles a frozen workflow snapshot from YAML, routes work through specialized agents (Codex / Claude Code / Antigravity via ACP), pauses at explicit approval gates, stores durable artifacts on disk, and leaves behind a structured report.
 
 There are two coexisting codebases in this repository:
 
@@ -80,7 +80,7 @@ The daemon requires a bearer token for MCP auth (P029). On first start, it auto-
 
 ### Run lifecycle
 
-An `Idea` + YAML `Workflow` + YAML `AgentCatalog` compiles into a **`RunPlanSnapshot`** (frozen at run start — workflow, catalog, provider bindings, path templates all captured together for drift detection on resume). The Swift app is the operator shell and state/artifact reader. Live provider execution is owned by the Rust control plane, which dispatches ACP subprocess sessions through provider-specific adapters for Claude / Codex / Auggie / Junie.
+An `Idea` + YAML `Workflow` + YAML `AgentCatalog` compiles into a **`RunPlanSnapshot`** (frozen at run start — workflow, catalog, provider bindings, path templates all captured together for drift detection on resume). The Swift app is the operator shell and state/artifact reader. Live provider execution is owned by the Rust control plane, which dispatches ACP subprocess sessions through provider-specific adapters for Claude / Codex / Antigravity / Auggie / Junie.
 
 Key engine pieces (under `Chainworks Forge/Engine/`):
 
@@ -115,7 +115,7 @@ daemon ─┬─► graphql-server ─┐
 - `auth` — bearer principals, principal-table loading, caller-class derivation, and shared boundary authorization helpers
 - `workflow` — parses `examples/workflows/*.yaml` + `examples/agents/*.yaml`, builds `RunPlan` with resolved `ResolvedAgent { provider, model, effort, prompt }`
 - `engine` — `Orchestrator` (state machine), `BackgroundExecutor` (work-queue worker), `CommandHandler` (writes to `command_journal`), `MediationSettlementService`, `RecoveryService`
-- `acp` — JSON-RPC 2.0 ndjson transport with permission auto-grant, 4 provider adapters
+- `acp` — JSON-RPC 2.0 ndjson transport with permission auto-grant, 5 provider adapters
 - `graphql-server` — async-graphql + axum; queries, mutations, subscriptions; workflow conflict readback
 - `mcp-server` — MCP Streamable HTTP transport (POST /mcp) + stdio fallback; mixed inbox (`approvals.list`) for stage approvals and mediation confirmations
 

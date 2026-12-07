@@ -318,6 +318,13 @@ final class ProviderSettingsStore {
                 defaultModel: "sonnet"
             ),
             ConfiguredProvider(
+                family: .antigravityACP,
+                displayName: "Antigravity CLI",
+                transport: .cli,
+                authMode: .none,
+                defaultModel: ProviderDefaults.defaultModel(for: .antigravityACP)
+            ),
+            ConfiguredProvider(
                 family: .auggie,
                 displayName: "Auggie CLI",
                 transport: .cli,

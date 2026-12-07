@@ -1,7 +1,7 @@
 //! CF-21 backup/upgrade evidence and the CF-22 old-migrator refusal simulation.
 //! Every database is disposable; version 100 is built by the real SQLx migrator.
 
-use db::migrate::{run_preflight, DbStateKind, MigrationError, MIGRATOR};
+use db::migrate::{binary_schema_version, run_preflight, DbStateKind, MigrationError, MIGRATOR};
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -136,6 +136,10 @@ async fn assert_schema(pool: &SqlitePool, version: i64, p039_present: bool) {
     assert_eq!(p039, i64::from(p039_present));
 }
 
+async fn assert_upgraded_schema(pool: &SqlitePool) {
+    assert_schema(pool, i64::from(binary_schema_version()), true).await;
+}
+
 async fn assert_integrity(pool: &SqlitePool) {
     let integrity: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
         .fetch_all(pool)
@@ -185,14 +189,14 @@ async fn cf21_version_100_upgrade_restores_wal_history_without_source_sidecars()
         .unwrap();
     assert_eq!(outcome.classified_as, DbStateKind::TrackedSubset);
     assert!(outcome.applied_migrations);
-    assert_eq!(outcome.schema_version, 102);
+    assert_eq!(outcome.schema_version, binary_schema_version());
     let backup = outcome.backup_path.unwrap();
     assert_eq!(
         std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
         0o600
     );
     assert_eq!(entries(&fixture.backups()), [backup.clone()]);
-    assert_schema(&fixture.pool, 102, true).await;
+    assert_upgraded_schema(&fixture.pool).await;
     assert_integrity(&fixture.pool).await;
     assert_eq!(history(&fixture.pool).await, before);
 
@@ -251,7 +255,7 @@ async fn cf21_relative_filename_upgrade_restores_wal_history_without_source_side
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_schema(&fixture.pool, 102, true).await;
+        assert_upgraded_schema(&fixture.pool).await;
         assert_integrity(&fixture.pool).await;
         assert_eq!(history(&fixture.pool).await, before);
         fixture.pool.close().await;
@@ -277,7 +281,7 @@ async fn cf21_relative_filename_upgrade_restores_wal_history_without_source_side
     let outcome = run_preflight("sqlite:historical.db", None).await.unwrap();
     assert_eq!(outcome.classified_as, DbStateKind::TrackedSubset);
     assert!(outcome.applied_migrations);
-    assert_eq!(outcome.schema_version, 102);
+    assert_eq!(outcome.schema_version, binary_schema_version());
     let backup = outcome.backup_path.unwrap();
     assert_eq!(
         backup.parent().unwrap(),
@@ -290,7 +294,7 @@ async fn cf21_relative_filename_upgrade_restores_wal_history_without_source_side
     assert!(!entries(Path::new(".")).iter().any(|path| path
         .extension()
         .is_some_and(|extension| extension == "pending")));
-    assert_schema(&source, 102, true).await;
+    assert_upgraded_schema(&source).await;
     assert_integrity(&source).await;
     assert_eq!(history(&source).await, before);
     source.close().await;
@@ -349,7 +353,7 @@ async fn cf21_backup_failure_blocks_migration_and_preserves_version_100() {
     run_preflight(&fixture.url, Some(&fixture.dir.path().join("retry")))
         .await
         .unwrap();
-    assert_schema(&fixture.pool, 102, true).await;
+    assert_upgraded_schema(&fixture.pool).await;
     assert_eq!(history(&fixture.pool).await, before);
     fixture.pool.close().await;
 }
@@ -378,7 +382,7 @@ async fn cf22_version_100_migrator_refuses_actual_p039_schema_without_data_loss(
         matches!(error, MigrateError::VersionMissing(101)),
         "{error:?}"
     );
-    assert_schema(&fixture.pool, 102, true).await;
+    assert_upgraded_schema(&fixture.pool).await;
     assert_integrity(&fixture.pool).await;
     assert_eq!(history(&fixture.pool).await, before);
     assert_eq!(std::fs::read(&fixture.path).unwrap(), main_before);
@@ -502,7 +506,7 @@ async fn cf21_cancelled_snapshot_remains_private_and_is_not_reused_on_retry() {
     assert_integrity(&restored).await;
     assert_eq!(history(&restored).await, before);
     restored.close().await;
-    assert_schema(&fixture.pool, 102, true).await;
+    assert_upgraded_schema(&fixture.pool).await;
     assert_eq!(history(&fixture.pool).await, before);
     fixture.pool.close().await;
 }

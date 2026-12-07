@@ -460,9 +460,10 @@ private actor DebugPackagedDaemonProcess {
             environment[key] = value
         }
         environment["MODE"] = "packaged-app"
-        environment["PATH"] = DebugPackagedDaemonProcess.providerPath(
-            existing: environment["PATH"]
-        )
+        environment["PATH"] = ProcessSupport.daemonProviderPathDirectories(
+            basePath: environment["PATH"],
+            homeDirectory: environment["HOME"]
+        ).joined(separator: ":")
 
         let process = Process()
         process.executableURL = executableURL
@@ -541,33 +542,6 @@ private actor DebugPackagedDaemonProcess {
         let bytes = buffer.prefix(Int(length)).prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
         let path = String(decoding: bytes, as: UTF8.self)
         return path.hasSuffix("/chainworks-forge-daemon")
-    }
-
-    private static func providerPath(existing: String?) -> String {
-        var components: [String] = []
-        if let existing, !existing.isEmpty {
-            components.append(contentsOf: existing.split(separator: ":").map(String.init))
-        }
-        components.append(contentsOf: [
-            "\(NSHomeDirectory())/.local/bin",
-            "\(NSHomeDirectory())/.cargo/bin",
-            "/opt/homebrew/bin",
-            "/opt/homebrew/sbin",
-            "/usr/local/bin",
-            "/usr/local/sbin",
-            "/usr/bin",
-            "/bin",
-            "/usr/sbin",
-            "/sbin",
-        ])
-
-        var seen = Set<String>()
-        return components.filter { path in
-            guard !path.isEmpty, !seen.contains(path) else { return false }
-            seen.insert(path)
-            return true
-        }
-        .joined(separator: ":")
     }
 }
 

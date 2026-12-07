@@ -114,5 +114,6 @@ The system uses a bounded discovery model to minimize startup latency and ensure
 
 MVP provider boundary:
 
-- required now: `codex_acp`, `claude_acp`, with optional `auggie` and `junie` families when configured
+- the default catalog requires `codex_acp`, `claude_acp`, and `antigravity_acp`
+- `auggie` and `junie` are optional families
 - post-MVP via provider adapter extension: additional backends beyond the MVP provider set

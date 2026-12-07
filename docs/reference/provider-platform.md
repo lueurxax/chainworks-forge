@@ -32,7 +32,8 @@ consistent capacity management and scheduling:
 1. `claude` (aliases: `claude_acp`, `claude_agent`, `claude_agent_acp`)
 2. `codex` (aliases: `codex_acp`, `codex_cli`, `codex_cli_acp`, `openai_codex`)
 3. `auggie` (aliases: `auggie_acp`)
-4. `junie` (aliases: `junie_acp`)
+4. `junie` (alias `junie_acp`)
+5. `antigravity` (aliases `antigravity_acp` and `antigravity_cli_acp`)
 
 ### Capacity Caps
 
@@ -45,6 +46,7 @@ prevent saturation and ensure scheduling fairness:
 | `codex` | 10 |
 | `auggie` | 1 |
 | `junie` | 1 |
+| `antigravity` | 4 |
 
 System-wide, the daemon enforces a global cap of **20 active agent executions** and 
 a per-run cap of **4 active agent executions**. Surplus work remains queued 
@@ -56,6 +58,24 @@ Runtime transport selection and per-agent MCP policy are adjacent contracts, but
 
 - transport-family and ACP adapter truth live in [acp-runtime-transport.md](acp-runtime-transport.md),
 - per-agent MCP policy and requested/predicted/actual runtime truth live in [per-agent-mcp-policy-and-runtime-validation.md](per-agent-mcp-policy-and-runtime-validation.md).
+
+## Antigravity account setup
+
+Install `agy` for the user who runs the Chainworks daemon, then run
+`agy acp --login` as that user. The login command exits after sign-in.
+The daemon starts ACP sessions using that account. The Swift provider
+default uses CLI transport and keeps credentials in the Antigravity
+account store.
+
+Set `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` to an absolute executable path
+when the daemon needs a specific installation. Otherwise it searches for
+`agy` in its inherited PATH, then in `~/.local/bin`, `~/.cargo/bin`, and
+standard system and package-manager directories. Swift diagnostics apply
+the same lookup order and show the selected executable if it is runnable.
+If you launch the app and daemon with separate environments, configure
+the same override and PATH for consistent diagnostics. Swift's executable
+check verifies local availability. ACP session startup verifies account
+access and model selection. [ACP transport](acp-runtime-transport.md) · [Catalog assignments](provider-binding-truth.md#current-catalog-admission)
 
 ## Core components
 
