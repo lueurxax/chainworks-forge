@@ -998,22 +998,6 @@ pub async fn list_attempts(
 
 // ── Count helpers ─────────────────────────────────────────────────────────────
 
-/// Returns true if there are any external-write attempts for this effect.
-pub async fn has_external_write_attempt(
-    pool: &SqlitePool,
-    effect_id: &SideEffectId,
-) -> Result<bool> {
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM side_effects
-           WHERE id = ?1 AND external_write_attempted = 1"#,
-    )
-    .bind(effect_id.as_ref())
-    .fetch_one(pool)
-    .await
-    .context("check external_write_attempted")?;
-    Ok(count > 0)
-}
-
 /// Mark the effect as having started an external write.
 /// Requires: status='executing', matching owner_instance_id, external_write_attempted=0,
 /// and no existing settlement. Returns Ok(false) on CAS miss (caller must abort).

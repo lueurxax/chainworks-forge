@@ -243,24 +243,6 @@ pub async fn find_active_implementation_self_assessment_summary(
     row.map(|row| parse_record(&row)).transpose()
 }
 
-pub async fn find_implementation_self_assessment_summary_by_artifact(
-    pool: &SqlitePool,
-    artifact_id: ArtifactId,
-) -> Result<Option<StoredImplementationSelfAssessmentSummary>> {
-    let artifact_id_str = artifact_id.to_string();
-    let row = sqlx::query(
-        r#"SELECT *
-           FROM artifact_contract_summaries
-           WHERE artifact_id = ?1"#,
-    )
-    .bind(artifact_id_str)
-    .fetch_optional(pool)
-    .await
-    .context("find implementation self-assessment summary by artifact")?;
-
-    row.map(|row| parse_record(&row)).transpose()
-}
-
 fn classify_source_kind(
     source_contract_id: &str,
     summary: &ImplementationSelfAssessmentSummary,

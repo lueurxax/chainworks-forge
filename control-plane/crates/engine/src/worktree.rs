@@ -274,43 +274,6 @@ impl RepoSafetyGuard {
         }
         Ok(())
     }
-
-    /// Validate that a target path is within the allowed workspace or worktree boundary.
-    /// Prevents write-enabled agents from accessing files outside their scope.
-    pub fn validate_path_boundary(
-        target_path: &str,
-        workspace_root: &str,
-        worktree_root: Option<&str>,
-    ) -> Result<()> {
-        let resolved = std::fs::canonicalize(target_path)
-            .unwrap_or_else(|_| std::path::PathBuf::from(target_path));
-        let resolved_str = resolved.to_string_lossy();
-
-        // Check workspace boundary
-        let ws_canon = std::fs::canonicalize(workspace_root)
-            .unwrap_or_else(|_| std::path::PathBuf::from(workspace_root));
-        let ws_str = ws_canon.to_string_lossy();
-        if resolved_str.starts_with(ws_str.as_ref()) {
-            return Ok(());
-        }
-
-        // Check worktree boundary
-        if let Some(wt) = worktree_root {
-            let wt_canon =
-                std::fs::canonicalize(wt).unwrap_or_else(|_| std::path::PathBuf::from(wt));
-            let wt_str = wt_canon.to_string_lossy();
-            if resolved_str.starts_with(wt_str.as_ref()) {
-                return Ok(());
-            }
-        }
-
-        anyhow::bail!(
-            "Path '{}' is outside allowed boundaries (workspace: {}, worktree: {:?})",
-            target_path,
-            workspace_root,
-            worktree_root,
-        )
-    }
 }
 
 // ---------------------------------------------------------------------------

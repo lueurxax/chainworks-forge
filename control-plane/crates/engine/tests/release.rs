@@ -254,8 +254,12 @@ async fn git_release_service_commits_and_pushes_to_expected_branch() {
     let (repo_dir, remote_dir) = init_release_repo(tmp.path());
 
     let service = GitReleaseService;
-    let (manifest, receipt) = service
-        .commit_and_push(&repo_dir, "release/test", "release commit")
+    let manifest = service
+        .commit_changes(&repo_dir, "release/test", "release commit")
+        .await
+        .expect("git release should succeed");
+    let receipt = service
+        .push_commit(&repo_dir, "release/test")
         .await
         .expect("git release should succeed");
 
@@ -284,7 +288,7 @@ async fn git_release_service_rejects_main_and_master_targets() {
 
     let service = GitReleaseService;
     let main_error = service
-        .commit_and_push(&main_repo_dir, "main", "release commit")
+        .commit_changes(&main_repo_dir, "main", "release commit")
         .await
         .expect_err("main must be rejected");
     assert!(main_error
@@ -292,7 +296,7 @@ async fn git_release_service_rejects_main_and_master_targets() {
         .contains("push target 'main' is not allowed"));
 
     let master_error = service
-        .commit_and_push(&master_repo_dir, "master", "release commit")
+        .commit_changes(&master_repo_dir, "master", "release commit")
         .await
         .expect_err("master must be rejected");
     assert!(master_error
@@ -336,13 +340,17 @@ async fn connect_publish_service_creates_receipts_without_failing_on_missing_xco
     };
 
     let service = ConnectPublishService;
-    let (bundle, receipt) = service
-        .build_and_distribute(
+    let bundle = service
+        .build_archive(
             &worktree_root.to_string_lossy(),
             &git_receipt,
             &manifest,
             &delivery_config,
         )
+        .await
+        .expect("publish service should succeed in safe mode");
+    let receipt = service
+        .upload_archive(&git_receipt, &bundle, &delivery_config)
         .await
         .expect("publish service should succeed in safe mode");
 

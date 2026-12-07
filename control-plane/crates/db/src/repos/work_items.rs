@@ -402,24 +402,6 @@ pub async fn mark_claimed_running_tx(
     parse_work_item_row(row)
 }
 
-pub async fn update_payload_json_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-    work_item_id: &str,
-    payload_json: &str,
-) -> Result<()> {
-    sqlx::query(
-        r#"UPDATE work_items
-           SET payload_json = ?1
-           WHERE id = ?2"#,
-    )
-    .bind(payload_json)
-    .bind(work_item_id)
-    .execute(&mut **tx)
-    .await
-    .context("update work item payload_json")?;
-    Ok(())
-}
-
 pub async fn requeue_running_preclaimed_invoke_for_stage(
     pool: &SqlitePool,
     run_id: RunId,

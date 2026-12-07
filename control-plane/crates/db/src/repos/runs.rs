@@ -249,22 +249,6 @@ pub async fn update_drift_detection(
     Ok(())
 }
 
-pub async fn update_drift_detection_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-    id: RunId,
-    detected_at: DateTime<Utc>,
-    details_json: &str,
-) -> Result<()> {
-    sqlx::query(r#"UPDATE runs SET drift_detected_at = ?1, drift_details_json = ?2 WHERE id = ?3"#)
-        .bind(detected_at.to_rfc3339())
-        .bind(details_json)
-        .bind(id.to_string())
-        .execute(&mut **tx)
-        .await
-        .context("update run drift detection")?;
-    Ok(())
-}
-
 /// Transition a run into the Cancelling state with a cancellation timestamp.
 pub async fn mark_cancelling(
     pool: &SqlitePool,

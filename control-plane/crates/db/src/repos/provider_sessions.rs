@@ -280,22 +280,6 @@ pub async fn find_active_cancellation_intent(
     Ok(row.map(super::decode_row))
 }
 
-/// Find all cancellation intents for a provider session.
-pub async fn find_cancellation_intents(
-    pool: &SqlitePool,
-    provider_session_id: &str,
-) -> Result<Vec<ProviderCancellationIntent>> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{INTENT_SELECT} WHERE provider_session_id = ?1
-         ORDER BY cancellation_epoch"
-    )))
-    .bind(provider_session_id)
-    .fetch_all(pool)
-    .await
-    .context("provider_cancellation_intents: find_all")?;
-    Ok(rows.into_iter().map(super::decode_row).collect())
-}
-
 /// Update intent_state for a given (provider_session_id, cancellation_epoch).
 /// For 'shutdown_started' or 'settled', assign shutdown_epoch per V7 constraint.
 pub async fn update_cancellation_intent_state(

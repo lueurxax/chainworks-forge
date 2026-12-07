@@ -178,39 +178,6 @@ impl HostInterruptionDetector {
             .await
             .map(Some)
     }
-
-    pub async fn record_system_sleep_wake(
-        &self,
-        started_at: DateTime<Utc>,
-        ended_at: DateTime<Utc>,
-    ) -> Result<HostInterruptionRecoverySummary> {
-        self.service
-            .record_and_requeue(HostInterruptionEvent {
-                kind: HostInterruptionKind::SystemSleep,
-                started_at,
-                ended_at: Some(ended_at),
-                monotonic_gap_ms: None,
-                wall_clock_gap_ms: Some((ended_at - started_at).num_milliseconds().max(0)),
-                details_json: Some(r#"{"source":"system_sleep_wake"}"#.into()),
-            })
-            .await
-    }
-
-    pub async fn record_network_migration(
-        &self,
-        observed_at: DateTime<Utc>,
-    ) -> Result<HostInterruptionRecoverySummary> {
-        self.service
-            .record_and_requeue(HostInterruptionEvent {
-                kind: HostInterruptionKind::NetworkMigration,
-                started_at: observed_at,
-                ended_at: Some(observed_at),
-                monotonic_gap_ms: None,
-                wall_clock_gap_ms: None,
-                details_json: Some(r#"{"source":"network_path_change"}"#.into()),
-            })
-            .await
-    }
 }
 
 pub fn spawn_runtime_heartbeat_monitor(service: HostInterruptionService) -> JoinHandle<()> {
