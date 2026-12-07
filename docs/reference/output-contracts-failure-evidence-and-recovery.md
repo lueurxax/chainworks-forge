@@ -145,6 +145,14 @@ Known values retained for historical Junie ACP receipts include
 `junie_runtime_tool_path_failure_before_publication`. Unknown subtype values
 round-trip as raw values in the existing enum-wrapper style.
 
+Junie and Auggie are rejected by the ACP manager before provider I/O, including
+registered adapters and live-session reuse. Historical queued Junie work still
+writes the same startup-error receipt: `junie_final_response_missing`, strict
+payload flag, `engine_synthesized` envelope authority, and no repair envelope.
+The retired success/repair producer classifiers are no longer maintained. Stored
+subtypes, engine/repair envelopes, preflight JSON, and unknown raw values retain
+their existing database and GraphQL/MCP/report readback.
+
 The receipt stores runtime and forensic detail in additive fields:
 
 - `provider_runtime_family`
@@ -169,15 +177,22 @@ Historical receipts can include `runtime_preflight_phase` values such as
 Public preflight JSON preserves attempt count, remediation, provider launch
 state, and redacted operation, path, and failure classes.
 
-### Provider-neutral direct-file and per-output repair settlement
+### Provider-neutral direct-file and per-output settlement
 
-When completion or repair settlement returns multiple declared outputs, the
-engine validates and settles each output independently for all ACP providers.
-Valid siblings may commit even when another sibling is malformed, stale,
+Ordinary completion validates and settles declared outputs independently.
+Valid siblings may materialize while another sibling is malformed, stale,
 or absent. Invalid siblings remain rejected with typed reasons and must not
-overwrite canonical files or active artifact pointers.
+overwrite canonical files or active artifact pointers. Historical staged repair
+rows retain their per-output decisions and publication/recovery contract.
 
-`direct_file` / `direct_file_ref` candidates follow the same staged row model.
+Same-session fixture repair retains all-or-nothing validation and materialization.
+Its enforced fixture families (`fixture`, `test`, `mock`) do not request P090
+staging; recognized production families remain advisory and fail closed before
+repair dispatch. The unused staging-file producer and commit path are retired.
+Receipt policy flags and mode values retain their existing meaning. Historical
+staged/committed rows remain readable and recoverable through startup repair.
+
+`direct_file` / `direct_file_ref` candidates retain per-output settlement rows.
 The candidate digest is the digest of the referenced canonical file contents, not
 the tiny manifest. A manifest keyed by output name or canonical path may be used
 only to locate the expected file; settlement success still requires the file to

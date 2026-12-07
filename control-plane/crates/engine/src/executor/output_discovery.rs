@@ -4,15 +4,10 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
 use tracing::{info, warn};
 
 use crate::contracts::{CapturedOutput, DeclaredOutput, TaskValidationSummary};
 use crate::git_manifest::GitManifestStatus;
-use db::repos::artifact_contracts;
-use domain::agent::AgentOutputSettlement;
-use domain::artifact_contracts::{known_contract_id, ActiveArtifactGenerationInput};
-use domain::code_writer_completion::CodeWriterOutputSettlementRow;
 use domain::discovery::{
     DiscoveryFilesystem, DiscoveryPathKind, ExpectedOutputSpec, ExpectedPathBaselineStatus,
     NoopDiscoveryOperationRecorder, OutputDiscoveryDecision, OutputDiscoveryProvenance,
@@ -21,13 +16,7 @@ use domain::discovery::{
     StdDiscoveryFilesystem,
 };
 
-use domain::ids::RunId;
-
-use super::{
-    enum_snake_value, extract_contract_status_from_file, p090_settlement_decision,
-    p090_settlement_rejection_reason, p090_settlement_source_kind, sha256_digest,
-    GeneratedRunStateOutput,
-};
+use super::{enum_snake_value, sha256_digest, GeneratedRunStateOutput};
 
 pub(super) fn write_discovered_output(
     path: &str,
@@ -491,19 +480,6 @@ pub(super) fn stamp_carry_forward_report(
         *bytes = stamped;
     }
     Ok(())
-}
-
-#[derive(Clone)]
-pub(super) struct P090StagedRepairMaterialization {
-    pub(super) rows: Vec<CodeWriterOutputSettlementRow>,
-    pub(super) commits: Vec<P090StagedRepairCommit>,
-}
-
-#[derive(Clone)]
-pub(super) struct P090StagedRepairCommit {
-    pub(super) output_name: String,
-    pub(super) staging_path: String,
-    pub(super) canonical_path: String,
 }
 
 pub(super) fn build_declared_output_discovery_settlement(
@@ -1077,256 +1053,6 @@ pub(super) fn merge_repair_discovery_settlements(
             .or_else(|| original.idempotency_key.clone()),
         aggregate_cap_hit: original.aggregate_cap_hit || repair.aggregate_cap_hit,
     }
-}
-
-pub(super) fn stage_p090_repair_materialization(
-    artifact_root: &str,
-    run_id: RunId,
-    stage_id: &str,
-    stage_execution_id: domain::ids::StageExecutionId,
-    agent_execution_id: domain::ids::AgentExecutionId,
-    session_generation_id: Option<&str>,
-    repair_attempt: i64,
-    receipt_id: &str,
-    declared_outputs: &[DeclaredOutput],
-    settlement: &DeclaredOutputDiscoverySettlement,
-    validation: &TaskValidationSummary,
-    created_at: chrono::DateTime<chrono::Utc>,
-) -> Result<P090StagedRepairMaterialization> {
-    let mut commits = Vec::new();
-    let rows = settlement
-        .decisions
-        .iter()
-        .map(|decision| {
-            let validation_result = validation
-                .output_results
-                .iter()
-                .find(|result| result.output_name == decision.output_name);
-            let valid = validation_result.is_none_or(|result| {
-                result.status == domain::validation::ValidationStatus::Passed
-                    || result.status == domain::validation::ValidationStatus::NoContractDeclared
-            });
-            let payload = decision
-                .accepted_payload_ref
-                .as_ref()
-                .and_then(|payload_ref| settlement.accepted_payloads.get(payload_ref));
-            let candidate_digest = payload.map(|bytes| sha256_digest(bytes));
-            let canonical_path = declared_outputs
-                .iter()
-                .find_map(|declared| {
-                    if declared.output_name == decision.output_name {
-                        Some(declared.target_path.clone())
-                    } else if declared.companion_output_name.as_deref()
-                        == Some(decision.output_name.as_str())
-                    {
-                        declared.companion_path.clone()
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or_else(|| {
-                    decision
-                        .canonical_path
-                        .clone()
-                        .unwrap_or_else(|| decision.target_path.clone())
-                });
-            let generated_projection = decision.output_name == "run_state"
-                && decision.generated_by.as_deref() == Some("control_plane");
-            let canonical_before_sha256 = if generated_projection {
-                None
-            } else {
-                file_sha256_if_exists(&canonical_path)?
-            };
-            let output_is_directory = decision
-                .diagnostics
-                .get("output_kind")
-                .is_some_and(|kind| kind == "directory_manifest")
-                || path_looks_like_directory_target(&canonical_path);
-            let staging_path = if let Some(bytes) =
-                payload.filter(|_| !output_is_directory && !generated_projection)
-            {
-                let path = p090_repair_staging_path(
-                    artifact_root,
-                    agent_execution_id,
-                    repair_attempt,
-                    &decision.output_name,
-                );
-                write_discovered_output(&path, bytes, Some(Path::new(artifact_root)))?;
-                Some(path)
-            } else {
-                None
-            };
-            let materializes = decision.status == OutputDiscoveryStatus::Accepted
-                && valid
-                && staging_path.is_some();
-            if materializes {
-                commits.push(P090StagedRepairCommit {
-                    output_name: decision.output_name.clone(),
-                    staging_path: staging_path.clone().expect("checked above"),
-                    canonical_path: canonical_path.clone(),
-                });
-            }
-            Ok(CodeWriterOutputSettlementRow {
-                id: format!("{receipt_id}:{}", decision.output_name),
-                receipt_id: receipt_id.to_string(),
-                run_id,
-                stage_id: stage_id.to_string(),
-                stage_execution_id,
-                agent_execution_id,
-                session_generation_id: Some(
-                    session_generation_id
-                        .map(str::to_string)
-                        .unwrap_or_else(|| "none".to_string()),
-                ),
-                repair_attempt,
-                output_name: decision.output_name.clone(),
-                contract_id: validation_result
-                    .and_then(|result| result.contract_id.clone())
-                    .unwrap_or_else(|| decision.output_name.clone()),
-                source_kind: p090_settlement_source_kind(decision, true),
-                source_generation_owner: decision
-                    .generated_by
-                    .as_deref()
-                    .map(|_| "control_plane")
-                    .unwrap_or("agent")
-                    .to_string(),
-                candidate_digest: candidate_digest.clone(),
-                staging_path,
-                canonical_path,
-                canonical_before_sha256,
-                canonical_after_sha256: None,
-                decision: p090_settlement_decision(decision, valid).to_string(),
-                rejection_reason: p090_settlement_rejection_reason(decision, validation_result),
-                materialization_state: if materializes {
-                    "staged".to_string()
-                } else {
-                    "not_materialized".to_string()
-                },
-                active_pointer_generation_id: materializes.then(|| {
-                    format!(
-                        "{agent_execution_id}:{}:{}",
-                        repair_attempt, decision.output_name
-                    )
-                }),
-                created_at,
-                committed_at: None,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(P090StagedRepairMaterialization { rows, commits })
-}
-
-pub(super) fn commit_p090_staged_repair_materialization(
-    staged: P090StagedRepairMaterialization,
-    committed_at: chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<CodeWriterOutputSettlementRow>> {
-    let mut committed_after_sha256 = HashMap::new();
-    for commit in &staged.commits {
-        let bytes = std::fs::read(&commit.staging_path).with_context(|| {
-            format!(
-                "read staged P090 repair output {} for {}",
-                commit.staging_path, commit.output_name
-            )
-        })?;
-        write_discovered_output(&commit.canonical_path, &bytes, None).with_context(|| {
-            format!(
-                "commit staged P090 repair output {} to {}",
-                commit.output_name, commit.canonical_path
-            )
-        })?;
-        committed_after_sha256.insert(commit.output_name.clone(), sha256_digest(&bytes));
-    }
-    let mut rows = staged.rows;
-    for row in &mut rows {
-        if let Some(after_sha256) = committed_after_sha256.get(row.output_name.as_str()) {
-            row.materialization_state = "committed".to_string();
-            row.canonical_after_sha256 = Some(after_sha256.clone());
-            row.committed_at = Some(committed_at);
-        }
-    }
-    Ok(rows)
-}
-
-pub(super) async fn publish_p090_committed_repair_artifact_generations(
-    pool: &SqlitePool,
-    rows: &[CodeWriterOutputSettlementRow],
-) -> Result<()> {
-    for row in rows {
-        if row.decision != "accepted" || row.materialization_state != "committed" {
-            continue;
-        }
-        if row.canonical_after_sha256.is_none() || !known_contract_id(&row.contract_id) {
-            continue;
-        }
-        let raw_status = extract_contract_status_from_file(&row.contract_id, &row.canonical_path)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "unknown".to_string());
-        artifact_contracts::upsert_generation_and_rebuild(
-            pool,
-            ActiveArtifactGenerationInput {
-                run_id: row.run_id,
-                artifact_id: domain::ids::ArtifactId::new(),
-                contract_id: row.contract_id.clone(),
-                canonical_path: row.output_name.clone(),
-                raw_path: row.canonical_path.clone(),
-                raw_status,
-                generation_id: row
-                    .active_pointer_generation_id
-                    .clone()
-                    .unwrap_or_else(|| row.id.clone()),
-                source_agent_execution_id: Some(row.agent_execution_id.to_string()),
-                source_stage_execution_id: Some(row.stage_execution_id.to_string()),
-                source_session_generation_id: row.session_generation_id.clone(),
-                source_work_item_id: None,
-                supersedes_generation_id: None,
-                output_settlement: AgentOutputSettlement::ValidOutputsFromFailedExecution,
-                partial: true,
-                warnings: vec![
-                    "P090 accepted staged repair settlement row published this active generation"
-                        .to_string(),
-                ],
-            },
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-fn p090_repair_staging_path(
-    artifact_root: &str,
-    agent_execution_id: domain::ids::AgentExecutionId,
-    repair_attempt: i64,
-    output_name: &str,
-) -> String {
-    Path::new(artifact_root)
-        .join("repair-staging")
-        .join(agent_execution_id.to_string())
-        .join(repair_attempt.to_string())
-        .join(p090_safe_staging_filename(output_name))
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn p090_safe_staging_filename(output_name: &str) -> String {
-    output_name
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
-fn file_sha256_if_exists(path: &str) -> Result<Option<String>> {
-    let path = Path::new(path);
-    if !path.exists() {
-        return Ok(None);
-    }
-    Ok(Some(sha256_digest(&std::fs::read(path)?)))
 }
 
 pub(super) fn declared_artifact_digest(path: &Path) -> Result<(String, i64)> {

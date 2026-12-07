@@ -1017,3 +1017,52 @@ async fn proposal_090_settlement_rows_are_receipt_linked_and_idempotent_by_candi
         "unexpected error: {error:#}"
     );
 }
+
+#[tokio::test]
+async fn proposal_090_historical_failure_envelopes_remain_readable() {
+    let pool = setup_db().await;
+    let (run_id, stage_id, _) = seed_execution(&pool).await;
+    let evidence = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../docs/evidence/090/junie-runtime-hardening/fixtures");
+    for (name, repair) in [
+        ("valid-engine-failure-envelope.fixture.json", false),
+        ("valid-repair-failure-envelope.fixture.json", true),
+    ] {
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(evidence.join(name)).unwrap()).unwrap();
+        let envelope = fixture["envelope"].to_string();
+        let exec_id = seed_additional_execution(&pool, stage_id, "code_writer").await;
+        let mut receipt = minimal_completion_receipt(
+            name,
+            run_id,
+            stage_id,
+            exec_id,
+            "missing_required_outputs",
+            Utc::now(),
+        );
+        receipt.provider = "junie".into();
+        receipt.completion_boundary_subtype = fixture["envelope"]["completion_boundary_subtype"]
+            .as_str()
+            .map(str::to_owned);
+        receipt.engine_failure_envelope_json = (!repair).then(|| envelope.clone());
+        receipt.repair_failure_envelope_json = repair.then(|| envelope.clone());
+        code_writer_completion_receipts::upsert(&pool, &receipt, &[], &[])
+            .await
+            .unwrap();
+        let canonical = code_writer_completion_receipts::find_by_execution_id(&pool, exec_id)
+            .await
+            .unwrap()
+            .expect("historical receipt");
+        assert_eq!(canonical.receipt, receipt);
+        let summary =
+            domain::code_writer_completion::project_implementation_completion(&[canonical]);
+        assert_eq!(
+            summary.engine_failure_envelope_json,
+            receipt.engine_failure_envelope_json
+        );
+        assert_eq!(
+            summary.repair_failure_envelope_json,
+            receipt.repair_failure_envelope_json
+        );
+    }
+}

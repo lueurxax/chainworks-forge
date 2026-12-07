@@ -539,7 +539,7 @@ fn unrelated_persistence_failures_keep_provider_contract_classification() {
 }
 
 #[tokio::test]
-async fn repair_staging_never_publishes_generated_run_state_as_agent_output() {
+async fn completion_receipt_never_promotes_generated_run_state_to_agent_output() {
     let (_dir, pool, writer, run, outputs, specs) = fixture().await;
     let generated = generate_declared_run_state_output(&pool, &run, &specs)
         .await
@@ -557,32 +557,23 @@ async fn repair_staging_never_publishes_generated_run_state_as_agent_output() {
         &settlement.accepted_payloads,
     );
     let validation = validate_task_outputs(&captured);
-    let staged = stage_p090_repair_materialization(
-        &run.artifact_root,
+    let rows = p090_output_settlement_rows(
+        "receipt",
         run.id,
         "state_7_implementation_started",
         domain::ids::StageExecutionId::new(),
         domain::ids::AgentExecutionId::new(),
         Some("session"),
-        1,
-        "receipt",
-        &outputs,
         &settlement,
-        &validation,
+        Some(&validation),
+        true,
         chrono::Utc::now(),
-    )
-    .unwrap();
-    assert!(staged
-        .commits
-        .iter()
-        .all(|commit| commit.output_name != "run_state"));
-    let row = staged
-        .rows
+    );
+    let row = rows
         .iter()
         .find(|row| row.output_name == "run_state")
         .unwrap();
     assert_eq!(row.source_generation_owner, "control_plane");
-    assert_eq!(row.materialization_state, "not_materialized");
     assert!(row.staging_path.is_none());
     assert!(row.active_pointer_generation_id.is_none());
     writer.shutdown().await;

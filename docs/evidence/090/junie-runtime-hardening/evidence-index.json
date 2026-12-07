@@ -104,15 +104,33 @@
       "fixture_class": "valid_code_writer_repair_failure_v1",
       "path": "docs/evidence/090/junie-runtime-hardening/fixtures/valid-repair-failure-envelope.fixture.json",
       "sha256": "a05ddb0a1788944798a261af3ab9ff9af61de5043f1653023463f35a767023c0",
-      "executable_test": "executor::tests::proposal_090_engine_owned_failure_envelope_sections_are_versioned_json"
+      "executable_test": "proposal_088_persistence::proposal_090_historical_failure_envelopes_remain_readable"
     }
   ],
   "staged_repair_proof": {
-    "proof_type": "focused_runtime_and_startup_recovery_tests",
+    "proof_type": "admission_disjointness_and_startup_recovery_tests",
     "tests": [
-      "executor::tests::proposal_090_repair_materializes_valid_outputs_without_overwriting_malformed_sibling",
-      "executor::tests::proposal_090_committed_repair_rows_publish_only_accepted_active_artifacts",
+      "executor::tests::proposal_090_staged_producer_is_disjoint_from_repair_admission",
       "integration::proposal_090_startup_repair_publishes_recovered_committed_active_pointer"
+    ],
+    "retired_producer_tests": [
+      "executor::tests::proposal_090_repair_materializes_valid_outputs_without_overwriting_malformed_sibling",
+      "executor::tests::proposal_090_committed_repair_rows_publish_only_accepted_active_artifacts"
+    ]
+  },
+  "retired_junie_producer_proof": {
+    "scope": "retired_provider_rejected_before_provider_io",
+    "tests": [
+      "manager::tests::retired_providers_cannot_start_even_when_adapters_are_registered",
+      "manager::tests::retired_reuse_request_preserves_identity_errors_and_live_claude_session",
+      "integration::legacy_queued_junie_preserves_startup_error_receipt_in_db_and_file",
+      "proposal_088_persistence::proposal_090_historical_failure_envelopes_remain_readable"
+    ],
+    "retired_producer_tests": [
+      "executor::tests::proposal_090_completion_boundary_subtype_distinguishes_partial_and_narrative_repair",
+      "executor::tests::proposal_090_provider_failure_envelope_identity_mismatch_fails_closed",
+      "executor::tests::proposal_090_provider_authored_dotted_failure_schema_is_rejected_as_spoof",
+      "executor::tests::proposal_090_unknown_provider_failure_envelope_schema_fails_closed"
     ]
   }
 }
