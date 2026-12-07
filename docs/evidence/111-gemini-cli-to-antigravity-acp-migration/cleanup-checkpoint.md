@@ -8,9 +8,14 @@ Source revision: `07afcae0cdf022daf799341c4e2b38d098dfc660`. This revision follo
 - Six P079 GraphQL tests passed, including legacy raw identity after ordinary projection rebuild, future identifiers and genuine Fixture mapping.
 - Canonical `scripts/test-gate.sh p111-swift` passed 36 tests in two suites: version-2 local/import settings, failure preservation and historical Swift readback. The settings tests first reproduced the prior behavior in eight failing tests (78 issues).
 - The focused Swift run used the supported prebuilt-daemon override with the daemon produced by the cleanup build (SHA-256 `6b6d381cb05d995ecd23ff57d658b39ddef7a7f17321e91a2042dfeab33f4490`). These tests exercise settings and DTOs, not provider execution. The restored matched build must rebuild the daemon from its final revision.
-- One earlier Swift attempt lost generated build files before tests ran; it is not behavior evidence. Subsequent gates used isolated temporary directories and disabled automatic cache cleanup for those invocations. A new readback test's actor-isolation compile issue was fixed before the passing combined run.
+- An earlier Swift attempt lost generated build files before tests ran. Subsequent gates used isolated temporary directories and disabled automatic cache cleanup for those invocations.
+- The settings RED build produced `p111-settings-20261207-194641-DerivedData/Build/Products/Debug/Chainworks Forge.app`. The production and test-bundle `agents.yaml` resources matched their respective source files byte for byte. The catalogs, packaged LaunchAgent plist and bundle filenames contained no retired identifiers. The app and embedded daemon binaries contained none of the six scanned retired signatures covering environment keys, adapter identity and source path, npm package and CLI launch command. The later actor-isolation compile error was confined to `Proposal079ContractRepairReadbackTests.swift` in the Swift test target and was fixed before the passing combined run. The scan establishes the contents of the RED build product only.
 - All 102 published SQL migrations are byte-identical to the deployed baseline. The new Antigravity migration belongs to restoration.
 - `git diff --check` and edited-file syntax/format checks passed. Positive default workflow admission fails with `Agent 'proposal_reviewer_ux' references unknown backend_profile ''`, as required for this checkpoint.
+
+## Restoration verification follow-up
+
+Task 4 must update `control-plane/crates/workflow/tests/codex_planned_variant.rs`. `canonical_production_escalations_preserve_role_bindings_and_bounded_attempts` currently requires three backend tiers followed by a pause in every chain. Assert the required terminal pause and attempt bounds for each restored policy shape.
 
 ## Managed hosts
 

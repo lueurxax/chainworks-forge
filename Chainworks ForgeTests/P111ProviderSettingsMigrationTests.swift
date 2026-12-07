@@ -9,6 +9,8 @@ struct P111ProviderSettingsMigrationTests {
     private let previousCodexID = UUID(uuidString: "ABCDEF00-0000-4000-8000-000000000002")!
     private let claudeID = UUID(uuidString: "ABCDEF00-0000-4000-8000-000000000003")!
     private let codexID = UUID(uuidString: "ABCDEF00-0000-4000-8000-000000000004")!
+    private let danglingID = UUID(uuidString: "ABCDEF00-0000-4000-8000-000000000005")!
+    private let retiredPreferenceID = UUID(uuidString: "ABCDEF00-0000-4000-8000-000000000006")!
 
     @Test(arguments: ["gemini", "gemini_acp", "gemini-acp", "gemini_cli", "gemini_cli_acp", "geminiACP"])
     func localVersionOneRemovesRetiredRowsAndReferences(family: String) throws {
@@ -55,11 +57,11 @@ struct P111ProviderSettingsMigrationTests {
     }
 
     @Test
-    func migrationPersistsEmptySettingsWithoutSeeding() throws {
+    func migrationPersistsEmptySettingsAfterRemovingDanglingPreference() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("provider-settings.json")
-        let data = try legacySettings(version: 1)
+        let data = try legacySettings(version: 1, preferred: ["claudeACP": danglingID])
         try data.write(to: url)
 
         let store = ProviderSettingsStore(fileURL: url)
@@ -180,6 +182,7 @@ struct P111ProviderSettingsMigrationTests {
             transport: .cli, authMode: .sessionToken, defaultModel: "gpt-5"
         )
         let keptPlaceholder = "provider.\(codexID.uuidString)"
+        let retiredPreferencePlaceholder = "provider.\(retiredPreferenceID.uuidString.lowercased())"
         let unrelatedPlaceholder = "unrelated.\(removedID.uuidString)"
         var importedConfiguration = configurationStore.configuration
         importedConfiguration.runStorageBasePath = "/test/imported-runs"
@@ -190,7 +193,8 @@ struct P111ProviderSettingsMigrationTests {
             exportedAt: Date(timeIntervalSince1970: 12),
             appVersion: "test-build",
             secretPlaceholders: [
-                "provider.\(removedID.uuidString.lowercased())", keptPlaceholder, unrelatedPlaceholder
+                "provider.\(removedID.uuidString.lowercased())", retiredPreferencePlaceholder,
+                keptPlaceholder, unrelatedPlaceholder
             ]
         )
         let encoder = JSONEncoder()
@@ -200,7 +204,13 @@ struct P111ProviderSettingsMigrationTests {
             version: version,
             survivingProviders: [codex],
             removedFamily: version == 0 ? "gemini" : "geminiACP",
-            preferred: ["geminiACP": removedID, "codexACP": codexID]
+            preferred: [
+                "geminiACP": removedID,
+                "gemini_cli": retiredPreferenceID,
+                "gemini_acp": codexID,
+                "claudeACP": danglingID,
+                "codexACP": codexID
+            ]
         ))
         if version == 0 {
             var providers = try #require(nested["configuredProviders"] as? [[String: Any]])
