@@ -1,5 +1,7 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use std::collections::BTreeMap;
 
@@ -17,9 +19,9 @@ use domain::discovery::{
     LegacyDiscoveryOverrideStatus, OutputDiscoveryDecision, OutputDiscoveryProvenance,
     OutputDiscoveryReason, OutputDiscoveryStatus, DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION,
 };
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
-use domain::run::{Run, RunStatus};
+use domain::run::Run;
 use domain::stage::{StageExecution, StageStatus};
 
 #[path = "fixtures/registered_pool.rs"]
@@ -28,16 +30,9 @@ use pool_fixture::registered_pool as test_pool;
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
-        id: run_id,
-        idea_id,
-        status: RunStatus::Running,
-        workflow_id: "wf".into(),
-        workflow_title: "Workflow".into(),
-        workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
         current_state: Some("state_1".into()),
-        ..test_records::run()
+        ..workflow::running_run(run_id, idea_id, "wf", "Workflow", Utc::now())
     }
 }
 
@@ -49,12 +44,8 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> (RunId, AgentExecutionId) {
     ideas::insert(
         pool,
         &Idea {
-            id: idea_id,
-            title: "Idea".into(),
             body: "Body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
+            ..workflow::active_idea(idea_id, "Idea", Utc::now())
         },
     )
     .await
@@ -64,17 +55,7 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> (RunId, AgentExecutionId) {
         .unwrap();
     stages::insert(
         pool,
-        &StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "state_1".into(),
-            label: "State 1".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..test_records::stage_execution()
-        },
+        &workflow::running_stage(stage_execution_id, run_id, "state_1", "State 1", Utc::now()),
     )
     .await
     .unwrap();
@@ -437,12 +418,8 @@ async fn proposal_053_discovery_diagnostics_legacy_override_binds_and_consumes_p
     ideas::insert(
         &pool,
         &Idea {
-            id: idea_id,
-            title: "Idea".into(),
             body: "Body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
+            ..workflow::active_idea(idea_id, "Idea", Utc::now())
         },
     )
     .await
@@ -454,16 +431,10 @@ async fn proposal_053_discovery_diagnostics_legacy_override_binds_and_consumes_p
     stages::insert(
         &pool,
         &StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "state_1".into(),
-            label: "State 1".into(),
             status: StageStatus::Pending,
-            iteration: 1,
             attempt_number: 2,
-            started_at: Utc::now(),
             retry_reason: Some("operator_retry".into()),
-            ..test_records::stage_execution()
+            ..workflow::running_stage(stage_execution_id, run_id, "state_1", "State 1", Utc::now())
         },
     )
     .await
@@ -545,12 +516,8 @@ async fn proposal_053_discovery_diagnostics_legacy_override_rejects_duplicate_an
     ideas::insert(
         &pool,
         &Idea {
-            id: idea_id,
-            title: "Idea".into(),
             body: "Body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
+            ..workflow::active_idea(idea_id, "Idea", Utc::now())
         },
     )
     .await
@@ -563,16 +530,16 @@ async fn proposal_053_discovery_diagnostics_legacy_override_rejects_duplicate_an
     stages::insert(
         &pool,
         &StageExecution {
-            id: pending_stage_execution_id,
-            run_id,
-            stage_id: "state_1".into(),
-            label: "State 1".into(),
             status: StageStatus::Pending,
-            iteration: 1,
             attempt_number: 2,
-            started_at: Utc::now(),
             retry_reason: Some("operator_retry".into()),
-            ..test_records::stage_execution()
+            ..workflow::running_stage(
+                pending_stage_execution_id,
+                run_id,
+                "state_1",
+                "State 1",
+                Utc::now(),
+            )
         },
     )
     .await
@@ -581,16 +548,15 @@ async fn proposal_053_discovery_diagnostics_legacy_override_rejects_duplicate_an
     stages::insert(
         &pool,
         &StageExecution {
-            id: started_stage_execution_id,
-            run_id,
-            stage_id: "state_1".into(),
-            label: "State 1".into(),
-            status: StageStatus::Running,
-            iteration: 1,
             attempt_number: 3,
-            started_at: Utc::now(),
             retry_reason: Some("operator_retry".into()),
-            ..test_records::stage_execution()
+            ..workflow::running_stage(
+                started_stage_execution_id,
+                run_id,
+                "state_1",
+                "State 1",
+                Utc::now(),
+            )
         },
     )
     .await

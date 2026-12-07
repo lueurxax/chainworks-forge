@@ -1,15 +1,14 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use chrono::Utc;
 use db::repos::{ideas, output_contract_repair as ocr_repo, runs, stages};
-use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::output_contract_repair::{
     LeaseKind, LeaseState, OutputContractRepairEventRow, OutputContractRepairLeaseRow,
 };
-use domain::run::{Run, RunStatus};
-use domain::stage::{StageExecution, StageStatus};
 
 #[path = "fixtures/registered_pool.rs"]
 mod pool_fixture;
@@ -22,48 +21,21 @@ async fn seed_run(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId) {
 
     ideas::insert(
         pool,
-        &Idea {
-            id: idea_id,
-            title: "P079 test".into(),
-            body: "body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
-        },
+        &workflow::active_idea(idea_id, "P079 test", Utc::now()),
     )
     .await
     .unwrap();
 
     runs::insert(
         pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-p079".into(),
-            workflow_title: "P079".into(),
-            workspace_root: "/tmp/ws".into(),
-            artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
-            ..test_records::run()
-        },
+        &workflow::running_run(run_id, idea_id, "wf-p079", "P079", Utc::now()),
     )
     .await
     .unwrap();
 
     stages::insert(
         pool,
-        &StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "state_test".into(),
-            label: "Test".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..test_records::stage_execution()
-        },
+        &workflow::running_stage(stage_id, run_id, "state_test", "Test", Utc::now()),
     )
     .await
     .unwrap();

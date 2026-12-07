@@ -88,14 +88,10 @@ async fn p082_r02_rejected_command_writes_typed_envelope_to_error_column() {
         "P082-R02: command_journal.error must parse as p082_rejected_command_error_v1"
     );
     let v = parsed.unwrap();
-    assert_eq!(
-        v["reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY,
-        "P082-R02: reason_code must be invalid_stage_for_retry"
-    );
-    assert_eq!(
-        v["schema_version"].as_str().unwrap(),
-        recovery_matrix::SCHEMA_REJECTED_COMMAND_ERROR_V1
+    assert_text_fields!(
+        v,
+        "reason_code" => recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY,
+        "schema_version" => recovery_matrix::SCHEMA_REJECTED_COMMAND_ERROR_V1,
     );
 
     // payload_json must remain the original inserted value (not mutated)
@@ -362,30 +358,13 @@ async fn p082_startup_repairs_notes_stores_readback_json() {
         .get("p082_recovery_matrix_readback")
         .expect("notes must contain p082_recovery_matrix_readback key");
 
-    assert_eq!(
-        rb.get("schema_version").and_then(|v| v.as_str()),
-        Some(recovery_matrix::SCHEMA_READBACK_V1),
-        "P082: nested readback schema_version must be p082_recovery_matrix_readback_v1"
-    );
-    assert_eq!(
-        rb.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R01"),
-        "P082: nested readback scenario_id must be P082-R01"
-    );
-    assert_eq!(
-        rb.get("scenario_status").and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082: nested readback scenario_status must use approved vocabulary (repaired)"
-    );
-    assert_eq!(
-        rb.get("recovery_decision").and_then(|v| v.as_str()),
-        Some("retry"),
-        "P082: nested readback recovery_decision must use approved vocabulary (retry)"
-    );
-    assert_eq!(
-        rb.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some("startup_requeue_once"),
-        "P082: nested readback reason_code must match"
+    assert_text_fields!(
+        rb,
+        "schema_version" => recovery_matrix::SCHEMA_READBACK_V1,
+        "scenario_id" => "P082-R01",
+        "scenario_status" => "repaired",
+        "recovery_decision" => "retry",
+        "recovery_reason_code" => "startup_requeue_once",
     );
     // recovery_next_action must be a non-empty string for non-not_applicable status.
     let next_action = rb
@@ -397,65 +376,42 @@ async fn p082_startup_repairs_notes_stores_readback_json() {
         "P082: recovery_next_action must be non-empty for repaired status"
     );
     // recovery_projection_integrity must be valid.
-    assert_eq!(
-        rb.get("recovery_projection_integrity")
-            .and_then(|v| v.as_str()),
-        Some("valid"),
-        "P082: recovery_projection_integrity must be valid"
-    );
+    assert_text_fields!(rb, "recovery_projection_integrity" => "valid");
 }
 
 // ── P082: Enum vocabulary validation — approved values only ───────────────────
 
 #[test]
 fn p082_approved_scenario_status_vocabulary() {
-    let approved = [
-        "repaired",
-        "rejected",
-        "held",
-        "pending",
-        "cancelled",
-        "not_applicable",
-    ];
-    for status in &approved {
-        assert!(
-            recovery_matrix::VALID_SCENARIO_STATUSES.contains(status),
-            "P082: VALID_SCENARIO_STATUSES must include '{status}'"
-        );
-    }
-    // Legacy values must NOT be present.
-    for legacy in &["resolved", "active", "repair_converged"] {
-        assert!(
-            !recovery_matrix::VALID_SCENARIO_STATUSES.contains(legacy),
-            "P082: VALID_SCENARIO_STATUSES must not contain legacy value '{legacy}'"
-        );
-    }
+    assert_vocabulary(
+        recovery_matrix::VALID_SCENARIO_STATUSES,
+        &[
+            "repaired",
+            "rejected",
+            "held",
+            "pending",
+            "cancelled",
+            "not_applicable",
+        ],
+        &["resolved", "active", "repair_converged"],
+    );
 }
 
 #[test]
 fn p082_approved_recovery_decision_vocabulary() {
-    let approved = [
-        "retry",
-        "wait",
-        "reconcile_side_effects",
-        "operator_approval_required",
-        "inspect_duplicate_owner",
-        "cancel",
-        "no_mutation",
-    ];
-    for decision in &approved {
-        assert!(
-            recovery_matrix::VALID_RECOVERY_DECISIONS.contains(decision),
-            "P082: VALID_RECOVERY_DECISIONS must include '{decision}'"
-        );
-    }
-    // Legacy values must NOT be present.
-    for legacy in &["held", "cancelled", "repair_converged"] {
-        assert!(
-            !recovery_matrix::VALID_RECOVERY_DECISIONS.contains(legacy),
-            "P082: VALID_RECOVERY_DECISIONS must not contain legacy value '{legacy}'"
-        );
-    }
+    assert_vocabulary(
+        recovery_matrix::VALID_RECOVERY_DECISIONS,
+        &[
+            "retry",
+            "wait",
+            "reconcile_side_effects",
+            "operator_approval_required",
+            "inspect_duplicate_owner",
+            "cancel",
+            "no_mutation",
+        ],
+        &["held", "cancelled", "repair_converged"],
+    );
 }
 
 #[test]
@@ -580,42 +536,17 @@ async fn p082_legacy_plain_text_error_produces_unavailable_fallback_row() {
     );
 
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("schema_version").and_then(|v| v.as_str()),
-        Some(recovery_matrix::SCHEMA_READBACK_V1),
-        "P082: fallback row schema_version must be p082_recovery_matrix_readback_v1"
-    );
-    assert_eq!(
-        row.get("recovery_projection_integrity")
-            .and_then(|v| v.as_str()),
-        Some("unavailable"),
-        "P082: fallback row recovery_projection_integrity must be unavailable"
-    );
-    assert_eq!(
-        row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("held"),
-        "P082: fallback row scenario_status must be held"
-    );
-    assert_eq!(
-        row.get("recovery_decision").and_then(|v| v.as_str()),
-        Some("wait"),
-        "P082: fallback row recovery_decision must be wait"
-    );
-    assert_eq!(
-        row.get("source_table").and_then(|v| v.as_str()),
-        Some("command_journal"),
-        "P082: fallback row source_table must be command_journal"
+    assert_text_fields!(
+        row,
+        "schema_version" => recovery_matrix::SCHEMA_READBACK_V1,
+        "recovery_projection_integrity" => "unavailable",
+        "scenario_status" => "held",
+        "recovery_decision" => "wait",
+        "source_table" => "command_journal",
     );
     // Raw error text must NOT appear in the row (SEC-P082-001 / backward-compat)
     let row_str = row.to_string();
-    assert!(
-        !row_str.contains("not retryable"),
-        "P082: fallback row must not expose raw plain-text error content"
-    );
-    assert!(
-        !row_str.contains("status=completed"),
-        "P082: fallback row must not expose raw error detail"
-    );
+    assert_redacted(&row_str, &["not retryable", "status=completed"]);
 }
 
 // ── P082: Allowlist projection strips unknown/injected keys ──────────────────
@@ -655,31 +586,19 @@ async fn p082_allowlist_strips_injected_keys_from_startup_repair_notes() {
     let row_str = row.to_string();
 
     // Injected keys must be stripped by allowlist projection (SEC-P082-001)
-    assert!(
-        !row_str.contains("access_token"),
-        "P082 SEC-P082-001: access_token must be stripped by allowlist projection"
+    assert_redacted(
+        &row_str,
+        &[
+            "access_token",
+            "secret-bearer-token",
+            "raw_stderr",
+            "absolute_path",
+        ],
     );
-    assert!(
-        !row_str.contains("secret-bearer-token"),
-        "P082 SEC-P082-001: bearer token value must be stripped"
-    );
-    assert!(
-        !row_str.contains("raw_stderr"),
-        "P082 SEC-P082-001: raw_stderr must be stripped by allowlist projection"
-    );
-    assert!(
-        !row_str.contains("absolute_path"),
-        "P082 SEC-P082-001: absolute_path must be stripped by allowlist projection"
-    );
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R01"),
-        "P082: scenario_id must survive allowlist projection"
-    );
-    assert_eq!(
-        row.get("diagnostic_redaction").and_then(|v| v.as_str()),
-        Some("partial"),
-        "SEC-P082-LOW-001: stripping injected top-level keys must mark diagnostic_redaction partial"
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R01",
+        "diagnostic_redaction" => "partial",
     );
 }
 
@@ -794,11 +713,7 @@ async fn p082_sec_p082_001_oversized_string_field_is_capped() {
         "P082 SEC-P082-001: oversized field must be replaced with [redacted: N bytes] marker"
     );
     // Legitimate identifier fields must survive.
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R05"),
-        "P082: scenario_id must survive length capping"
-    );
+    assert_text_fields!(row, "scenario_id" => "P082-R05");
 }
 
 // ── P082-R07: Held-state readback must carry non-null blocking-status field ───
@@ -853,15 +768,10 @@ async fn p082_r07_db_held_state_readback_has_non_null_blocking_status() {
     assert_eq!(readbacks.len(), 1, "P082-R07: must return exactly one row");
     let row = &readbacks[0];
 
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R07"),
-        "P082-R07: scenario_id must be P082-R07"
-    );
-    assert_eq!(
-        row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("held"),
-        "P082-R07: scenario_status must be held"
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R07",
+        "scenario_status" => "held",
     );
     assert!(
         !row.get("recovery_side_effect_blocking_status")
@@ -869,12 +779,7 @@ async fn p082_r07_db_held_state_readback_has_non_null_blocking_status() {
             .unwrap_or(true),
         "P082-R07: recovery_side_effect_blocking_status must be non-null in DB round-trip"
     );
-    assert_eq!(
-        row.get("recovery_side_effect_blocking_status")
-            .and_then(|v| v.as_str()),
-        Some("unresolved_side_effect_entries"),
-        "P082-R07: recovery_side_effect_blocking_status must be 'unresolved_side_effect_entries'"
-    );
+    assert_text_fields!(row, "recovery_side_effect_blocking_status" => "unresolved_side_effect_entries");
     assert!(
         !row.get("recovery_operator_message")
             .map(|v| v.is_null())
@@ -937,21 +842,14 @@ async fn p082_sec_high1_nested_subcontract_injection_is_stripped() {
     let guidance_str = guidance.to_string();
 
     // Injected keys must be stripped from the nested subcontract.
-    assert!(
-        !guidance_str.contains("access_token"),
-        "P082 SEC-HIGH-1: access_token must be stripped from nested subcontract"
-    );
-    assert!(
-        !guidance_str.contains("injected-secret-token"),
-        "P082 SEC-HIGH-1: injected token value must be stripped from nested subcontract"
-    );
-    assert!(
-        !guidance_str.contains("raw_stderr"),
-        "P082 SEC-HIGH-1: raw_stderr must be stripped from nested subcontract"
-    );
-    assert!(
-        !guidance_str.contains("absolute_path"),
-        "P082 SEC-HIGH-1: absolute_path must be stripped from nested subcontract"
+    assert_redacted(
+        &guidance_str,
+        &[
+            "access_token",
+            "injected-secret-token",
+            "raw_stderr",
+            "absolute_path",
+        ],
     );
 
     // Legitimate subcontract fields must survive.
@@ -963,11 +861,7 @@ async fn p082_sec_high1_nested_subcontract_injection_is_stripped() {
         guidance_str.contains("stage_execution_uuid"),
         "P082 SEC-HIGH-1: expected_identifier_kind must survive nested sanitization"
     );
-    assert_eq!(
-        row.get("diagnostic_redaction").and_then(|v| v.as_str()),
-        Some("partial"),
-        "SEC-P082-LOW-001: stripping injected nested subcontract keys must mark diagnostic_redaction partial"
-    );
+    assert_text_fields!(row, "diagnostic_redaction" => "partial");
 }
 
 #[tokio::test]
@@ -990,15 +884,10 @@ async fn p082_sec_medium1_nested_allowed_strings_redact_token_query_params() {
 
     let row = readbacks.first().expect("readback row");
     let row_str = row.to_string();
-    assert!(!row_str.contains("secret-token"));
-    assert!(!row_str.contains("hunter2"));
+    assert_redacted(&row_str, &["secret-token", "hunter2"]);
     assert!(row_str.contains("token=[redacted]"));
     assert!(row_str.contains("password=[redacted]"));
-    assert_eq!(
-        row.get("diagnostic_redaction").and_then(|v| v.as_str()),
-        Some("partial"),
-        "SEC-MEDIUM-001: nested token query redaction must mark diagnostic_redaction partial"
-    );
+    assert_text_fields!(row, "diagnostic_redaction" => "partial");
 }
 
 #[tokio::test]
@@ -1129,11 +1018,7 @@ async fn p082_sec_medium1_tampered_startup_repair_readback_produces_tamper_detec
         "P082 SEC-MEDIUM-1: tampered row must produce exactly one tamper_detected fallback"
     );
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("recovery_projection_integrity").and_then(|v| v.as_str()),
-        Some("tamper_detected"),
-        "P082 SEC-MEDIUM-1: tampered startup_repair row must produce recovery_projection_integrity=tamper_detected"
-    );
+    assert_text_fields!(row, "recovery_projection_integrity" => "tamper_detected");
     assert!(
         recovery_matrix::validate_readback_v1_shape(row),
         "P082 SEC-MEDIUM-1: tampered startup_repair fallback must validate against p082_recovery_matrix_readback_v1: {row}"
@@ -2398,23 +2283,16 @@ fn p082_r08_identifier_guidance_has_required_fields() {
             "P082-R08: p082_retry_identifier_guidance_v1 must include '{field}'"
         );
     }
-    assert_eq!(
-        guidance["schema_version"].as_str().unwrap(),
-        recovery_matrix::SCHEMA_RETRY_IDENTIFIER_GUIDANCE_V1,
-        "P082-R08: schema_version must be p082_retry_identifier_guidance_v1"
-    );
+    assert_text_fields!(guidance, "schema_version" => recovery_matrix::SCHEMA_RETRY_IDENTIFIER_GUIDANCE_V1);
     assert_eq!(
         guidance["no_mutation"].as_bool(),
         Some(true),
         "P082-R08: no_mutation must be true"
     );
-    assert_eq!(
-        guidance["provided_identifier"].as_str().unwrap(),
-        "some-stale-uuid"
-    );
-    assert_eq!(
-        guidance["expected_identifier_kind"].as_str().unwrap(),
-        "stage_execution_uuid"
+    assert_text_fields!(
+        guidance,
+        "provided_identifier" => "some-stale-uuid",
+        "expected_identifier_kind" => "stage_execution_uuid",
     );
 }
 
@@ -2536,25 +2414,12 @@ async fn p082_r08_identifier_guidance_stored_in_command_journal_error() {
 
     assert_eq!(readbacks.len(), 1, "P082-R08: must return exactly one row");
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R08"),
-        "P082-R08: scenario_id must be P082-R08"
-    );
-    assert_eq!(
-        row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("rejected"),
-        "P082-R08: scenario_status must be rejected"
-    );
-    assert_eq!(
-        row.get("recovery_decision").and_then(|v| v.as_str()),
-        Some("no_mutation"),
-        "P082-R08: recovery_decision must be no_mutation (rejected before any mutation)"
-    );
-    assert_eq!(
-        row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_VALID_IDENTIFIER_GUIDANCE),
-        "P082-R08: reason_code must be valid_identifier_guidance"
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R08",
+        "scenario_status" => "rejected",
+        "recovery_decision" => "no_mutation",
+        "recovery_reason_code" => recovery_matrix::REASON_VALID_IDENTIFIER_GUIDANCE,
     );
     // The nested guidance must be present and contain no_mutation=true.
     let guidance_field = row.get("recovery_retry_identifier_guidance");
@@ -2568,13 +2433,7 @@ async fn p082_r08_identifier_guidance_stored_in_command_journal_error() {
         Some(true),
         "P082-R08: no_mutation must be true in guidance"
     );
-    assert_eq!(
-        guidance_obj
-            .get("expected_identifier_kind")
-            .and_then(|v| v.as_str()),
-        Some("stage_execution_uuid"),
-        "P082-R08: expected_identifier_kind must stay within the approved vocabulary"
-    );
+    assert_text_fields!(guidance_obj, "expected_identifier_kind" => "stage_execution_uuid");
 }
 
 // ── P082-R11: Cancellation settlement readback structure ─────────────────────
@@ -2596,24 +2455,12 @@ fn p082_r11_cancellation_readback_shape_built_correctly() {
         "valid",
         &now.to_rfc3339(),
     );
-    assert_eq!(
-        readback["scenario_id"].as_str().unwrap(),
-        "P082-R11",
-        "P082-R11: scenario_id must be P082-R11"
-    );
-    assert_eq!(
-        readback["scenario_status"].as_str().unwrap(),
-        "cancelled",
-        "P082-R11: scenario_status must be cancelled"
-    );
-    assert_eq!(
-        readback["recovery_decision"].as_str().unwrap(),
-        "cancel",
-        "P082-R11: recovery_decision must be cancel"
-    );
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R11",
+        "scenario_status" => "cancelled",
+        "recovery_decision" => "cancel",
+        "recovery_reason_code" => recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED,
     );
     // Validate the shape passes the validator.
     assert!(
@@ -2657,25 +2504,12 @@ async fn p082_r11_cancellation_settlement_log_accessor_reads_readback() {
         "P082-R11: accessor must return one row from cancellation_settlement_log"
     );
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R11"),
-        "P082-R11: scenario_id from cancellation log must be P082-R11"
-    );
-    assert_eq!(
-        row.get("source_identifier").and_then(|v| v.as_str()),
-        Some(action_id.as_str()),
-        "P082-R11: source_identifier must be the cancellation settlement action_id"
-    );
-    assert_eq!(
-        row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("cancelled"),
-        "P082-R11: scenario_status must be cancelled"
-    );
-    assert_eq!(
-        row.get("source_table").and_then(|v| v.as_str()),
-        Some("runs, work_items, session_generations, session_events"),
-        "P082-R11: source_table must be preserved by allowlist projection"
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R11",
+        "source_identifier" => action_id.as_str(),
+        "scenario_status" => "cancelled",
+        "source_table" => "runs, work_items, session_generations, session_events",
     );
 }
 
@@ -2860,15 +2694,10 @@ async fn p082_r03_stage_recovery_snapshot_json_accessor_reads_readback() {
         "P082-R03: accessor must return one row from stage_executions.recovery_snapshot_json"
     );
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R03"),
-        "P082-R03: scenario_id must be P082-R03"
-    );
-    assert_eq!(
-        row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082-R03: scenario_status must be repaired"
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R03",
+        "scenario_status" => "repaired",
     );
     // The nested late_output_settlement subcontract must be present.
     let settlement_field = row.get("recovery_late_output_settlement");
@@ -2983,10 +2812,7 @@ fn p082_r01_startup_repair_summary_helper_produces_required_fields() {
             "P082-R01: p082_startup_repair_summary_v1 must include '{field}'"
         );
     }
-    assert_eq!(
-        summary["schema_version"].as_str().unwrap(),
-        recovery_matrix::SCHEMA_STARTUP_REPAIR_SUMMARY_V1
-    );
+    assert_text_fields!(summary, "schema_version" => recovery_matrix::SCHEMA_STARTUP_REPAIR_SUMMARY_V1);
     assert_eq!(
         summary["max_requeue_generation"].as_i64().unwrap(),
         1,
@@ -3031,14 +2857,10 @@ async fn p082_r01_production_startup_repair_with_summary_stores_p082_readback() 
 
     assert_eq!(readbacks.len(), 1, "P082-R01: must surface exactly one row");
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R01"),
-        "P082-R01: scenario_id must be P082-R01"
-    );
-    assert_eq!(
-        row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_STARTUP_REQUEUE_ONCE)
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R01",
+        "recovery_reason_code" => recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
     );
     // startup_repair_summary must be non-null and carry max_requeue_generation=1.
     let summary_field = row.get("recovery_startup_repair_summary");
@@ -3179,12 +3001,12 @@ fn p082_r12_cancellation_approval_expired_readback_shape() {
         "valid",
         &now.to_rfc3339(),
     );
-    assert_eq!(readback["scenario_id"].as_str().unwrap(), "P082-R12");
-    assert_eq!(readback["scenario_status"].as_str().unwrap(), "cancelled");
-    assert_eq!(readback["recovery_decision"].as_str().unwrap(), "cancel");
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_CANCEL_PENDING_APPROVAL_EXPIRED
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R12",
+        "scenario_status" => "cancelled",
+        "recovery_decision" => "cancel",
+        "recovery_reason_code" => recovery_matrix::REASON_CANCEL_PENDING_APPROVAL_EXPIRED,
     );
     // Cancelled-run approvals must not remain actionable.
     assert!(
@@ -3221,15 +3043,12 @@ fn p082_r13_cancellation_side_effect_reconciliation_readback_shape() {
         "unresolved_side_effect_entries",
         "Cancellation held: unresolved side-effect ledger entries exist. Reconcile side effects before final settlement.",
     );
-    assert_eq!(readback["scenario_id"].as_str().unwrap(), "P082-R13");
-    assert_eq!(readback["scenario_status"].as_str().unwrap(), "held");
-    assert_eq!(
-        readback["recovery_decision"].as_str().unwrap(),
-        "reconcile_side_effects"
-    );
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_CANCEL_SIDE_EFFECT_RECONCILIATION_REQUIRED
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R13",
+        "scenario_status" => "held",
+        "recovery_decision" => "reconcile_side_effects",
+        "recovery_reason_code" => recovery_matrix::REASON_CANCEL_SIDE_EFFECT_RECONCILIATION_REQUIRED,
     );
     // operator_message should be populated (held state for side-effect reconciliation).
     // The proposal requires recovery_operator_message to be non-null for held states.
@@ -3271,12 +3090,12 @@ fn p082_r14_cancellation_startup_repair_converged_readback_shape() {
             "Cancellation converged with an existing startup repair idempotency key; no duplicate repair work was created.",
         ),
     );
-    assert_eq!(readback["scenario_id"].as_str().unwrap(), "P082-R14");
-    assert_eq!(readback["scenario_status"].as_str().unwrap(), "cancelled");
-    assert_eq!(readback["recovery_decision"].as_str().unwrap(), "cancel");
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_CANCEL_STARTUP_REPAIR_CONVERGED
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R14",
+        "scenario_status" => "cancelled",
+        "recovery_decision" => "cancel",
+        "recovery_reason_code" => recovery_matrix::REASON_CANCEL_STARTUP_REPAIR_CONVERGED,
     );
     assert!(
         recovery_matrix::validate_readback_v1_shape(&readback),
@@ -3344,20 +3163,11 @@ async fn p082_r16_startup_requeue_exhausted_held_state_readback_in_notes() {
     let r16_row = find_scenario(&readbacks, "P082-R16")
         .expect("P082-R16: held-state row must be surfaced by accessor");
 
-    assert_eq!(
-        r16_row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("held"),
-        "P082-R16: scenario_status must be held"
-    );
-    assert_eq!(
-        r16_row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_STARTUP_REQUEUE_EXHAUSTED),
-        "P082-R16: recovery_reason_code must be startup_requeue_exhausted"
-    );
-    assert_eq!(
-        r16_row.get("recovery_decision").and_then(|v| v.as_str()),
-        Some("wait"),
-        "P082-R16: recovery_decision must be wait (no new mutation)"
+    assert_text_fields!(
+        r16_row,
+        "scenario_status" => "held",
+        "recovery_reason_code" => recovery_matrix::REASON_STARTUP_REQUEUE_EXHAUSTED,
+        "recovery_decision" => "wait",
     );
     // Non-null operator message is required for held states (P082-R16 contract).
     let operator_msg = r16_row.get("recovery_operator_message");
@@ -3406,11 +3216,7 @@ async fn p082_r16_startup_requeue_exhausted_held_state_readback_in_notes() {
     let stored_rb = notes_json
         .get("p082_recovery_matrix_readback")
         .expect("P082-R16: startup_repairs.notes must contain p082_recovery_matrix_readback");
-    assert_eq!(
-        stored_rb.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R16"),
-        "P082-R16: stored readback in startup_repairs.notes must have scenario_id=P082-R16"
-    );
+    assert_text_fields!(stored_rb, "scenario_id" => "P082-R16");
 
     let work_payload_raw: String = work_payload(&case.pool, &work_item_id)
         .await
@@ -3442,15 +3248,12 @@ fn p082_r09_approval_pending_readback_shape() {
         "valid",
         &now.to_rfc3339(),
     );
-    assert_eq!(readback["scenario_id"].as_str().unwrap(), "P082-R09");
-    assert_eq!(readback["scenario_status"].as_str().unwrap(), "pending");
-    assert_eq!(
-        readback["recovery_decision"].as_str().unwrap(),
-        "operator_approval_required"
-    );
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_APPROVAL_PENDING_OPERATOR_ACTION_REQUIRED
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R09",
+        "scenario_status" => "pending",
+        "recovery_decision" => "operator_approval_required",
+        "recovery_reason_code" => recovery_matrix::REASON_APPROVAL_PENDING_OPERATOR_ACTION_REQUIRED,
     );
     // R09: next action must point to existing approval path, not auto-resolution.
     assert!(
@@ -3497,12 +3300,12 @@ fn p082_r15_crash_resume_idempotent_readback_shape() {
         summary,
         None,
     );
-    assert_eq!(readback["scenario_id"].as_str().unwrap(), "P082-R15");
-    assert_eq!(readback["scenario_status"].as_str().unwrap(), "repaired");
-    assert_eq!(readback["recovery_decision"].as_str().unwrap(), "retry");
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_REPAIR_CRASH_RESUME_IDEMPOTENT
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R15",
+        "scenario_status" => "repaired",
+        "recovery_decision" => "retry",
+        "recovery_reason_code" => recovery_matrix::REASON_REPAIR_CRASH_RESUME_IDEMPOTENT,
     );
     // R15: replayed=true confirms the crash-resume path converged on an existing key.
     let summary_field = readback.get("recovery_startup_repair_summary").unwrap();
@@ -3581,13 +3384,10 @@ async fn p082_r17_cancelled_provider_late_output_accessor_reads_readback() {
         "P082-R17: accessor must return one row from stage_executions.recovery_snapshot_json"
     );
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R17")
-    );
-    assert_eq!(
-        row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_CANCELLED_PROVIDER_LATE_OUTPUT_IGNORED)
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R17",
+        "recovery_reason_code" => recovery_matrix::REASON_CANCELLED_PROVIDER_LATE_OUTPUT_IGNORED,
     );
     // P082-R17 contract: active_projection_changed must be false.
     let settlement = row.get("recovery_late_output_settlement").unwrap();
@@ -3670,22 +3470,11 @@ async fn p082_r01_startup_requeue_integration_creates_idempotency_row() {
     let readback = notes_json
         .get("p082_recovery_matrix_readback")
         .expect("P082-R01: startup_repairs.notes must contain p082_recovery_matrix_readback");
-    assert_eq!(
-        readback.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R01"),
-        "P082-R01: scenario_id must be P082-R01"
-    );
-    assert_eq!(
-        readback
-            .get("recovery_reason_code")
-            .and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_STARTUP_REQUEUE_ONCE),
-        "P082-R01: reason code must be startup_requeue_once"
-    );
-    assert_eq!(
-        readback.get("scenario_status").and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082-R01: scenario_status must be repaired"
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R01",
+        "recovery_reason_code" => recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
+        "scenario_status" => "repaired",
     );
 
     // The startup repair summary must be populated with requeue_generation=1.
@@ -3709,13 +3498,7 @@ async fn p082_r01_startup_requeue_integration_creates_idempotency_row() {
     let readbacks = case.readbacks().await;
     let r01_row = find_scenario(&readbacks, "P082-R01")
         .expect("P082-R01: accessor must return a P082-R01 row after startup requeue");
-    assert_eq!(
-        r01_row
-            .get("recovery_projection_integrity")
-            .and_then(|v| v.as_str()),
-        Some("valid"),
-        "P082-R01: recovery_projection_integrity must be valid"
-    );
+    assert_text_fields!(r01_row, "recovery_projection_integrity" => "valid");
 }
 
 #[tokio::test]
@@ -3792,12 +3575,7 @@ async fn p082_startup_requeue_uses_work_item_run_id_when_payload_run_id_is_tampe
         .await
         .expect("readbacks_for_run");
     let r01 = find_scenario(&readbacks, "P082-R01").expect("P082-R01 readback for owner run");
-    assert_eq!(
-        r01.get("recovery_projection_integrity")
-            .and_then(|v| v.as_str()),
-        Some("tamper_detected"),
-        "SEC-P082-MEDIUM-001: mismatched payload run_id must mark readback tamper_detected"
-    );
+    assert_text_fields!(r01, "recovery_projection_integrity" => "tamper_detected");
     assert_eq!(
         r01.pointer("/recovery_startup_repair_summary/source_command_journal_id")
             .and_then(|v| v.as_str()),
@@ -3893,11 +3671,7 @@ async fn p082_r01_startup_requeue_crash_replay_requeues_same_generation() {
                 == Some(recovery_matrix::REASON_STARTUP_REQUEUE_ONCE)
         })
         .expect("P082-R01/R15: accessor must keep returning startup_requeue_once for replay");
-    assert_eq!(
-        r01_row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082-R01/R15: scenario_status must remain repaired for replay"
-    );
+    assert_text_fields!(r01_row, "scenario_status" => "repaired");
     assert!(
         !readbacks.iter().any(
             |row| row.get("recovery_reason_code").and_then(|v| v.as_str())
@@ -3967,11 +3741,7 @@ async fn p082_r16_startup_requeue_exhausted_non_replay_holds_without_duplicating
         .expect(
             "P082-R16: accessor must return startup_requeue_exhausted for non-replay duplicate",
         );
-    assert_eq!(
-        r16_row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("held"),
-        "P082-R16: scenario_status must be held"
-    );
+    assert_text_fields!(r16_row, "scenario_status" => "held");
 }
 
 // ── P082: Metric emission verification ─────────────────────────────────────
@@ -4238,26 +4008,11 @@ async fn p082_r05_durable_readback_persists_after_stale_startup_repair() {
     let readback_in_payload = payload_json
         .pointer("/p061_startup_recovery/p082_recovery_matrix_readback")
         .expect("P082-R05: payload startup recovery must contain p082_recovery_matrix_readback");
-    assert_eq!(
-        readback_in_payload
-            .get("scenario_id")
-            .and_then(|v| v.as_str()),
-        Some("P082-R05"),
-        "P082-R05: payload readback must have scenario_id=P082-R05"
-    );
-    assert_eq!(
-        readback_in_payload
-            .get("scenario_status")
-            .and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082-R05: payload readback must have scenario_status=repaired"
-    );
-    assert_eq!(
-        readback_in_payload
-            .get("source_json_key")
-            .and_then(|v| v.as_str()),
-        Some("work_items.payload_json.p061_startup_recovery"),
-        "P082-R05: readback must use the approved work_items payload source key"
+    assert_text_fields!(
+        readback_in_payload,
+        "scenario_id" => "P082-R05",
+        "scenario_status" => "repaired",
+        "source_json_key" => "work_items.payload_json.p061_startup_recovery",
     );
     assert!(
         recovery_matrix::validate_readback_v1_shape(readback_in_payload),
@@ -4268,15 +4023,10 @@ async fn p082_r05_durable_readback_persists_after_stale_startup_repair() {
     let readbacks = case.readbacks().await;
     let r05_row = find_scenario(&readbacks, "P082-R05")
         .expect("P082-R05: accessor must return R05 row after stale startup repair");
-    assert_eq!(
-        r05_row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082-R05: accessor R05 row must have scenario_status=repaired"
-    );
-    assert_eq!(
-        r05_row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_STARTUP_STALLED),
-        "P082-R05: accessor R05 row must have reason_code=startup_stalled"
+    assert_text_fields!(
+        r05_row,
+        "scenario_status" => "repaired",
+        "recovery_reason_code" => recovery_matrix::REASON_STARTUP_STALLED,
     );
     // The xcode operator message must be present and complete (xcode_broker_required was true).
     let msg = r05_row
@@ -4475,13 +4225,7 @@ async fn p082_stale_pre_session_requeue_uses_work_item_run_id_when_payload_run_i
     let readback = payload_json
         .pointer("/p061_startup_recovery/p082_recovery_matrix_readback")
         .expect("P082-R05 readback");
-    assert_eq!(
-        readback
-            .get("recovery_projection_integrity")
-            .and_then(|v| v.as_str()),
-        Some("tamper_detected"),
-        "SEC-P082-MEDIUM-001: mismatched payload run_id must mark pre-session readback tamper_detected"
-    );
+    assert_text_fields!(readback, "recovery_projection_integrity" => "tamper_detected");
     assert_eq!(
         readback
             .pointer("/recovery_startup_repair_summary/source_command_journal_id")
@@ -4716,15 +4460,10 @@ async fn p082_r15_crash_after_command_journal_error_settlement_readback_derives_
     let r02 = find_scenario(&readbacks, "P082-R02").expect(
         "P082-R15 cmd_journal_error: R02 readback must be derived from command_journal.error",
     );
-    assert_eq!(
-        r02.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY),
-        "P082-R15 cmd_journal_error: reason code must be invalid_stage_for_retry"
-    );
-    assert_eq!(
-        r02.get("schema_version").and_then(|v| v.as_str()),
-        Some(recovery_matrix::SCHEMA_READBACK_V1),
-        "P082-R15 cmd_journal_error: schema_version must be p082_recovery_matrix_readback_v1"
+    assert_text_fields!(
+        r02,
+        "recovery_reason_code" => recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY,
+        "schema_version" => recovery_matrix::SCHEMA_READBACK_V1,
     );
 
     // Second read: idempotent.
@@ -4785,11 +4524,7 @@ async fn p082_r15_crash_after_cancellation_settlement_log_update_readback_access
     let r11 = find_scenario(&readbacks, "P082-R11").expect(
         "P082-R15 cancel_log: R11 readback must be derived from cancellation_settlement_log",
     );
-    assert_eq!(
-        r11.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED),
-        "P082-R15 cancel_log: reason code must be cancel_active_stage_requested"
-    );
+    assert_text_fields!(r11, "recovery_reason_code" => recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED);
 
     // Second read: idempotent.
     let readbacks2 = case
@@ -5143,15 +4878,10 @@ async fn p082_r16_exhausted_hold_not_classified_as_r15_crash_resume() {
     // Must return R16 (the actual held scenario).
     let r16_row = find_scenario(&readbacks, "P082-R16")
         .expect("P082-R16 regression: readbacks_for_run must return R16 for an exhausted hold");
-    assert_eq!(
-        r16_row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("held"),
-        "P082-R16 regression: R16 row must have scenario_status=held"
-    );
-    assert_eq!(
-        r16_row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_STARTUP_REQUEUE_EXHAUSTED),
-        "P082-R16 regression: R16 row must have reason_code=startup_requeue_exhausted"
+    assert_text_fields!(
+        r16_row,
+        "scenario_status" => "held",
+        "recovery_reason_code" => recovery_matrix::REASON_STARTUP_REQUEUE_EXHAUSTED,
     );
     // Verify the summary has replayed=true (correct semantic: same exhausted key re-observed).
     // The protection against R15 misclassification comes from the reason_code guard in

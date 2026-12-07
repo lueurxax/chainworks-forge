@@ -1,5 +1,7 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use chrono::{Duration, Utc};
 use db::repos::{
@@ -14,10 +16,7 @@ use domain::code_writer_completion::{
     CodeWriterCompletionOutputDecisionRecord, CodeWriterCompletionReceiptRecord,
     CodeWriterCompletionTextCaptureRecord,
 };
-use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
-use domain::run::{Run, RunStatus};
-use domain::stage::{StageExecution, StageStatus};
 use sqlx::Row;
 
 #[path = "fixtures/registered_pool.rs"]
@@ -32,48 +31,27 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId, Ag
 
     ideas::insert(
         pool,
-        &Idea {
-            id: idea_id,
-            title: "P088 test".into(),
-            body: "body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
-        },
+        &workflow::active_idea(idea_id, "P088 test", Utc::now()),
     )
     .await
     .unwrap();
 
     runs::insert(
         pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-p088".into(),
-            workflow_title: "P088".into(),
-            workspace_root: "/tmp/ws".into(),
-            artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
-            ..test_records::run()
-        },
+        &workflow::running_run(run_id, idea_id, "wf-p088", "P088", Utc::now()),
     )
     .await
     .unwrap();
 
     stages::insert(
         pool,
-        &StageExecution {
-            id: stage_id,
+        &workflow::running_stage(
+            stage_id,
             run_id,
-            stage_id: "state_implementation".into(),
-            label: "Implementation".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..test_records::stage_execution()
-        },
+            "state_implementation",
+            "Implementation",
+            Utc::now(),
+        ),
     )
     .await
     .unwrap();

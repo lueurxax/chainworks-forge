@@ -1,12 +1,12 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use chrono::Utc;
 use db::repos::{ideas, retry_payload_recovery_events, runs};
-use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{IdeaId, RunId, StageExecutionId};
 use domain::retry_authority::RetryPayloadRecoveryEvent;
-use domain::run::{Run, RunStatus};
 
 #[path = "fixtures/registered_pool.rs"]
 mod pool_fixture;
@@ -15,32 +15,12 @@ use pool_fixture::registered_pool as setup_db;
 async fn seed_run(pool: &sqlx::SqlitePool) -> RunId {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
-    ideas::insert(
-        pool,
-        &Idea {
-            id: idea_id,
-            title: "P092".into(),
-            body: "body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
-        },
-    )
-    .await
-    .unwrap();
+    ideas::insert(pool, &workflow::active_idea(idea_id, "P092", Utc::now()))
+        .await
+        .unwrap();
     runs::insert(
         pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-p092".into(),
-            workflow_title: "P092".into(),
-            workspace_root: "/tmp/ws".into(),
-            artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
-            ..test_records::run()
-        },
+        &workflow::running_run(run_id, idea_id, "wf-p092", "P092", Utc::now()),
     )
     .await
     .unwrap();
