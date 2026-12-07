@@ -211,6 +211,8 @@ Required before Phase 3 quota behavior.
 
 ## Defaults
 
+Default chains entering an Antigravity tier pause immediately after its allowed attempt. A tier switch retains the invocation’s frozen MCP request; `claude_builder_high` carries Xcode only. [Current catalog admission](provider-binding-truth.md#current-catalog-admission) owns profile/model assignments. Reviewer routing executes deterministically in the daemon, and native release tasks require human approval.
+
 -   **`abort_after_repeated_digest_tier_count`**: unset means no extra pause beyond per-tier retry budget and `max_chain_attempts`; when set, counter is per-tier.
 -   **`capacity_probe`**: 10s timeout; 3 consecutive failures pause with `capacity_probe_failed`.
 -   **`capacity_probe_counter`**: persisted in `escalation_execution_metadata`; resets on first successful probe, explicit operator resume after capacity pause, or new chain; probe attempts do not consume `tier_attempt_index` or `max_chain_attempts` but debit chain wall clock.

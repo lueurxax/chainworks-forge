@@ -68,7 +68,7 @@ Definitions combines Agent Catalog and Workflow Inspector in one segmented surfa
 
 ### Settings
 
-Settings owns System Readiness, provider configuration, provider health, scheduler health, daemon lifecycle state, diagnostics, and configuration paths. Blocked or failed Runs can route operators to System Readiness without performing remediation inside SwiftUI. The Settings path may expose a return affordance back to the originating run.
+Settings owns System Readiness, provider health, scheduler health, daemon lifecycle state, diagnostics, and configuration paths. [Provider setup and settings migration](provider-platform.md) owns account setup, executable diagnostics and nonblocking startup errors. Blocked or failed Runs can route operators to System Readiness without performing remediation inside SwiftUI. The Settings path may expose a return affordance back to the originating run.
 
 Raw PID and similar technical diagnostics remain hidden behind an explicit diagnostics-detail toggle.
 

@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "reviews": [
+    {
+      "report": "p111-final-startup-rereview.md",
+      "sha256": "8d886a8b98896c3723971adb2fb8097f2a890cdcd89e78b2b0547bc6c4b1b2b4",
+      "source": "8a75efd56..c87cc2a1c",
+      "verdict": "Approved",
+      "scope": "Nonblocking startup failure; original bytes and Runs/history access retained"
+    },
+    {
+      "report": "p111-cancel-final-review.md",
+      "sha256": "162966421e1913cd71922c28d7dad4d9c9d6468d64cca5544282539ab607d67e",
+      "source": "775040206..3a7c7d4fd",
+      "verdict": "Approved",
+      "scope": "Cancellation atomicity, pending-claim CAS, unrelated/control/history preservation"
+    },
+    {
+      "report": "p111-release-boundary-review.md",
+      "sha256": "1e92faf7e925620d0db0cb0472606766b02ea1cdef2e62aa7c288dc826397c85",
+      "source": "3a7c7d4fd plus six Swift directives committed in46cc685bd",
+      "verdict": "Approved",
+      "scope": "Shared command declarations and preview-only conditional boundaries"
+    },
+    {
+      "report": "p111-cutover-review.md",
+      "sha256": "680da86376839493eb9be5387cdc20fff3a430bcfb67751a33410d85283a74ac",
+      "source": "Prepared installation/readback scripts for46cc685bd",
+      "verdict": "No blocking script error",
+      "scope": "Read-only script review before parent execution; runtime proof comes from installed-host receipts"
+    }
+  ]
+}

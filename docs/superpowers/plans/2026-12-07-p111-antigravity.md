@@ -5,7 +5,7 @@
 **Goal:** Retire Gemini CLI completely, prove removal, then restore every affected Forge assignment with Antigravity.
 **Architecture:** Keep existing ACP transport, runtime ownership, catalog compilation and frozen MCP semantics. Replace the provider at those existing boundaries.
 **Tech stack:** Rust, Swift/SwiftUI, SQLite, YAML, shell.
-**Spec:** `docs/proposals/111-gemini-cli-to-antigravity-acp-migration.md` (authoritative).
+**Historical spec:** `46cc685bd:docs/proposals/111-gemini-cli-to-antigravity-acp-migration.md`. Implemented behavior and acceptance are recorded in the [restoration checkpoint](../../evidence/111-gemini-cli-to-antigravity-acp-migration/restoration-checkpoint.md).
 
 ## Global Constraints
 

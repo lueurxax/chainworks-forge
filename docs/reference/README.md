@@ -58,7 +58,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 - [macos-operator-navigation.md](macos-operator-navigation.md) — Consolidated macOS operator navigation, Runs workbench, Ideas read-first surface, Definitions, Settings System Readiness, Timeline, metrics, and retained proof aliases
 - [run-surface-information-architecture-and-artifact-hierarchy.md](run-surface-information-architecture-and-artifact-hierarchy.md) — Segmented run shells, pane routing, focused timeline, canonical artifact hierarchy, and metadata-demotion continuity
 - [artifact-content-rendering.md](artifact-content-rendering.md) — Unified rendering contract for read-only markdown and JSON artifacts
-- [provider-platform.md](provider-platform.md) — Provider/settings baseline: registry, adapters, settings, preflight, receipts, capacity caps, first-run and pilot surfaces
+- [provider-platform.md](provider-platform.md) — Provider setup and settings: account authentication, daemon-owned installation diagnostics, durable settings migration, receipts, and capacity caps
 - [design-system-and-brand-application.md](design-system-and-brand-application.md) — Forge token lane, bounded brand assets, and shell/run/setup/recovery visual adoption
 - [p077-closeout-readiness-ui-evidence.md](p077-closeout-readiness-ui-evidence.md) — Retained historical alias evidence file for closeout-readiness token, contrast, diagnostic, focus, recovery, and accessibility proof
 - [ui-quality-and-polish.md](ui-quality-and-polish.md) — UI readability, bounded accessibility, shared status semantics, and owner-surface proof contract

@@ -2325,7 +2325,9 @@ Important:
 
 ### `p111-settings` and `p111-swift`
 
-Run `p111-settings` for provider settings schema migration. The tests cover local files and imported packages, retained preferences and secrets, and failure preserving the current settings and original data. `p111-swift` runs those tests together with the P079 Swift repair readback suite, including preservation of raw historical provider and adapter identities.
+The retained identifiers are historical gate names. `p111-catalog` checks default catalog admission, every replacement binding and terminal escalation tier order without starting providers. Provider setup tests use daemon-owned installation readback; they do not prove live account expiry or effective model state.
+
+Run `p111-settings` for provider settings schema migration. The tests cover local files and imported packages, retained preferences and secrets, startup before daemon registration, saved-copy recovery, and failure preserving the original data while keeping the operator shell available. `p111-swift` runs those tests together with the P079 Swift repair readback suite, including preservation of raw historical provider and adapter identities.
 
 ```bash
 ./scripts/test-gate.sh p111-settings

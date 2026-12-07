@@ -1077,6 +1077,8 @@ In the event of a rollback or disablement of P079-adjacent optional capabilities
 
 ### P079 GraphQL and MCP Readback
 
+Antigravity maps to `ANTIGRAVITY`. Removed Gemini maps to `UNKNOWN`, with the original strings retained by `providerFamilyRaw` and `adapterFamilyRaw`. MCP and report JSON retain literal `provider_family` and `adapter_family` values.
+
 The `OutputContractRepairEvidence` is exposed via GraphQL and MCP for readback and observability.
 
 -   **GraphQL**:
@@ -1102,7 +1104,7 @@ P079 introduces a new SQLite migration (`p079_output_contract_repair_v1`) to per
     -   `output_contract_repair_leases`: Manages single-flight scheduling authority for repair/fallback dispatch.
     -   `output_contract_repair_fallback_parent_links`: Provides explicit forward and reverse linkage for fallback agent executions.
 -   **Schema Versioning**: Each JSON column embeds its own schema_version for forward compatibility.
--   **Rollback Compatibility**: Existing rows remain readable after rollback, and no data loss occurs.
+-   **Family upgrade**: Migration 103 widens both family CHECK constraints for `antigravity`, preserving historical Gemini strings, IDs, event/lease and fallback links, indexes and triggers. Published migration 095 remains byte-identical. Daemon migration preflight prevents schema downgrade.
 
 ### P079 Retained Gate Aliases
 

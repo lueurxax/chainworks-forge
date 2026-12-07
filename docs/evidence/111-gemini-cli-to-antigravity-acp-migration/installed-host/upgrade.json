@@ -1,0 +1,10 @@
+{
+  "schema": 103,
+  "historical_repairs_preserved": 10,
+  "migration_095_checksum_unchanged": true,
+  "integrity_check": "ok",
+  "settings_cleanup_version": 2,
+  "settings_sha256": "20ea7f9d0f2218798648e5759af61ff64c4ab2e9e4837ba1626662b53c4d5fe7",
+  "settings_pre_v2_backup_sha256": "8300524241569d2a35c31375db77fdd37bc3fcd7bf7798a381cd1c7f6070ed5a",
+  "at": "2026-12-07T20:06:05.514171+00:00"
+}
