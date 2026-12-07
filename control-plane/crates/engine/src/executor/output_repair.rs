@@ -37,7 +37,6 @@ pub(super) struct RepairOutcome {
     pub(super) text_capture: Option<acp::AcpCompletionTextCaptureMetadata>,
     pub(super) runtime_receipt: Option<acp::AcpRuntimeReceipt>,
     pub(super) prompt_receipt: Option<AgentExecutionRuntimePromptReceiptRecord>,
-    pub(super) staged_materialization: Option<P090StagedRepairMaterialization>,
 }
 
 impl RepairSession<'_> {
@@ -750,53 +749,8 @@ impl RepairSession<'_> {
                             &merged_repair_captured,
                         )
                         .await?;
-                    let staged_repair_materialization =
-                        // DEFECT-001 fix: only stage when the overall
-                        // repair validation succeeded. Without this guard
-                        // a partial repair (one valid output, one missing)
-                        // could be staged and later committed by
-                        // persist_p088_code_writer_completion_receipt,
-                        // violating P079's all-or-nothing settlement.
-                        if p090_staged_repair_settlement_enabled(
-                            &provider,
-                        ) && stage_execution_id.is_some()
-                            && repair_validation.failure_class.is_none()
-                        {
-                            Some(stage_p090_repair_materialization(
-                            &run.artifact_root,
-                            run_id,
-                            &stage_id,
-                            stage_execution_id
-                                .expect("checked above"),
-                            agent_exec_id,
-                            result
-                                .session_generation_id
-                                .as_deref()
-                                .or(Some(
-                                    session_generation_id
-                                        .as_str(),
-                                )),
-                            outcome.turn_count,
-                            &format!(
-                                "{}:code_writer_completion_receipt_v1",
-                                agent_exec_id
-                            ),
-                            &declared_outputs,
-                            &repair_settlement,
-                            &repair_validation,
-                            chrono::Utc::now(),
-                        )?)
-                        } else if repair_validation
-                            .failure_class
-                            .is_none()
-                        {
-                            None
-                        } else {
-                            None
-                        };
                     let repair_materialized_partially =
                         repair_validation.failure_class.is_some() && repair_found_count > 0;
-                    outcome.staged_materialization = staged_repair_materialization;
                     *declared_output_settlement = Some(merged_repair_settlement);
                     if repair_validation.failure_class.is_none() {
                         // P079: mark that the repair turn produced
@@ -1241,18 +1195,7 @@ impl RepairSession<'_> {
             }
             _ => "output_contract_mismatch",
         };
-        let (provider_family, recognized) = match provider.to_lowercase().as_str() {
-            "claude" | "claude-code" | "anthropic" => ("claude", true),
-            "codex" | "openai" => ("codex", true),
-            "gemini" | "google" => ("gemini", true),
-            "junie" => ("junie", true),
-            "auggie" => ("auggie", true),
-            "fixture" | "test" | "mock" => ("fixture", true),
-            _ => ("fixture", false),
-        };
-        // The database accepts a fixed family vocabulary. Unknown providers cannot dispatch repair.
-        let advisory_only =
-            !recognized || !p079_provider_supports_enforced_permissions(provider_family);
+        let (provider_family, advisory_only) = p079_repair_permission_posture(provider);
         let now_ts = chrono::Utc::now().to_rfc3339();
         let required_outputs_json = serde_json::to_string(
             &declared_outputs.iter().map(|o| serde_json::json!({

@@ -8894,15 +8894,26 @@ if index.get("gate") != "./scripts/test-gate.sh proposal-090":
     fail("evidence-index gate must name ./scripts/test-gate.sh proposal-090")
 
 staged_proof = index.get("staged_repair_proof") or {}
-if staged_proof.get("proof_type") != "focused_runtime_and_startup_recovery_tests":
-    fail("P090 staged repair proof must name focused runtime and startup recovery tests")
+if staged_proof.get("proof_type") != "admission_disjointness_and_startup_recovery_tests":
+    fail("P090 staged repair proof must name admission disjointness and historical recovery tests")
 required_staged_tests = {
-    "executor::tests::proposal_090_repair_materializes_valid_outputs_without_overwriting_malformed_sibling",
-    "executor::tests::proposal_090_committed_repair_rows_publish_only_accepted_active_artifacts",
+    "executor::tests::proposal_090_staged_producer_is_disjoint_from_repair_admission",
     "integration::proposal_090_startup_repair_publishes_recovered_committed_active_pointer",
 }
 if not required_staged_tests.issubset(set(staged_proof.get("tests") or [])):
-    fail("P090 staged repair proof is missing focused normal/recovery tests")
+    fail("P090 staged repair proof is missing current admission/recovery tests")
+
+retired_proof = index.get("retired_junie_producer_proof") or {}
+required_retired_tests = {
+    "manager::tests::retired_providers_cannot_start_even_when_adapters_are_registered",
+    "manager::tests::retired_reuse_request_preserves_identity_errors_and_live_claude_session",
+    "integration::legacy_queued_junie_preserves_startup_error_receipt_in_db_and_file",
+    "proposal_088_persistence::proposal_090_historical_failure_envelopes_remain_readable",
+}
+if retired_proof.get("scope") != "retired_provider_rejected_before_provider_io":
+    fail("P090 retired producer proof must identify the ACP provider boundary")
+if not required_retired_tests.issubset(set(retired_proof.get("tests") or [])):
+    fail("P090 retired producer proof is missing admission/startup/readback tests")
 
 contract = index.get("public_subtype_contract") or {}
 if contract.get("scope") != "provider_neutral_wrapper":
@@ -9007,8 +9018,13 @@ for row in valid_envelope_fixtures:
             fail(f"{fixture_class}: repair failure envelope must include repair_attempt")
     if envelope.get("source") != "engine_synthesized":
         fail(f"{fixture_class}: valid failure envelope source must be engine_synthesized")
-    if "proposal_090_engine_owned_failure_envelope_sections_are_versioned_json" not in (row.get("executable_test") or ""):
-        fail(f"{fixture_class}: valid envelope fixture must name executable test")
+    expected_test = (
+        "proposal_088_persistence::proposal_090_historical_failure_envelopes_remain_readable"
+        if fixture_class == "valid_code_writer_repair_failure_v1"
+        else "executor::tests::proposal_090_engine_owned_failure_envelope_sections_are_versioned_json"
+    )
+    if row.get("executable_test") != expected_test:
+        fail(f"{fixture_class}: valid envelope fixture must name its current executable test")
 
 stable_text_parts = []
 for doc_path in stable_doc_paths:
@@ -9043,7 +9059,10 @@ PY
       CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p db proposal_090_ -- --nocapture
       CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib transport::tests::proposal_089_completion_capture_uses_assistant_text_chunks_not_tool_or_thought_chunks -- --exact --nocapture
       CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib transport::tests::proposal_090_provider_authored_failure_envelope_is_not_extracted_as_output -- --exact --nocapture
+      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib manager::tests::retired_providers_cannot_start_even_when_adapters_are_registered -- --exact --nocapture
+      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib manager::tests::retired_reuse_request_preserves_identity_errors_and_live_claude_session -- --exact --nocapture
       CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p engine proposal_090_ -- --nocapture
+      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p engine --test integration legacy_queued_junie_preserves_startup_error_receipt_in_db_and_file -- --exact --nocapture
       CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p graphql-server --test proposal_088_code_writer_completion_readback -- --nocapture
       CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p mcp-server --test proposal_088_code_writer_completion_readback -- --nocapture
     )

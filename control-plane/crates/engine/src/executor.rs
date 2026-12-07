@@ -6,16 +6,14 @@ mod release_agent;
 
 use output_discovery::{
     bounded_meta_root_artifact_paths,
-    build_declared_output_discovery_settlement_with_generated_run_state,
-    commit_p090_staged_repair_materialization, declared_artifact_digest,
+    build_declared_output_discovery_settlement_with_generated_run_state, declared_artifact_digest,
     declared_output_has_accepted_discovery_decision,
     enforce_changed_files_manifest_evidence_status, enforce_generated_run_state_status,
     generated_run_state_failed, materialize_validated_discovery_decisions,
     merge_repair_captured_outputs, merge_repair_discovery_settlements,
-    path_looks_like_directory_target, publish_p090_committed_repair_artifact_generations,
-    settle_agent_outputs_from_discovery_decisions, stage_p090_repair_materialization,
+    path_looks_like_directory_target, settle_agent_outputs_from_discovery_decisions,
     stamp_carry_forward_report, trusted_output_root_for_run, write_discovered_output,
-    DeclaredOutputDiscoverySettlement, P090StagedRepairMaterialization,
+    DeclaredOutputDiscoverySettlement,
 };
 
 use std::collections::{BTreeMap, HashSet};
@@ -10457,7 +10455,6 @@ impl BackgroundExecutor {
                                         None,
                                         None,
                                         None,
-                                        None,
                                         false,
                                         0,
                                         p088_operator_retry_completion_recovery,
@@ -11468,7 +11465,6 @@ impl BackgroundExecutor {
                         result.runtime_receipt.as_ref(),
                         repair.runtime_receipt.as_ref(),
                         repair.prompt_receipt.as_ref(),
-                        repair.staged_materialization,
                         result.runtime_tool_path_preflight_json.clone(),
                         repair.completion_attempted,
                         repair.turn_count,
@@ -14733,7 +14729,6 @@ async fn persist_p088_code_writer_completion_receipt(
     original_runtime_receipt: Option<&acp::AcpRuntimeReceipt>,
     repair_runtime_receipt: Option<&acp::AcpRuntimeReceipt>,
     repair_runtime_prompt_receipt: Option<&AgentExecutionRuntimePromptReceiptRecord>,
-    p090_staged_repair_materialization: Option<P090StagedRepairMaterialization>,
     runtime_tool_path_preflight_json: Option<String>,
     completion_turn_attempted: bool,
     generic_repair_turn_count: i64,
@@ -14788,24 +14783,20 @@ async fn persist_p088_code_writer_completion_receipt(
     let decisions = settlement
         .map(|settlement| p088_output_decisions(&receipt_id, &settlement.decisions, validation))
         .unwrap_or_default();
-    let mut settlement_rows = p090_staged_repair_materialization
-        .as_ref()
-        .map(|staged| staged.rows.clone())
-        .or_else(|| {
-            settlement.map(|settlement| {
-                p090_output_settlement_rows(
-                    &receipt_id,
-                    run_id,
-                    stage_id,
-                    stage_execution_id,
-                    agent_exec_id,
-                    session_generation_id,
-                    settlement,
-                    validation,
-                    completion_turn_attempted,
-                    created_at,
-                )
-            })
+    let settlement_rows = settlement
+        .map(|settlement| {
+            p090_output_settlement_rows(
+                &receipt_id,
+                run_id,
+                stage_id,
+                stage_execution_id,
+                agent_exec_id,
+                session_generation_id,
+                settlement,
+                validation,
+                completion_turn_attempted,
+                created_at,
+            )
         })
         .unwrap_or_default();
     let (fresh, missing, stale, control_plane) = settlement
@@ -14908,63 +14899,25 @@ async fn persist_p088_code_writer_completion_receipt(
         .count() as i64;
     let (transcript_status, transcript_absence_reason) =
         p088_transcript_status(transcript_text, transcript_artifact_path);
-    let provider_failure_envelope_claim = p090_provider_failure_envelope_claim(
-        provider,
-        original_capture,
-        repair_capture,
-        run_id,
-        stage_execution_id,
-        agent_exec_id,
-        session_generation_id,
-    );
-    let completion_boundary_subtype = p090_completion_boundary_subtype(
-        provider,
-        original_capture,
-        settlement,
-        missing,
-        validation,
-        repair_capture,
-        completion_turn_attempted,
-        completion_status,
-        runtime_tool_path_preflight_json.as_deref(),
-        provider_failure_envelope_claim,
-    );
-    let failure_envelope_authority = p090_failure_envelope_authority(
-        provider,
-        &completion_boundary_subtype,
-        provider_failure_envelope_claim,
-    );
-    let engine_failure_envelope_json = if failure_envelope_authority.as_deref()
-        == Some("engine_synthesized")
-        && !completion_boundary_subtype.starts_with("junie_repair_")
-    {
+    // boundary-no-op: ACP retirement precedes provider I/O; historical receipts stay readable.
+    // Historical queued Junie work reaches only the startup-error caller with absent capture,
+    // no repair/preflight, and no completion turn. Active providers retain "none".
+    let completion_boundary_subtype = if provider == "junie" {
+        "junie_final_response_missing"
+    } else {
+        "none"
+    };
+    let failure_envelope_authority = (provider == "junie").then_some("engine_synthesized");
+    let engine_failure_envelope_json = failure_envelope_authority.and_then(|_| {
         p090_engine_failure_envelope_json(
             run_id,
             stage_execution_id,
             agent_exec_id,
             session_generation_id,
-            &completion_boundary_subtype,
+            completion_boundary_subtype,
             "completion_boundary_subtype",
         )
-    } else {
-        None
-    };
-    let repair_failure_envelope_json = if failure_envelope_authority.as_deref()
-        == Some("engine_synthesized")
-        && completion_boundary_subtype.starts_with("junie_repair_")
-    {
-        p090_repair_failure_envelope_json(
-            run_id,
-            stage_execution_id,
-            agent_exec_id,
-            session_generation_id,
-            i64::from(completion_turn_attempted),
-            &completion_boundary_subtype,
-            "completion_repair_boundary",
-        )
-    } else {
-        None
-    };
+    });
     let mut receipt = CodeWriterCompletionReceiptRecord {
         id: receipt_id.clone(),
         run_id,
@@ -15010,7 +14963,7 @@ async fn persist_p088_code_writer_completion_receipt(
         completion_status: completion_status.to_string(),
         failure_class,
         provider_runtime_family: p090_provider_runtime_family(provider),
-        completion_boundary_subtype: Some(completion_boundary_subtype),
+        completion_boundary_subtype: Some(completion_boundary_subtype.to_string()),
         final_payload_status: Some(p090_final_payload_status(original_capture, repair_capture)),
         progress_before_handoff: Some(p090_progress_before_handoff(
             work_change_kind.as_deref(),
@@ -15035,7 +14988,7 @@ async fn persist_p088_code_writer_completion_receipt(
             failure_envelope_authority.as_deref(),
         ),
         engine_failure_envelope_json,
-        repair_failure_envelope_json,
+        repair_failure_envelope_json: None,
         repair_materialization_summary_json:
             p090_repair_materialization_summary_json_with_config_warning(
                 completion_turn_attempted,
@@ -15148,32 +15101,6 @@ async fn persist_p088_code_writer_completion_receipt(
             runtime_receipt_record_from_receipt(agent_exec_id, runtime_receipt, created_at)
         })
         .transpose()?;
-    if let Some(staged) = p090_staged_repair_materialization {
-        code_writer_completion_receipts::upsert_with_runtime_receipts_and_settlement_rows(
-            pool,
-            &receipt,
-            &captures,
-            &decisions,
-            &settlement_rows,
-            original_runtime_receipt_record.as_ref(),
-            repair_runtime_prompt_receipt,
-        )
-        .await?;
-        settlement_rows = commit_p090_staged_repair_materialization(staged, chrono::Utc::now())?;
-        publish_p090_committed_repair_artifact_generations(pool, &settlement_rows).await?;
-        receipt.repair_materialization_summary_json =
-            p090_repair_materialization_summary_json(completion_turn_attempted, &settlement_rows);
-        return code_writer_completion_receipts::upsert_with_runtime_receipts_and_settlement_rows(
-            pool,
-            &receipt,
-            &captures,
-            &decisions,
-            &settlement_rows,
-            original_runtime_receipt_record.as_ref(),
-            repair_runtime_prompt_receipt,
-        )
-        .await;
-    }
     code_writer_completion_receipts::upsert_with_runtime_receipts_and_settlement_rows(
         pool,
         &receipt,
@@ -15430,17 +15357,6 @@ fn p090_settlement_rejection_reason(
         "accepted" => None,
         _ => Some(enum_snake_value(decision.reason)),
     }
-}
-
-fn p090_repair_materialization_summary_json(
-    completion_turn_attempted: bool,
-    settlement_rows: &[CodeWriterOutputSettlementRow],
-) -> Option<String> {
-    p090_repair_materialization_summary_json_with_config_warning(
-        completion_turn_attempted,
-        settlement_rows,
-        None,
-    )
 }
 
 fn p090_repair_materialization_summary_json_with_config_warning(
@@ -15733,121 +15649,6 @@ fn p090_repair_materialization_mode_for_flags(
     "legacy_all_or_nothing"
 }
 
-fn p090_completion_boundary_subtype(
-    provider: &str,
-    original_capture: &acp::AcpCompletionTextCaptureMetadata,
-    settlement: Option<&DeclaredOutputDiscoverySettlement>,
-    missing_required_output_count: usize,
-    validation: Option<&TaskValidationSummary>,
-    repair_capture: Option<&acp::AcpCompletionTextCaptureMetadata>,
-    completion_turn_attempted: bool,
-    completion_status: &str,
-    runtime_tool_path_preflight_json: Option<&str>,
-    provider_failure_envelope_claim: P090ProviderFailureEnvelopeClaim,
-) -> String {
-    if provider != "junie" {
-        return "none".to_string();
-    }
-    match provider_failure_envelope_claim {
-        P090ProviderFailureEnvelopeClaim::IdentityMismatch => {
-            return "provider_envelope_identity_mismatch".to_string();
-        }
-        P090ProviderFailureEnvelopeClaim::UnknownSchema => {
-            return "provider_envelope_unrecognized".to_string();
-        }
-        P090ProviderFailureEnvelopeClaim::Recognized => {
-            return "provider_authored_engine_failure_spoof_rejected".to_string();
-        }
-        P090ProviderFailureEnvelopeClaim::None => {}
-    }
-    if p090_preflight_status(runtime_tool_path_preflight_json).as_deref()
-        == Some("failed_no_launch")
-    {
-        return "junie_runtime_tool_path_failure_before_publication".to_string();
-    }
-    if original_capture.extraction_input_truncated || original_capture.completion_text_truncated {
-        return "junie_final_response_truncated".to_string();
-    }
-    if original_capture.capture_status == acp::AcpCompletionCaptureStatus::Absent {
-        return "junie_final_response_missing".to_string();
-    }
-    if completion_turn_attempted {
-        if let Some(validation) = validation {
-            let passed = validation
-                .output_results
-                .iter()
-                .filter(|result| {
-                    result.status == domain::validation::ValidationStatus::Passed
-                        || result.status == domain::validation::ValidationStatus::NoContractDeclared
-                })
-                .count();
-            let failed = validation
-                .output_results
-                .iter()
-                .filter(|result| result.status == domain::validation::ValidationStatus::Failed)
-                .count();
-            if passed > 0 && failed > 0 {
-                return "junie_repair_outputs_partially_materialized".to_string();
-            }
-            if failed > 0 {
-                return "junie_repair_returned_malformed_json".to_string();
-            }
-        }
-        if let Some(settlement) = settlement {
-            let accepted = settlement
-                .decisions
-                .iter()
-                .filter(|decision| decision.status == OutputDiscoveryStatus::Accepted)
-                .filter(|decision| decision.reason != OutputDiscoveryReason::ControlPlaneGenerated)
-                .count();
-            let rejected = settlement
-                .decisions
-                .iter()
-                .filter(|decision| decision.status == OutputDiscoveryStatus::Rejected)
-                .count();
-            let missing_or_stale = settlement
-                .decisions
-                .iter()
-                .filter(|decision| {
-                    decision.status == OutputDiscoveryStatus::Missing
-                        || decision.reason == OutputDiscoveryReason::StaleExpectedOutput
-                })
-                .count();
-            if accepted > 0 && (rejected > 0 || missing_or_stale > 0) {
-                return "junie_repair_outputs_partially_materialized".to_string();
-            }
-            if rejected > 0 {
-                return "junie_repair_returned_malformed_json".to_string();
-            }
-            if missing_or_stale > 0
-                && repair_capture.is_some_and(|capture| {
-                    capture.capture_status == acp::AcpCompletionCaptureStatus::Captured
-                })
-            {
-                return "junie_repair_returned_narrative".to_string();
-            }
-        }
-    }
-    if missing_required_output_count > 0 && completion_status != "complete" {
-        if settlement.is_some_and(|settlement| {
-            settlement
-                .decisions
-                .iter()
-                .any(|decision| decision.status == OutputDiscoveryStatus::Rejected)
-        }) {
-            return "provider_envelope_unrecognized".to_string();
-        }
-        if repair_capture.is_some_and(|capture| {
-            capture.capture_status == acp::AcpCompletionCaptureStatus::Captured
-                && (capture.extraction_input_truncated || capture.completion_text_truncated)
-        }) {
-            return "junie_repair_returned_malformed_json".to_string();
-        }
-        return "junie_progress_without_terminal_handoff".to_string();
-    }
-    "none".to_string()
-}
-
 fn p090_runtime_preflight_phase(
     provider: &str,
     runtime_tool_path_preflight_json: Option<&str>,
@@ -15985,160 +15786,6 @@ fn p090_engine_failure_envelope_json(
         "reason": reason,
     }))
     .ok()
-}
-
-fn p090_repair_failure_envelope_json(
-    run_id: RunId,
-    stage_execution_id: domain::ids::StageExecutionId,
-    agent_exec_id: domain::ids::AgentExecutionId,
-    session_generation_id: Option<&str>,
-    repair_attempt: i64,
-    completion_boundary_subtype: &str,
-    reason: &str,
-) -> Option<String> {
-    serde_json::to_string(&serde_json::json!({
-        "schema_version": "code_writer_repair_failure.v1",
-        "source": "engine_synthesized",
-        "run_id": run_id.to_string(),
-        "stage_execution_id": stage_execution_id.to_string(),
-        "agent_execution_id": agent_exec_id.to_string(),
-        "session_generation_id": session_generation_id,
-        "repair_attempt": repair_attempt,
-        "completion_boundary_subtype": completion_boundary_subtype,
-        "reason": reason,
-    }))
-    .ok()
-}
-
-fn p090_failure_envelope_authority(
-    provider: &str,
-    completion_boundary_subtype: &str,
-    provider_failure_envelope_claim: P090ProviderFailureEnvelopeClaim,
-) -> Option<String> {
-    if provider != "junie" {
-        return None;
-    }
-    if provider_failure_envelope_claim != P090ProviderFailureEnvelopeClaim::None {
-        return Some("provider_claim_rejected".to_string());
-    }
-    (completion_boundary_subtype != "none").then(|| "engine_synthesized".to_string())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum P090ProviderFailureEnvelopeClaim {
-    None,
-    Recognized,
-    IdentityMismatch,
-    UnknownSchema,
-}
-
-fn p090_provider_failure_envelope_claim(
-    provider: &str,
-    original_capture: &acp::AcpCompletionTextCaptureMetadata,
-    repair_capture: Option<&acp::AcpCompletionTextCaptureMetadata>,
-    run_id: RunId,
-    stage_execution_id: domain::ids::StageExecutionId,
-    agent_exec_id: domain::ids::AgentExecutionId,
-    session_generation_id: Option<&str>,
-) -> P090ProviderFailureEnvelopeClaim {
-    if provider != "junie" {
-        return P090ProviderFailureEnvelopeClaim::None;
-    }
-    [Some(original_capture), repair_capture]
-        .into_iter()
-        .flatten()
-        .filter_map(|capture| capture.captured_text.as_deref())
-        .map(|text| {
-            p090_provider_failure_envelope_claim_from_text(
-                text,
-                run_id,
-                stage_execution_id,
-                agent_exec_id,
-                session_generation_id,
-            )
-        })
-        .find(|claim| *claim != P090ProviderFailureEnvelopeClaim::None)
-        .unwrap_or(P090ProviderFailureEnvelopeClaim::None)
-}
-
-fn p090_provider_failure_envelope_claim_from_text(
-    text: &str,
-    run_id: RunId,
-    stage_execution_id: domain::ids::StageExecutionId,
-    agent_exec_id: domain::ids::AgentExecutionId,
-    session_generation_id: Option<&str>,
-) -> P090ProviderFailureEnvelopeClaim {
-    let Some(value) = p090_provider_failure_envelope_json(text) else {
-        if text.contains("CHAINWORKS_OUTPUT_V2") {
-            return P090ProviderFailureEnvelopeClaim::UnknownSchema;
-        }
-        return P090ProviderFailureEnvelopeClaim::None;
-    };
-    let schema = value
-        .get("schema")
-        .or_else(|| value.get("schema_version"))
-        .and_then(serde_json::Value::as_str);
-    match schema {
-        Some(
-            "code_writer_engine_failure_v1"
-            | "code_writer_repair_failure_v1"
-            | "code_writer_engine_failure.v1"
-            | "code_writer_repair_failure.v1",
-        ) => {
-            let expected = [
-                ("run_id", run_id.to_string()),
-                ("stage_execution_id", stage_execution_id.to_string()),
-                ("agent_execution_id", agent_exec_id.to_string()),
-            ];
-            let ids_match = expected.iter().all(|(field, expected)| {
-                value
-                    .get(*field)
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|actual| actual == expected)
-            }) && match session_generation_id {
-                Some(expected) => value
-                    .get("session_generation_id")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|actual| actual == expected),
-                None => true,
-            };
-            if ids_match {
-                P090ProviderFailureEnvelopeClaim::Recognized
-            } else {
-                P090ProviderFailureEnvelopeClaim::IdentityMismatch
-            }
-        }
-        Some(schema)
-            if schema.contains("code_writer") && schema.contains("failure")
-                || schema == "CHAINWORKS_OUTPUT_V2" =>
-        {
-            P090ProviderFailureEnvelopeClaim::UnknownSchema
-        }
-        _ => P090ProviderFailureEnvelopeClaim::None,
-    }
-}
-
-fn p090_provider_failure_envelope_json(text: &str) -> Option<serde_json::Value> {
-    serde_json::from_str::<serde_json::Value>(text)
-        .ok()
-        .or_else(|| {
-            let start = text.find('{')?;
-            let end = text.rfind('}')?;
-            (end > start)
-                .then(|| serde_json::from_str::<serde_json::Value>(&text[start..=end]).ok())
-                .flatten()
-        })
-        .and_then(|value| {
-            let schema = value
-                .get("schema")
-                .or_else(|| value.get("schema_version"))
-                .and_then(serde_json::Value::as_str);
-            let has_failure_shape = schema.is_some_and(|schema| {
-                schema.contains("code_writer") && schema.contains("failure")
-                    || schema == "CHAINWORKS_OUTPUT_V2"
-            });
-            has_failure_shape.then_some(value)
-        })
 }
 
 fn p090_capture_status_value(capture: &acp::AcpCompletionTextCaptureMetadata) -> &'static str {
@@ -16492,6 +16139,24 @@ fn p079_replace_case_insensitive(s: &str, pattern: &str, replacement: &str) -> S
 /// Advisory-only permission posture is not an enforceable sandbox. Until a provider
 /// runtime exposes server-side filesystem/tool/network restrictions, repair dispatch
 /// stays fail-closed for advisory-only production providers.
+/// Frozen admission is deliberately independent of the requested P090 receipt mode.
+/// Only deterministic fixtures have an enforceable repair permission posture.
+fn p079_repair_permission_posture(provider: &str) -> (&'static str, bool) {
+    let (family, recognized) = match provider.to_lowercase().as_str() {
+        "claude" | "claude-code" | "anthropic" => ("claude", true),
+        "codex" | "openai" => ("codex", true),
+        "gemini" | "google" => ("gemini", true),
+        "junie" => ("junie", true),
+        "auggie" => ("auggie", true),
+        "fixture" | "test" | "mock" => ("fixture", true),
+        _ => ("fixture", false),
+    };
+    (
+        family,
+        !recognized || !p079_provider_supports_enforced_permissions(family),
+    )
+}
+
 fn p079_provider_supports_enforced_permissions(provider_family: &str) -> bool {
     // Fixture transport is deterministic and never performs arbitrary file I/O.
     provider_family == "fixture"

@@ -3929,7 +3929,7 @@ fn proposal_088_activation_source_uses_p037_idle_terminalization_for_recoverable
 }
 
 #[test]
-fn proposal_090_historical_junie_preflight_failure_preserves_no_launch_subtype() {
+fn proposal_090_historical_junie_preflight_failure_preserves_runtime_facts() {
     let preflight_json = r#"{
             "schema": "p090_runtime_tool_path_preflight_v1",
             "status": "failed_no_launch",
@@ -3950,21 +3950,6 @@ fn proposal_090_historical_junie_preflight_failure_preserves_no_launch_subtype()
     assert_eq!(
         p090_runtime_preflight_phase("junie", Some(preflight_json)),
         "failed_no_launch"
-    );
-    assert_eq!(
-        p090_completion_boundary_subtype(
-            "junie",
-            &acp::AcpCompletionTextCaptureMetadata::default(),
-            None,
-            1,
-            None,
-            None,
-            false,
-            "missing_required_outputs",
-            Some(preflight_json),
-            P090ProviderFailureEnvelopeClaim::None,
-        ),
-        "junie_runtime_tool_path_failure_before_publication"
     );
 }
 
@@ -4063,206 +4048,6 @@ fn proposal_090_staged_repair_without_strict_is_explicitly_reported() {
 }
 
 #[test]
-fn proposal_090_completion_boundary_subtype_distinguishes_partial_and_narrative_repair() {
-    let tmp = tempfile::tempdir().unwrap();
-    let declared = vec![
-        declared_output(
-            "implementation_progress",
-            tmp.path()
-                .join("implementation/progress.md")
-                .to_string_lossy()
-                .into_owned(),
-            None,
-        ),
-        declared_output(
-            "implementation_self_assessment",
-            tmp.path()
-                .join("implementation/self-assessment.json")
-                .to_string_lossy()
-                .into_owned(),
-            None,
-        ),
-    ];
-    let specs = workspace_specs(&declared, tmp.path());
-    let discovered = vec![
-        chainworks_output("implementation_progress", b"new progress".to_vec()),
-        chainworks_output("implementation_self_assessment", b"{ malformed".to_vec()),
-    ];
-    let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-    let validation = validation_summary(
-        vec![
-            passed_output(
-                "implementation_progress",
-                Some("implementation_progress"),
-                12,
-            ),
-            failed_output(
-                "implementation_self_assessment",
-                "implementation_self_assessment_v2",
-                11,
-                "malformed_json",
-                &[],
-            ),
-        ],
-        true,
-        Some((
-            ValidationFailureClass::OutputContractMismatch,
-            "self assessment malformed",
-        )),
-    );
-    let captured = acp::AcpCompletionTextCaptureMetadata {
-        capture_status: acp::AcpCompletionCaptureStatus::Captured,
-        captured_text: Some("CHAINWORKS_OUTPUT".into()),
-        ..Default::default()
-    };
-
-    assert_eq!(
-        p090_completion_boundary_subtype(
-            "junie",
-            &captured,
-            Some(&settlement),
-            1,
-            Some(&validation),
-            Some(&captured),
-            true,
-            "partial",
-            None,
-            P090ProviderFailureEnvelopeClaim::None,
-        ),
-        "junie_repair_outputs_partially_materialized"
-    );
-
-    let narrative_settlement = build_declared_output_discovery_settlement(&specs, &[], &[]);
-    assert_eq!(
-        p090_completion_boundary_subtype(
-            "junie",
-            &captured,
-            Some(&narrative_settlement),
-            2,
-            None,
-            Some(&captured),
-            true,
-            "missing_required_outputs",
-            None,
-            P090ProviderFailureEnvelopeClaim::None,
-        ),
-        "junie_repair_returned_narrative"
-    );
-}
-
-#[test]
-fn proposal_090_provider_failure_envelope_identity_mismatch_fails_closed() {
-    let run_id = RunId::new();
-    let stage_execution_id = domain::ids::StageExecutionId::new();
-    let agent_exec_id = domain::ids::AgentExecutionId::new();
-    let captured = acp::AcpCompletionTextCaptureMetadata {
-        capture_status: acp::AcpCompletionCaptureStatus::Captured,
-        captured_text: Some(
-            serde_json::json!({
-                "schema": "code_writer_engine_failure_v1",
-                "run_id": "spoofed-run",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "agent_execution_id": agent_exec_id.to_string(),
-                "session_generation_id": "session-generation-1",
-                "subtype": "provider_claimed_failure"
-            })
-            .to_string(),
-        ),
-        ..Default::default()
-    };
-
-    let claim = p090_provider_failure_envelope_claim(
-        "junie",
-        &captured,
-        None,
-        run_id,
-        stage_execution_id,
-        agent_exec_id,
-        Some("session-generation-1"),
-    );
-
-    assert_eq!(claim, P090ProviderFailureEnvelopeClaim::IdentityMismatch);
-    assert_eq!(
-        p090_completion_boundary_subtype(
-            "junie",
-            &captured,
-            None,
-            1,
-            None,
-            None,
-            false,
-            "missing_required_outputs",
-            None,
-            claim,
-        ),
-        "provider_envelope_identity_mismatch"
-    );
-    assert_eq!(
-        p090_failure_envelope_authority("junie", "provider_envelope_identity_mismatch", claim,)
-            .as_deref(),
-        Some("provider_claim_rejected")
-    );
-}
-
-#[test]
-fn proposal_090_provider_authored_dotted_failure_schema_is_rejected_as_spoof() {
-    let run_id = RunId::new();
-    let stage_execution_id = domain::ids::StageExecutionId::new();
-    let agent_exec_id = domain::ids::AgentExecutionId::new();
-    let captured = acp::AcpCompletionTextCaptureMetadata {
-        capture_status: acp::AcpCompletionCaptureStatus::Captured,
-        captured_text: Some(
-            serde_json::json!({
-                "schema_version": "code_writer_engine_failure.v1",
-                "run_id": run_id.to_string(),
-                "stage_execution_id": stage_execution_id.to_string(),
-                "agent_execution_id": agent_exec_id.to_string(),
-                "session_generation_id": "session-generation-1",
-                "completion_boundary_subtype": "junie_progress_without_terminal_handoff"
-            })
-            .to_string(),
-        ),
-        ..Default::default()
-    };
-
-    let claim = p090_provider_failure_envelope_claim(
-        "junie",
-        &captured,
-        None,
-        run_id,
-        stage_execution_id,
-        agent_exec_id,
-        Some("session-generation-1"),
-    );
-
-    assert_eq!(claim, P090ProviderFailureEnvelopeClaim::Recognized);
-    assert_eq!(
-        p090_completion_boundary_subtype(
-            "junie",
-            &captured,
-            None,
-            1,
-            None,
-            None,
-            false,
-            "missing_required_outputs",
-            None,
-            claim,
-        ),
-        "provider_authored_engine_failure_spoof_rejected"
-    );
-    assert_eq!(
-        p090_failure_envelope_authority(
-            "junie",
-            "provider_authored_engine_failure_spoof_rejected",
-            claim,
-        )
-        .as_deref(),
-        Some("provider_claim_rejected")
-    );
-}
-
-#[test]
 fn proposal_090_engine_owned_failure_envelope_sections_are_versioned_json() {
     let run_id = RunId::new();
     let stage_execution_id = domain::ids::StageExecutionId::new();
@@ -4283,67 +4068,6 @@ fn proposal_090_engine_owned_failure_envelope_sections_are_versioned_json() {
     assert_eq!(
         engine["completion_boundary_subtype"],
         "junie_progress_without_terminal_handoff"
-    );
-
-    let repair_json = p090_repair_failure_envelope_json(
-        run_id,
-        stage_execution_id,
-        agent_exec_id,
-        Some("session-generation-1"),
-        1,
-        "junie_repair_returned_malformed_json",
-        "repair_json_malformed",
-    )
-    .expect("repair envelope json");
-    let repair: serde_json::Value = serde_json::from_str(&repair_json).unwrap();
-
-    assert_eq!(repair["schema_version"], "code_writer_repair_failure.v1");
-    assert_eq!(repair["source"], "engine_synthesized");
-    assert_eq!(repair["repair_attempt"], 1);
-    assert_eq!(
-        repair["completion_boundary_subtype"],
-        "junie_repair_returned_malformed_json"
-    );
-}
-
-#[test]
-fn proposal_090_unknown_provider_failure_envelope_schema_fails_closed() {
-    let captured = acp::AcpCompletionTextCaptureMetadata {
-        capture_status: acp::AcpCompletionCaptureStatus::Captured,
-        captured_text: Some(
-            serde_json::json!({
-                "schema": "code_writer_future_failure_v99",
-                "run_id": RunId::new().to_string()
-            })
-            .to_string(),
-        ),
-        ..Default::default()
-    };
-    let claim = p090_provider_failure_envelope_claim(
-        "junie",
-        &captured,
-        None,
-        RunId::new(),
-        domain::ids::StageExecutionId::new(),
-        domain::ids::AgentExecutionId::new(),
-        None,
-    );
-
-    assert_eq!(claim, P090ProviderFailureEnvelopeClaim::UnknownSchema);
-    assert_eq!(
-        p090_completion_boundary_subtype(
-            "junie",
-            &captured,
-            None,
-            1,
-            None,
-            None,
-            false,
-            "missing_required_outputs",
-            None,
-            claim,
-        ),
-        "provider_envelope_unrecognized"
     );
 }
 
@@ -4694,264 +4418,6 @@ fn materialize_declared_outputs_writes_machine_and_companion_payloads() {
         std::fs::read_to_string(companion_path).unwrap(),
         "# Review\n"
     );
-}
-
-#[test]
-fn proposal_090_repair_materializes_valid_outputs_without_overwriting_malformed_sibling() {
-    let tmp = tempfile::tempdir().unwrap();
-    let progress_path = tmp.path().join("implementation/progress.md");
-    let self_assessment_path = tmp.path().join("implementation/self-assessment.json");
-    std::fs::create_dir_all(progress_path.parent().unwrap()).unwrap();
-    std::fs::write(&self_assessment_path, br#"{"status":"old-valid"}"#).unwrap();
-    let declared = vec![
-        declared_output(
-            "implementation_progress",
-            progress_path.to_string_lossy().into_owned(),
-            None,
-        ),
-        declared_output(
-            "implementation_self_assessment",
-            self_assessment_path.to_string_lossy().into_owned(),
-            None,
-        ),
-    ];
-    let specs = workspace_specs(&declared, tmp.path());
-    let discovered = vec![
-        chainworks_output("implementation_progress", b"new progress".to_vec()),
-        chainworks_output("implementation_self_assessment", b"{ malformed".to_vec()),
-    ];
-    let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-    let validation = validation_summary(
-        vec![
-            passed_output(
-                "implementation_progress",
-                Some("implementation_progress"),
-                12,
-            ),
-            failed_output(
-                "implementation_self_assessment",
-                "implementation_self_assessment_v2",
-                11,
-                "malformed_json",
-                &[],
-            ),
-        ],
-        true,
-        Some((
-            ValidationFailureClass::OutputContractMismatch,
-            "self assessment malformed",
-        )),
-    );
-
-    let staged = stage_p090_repair_materialization(
-        tmp.path().to_str().unwrap(),
-        RunId::new(),
-        "state_implementation",
-        domain::ids::StageExecutionId::new(),
-        domain::ids::AgentExecutionId::new(),
-        Some("generation-1"),
-        1,
-        "receipt",
-        &declared,
-        &settlement,
-        &validation,
-        chrono::Utc::now(),
-    )
-    .unwrap();
-
-    assert!(
-        !progress_path.exists(),
-        "staging must not create canonical outputs before durable rows are written"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&self_assessment_path).unwrap(),
-        r#"{"status":"old-valid"}"#
-    );
-
-    let staged_progress = staged
-        .rows
-        .iter()
-        .find(|row| row.output_name == "implementation_progress")
-        .unwrap();
-    assert_eq!(staged_progress.materialization_state, "staged");
-    assert!(staged_progress.staging_path.is_some());
-    assert_eq!(staged_progress.canonical_after_sha256, None);
-    assert!(staged_progress.active_pointer_generation_id.is_some());
-
-    let malformed = staged
-        .rows
-        .iter()
-        .find(|row| row.output_name == "implementation_self_assessment")
-        .unwrap();
-    assert_eq!(malformed.decision, "rejected");
-    assert_eq!(malformed.materialization_state, "not_materialized");
-    assert_eq!(
-        malformed.rejection_reason.as_deref(),
-        Some("malformed_json")
-    );
-
-    let rows = commit_p090_staged_repair_materialization(staged, chrono::Utc::now()).unwrap();
-
-    assert_eq!(
-        std::fs::read_to_string(progress_path).unwrap(),
-        "new progress"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&self_assessment_path).unwrap(),
-        r#"{"status":"old-valid"}"#
-    );
-    let committed_progress = rows
-        .iter()
-        .find(|row| row.output_name == "implementation_progress")
-        .unwrap();
-    assert_eq!(committed_progress.materialization_state, "committed");
-    assert!(committed_progress.canonical_after_sha256.is_some());
-}
-
-#[tokio::test]
-async fn proposal_090_committed_repair_rows_publish_only_accepted_active_artifacts() {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let run_id = RunId::new();
-    let idea_id = domain::ids::IdeaId::new();
-    db::repos::ideas::insert(
-        &pool,
-        &domain::idea::Idea {
-            id: idea_id,
-            title: "P090".into(),
-            body: "P090 active pointer publication test".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: chrono::Utc::now(),
-            ..crate::test_records::idea()
-        },
-    )
-    .await
-    .unwrap();
-    db::repos::runs::insert(
-        &pool,
-        &domain::run::Run {
-            id: run_id,
-            idea_id,
-            status: domain::run::RunStatus::Running,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
-            workspace_root: tmp.path().to_string_lossy().into_owned(),
-            artifact_root: tmp
-                .path()
-                .join(".chainworks")
-                .to_string_lossy()
-                .into_owned(),
-            started_at: chrono::Utc::now(),
-            ..crate::test_records::run()
-        },
-    )
-    .await
-    .unwrap();
-
-    let old_self_assessment_path = tmp.path().join("old-self-assessment.json");
-    std::fs::write(
-            &old_self_assessment_path,
-            br#"{"implementation_complete":true,"verification_green":true,"remaining_code_tasks":[],"handoff_tasks":[],"known_risks":[],"tests_run":["focused"],"docs_impacted":[]}"#,
-        )
-        .unwrap();
-    artifact_contracts::upsert_generation_and_rebuild(
-        &pool,
-        ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: domain::ids::ArtifactId::new(),
-            contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.to_string(),
-            canonical_path: "implementation_self_assessment".into(),
-            raw_path: old_self_assessment_path.to_string_lossy().into_owned(),
-            raw_status: "complete".into(),
-            generation_id: "old-self-assessment-generation".into(),
-            output_settlement: AgentOutputSettlement::None,
-            ..crate::test_records::artifact_generation()
-        },
-    )
-    .await
-    .unwrap();
-
-    let tests_path = tmp.path().join("tests-result.json");
-    std::fs::write(&tests_path, br#"{"status":"green"}"#).unwrap();
-    let stage_execution_id = domain::ids::StageExecutionId::new();
-    let agent_execution_id = domain::ids::AgentExecutionId::new();
-    let rows = vec![
-        CodeWriterOutputSettlementRow {
-            id: "receipt:tests_result".into(),
-            receipt_id: "receipt".into(),
-            run_id,
-            stage_id: "implementation".into(),
-            stage_execution_id,
-            agent_execution_id,
-            session_generation_id: Some("session-generation-1".into()),
-            repair_attempt: 1,
-            output_name: "tests_result".into(),
-            contract_id: "tests_result_v1".into(),
-            source_kind: "chainworks_output".into(),
-            source_generation_owner: "agent".into(),
-            candidate_digest: Some("digest".into()),
-            staging_path: None,
-            canonical_path: tests_path.to_string_lossy().into_owned(),
-            canonical_before_sha256: None,
-            canonical_after_sha256: Some("digest".into()),
-            decision: "accepted".into(),
-            rejection_reason: None,
-            materialization_state: "committed".into(),
-            active_pointer_generation_id: Some("new-tests-generation".into()),
-            created_at: chrono::Utc::now(),
-            committed_at: Some(chrono::Utc::now()),
-        },
-        CodeWriterOutputSettlementRow {
-            id: "receipt:self_assessment".into(),
-            receipt_id: "receipt".into(),
-            run_id,
-            stage_id: "implementation".into(),
-            stage_execution_id,
-            agent_execution_id,
-            session_generation_id: Some("session-generation-1".into()),
-            repair_attempt: 1,
-            output_name: "implementation_self_assessment".into(),
-            contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.to_string(),
-            source_kind: "chainworks_output".into(),
-            source_generation_owner: "agent".into(),
-            candidate_digest: Some("malformed".into()),
-            staging_path: None,
-            canonical_path: old_self_assessment_path.to_string_lossy().into_owned(),
-            canonical_before_sha256: None,
-            canonical_after_sha256: None,
-            decision: "rejected".into(),
-            rejection_reason: Some("malformed_json".into()),
-            materialization_state: "not_materialized".into(),
-            active_pointer_generation_id: Some("must-not-publish".into()),
-            created_at: chrono::Utc::now(),
-            committed_at: None,
-        },
-    ];
-
-    publish_p090_committed_repair_artifact_generations(&pool, &rows)
-        .await
-        .unwrap();
-
-    let tests_active: String = sqlite_fixture::scalar!(
-        &pool,
-        "SELECT generation_id FROM active_artifact_contracts WHERE run_id = ?1 AND contract_id = 'tests_result_v1'",
-        run_id.to_string(),
-    );
-    let self_active: String = sqlite_fixture::scalar!(
-        &pool,
-        "SELECT generation_id FROM active_artifact_contracts WHERE run_id = ?1 AND contract_id = ?2",
-        run_id.to_string(),
-        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-    );
-
-    assert_eq!(tests_active, "new-tests-generation");
-    assert_eq!(self_active, "old-self-assessment-generation");
 }
 
 #[test]
@@ -6770,4 +6236,44 @@ fn sec001_mkdirall_blocks_depth1_symlink_escape() {
         !real_target.path().join("subdir").exists(),
         "no directory must be created at the symlink target"
     );
+}
+
+#[test]
+fn proposal_090_staged_producer_is_disjoint_from_repair_admission() {
+    for provider in [
+        "fixture",
+        "test",
+        "mock",
+        "FIXTURE",
+        "Mock",
+        "claude",
+        "claude_acp",
+        "claude-code",
+        "anthropic",
+        "codex",
+        "codex_acp",
+        "openai",
+        "openai_codex",
+        "gemini",
+        "gemini_acp",
+        "google",
+        "junie",
+        "junie_acp",
+        "auggie",
+        "auggie_acp",
+        "unknown",
+        "",
+        " fixture ",
+        "fixture_acp",
+        "Unicode🔥",
+    ] {
+        let (_, advisory_only) = p079_repair_permission_posture(provider);
+        assert!(
+            advisory_only || !p090_staged_repair_settlement_enabled(provider),
+            "{provider}"
+        );
+    }
+    for provider in ["fixture", "test", "mock", "FIXTURE", "Mock"] {
+        assert_eq!(p079_repair_permission_posture(provider), ("fixture", false));
+    }
 }
