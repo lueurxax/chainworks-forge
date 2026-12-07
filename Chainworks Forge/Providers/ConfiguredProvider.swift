@@ -44,8 +44,6 @@ enum ProviderDefaults {
             return "gpt-5"
         case .claudeACP:
             return "sonnet"
-        case .geminiACP:
-            return "gemini-3.1-pro-preview"
         case .auggie:
             return "auggie-default"
         case .junie:
@@ -71,7 +69,7 @@ enum ProviderDefaults {
             if lower.hasPrefix("claude-sonnet") || lower.hasPrefix("anthropic/claude-sonnet") || lower.hasPrefix("anthropic.claude-sonnet") {
                 return "sonnet"
             }
-        case .codexACP, .geminiACP, .auggie, .junie:
+        case .codexACP, .auggie, .junie:
             break
         }
 
@@ -92,8 +90,6 @@ enum ProviderDefaults {
             expectedPrefixes = ["gpt", "codex", "o1", "o3", "o4"]
         case .claudeACP:
             expectedPrefixes = ["claude", "anthropic", "sonnet", "opus", "default"]
-        case .geminiACP:
-            expectedPrefixes = ["gemini", "palm"]
         case .auggie:
             expectedPrefixes = ["auggie"]
         case .junie:
@@ -107,7 +103,6 @@ enum ProviderDefaults {
 enum ProviderFamily: String, Codable, CaseIterable, Sendable {
     case codexACP
     case claudeACP
-    case geminiACP
     case auggie
     case junie
 
@@ -117,8 +112,6 @@ enum ProviderFamily: String, Codable, CaseIterable, Sendable {
             return "codex_acp"
         case .claudeACP:
             return "claude_acp"
-        case .geminiACP:
-            return "gemini_acp"
         case .auggie:
             return "auggie"
         case .junie:
@@ -132,8 +125,6 @@ enum ProviderFamily: String, Codable, CaseIterable, Sendable {
             return "Codex ACP"
         case .claudeACP:
             return "Claude ACP"
-        case .geminiACP:
-            return "Gemini ACP"
         case .auggie:
             return "Auggie"
         case .junie:
@@ -147,8 +138,6 @@ enum ProviderFamily: String, Codable, CaseIterable, Sendable {
             return .codexACP
         case "claudeACP", "claude_acp", "claude-acp", "claude", "claude_code", "claude-code":
             return .claudeACP
-        case "geminiACP", "gemini_acp", "gemini-acp", "gemini":
-            return .geminiACP
         case "auggie":
             return .auggie
         case "junie":
@@ -238,17 +227,6 @@ struct ProviderCapabilities: Codable, Equatable, Sendable {
                 supportsStructuredOutput: true,
                 supportsEffortControl: true,
                 supportsSessionResume: true,
-                supportsFileEditing: true,
-                supportsSandboxHints: true,
-                supportsMCPReconciliation: true
-            )
-        case .geminiACP:
-            return ProviderCapabilities(
-                supportsStreaming: true,
-                supportsTools: true,
-                supportsStructuredOutput: true,
-                supportsEffortControl: true,
-                supportsSessionResume: false,
                 supportsFileEditing: true,
                 supportsSandboxHints: true,
                 supportsMCPReconciliation: true

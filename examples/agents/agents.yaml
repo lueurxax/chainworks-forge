@@ -556,14 +556,6 @@ runtime_profiles:
       - permission_callbacks
     transport_kind: acp_stdio
     mcp_realization_path: acp_native
-  gemini_cli_acp:
-    capability_class: control_capable
-    adapter_family: gemini_cli_acp
-    requires:
-      - streaming
-      - tools
-    transport_kind: acp_stdio
-    mcp_realization_path: acp_native
   codex_acp:
     capability_class: control_capable
     adapter_family: codex_acp
@@ -714,34 +706,6 @@ backend_profiles:
     mcp:
     - context7
     runtime_profile: claude_agent_acp
-  gemini_reasoning_flash:
-    provider: gemini_acp
-    runtime_profile: gemini_cli_acp
-    model: gemini-3.8-flash
-    max_turns: 16
-    structured_output: required
-    mcp: []
-  gemini_review_flash:
-    provider: gemini_acp
-    runtime_profile: gemini_cli_acp
-    model: gemini-3.8-flash
-    max_turns: 12
-    structured_output: required
-    mcp: []
-  gemini_docs_flash:
-    provider: gemini_acp
-    runtime_profile: gemini_cli_acp
-    model: gemini-3.8-flash
-    max_turns: 12
-    structured_output: required
-    mcp: []
-  gemini_ops_flash_lite:
-    provider: gemini_acp
-    runtime_profile: gemini_cli_acp
-    model: gemini-3.5-flash-lite
-    max_turns: 8
-    structured_output: required
-    mcp: []
   codex_orchestrator_acp:
     provider: codex_acp
     model: gpt-6-sol
@@ -758,22 +722,6 @@ backend_profiles:
     structured_output: required
     mcp: []
     runtime_profile: codex_acp
-  gemini_builder_flash:
-    provider: gemini_acp
-    model: gemini-3.8-flash
-    max_turns: 24
-    structured_output: required
-    mcp:
-    - context7
-    - xcode
-    runtime_profile: gemini_cli_acp
-  gemini_prepush_flash:
-    provider: gemini_acp
-    model: gemini-3.8-flash
-    max_turns: 12
-    structured_output: required
-    mcp: []
-    runtime_profile: gemini_cli_acp
   astra_orchestrator_critical:
     provider: codex_acp
     model: gpt-6-astra

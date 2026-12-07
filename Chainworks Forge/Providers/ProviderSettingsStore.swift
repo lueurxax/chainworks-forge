@@ -296,13 +296,6 @@ final class ProviderSettingsStore {
                 defaultModel: "sonnet"
             ),
             ConfiguredProvider(
-                family: .geminiACP,
-                displayName: "Gemini ACP",
-                transport: .cli,
-                authMode: .apiKey,
-                defaultModel: "gemini-3.1-pro-preview"
-            ),
-            ConfiguredProvider(
                 family: .auggie,
                 displayName: "Auggie CLI",
                 transport: .cli,
