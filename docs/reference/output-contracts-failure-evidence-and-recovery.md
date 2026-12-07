@@ -890,7 +890,20 @@ Operator guidance for inspecting and rolling back P079 lives in [../runbooks/orc
 
 P079 is implemented for the current safe repair/recovery scope. Wired today: the SQLite migration, domain schema/enums, repair-event and lease repositories, GraphQL/MCP/run-report readback, Swift DTO decode/presentation helpers, read-only macOS inspector surfacing, deterministic fixture same-session repair with lease/evidence lifecycle, MCP runtime receipt sanitization (SEC-P079-MCP-001), crash-consistent materialization (SEC-P079-SETTLEMENT-001), historical Junie plan-evidence readback, and bounded transcript/provider-envelope recovery for transport-attributed current-execution output. Raw transcript JSON and unattributed provider envelopes fail closed with typed evidence.
 
-Current hardening includes component-aware plan-evidence path containment (`p079_path_inside_root` rejects sibling-prefix paths and `..` escapes), GraphQL/MCP readback rejection of URL-encoded traversal in evidence and plan-evidence paths (including mixed literal/encoded forms validated after percent-decode), broader redaction for embedded absolute paths and common token prefixes in JSON-RPC method names and persisted transport/settlement errors, explicit permission-denial responses in P079 repair mode when no safe `allow_once` option exists, multi-path ambiguity rejection in the posture check (`p079_posture_denied` denies tool calls that present more than one distinct structured target path), fail-closed advisory posture for unknown provider strings, and dirfd/openat materialization that rejects symlinked parent or final output components at depth >= 2 while allowing OS-managed first-level symlinks. The historical Junie plan-evidence collector canonicalizes the source `.junie` directory, rejects sources that escape the workspace, rejects symlinks and hard-linked entries, writes through the dirfd `O_NOFOLLOW` materializer, and creates the P079-owned `plan_evidence` directory through `sec001_mkdirall_dirfd_unix`.
+Current hardening includes GraphQL/MCP readback rejection of URL-encoded traversal
+in evidence and plan-evidence paths, including mixed literal/encoded forms validated
+after percent-decode. Live JSON-RPC method names and persisted transport/settlement
+errors redact embedded absolute paths and common token prefixes. P079 repair mode
+responds with explicit permission denial when no safe `allow_once` option exists;
+`p079_posture_denied` rejects multiple distinct structured target paths. Unknown
+providers remain advisory and fail closed. Active dirfd/openat materialization
+rejects symlinked parent or final output components at depth >= 1 while allowing
+OS-managed first-level symlinks.
+
+Junie plan evidence is historical readback only. The retired `.junie/plans`
+collector, its private content redactor and directory-creation helper no longer run.
+Stored redacted files, `ProviderPlanEvidence` JSON and their existing path sanitizers
+remain readable; the shared run-meta retention and purge behavior is unchanged.
 
 Per SEC-P079-HIGH-003, production same-session repair remains fail-closed for advisory-only providers until enforceable sandbox/permission restrictions exist; that fail-closed posture is part of the P079 acceptance boundary, not a remaining P079 blocker. `p079_advisory_posture_opt_in` is currently hard-wired to `false`. Historical Junie provider-mode mismatch receipts can carry `blocked_provider_mode_mismatch` as `final_output_settlement` and `manual_investigation` as `recommended_next_action`. Advisory fail-closed skips record `final_output_settlement = NULL` rather than an unchecked synthetic enum value so SQLite CHECK constraints remain authoritative.
 

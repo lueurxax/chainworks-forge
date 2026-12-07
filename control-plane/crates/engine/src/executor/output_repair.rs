@@ -370,8 +370,6 @@ impl RepairSession<'_> {
         let attempt_id = &repair.attempt_id;
         let lease_key = &repair.lease_key;
         let mut repair_req = req.clone();
-        self.collect_plan_evidence(attempt_id, &req, &provider, &run.workspace_root)
-            .await;
         repair_req.prompt = if p088_completion_eligible {
             code_writer_completion_repair_prompt(&validation, &declared_outputs)
         } else {
@@ -1215,109 +1213,6 @@ impl RepairSession<'_> {
                   agent_execution_id = %self.execution_id, error = %error, "{}", warning);
         }
         Some(record)
-    }
-
-    async fn collect_plan_evidence(
-        &self,
-        attempt_id: &str,
-        req: &acp::ExecutionRequest,
-        provider: &str,
-        run_workspace: &str,
-    ) {
-        let Some(meta_root) = req.chainworks_meta_root.as_deref() else {
-            return;
-        };
-        let meta_root_abs = p079_resolve_meta_root_abs(meta_root, &req.workspace_root);
-        // P079 approved contract: directory uses agent_execution_id.
-        let plan_ev_dir = meta_root_abs
-            .join("output_contract_repair")
-            .join(self.execution_id.to_string())
-            .join("plan_evidence");
-        // Defense-in-depth: assert plan_ev_dir is inside meta_root_abs
-        // before any filesystem operation (path traversal guard).
-        let plan_ev_in_boundary = plan_ev_dir.starts_with(&meta_root_abs);
-        if !plan_ev_in_boundary {
-            warn!(
-                run_id = %self.run_id,
-                plan_ev_dir = %plan_ev_dir.display(),
-                meta_root = %meta_root_abs.display(),
-                "P079: plan_evidence dir escaped meta_root boundary; \
-                 skipping directory creation (sec-p079-boundary)"
-            );
-        }
-        // SEC-P079-MED-001: create and permission the
-        // plan_evidence directory via dirfd/fchmod to
-        // eliminate the path-based chmod TOCTOU window.
-        #[cfg(unix)]
-        let dir_ok = match sec001_mkdirall_dirfd_unix(&plan_ev_dir) {
-            Err(e) => {
-                warn!(
-                    run_id = %self.run_id,
-                    repair_attempt_id = %attempt_id,
-                    path = %plan_ev_dir.display(),
-                    error = %e,
-                    "P079: failed to create plan_evidence directory (non-fatal)"
-                );
-                false
-            }
-            Ok(dir_fd) => {
-                use std::os::unix::io::AsRawFd;
-                // fchmod on the open fd; no path-based
-                // operation after the dirfd walk.
-                if unsafe { libc::fchmod(dir_fd.as_raw_fd(), 0o700) } < 0 {
-                    warn!(
-                        run_id = %self.run_id,
-                        path = %plan_ev_dir.display(),
-                        error = %std::io::Error::last_os_error(),
-                        "P079: fchmod 0700 on plan_evidence directory failed"
-                    );
-                }
-                true
-            }
-        };
-        #[cfg(not(unix))]
-        let dir_ok = match std::fs::create_dir_all(&plan_ev_dir) {
-            Err(e) => {
-                warn!(
-                    run_id = %self.run_id,
-                    repair_attempt_id = %attempt_id,
-                    path = %plan_ev_dir.display(),
-                    error = %e,
-                    "P079: failed to create plan_evidence directory (non-fatal)"
-                );
-                false
-            }
-            Ok(()) => true,
-        };
-
-        if !dir_ok || !plan_ev_in_boundary {
-            return;
-        }
-        let family = if provider.to_lowercase() == "junie" {
-            "junie"
-        } else {
-            "unknown"
-        };
-        let Some(evidence) = p079_collect_plan_evidence(
-            family,
-            run_workspace,
-            &meta_root_abs,
-            &plan_ev_dir,
-            &self.execution_id.to_string(),
-        ) else {
-            return;
-        };
-        info!(run_id = %self.run_id, stage_id = %self.stage_id, paths = ?evidence.paths,
-              redactions = ?evidence.redactions_applied, "P079: plan evidence collected");
-        if let Ok(json) = serde_json::to_string(&evidence) {
-            let at = chrono::Utc::now().to_rfc3339();
-            if let Err(e) =
-                ocr_repo::update_plan_evidence(&self.executor.pool, attempt_id, &json, &at).await
-            {
-                warn!(run_id = %self.run_id, repair_attempt_id = %attempt_id, error = %e,
-                    "P079: failed to persist plan evidence to DB (non-fatal)");
-            }
-        }
     }
 
     /// A repair may proceed only after its evidence and reserved lease commit together.
