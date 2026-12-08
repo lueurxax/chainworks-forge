@@ -4,9 +4,9 @@
 |---|---|
 | Status | Draft / deferred. Enforcement mechanism remains to be designed. |
 | Date | 2026-12-07 |
-| Origin | Role-permission enforcement and its acceptance checks extracted from P111 at the operator's request. |
+| Origin | Independent strengthening of the existing ACP role policy, extracted at the operator's request. |
 | Scope | Enforce the existing resolved role policy at the ACP execution boundary; Antigravity is the initial acceptance target. |
-| Relationship to P111 | Independent work. This proposal is not a prerequisite or release gate for the Gemini-to-Antigravity replacement. |
+| Baseline contracts | [ACP execution boundary](../reference/acp-runtime-transport.md) and [frozen MCP policy](../reference/per-agent-mcp-policy-and-runtime-validation.md). Role enforcement is independent of provider integration. |
 
 ## Problem and current behavior
 
@@ -24,7 +24,7 @@ The [shared ACP permission boundary](../reference/acp-runtime-transport.md) and 
 4. Once enforcement is enabled for an invocation, reject admission when the selected mechanism cannot enforce the required policy. Do not silently downgrade that invocation to automatic permission grants.
 5. Keep restricted output repair and process resurrection subject to their existing, separate capability proof. Ordinary role enforcement does not establish repair or resurrection capability.
 
-The moved contract is P111's former **Role permissions** paragraph and the denied-file-write, denied-shell-write and allowed-review-output checks from acceptance item 2. P111 self-review finding F5 is tracked here. These obligations no longer gate P111.
+This proposal owns the file-write denial, shell-write denial and allowed-review-output checks. Provider integration alone does not establish these guarantees.
 
 ## Enforcement approach to resolve
 
@@ -32,7 +32,7 @@ Prefer provider-native restrictions if they can enforce the frozen policy for bo
 
 A scoped client permission boundary is an alternative only if it receives enough trustworthy tool/path information and can prevent shell operations from bypassing the policy. Inspecting command text or accepting a session mode alone does not establish enforcement.
 
-The mechanism is not selected. Building a universal operating-system sandbox or a new general security subsystem is outside this draft. If neither bounded approach can meet the contract, revise this proposal's design and estimate independently of P111.
+The mechanism is not selected. Building a universal operating-system sandbox or a new general security subsystem is outside this draft. If neither bounded approach can meet the contract, revise this proposal's design and estimate independently of provider integration.
 
 ## Acceptance owned by P112
 
@@ -42,7 +42,7 @@ The mechanism is not selected. Building a universal operating-system sandbox or 
 4. Attempt to broaden access through inherited customizations and verify that the admitted permissions remain unchanged.
 5. With enforcement enabled and required controls unavailable, verify that admission fails before a prompt. Exercise supported cancellation and existing restricted-repair rejection paths without broadening their authority.
 
-Use the repository's managed Rust gates for implementation checks. Any Swift checks use `scripts/test-gate.sh`; UI automation, if needed, remains remote-only. A standalone P112 proof gate can be chosen with its implementation plan. No P112 result is added to P111's acceptance gates.
+Use the repository's managed Rust gates for implementation checks. Any Swift checks use `scripts/test-gate.sh`; UI automation, if needed, remains remote-only. A standalone P112 proof gate can be chosen with its implementation plan. These gates validate role enforcement independently of provider integration.
 
 ## Scope exclusions and open design work
 

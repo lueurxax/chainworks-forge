@@ -50,7 +50,7 @@ At the current baseline, the product includes:
   fallback. Packaged consent and production cutover are separate live evidence,
 - per-agent MCP policy resolution with persisted requested/predicted/actual/denied truth,
 - canonical execution-truth, recovery, and report-read behavior for settled attempts,
-- provider settings, diagnostics, and frozen provider bindings,
+- [provider settings and diagnostics](provider-platform.md), [current catalog and frozen provider bindings](provider-binding-truth.md),
 - an operator shell with consolidated Runs, Ideas, Definitions, and Settings surfaces; run progress, recovery, comparison, artifact inspection, and approvals,
 - segmented run surfaces with deterministic pane routing, a focused timeline inspector, and shared hierarchical artifact browsing,
 - a proposal-loop feedback-fidelity layer with review-corpus bundling, backlog carry-forward, writer coverage, and targeted rereview,

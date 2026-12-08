@@ -112,11 +112,10 @@ bytes produce unavailable presentation; Swift contains no fallback matrix.
 
 ### Current catalog admission
 
-The default catalog requires Antigravity alongside Codex and Claude. On
-2026-12-07, `agy` 1.5.25 offered `gemini-4-hydrogen` with `low`, `medium`,
-`high`, and `xhigh` in the approved account. The ACP probe acknowledged
-the exact model and `thought_level` values for these bindings. It opened
-and closed sessions without sending a model prompt. [Replacement evidence](../evidence/111-gemini-cli-to-antigravity-acp-migration/restoration-checkpoint.md)
+The default catalog requires Antigravity alongside Codex and Claude. Its five
+Antigravity profiles contain explicit model and effort values. The shared ACP
+configuration path selects the model and then applies `thought_level`.
+[Account and launch contract](acp-runtime-transport.md#antigravity-account-and-launch)
 
 | Backend profile | Model | Effort | Assignment |
 | --- | --- | --- | --- |
@@ -134,78 +133,15 @@ request. The default `claude_builder_high` code-writer invocation requests
 only Xcode. Proposal selection still runs in the daemon as a deterministic
 system task. Release tasks run after human approval.
 
-The focused `./scripts/test-gate.sh p111-catalog` gate checks production
-admission, frozen bindings, and policy order without starting providers.
+The retained historical gate alias `p111-catalog` checks production admission,
+frozen bindings and policy order without starting providers. See the
+[provider gates](test-gates.md#p111-settings-and-p111-swift).
 
-### Historical catalog refresh (2026-09-27)
+### Claude configuration boundary
 
-Seven Codex profiles move from GPT-5.6 Sol/Terra/Luna to GPT-6 Sol/Luna;
-seven Claude profiles move from Opus 5 to `claude-opus-5-5`. The three
-critical Astra profiles, three Sonnet 5 profiles, and six Gemini profiles
-are unchanged. Profile identifiers, agent assignments, prompts, permissions,
-MCP lists, escalation order, and configured Codex `high` effort are preserved.
-
-OpenAI released GPT-6 Sol and Luna on September 22 and recommends Sol for
-complex coding and Luna for focused repeatable work. Sol replaces both
-previous general-purpose Sol and Terra allocations; critical Astra remains
-a separate tier. See the [OpenAI changelog](https://developers.openai.com/api/docs/changelog)
-and [Codex models](https://learn.chatgpt.com/docs/models).
-
-Anthropic released Opus 5.5 on September 22, including Claude Code access.
-Sonnet 5 remains current. Fable is a separate higher-cost tier, not a routine
-replacement for these profiles. See [Claude models](https://platform.claude.com/docs/en/models/overview)
-and the [Opus 5.5 release](https://www.anthropic.com/claude-opus-5-5).
-Opus 5.5 always uses adaptive thinking and defaults to medium effort. The
-Chainworks Claude adapter passes the model but does not pass effort, thinking,
-or sampling overrides; profile names ending in `high` do not enforce high
-reasoning. Compatibility of the installed external ACP/Claude SDK still needs
-provider-access testing; local gates cannot prove it. See the
-[migration guide](https://platform.claude.com/docs/en/models/opus-5-5/migration-guide).
-
-Gemini 3.8 Flash and 3.5 Flash-Lite remain the relevant text models. September
-Live/TTS releases are not replacements for these ACP tasks. See the
-[Gemini changelog](https://ai.google.dev/gemini-api/docs/changelog).
-
-The local Codex model cache fetched on 2026-09-27 advertised both new model
-IDs and `high` effort; Luna did not advertise `ultra`. This is availability
-metadata, not an observed provider execution. Deploy the YAML, matrix, rebuilt
-daemon, and rebuilt app together: an older binary rejects the new digest.
-This source refresh does not restart services or modify any frozen Run.
-
-### Historical catalog refresh (2026-09-07)
-
-That refresh selected Sol/high for orchestration, architecture and audit,
-Terra/high for proposal writing, Sonnet 5 for code writing, Opus 5 for selected
-deep review/security roles, and Gemini 3.8 Flash for fast review/docs work.
-Astra/high is a final critical fallback, not the default for every task.
-Gemini 3.5 Flash Lite handles routing and release operations.
-The retained Luna profile stays at `high`, including its historical
-`codex_ops_low` identifier. Unused Junie/Auggie profiles and the Junie startup
-requirement are removed from this catalog, not from provider support.
-
-All 25 agents retain their prompts, skills, contracts, permissions, and
-session/approval boundaries. Twelve P058 policies now have three
-single-attempt backend tiers followed by human pause, with the existing
-7,200-second ceiling and trigger vocabulary. The first tier matches the
-assigned role. Stage 7 selects separate lead and code-writer policies;
-stage 10 narrows the code-writer selector so docs keep the docs chain.
-Pre-push review has its own chain; side-effecting release agents have none.
-
-Claude/Gemini `effort` and all `temperature` overrides are omitted because
-the adapters at that revision did not forward them. Retained `max_turns` is catalog
-metadata, not proof of an enforced provider-call budget. This is a model
-allocation change: it does not change quota pools, implement provider
-entitlements, or fix unrelated lifecycle/output-contract failures.
-
-Model IDs were checked against official
-[Codex models](https://learn.chatgpt.com/docs/models),
-[Claude models](https://platform.claude.com/docs/en/models/overview),
-[Gemini 3.8 Flash](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash),
-and [Gemini 3.5 Flash Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite).
-Deployment requires matching rebuilt app/daemon artifacts and a separately
-authorized provider-access smoke test. Provider-free gates below prove local
-admission, role selection, serialization, and replay, not remote acceptance.
-Existing frozen snapshots and live sessions must not be rewritten.
+The Claude adapter passes the configured model through the shared ACP configuration path.
+It does not forward effort, thinking or sampling overrides. A profile name
+ending in `high` does not enforce that reasoning level.
 
 ## New-Run admission
 
