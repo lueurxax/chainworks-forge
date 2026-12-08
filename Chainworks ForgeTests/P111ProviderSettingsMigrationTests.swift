@@ -131,8 +131,8 @@ struct P111ProviderSettingsMigrationTests {
         return try JSONDecoder().decode(ProviderSettings.self, from: bytes)
     }
 
-    @Test
-    func packagedStartupSurfacesMigrationWriteFailureAndRegistersDaemon() throws {
+    @Test(arguments: [false, true])
+    func packagedStartupSurfacesMigrationWriteFailureAndRegistersDaemon(uiAutomation: Bool) throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("provider-settings.json")
@@ -141,9 +141,14 @@ struct P111ProviderSettingsMigrationTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
 
+        let environment = uiAutomation ? [
+            "CHAINWORKS_UI_TEST_SESSION_ID": "protected-settings",
+            "CHAINWORKS_UI_TEST_PROVIDER_SETTINGS_PATH": url.path,
+            "CHAINWORKS_IN_MEMORY_STORE": "1",
+        ] : [:]
         var bytesAtRegistration: Data?
         let error = Chainworks_ForgeApp.preparePackagedStartup(
-            environment: [:], providerSettingsFileURL: url
+            environment: environment, providerSettingsFileURL: uiAutomation ? nil : url
         ) {
             bytesAtRegistration = try? Data(contentsOf: url)
         }

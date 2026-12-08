@@ -1383,7 +1383,7 @@ approved_remote_ui_hosts() {
 
 gate_requires_remote_ui_host() {
   case "${1:-}" in
-    ui-smoke|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|full)
+    ui-smoke|p111-ui|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|full)
       return 0
       ;;
     *)
@@ -1410,6 +1410,7 @@ emit_forwarded_chainworks_env() {
 	    CHAINWORKS_GUI_GATE_TIMEOUT_SECONDS
     CHAINWORKS_CODESIGN_KEYCHAIN
     CHAINWORKS_PREBUILT_CONTROL_PLANE_DAEMON
+    TEST_RUNNER_CHAINWORKS_P111_UI_FIXTURE_PATH
 	    CHAINWORKS_P013_UI_SUCCESS_GRACE_SECONDS
     CHAINWORKS_P013_UI_HARD_TIMEOUT_SECONDS
     CHAINWORKS_P015_UI_SUCCESS_GRACE_SECONDS
@@ -2296,6 +2297,36 @@ assert_xcresult_has_tests() {
     die "Test gate $gate_name did not produce result bundle: $result_bundle"
   fi
 
+  if [[ "$gate_name" == p111-ui ]]; then
+    /usr/bin/xcrun xcresulttool get test-results summary --path "$result_bundle" --format json \
+      | python3 -c '
+import json
+import sys
+
+expected = {
+    "totalTestCount": 2,
+    "passedTests": 2,
+    "skippedTests": 0,
+    "failedTests": 0,
+    "expectedFailures": 0,
+    "result": "Passed",
+}
+try:
+    result = json.load(sys.stdin)
+except ValueError:
+    sys.exit("P111 UI result summary is malformed")
+if not isinstance(result, dict):
+    sys.exit("P111 UI result summary must be an object")
+mismatched = [
+    key for key, value in expected.items()
+    if type(result.get(key)) is not type(value) or result[key] != value
+]
+if mismatched:
+    sys.exit("P111 UI result fields missing or unexpected: " + ", ".join(mismatched))
+' || die "Test gate p111-ui requires two passing tests with zero skips, failures, or expected failures: $result_bundle"
+    return
+  fi
+
   local total_count
   total_count="$(/usr/bin/xcrun xcresulttool get test-results summary --path "$result_bundle" --format json 2>/dev/null \
     | python3 -c 'import json,sys; data=json.load(sys.stdin); print(data.get("totalTestCount", 0))' 2>/dev/null || true)"
@@ -2660,6 +2691,8 @@ Available gates:
   proposal-078,p078  Proposal 078 durable side-effect ledger gate (migration, CAS races, preflight, MCP tools)
   proposal-079|p079  Proposal 079 contract-aware output repair and provider fallback gate
   p079-swift-readback  Proposal 079 Swift DTO/presenter readback decode gate
+  p111-ownership   Selected sibling/stale review isolation and coherent ownership readback
+  p111-ui          Remote P111 historical repair, protected settings, and Antigravity diagnostics proof
   p111-settings    P111 provider settings migration and failure-preservation tests
   p111-swift       P111 provider setup, settings migration, and repair readback tests
   p111-catalog     P111 production catalog admission, policy chains, and frozen routing tests
@@ -2757,6 +2790,10 @@ trap '
 ' EXIT
 
 GATE="${1:-list}"
+
+if [[ "$GATE" == p111-ui && ! -f "${TEST_RUNNER_CHAINWORKS_P111_UI_FIXTURE_PATH:-}" ]]; then
+  die "p111-ui requires TEST_RUNNER_CHAINWORKS_P111_UI_FIXTURE_PATH to name a prepared isolated daemon fixture file"
+fi
 
 if should_wrap_gate_in_terminal_gui_session "$GATE"; then
   run_gate_in_terminal_gui_session "$GATE"
@@ -8685,6 +8722,20 @@ PY
     )
     run_targeted_tests "p079-swift-readback" "${PROPOSAL_079_SWIFT_TESTS[@]}"
     log "Proposal 079 contract-aware output repair gate passed"
+    ;;
+  p111-ownership)
+    export CARGO_TARGET_DIR
+    CARGO_TARGET_DIR="$(chainworks_test_gate_cargo_target_dir "${CHAINWORKS_P111_OWNERSHIP_CARGO_TARGET_DIR:-target/p111-r1-ownership}")"
+    (
+      cd "$ROOT_DIR/control-plane"
+      cargo test --locked --offline -p engine --test integration p111_selected_reviewers_settle_only_their_current_declared_output -- --exact --nocapture
+    )
+    ;;
+  p111-ui)
+    check_idle_environment strict
+    require_remote_ui_host
+    prepare_codesign_keychain
+    run_targeted_tests "p111-ui" "Chainworks ForgeUITests/Chainworks_ForgeUITests/testP111HistoricalGeminiRepairReadback" "Chainworks ForgeUITests/Chainworks_ForgeUITests/testP111ProtectedSettingsStartupAndAntigravityDiagnostics"
     ;;
   p111-catalog)
     log "P111 catalog admission, policy chains, and frozen routing gate"

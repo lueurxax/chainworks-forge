@@ -192,6 +192,18 @@ struct Proposal079ContractRepairReadbackTests {
         }
     }
 
+    @Test("Inspector diagnostics retain historical provider and adapter strings")
+    func inspectorDiagnosticsRetainHistoricalFamilyStrings() throws {
+        let json = P079Fixtures.notAttempted
+            .replacingOccurrences(of: #""provider_family": "codex""#, with: #""provider_family": "gemini""#)
+            .replacingOccurrences(of: #""adapter_family": "codex""#, with: #""adapter_family": "gemini_cli_acp""#)
+        let evidence = try decode(json)
+        let presentation = OutputContractRepairPresenter.presentation(for: evidence)
+
+        #expect(presentation.diagnosticRows.contains("Provider family: Unknown (gemini)"))
+        #expect(presentation.diagnosticRows.contains("Adapter family: Unknown (gemini_cli_acp)"))
+    }
+
     @Test("Run detail presentation surfaces P079 stage execution evidence for inspector")
     @MainActor
     func runDetailPresentationSurfacesOutputContractRepair() throws {
