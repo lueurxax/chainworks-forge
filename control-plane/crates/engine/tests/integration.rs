@@ -22084,7 +22084,8 @@ assert request["method"] == "session/prompt"
 role = "macos" if name.endswith("_macos") else "ux"
 target = pathlib.Path(target)
 payload = {
-    "agent_id": "proposal_reviewer_" + role, "role": role, "score": 8,
+    "agent_id": "proposal_reviewer_" + role,
+    "role": "ux_designer" if role == "ux" else role, "score": 8,
     "decision": "approve", "verdict": "ready", "summary": "P111 " + role,
     "issues": [], "blocking_issues": [], "non_blocking_issues": [],
     "suggestions": [], "assumptions": [],
@@ -22092,6 +22093,10 @@ payload = {
 if role == "macos" or scenario == "current":
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(payload))
+elif scenario == "incomplete_sibling_at_ux_path":
+    sibling = json.loads(target.with_name("macos.json").read_bytes())
+    del sibling["summary"]
+    target.write_text(json.dumps(sibling))
 elif scenario in ("sibling_only", "sibling_at_ux_path", "sibling_in_ux_envelope"):
     # Submit the selected sibling's exact already-published review bytes in the UX turn.
     sibling = target.with_name("macos.json")
@@ -22177,6 +22182,10 @@ for line in sys.stdin:
         ("sibling_at_ux_path", OutputDiscoveryReason::ContractInvalid),
         (
             "sibling_in_ux_envelope",
+            OutputDiscoveryReason::ContractInvalid,
+        ),
+        (
+            "incomplete_sibling_at_ux_path",
             OutputDiscoveryReason::ContractInvalid,
         ),
         ("stale_ux", OutputDiscoveryReason::StaleExpectedOutput),
@@ -22415,9 +22424,18 @@ for line in sys.stdin:
                 "the rejected review must not be imported by supplemental discovery"
             );
             let sibling_digest = sibling_artifact.checksum_sha256.as_deref().unwrap();
+            let candidate_digest = if scenario == "incomplete_sibling_at_ux_path" {
+                let bytes = std::fs::read(&ux_path)?;
+                let candidate: serde_json::Value = serde_json::from_slice(&bytes)?;
+                assert_eq!(candidate["agent_id"], MACOS);
+                assert!(candidate.get("summary").is_none());
+                format!("{:x}", Sha256::digest(bytes))
+            } else {
+                sibling_digest.to_string()
+            };
             assert_eq!(
                 decision.content_digest.as_deref(),
-                Some(format!("sha256:{sibling_digest}").as_str())
+                Some(format!("sha256:{candidate_digest}").as_str())
             );
         }
         assert_eq!(
@@ -22435,6 +22453,7 @@ for line in sys.stdin:
                 "scenario": scenario, "run_id": run_id.to_string(), "plan_hash": selection.plan_hash,
                 "stage_execution_id": baseline.stage_execution_id, "ux_execution_id": ux.id.to_string(),
                 "ux_session_generation": ux.session_generation_id, "ux_work_item": key.source_work_item_id,
+                "ux_work_item_status": settled_ux_item.status.to_string(),
                 "sibling_execution_id": sibling.id.to_string(), "sibling_session_generation": sibling.session_generation_id,
                 "sibling_artifact_id": sibling_artifact.id.to_string(),
                 "ux_artifact_id": ux_artifacts.first().map(|a| a.id.to_string()),
@@ -22476,6 +22495,27 @@ for line in sys.stdin:
                     .reconciliation_pending,
             )
         };
+        // Exercise the readback of a repaired review without enabling any provider repair.
+        sqlx::query(
+            "UPDATE agent_execution_runtime_facts SET output_settlement = ?1 WHERE agent_execution_id = ?2",
+        )
+        .bind(AgentOutputSettlement::ValidOutputsFromRepair.to_string())
+        .bind(ux.id.to_string())
+        .execute(&pool)
+        .await?;
+        let repaired_pending = pending().await?;
+        assert!(
+            !repaired_pending,
+            "a repaired review should reconcile against its own source generation"
+        );
+        println!(
+            "P111 repair readback {}",
+            serde_json::json!({
+                "ux_execution_id": ux.id.to_string(),
+                "ux_settlement": AgentOutputSettlement::ValidOutputsFromRepair.to_string(),
+                "ux_reconciliation_pending": repaired_pending,
+            })
+        );
         sqlx::query("UPDATE artifacts SET agent_execution_id = ?1 WHERE id = ?2")
             .bind(sibling.id.to_string())
             .bind(artifact.id.to_string())

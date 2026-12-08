@@ -201,7 +201,11 @@ async fn readback_for_diagnostics(
         .count();
     let valid_output_settlement = matches!(
         runtime_output_settlement.as_deref(),
-        Some("valid_outputs_from_completed_execution" | "valid_outputs_from_failed_execution")
+        Some(
+            "valid_outputs_from_completed_execution"
+                | "valid_outputs_from_failed_execution"
+                | "valid_outputs_from_repair"
+        )
     );
     let missing_generation_truth = matching_active_artifact_generation_count == 0
         && accepted_decision_count > 0

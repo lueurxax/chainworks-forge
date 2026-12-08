@@ -19064,19 +19064,22 @@ impl BackgroundExecutor {
     ) -> Result<TaskValidationSummary> {
         let mut summary = validate_task_outputs(captured_outputs);
         for (captured, result) in captured_outputs.iter().zip(&mut summary.output_results) {
-            if result.contract_id.as_deref() != Some("proposal_review_v1")
-                || result.status != domain::validation::ValidationStatus::Passed
-            {
+            if result.contract_id.as_deref() != Some("proposal_review_v1") {
                 continue;
             }
-            let matches_assigned_reviewer = captured
+            // A foreign reviewer remains identifiable even if other fields fail validation.
+            let wrong_reviewer = captured
                 .machine_bytes
                 .as_deref()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
-                .is_some_and(|review| {
-                    review.get("agent_id").and_then(serde_json::Value::as_str) == Some(agent_id)
-                });
-            if !matches_assigned_reviewer {
+                .and_then(|review| {
+                    review
+                        .get("agent_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|claimed_agent_id| claimed_agent_id != agent_id)
+                })
+                .unwrap_or(result.status == domain::validation::ValidationStatus::Passed);
+            if wrong_reviewer {
                 result.status = domain::validation::ValidationStatus::Failed;
                 result.validation_error = Some(PROPOSAL_REVIEW_AGENT_MISMATCH.to_string());
                 summary.failure_class.get_or_insert(
