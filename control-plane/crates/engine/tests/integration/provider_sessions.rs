@@ -756,8 +756,220 @@ sys.exit(0)
 
 #[cfg(unix)]
 #[tokio::test]
-async fn invoke_agent_repairs_missing_required_output_in_same_live_session() {
-    check_output_contract_repair("fixture", "fixture").await;
+async fn advisory_output_repair_records_skip_without_second_provider_prompt() {
+    for (provider, family) in [
+        ("claude", "claude"),
+        ("codex", "codex"),
+        ("antigravity_acp", "antigravity"),
+    ] {
+        assert_advisory_output_repair("lead_orchestrator", false, provider, family).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn advisory_completion_repair_preserves_prompt_artifacts_and_attempted_receipt() {
+    for (provider, family) in [
+        ("claude", "claude"),
+        ("codex", "codex"),
+        ("antigravity_acp", "antigravity"),
+    ] {
+        assert_advisory_output_repair("code_writer", true, provider, family).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fixture_output_repair_records_retirement_without_second_prompt() {
+    for provider in ["fixture", "test", "mock"] {
+        assert_advisory_output_repair("lead_orchestrator", false, provider, "fixture").await;
+    }
+}
+
+#[cfg(unix)]
+async fn assert_advisory_output_repair(
+    agent_id: &str,
+    operator_retry: bool,
+    provider: &'static str,
+    family: &'static str,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let pool = file_backed_test_pool(&tmp.path().join("advisory-repair.sqlite")).await;
+    let script = tmp.path().join("advisory_repair.py");
+    let peer = r#"import os
+msg = recv_strict()
+reply(msg, {"protocolVersion":1})
+msg = recv_strict()
+cwd = msg.get("params",{}).get("cwd")
+session_id = "advisory-session"
+reply(msg, {"sessionId":session_id})
+msg = recv_strict()
+with open(os.path.join(cwd,"prompt-count.txt"),"w") as f:
+    f.write("1")
+send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":"Required output is missing."}]}}}})
+finish_prompt(msg, session_id)
+msg = recv()
+if msg and msg.get("method") == "session/prompt":
+    with open(os.path.join(cwd,"prompt-count.txt"),"w") as f:
+        f.write("2")
+    sys.exit(3)
+"#;
+    use acp::adapters::{AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard};
+    struct NamedAdapter(&'static str, acp::adapters::claude::ClaudeAgentAdapter);
+    #[async_trait::async_trait]
+    impl AcpAdapter for NamedAdapter {
+        fn provider_name(&self) -> &str {
+            self.0
+        }
+        fn prepare_launch_spec(
+            &self,
+            req: &acp::ExecutionRequest,
+            guard: &mut LaunchResourceGuard,
+        ) -> anyhow::Result<AcpLaunchSpec> {
+            self.1.prepare_launch_spec(req, guard)
+        }
+        fn prepare_session_new_spec(
+            &self,
+            req: &acp::ExecutionRequest,
+        ) -> anyhow::Result<AcpSessionNewSpec> {
+            self.1.prepare_session_new_spec(req)
+        }
+    }
+    acp_session::write_script(&script, peer);
+    let adapter_name = if family == "fixture" {
+        provider
+    } else {
+        family
+    };
+    let acp = Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(
+        NamedAdapter(
+            adapter_name,
+            acp::adapters::claude::ClaudeAgentAdapter::new_with_binary(script.to_str().unwrap()),
+        ),
+    )]));
+    let (idea_id, run_id, stage_id) = new_stage_ids();
+    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
+    let mut run = make_run(run_id, idea_id, RunStatus::Running);
+    run.workspace_root = tmp.path().to_string_lossy().into_owned();
+    run.artifact_root = run.workspace_root.clone();
+    runs::insert(&pool, &run).await.unwrap();
+    let mut stage = make_stage(stage_id, run_id, StageStatus::Running);
+    stage.stage_id = "advisory_repair".into();
+    stages::insert(&pool, &stage).await.unwrap();
+    let output_path = tmp.path().join(".chainworks/summary.json");
+    let (queue, executor) = executor_and_queue(&pool, acp);
+    queue
+        .enqueue(
+            WorkItemKind::InvokeAgent,
+            Some(run_id),
+            Some(stage.stage_id.clone()),
+            serde_json::json!({
+                "run_id": run_id.to_string(),
+                "stage_id": stage.stage_id,
+                "stage_execution_id": stage_id.to_string(),
+                "agent_id": agent_id,
+                "provider": provider,
+                "prompt": "Produce summary",
+                "session_reuse_scope": "same_agent_family_within_run",
+                "session_family_id": "advisory-repair",
+                "caller_principal_id": "test_operator",
+                "p088": {
+                    "operator_retry_completion_recovery": operator_retry,
+                    "preserved_historical_evidence_packet_path": "evidence/previous-attempt.json"
+                },
+                "declared_outputs": [{
+                    "output_name": "implementation_review_summary",
+                    "target_path": output_path,
+                    "schema": {
+                        "contract_id": "implementation_review_summary_v1",
+                        "format": "json",
+                        "machine_format": "json",
+                        "validation_mode": "strict_structured",
+                        "required_fields": ["status", "open_blockers", "must_fix", "recommended_next_step"]
+                    }
+                }]
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        process_due_item(&executor).await.is_err(),
+        "missing output must retain its failed queue outcome"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("prompt-count.txt")).unwrap(),
+        "1"
+    );
+    assert!(!output_path.exists());
+    let executions = agent_executions::find_by_stage(&pool, stage_id)
+        .await
+        .unwrap();
+    assert_eq!(executions.len(), 1);
+    assert_eq!(executions[0].status, AgentStatus::Failed);
+    let event = db::repos::output_contract_repair::get_repair_event_by_agent_execution_id(
+        &pool,
+        &executions[0].id.to_string(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(event.status, "skipped");
+    assert_eq!(event.provider_family, family);
+    assert_eq!(event.recommended_next_action, "manual_investigation");
+    assert_eq!(event.final_output_settlement, None);
+    assert!(!event.repair_budget_consumed);
+    let lease = db::repos::output_contract_repair::get_lease_by_key(
+        &pool,
+        event.lease_id.as_deref().unwrap(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        lease.lease_state,
+        domain::output_contract_repair::LeaseState::Settled
+    );
+    assert_eq!(lease.settled_result.as_deref(), Some("skipped_ineligible"));
+    let generation_id = executions[0].session_generation_id.as_deref().unwrap();
+    let generation = sessions::find_generation_by_id(&pool, generation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(generation.turn_count, 1);
+    let started: i64 = sqlite_fixture::scalar!(
+        &pool,
+        "SELECT COUNT(*) FROM session_events WHERE generation_id=?1 AND event_type='output_contract_repair_started'",
+        generation_id,
+    );
+    assert_eq!(started, 1);
+    if operator_retry {
+        let readback =
+            code_writer_completion_receipts::find_by_execution_id(&pool, executions[0].id)
+                .await
+                .unwrap()
+                .unwrap();
+        let receipt = readback.receipt;
+        assert!(receipt.completion_turn_attempted);
+        assert_eq!(receipt.completion_repair_turn_count, 1);
+        assert_eq!(receipt.generic_repair_turn_count, 0);
+        assert_eq!(receipt.completion_text_capture_count, 1);
+        assert_eq!(receipt.completion_repair_runtime_receipt_id, None);
+        assert_eq!(receipt.completion_repair_raw_text_artifact_path, None);
+        assert_eq!(
+            receipt.repair_materialization_mode.as_deref(),
+            Some("staged_per_output")
+        );
+        let evidence = tmp
+            .path()
+            .join("evidence/p088")
+            .join(executions[0].id.to_string());
+        assert!(evidence
+            .join("code_writer_completion_repair-1-prompt-redacted.txt")
+            .is_file());
+        assert!(evidence
+            .join("code_writer_completion_repair-1-expected-output-contracts.json")
+            .is_file());
+    }
 }
 
 #[cfg(unix)]
@@ -773,6 +985,8 @@ async fn check_output_contract_repair(provider: &str, adapter_family: &'static s
         LaunchResourceGuard,
     };
     use acp::AcpRuntimeManager;
+
+    assert_eq!(adapter_family, "antigravity");
 
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("contract-repair.sqlite");
@@ -814,11 +1028,7 @@ if msg and msg.get("method") == "session/close":
 sys.exit(0)
 "#.replace(
             "__FIRST_OUTPUT__",
-            &serde_json::to_string(if adapter_family == "antigravity" {
-                "<<<CHAINWORKS_OUTPUT:implementation_review_summary>>>{}<<<END_CHAINWORKS_OUTPUT>>>"
-            } else {
-                "I forgot the required output."
-            })
+            &serde_json::to_string("<<<CHAINWORKS_OUTPUT:implementation_review_summary>>>{}<<<END_CHAINWORKS_OUTPUT>>>")
             .unwrap(),
         ),
     );
@@ -902,95 +1112,44 @@ sys.exit(0)
 
     assert!(process_due_item(&executor).await.unwrap());
 
-    if adapter_family == "antigravity" {
-        use db::repos::output_contract_repair;
-        let executions = agent_executions::find_by_stage(&pool, stage_exec_id)
-            .await
-            .unwrap();
-        assert_eq!(executions.len(), 1);
-        assert_ne!(executions[0].status, AgentStatus::Completed);
-        let repair = output_contract_repair::get_repair_event_by_agent_execution_id(
-            &pool,
-            &executions[0].id.to_string(),
-        )
-        .await
-        .unwrap()
-        .expect("invalid Antigravity output must leave repair evidence");
-        assert_eq!(repair.run_id, run_id.to_string());
-        assert_eq!(repair.agent_execution_id, executions[0].id.to_string());
-        assert_eq!(repair.provider_family, "antigravity");
-        assert_eq!(repair.adapter_family, "antigravity");
-        assert_eq!(repair.status, "skipped");
-        assert!(!repair.repair_budget_consumed);
-        assert!(!repair.fallback_budget_consumed);
-        let lease =
-            output_contract_repair::get_lease_by_key(&pool, repair.lease_id.as_deref().unwrap())
-                .await
-                .unwrap()
-                .expect("repair evidence must retain a linked lease");
-        assert_eq!(lease.repair_event_id, repair.repair_attempt_id);
-        assert_eq!(
-            lease.lease_state,
-            domain::output_contract_repair::LeaseState::Settled
-        );
-        assert_eq!(lease.settled_result.as_deref(), Some("skipped_ineligible"));
-        // boundary-no-op: retain existing settlement evidence semantics;
-        // this fixture changes no caller authorization or repair eligibility.
-        assert!(!tmp.path().join("repair-prompt-sent").exists());
-        assert!(!output_path.exists());
-        acp.close_session(&repair.session_generation_id)
-            .await
-            .unwrap();
-        return;
-    }
-
-    let settled = stored_stage(&pool, stage_exec_id).await;
-    assert_eq!(settled.status, StageStatus::Completed);
-    let output_json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&output_path).unwrap()).unwrap();
-    assert_eq!(output_json["status"], "code_complete");
-
+    use db::repos::output_contract_repair;
     let executions = agent_executions::find_by_stage(&pool, stage_exec_id)
         .await
         .unwrap();
     assert_eq!(executions.len(), 1);
-    assert_eq!(executions[0].status, AgentStatus::Completed);
-    let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, executions[0].id)
-        .await
-        .unwrap()
-        .expect("runtime facts should be persisted");
-    assert!(facts.valid_required_outputs);
-    // P079: repair-sourced settlement must be ValidOutputsFromRepair, not
-    // ValidOutputsFromCompletedExecution — the typed distinction is required by the
-    // proposal acceptance criteria and the output_contract_repair evidence schema.
-    assert_eq!(
-        facts.output_settlement,
-        domain::agent::AgentOutputSettlement::ValidOutputsFromRepair
-    );
-
-    let lineage =
-        sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "contract-repair")
+    assert_ne!(executions[0].status, AgentStatus::Completed);
+    let repair = output_contract_repair::get_repair_event_by_agent_execution_id(
+        &pool,
+        &executions[0].id.to_string(),
+    )
+    .await
+    .unwrap()
+    .expect("invalid Antigravity output must leave repair evidence");
+    assert_eq!(repair.run_id, run_id.to_string());
+    assert_eq!(repair.agent_execution_id, executions[0].id.to_string());
+    assert_eq!(repair.provider_family, "antigravity");
+    assert_eq!(repair.adapter_family, "antigravity");
+    assert_eq!(repair.status, "skipped");
+    assert!(!repair.repair_budget_consumed);
+    assert!(!repair.fallback_budget_consumed);
+    let lease =
+        output_contract_repair::get_lease_by_key(&pool, repair.lease_id.as_deref().unwrap())
             .await
             .unwrap()
-            .expect("lineage should exist");
-    let generation = sessions::find_active_generation(&pool, &lineage.id)
+            .expect("repair evidence must retain a linked lease");
+    assert_eq!(lease.repair_event_id, repair.repair_attempt_id);
+    assert_eq!(
+        lease.lease_state,
+        domain::output_contract_repair::LeaseState::Settled
+    );
+    assert_eq!(lease.settled_result.as_deref(), Some("skipped_ineligible"));
+    // boundary-no-op: retain existing settlement evidence semantics;
+    // this fixture changes no caller authorization or repair eligibility.
+    assert!(!tmp.path().join("repair-prompt-sent").exists());
+    assert!(!output_path.exists());
+    acp.close_session(&repair.session_generation_id)
         .await
-        .unwrap()
-        .expect("active generation should exist");
-    assert_eq!(generation.turn_count, 2);
-    let repair_started_count: i64 = sqlite_fixture::scalar!(
-        &pool,
-        "SELECT COUNT(*) FROM session_events WHERE generation_id = ?1 AND event_type = 'output_contract_repair_started'",
-        &generation.id,
-    );
-    assert_eq!(repair_started_count, 1);
-    let repair_succeeded_count: i64 = sqlite_fixture::scalar!(
-        &pool,
-        "SELECT COUNT(*) FROM session_events WHERE generation_id = ?1 AND event_type = 'output_contract_repair_succeeded'",
-        &generation.id,
-    );
-    assert_eq!(repair_succeeded_count, 1);
-    acp.close_session(&generation.id).await.unwrap();
+        .unwrap();
 }
 
 #[cfg(unix)]

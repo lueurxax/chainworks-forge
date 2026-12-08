@@ -67,47 +67,37 @@ output. Provider manifests can describe agent-authored files, but they must not
 shadow control-plane evidence or cause a generated output to be reported as
 missing.
 
-### Missing or malformed outputs get one same-session repair turn
+### Missing or malformed outputs retain repair diagnostics
 
 When an agent turn finishes without required outputs, or with a malformed final
-`CHAINWORKS_OUTPUT` object for a declared output, the runtime must try one narrow
-repair turn in the same live ACP session before it invalidates that session or
-blocks the run for `missing_required_outputs` / `invalid_required_outputs`.
+`CHAINWORKS_OUTPUT` object, the runtime retains its repair evidence, prompt
+artifacts and admission result before normal settlement blocks the run. The
+private automatic second-prompt dispatcher is retired, including the former
+fixture-only dispatcher. Generic ACP session prompting and P086 continuation
+remain separate capabilities.
 
-The repair turn is not a task retry. It must:
+The admission sequence still records repair events and leases, builds narrow
+output-repair prompt artifacts, and emits the existing Started events before
+applying the provider permission boundary. Production providers remain advisory
+and settle as skipped. `completion_attempted` and its receipt-derived count can
+therefore be true without a second provider prompt; they are retained evidence
+fields, not proof of dispatch.
 
-- reuse the same `session_generation_id`,
-- send a narrow output-repair prompt,
-- tell the agent not to revisit or redo the task,
-- request only the missing or invalid `CHAINWORKS_OUTPUT` payloads,
-- include contract-complete skeletons for the failed declared outputs,
-- and validate the repaired payloads through the same declared-output import path.
+Current-invocation transcript extraction remains bounded and transport-attributed.
+Accepted transcript output is materialized by this lane only after its existing
+admission gates; real-provider advisory rejection still prevents that branch.
+Ordinary provider-envelope extraction and declared-output validation remain live.
 
-If the repair turn produces contract-valid required outputs, the executor merges the repair result into the original execution result and the stage may continue without a new provider session. If the repair turn fails, cannot be settled, or still does not produce valid outputs, the runtime records the failed output settlement and then invalidates/closes the active session generation so the next operator retry starts from a fresh session.
+Diagnostic prompt templates retain contract-complete examples for only the
+missing or invalid outputs. Malformed JSON is never auto-edited. Output binding
+still requires an exact declared name or canonical path, authorized roots,
+current-attempt evidence, and contract-valid contents. A `direct_file` manifest
+locates a declared file; the manifest itself is not that artifact's contents.
 
-Malformed final-envelope repair is strict. The engine records
-`malformed_json_contract_output` with the parser error, output name, and canonical
-target path, then asks for a fresh valid JSON object. It must not auto-edit the
-provider's malformed JSON, even when a small syntax fix would make it parse.
-Repair output is accepted only after the normal declared-output binding,
-contract validation, and materialization path succeeds. A repair payload that
-returns a `direct_file` manifest is not itself the declared artifact content; it
-is accepted only if the referenced canonical file is current-attempt evidence and
-the file contents validate against the declared output contract.
-
-Repair settlement must bind only exact declared output identities. When prompts use canonical target paths as
-`CHAINWORKS_OUTPUT` keys, those keys must match byte-for-byte after JSON decoding: no leading/trailing whitespace,
-no alternate absolute path spelling, no display label, and no companion path. A repaired payload keyed as
-`" /abs/path/to/output.json"` is an undeclared envelope, not the declared `/abs/path/to/output.json` artifact, even
-if the JSON value itself is contract-valid. Recovery evidence should surface this as a binding/key mismatch rather
-than implying that the agent did no useful work.
-
-For implementation writer repair specifically, a failed same-session repair should not be allowed to erase the
-broader implementation continuity policy. The repair generation may be invalidated after the failed settlement, but
-the next normal retry should still follow the `code_writer` implementation family reuse policy documented in
+Historical same-session repair rows, repair-sourced settlement values, runtime
+receipts, and permission decisions remain readable. Missing-output settlement
+still invalidates/closes the failed generation; a normal operator retry follows
 [session-lineage-reuse-and-operator-reset.md](session-lineage-reuse-and-operator-reset.md#family-reuse-is-opt-in-only).
-
-`AcpRuntimeManager` therefore keeps a requested live session alive after both `completed` and `failed` prompt statuses. A failed prompt is preserved only so the executor can make this bounded repair attempt; normal cross-invocation reuse still follows the session-lineage policy in [session-lineage-reuse-and-operator-reset.md](session-lineage-reuse-and-operator-reset.md).
 
 <a id="junie-code-writer-completion-boundary"></a>
 
@@ -185,10 +175,10 @@ or absent. Invalid siblings remain rejected with typed reasons and must not
 overwrite canonical files or active artifact pointers. Historical staged repair
 rows retain their per-output decisions and publication/recovery contract.
 
-Same-session fixture repair retains all-or-nothing validation and materialization.
-Its enforced fixture families (`fixture`, `test`, `mock`) do not request P090
-staging; recognized production families remain advisory and fail closed before
-repair dispatch. The unused staging-file producer and commit path are retired.
+The fixture-only second-prompt dispatcher is retired. Fixture transcript recovery
+retains all-or-nothing validation and materialization. Its enforced fixture
+families (`fixture`, `test`, `mock`) do not request P090 staging; production
+families retain their advisory skip, reservations and pre-dispatch evidence.
 Receipt policy flags and mode values retain their existing meaning. Historical
 staged/committed rows remain readable and recoverable through startup repair.
 
@@ -811,21 +801,21 @@ prompt and classifies implementation-owned changes as `current_attempt_diff`,
 or no work. `changed_files_manifest` is supporting evidence generated by the
 control plane; it cannot establish current-attempt freshness by itself.
 
-Only a current-attempt implementation change may enter the dedicated
-`code_writer_completion_repair_v1` turn. The sole historical exception is an
-explicit operator retry carrying the preserved evidence packet for the original
-attempt. Stale files, inherited dirty work, empty manifests, and generated-only
-changes fail closed. A usable final `CHAINWORKS_OUTPUT` always follows normal
-declared-output settlement and does not consume completion repair.
+Only a current-attempt implementation change may enter dedicated
+`code_writer_completion_repair_v1` admission and diagnostic preparation. The sole
+historical exception is an explicit operator retry carrying the preserved
+evidence packet for the original attempt. Stale files, inherited dirty work,
+empty manifests, and generated-only changes fail closed. A usable final
+`CHAINWORKS_OUTPUT` follows normal declared-output settlement.
 
-The completion turn:
-
-- reuses the current live session and the existing one-turn repair budget;
-- asks only for missing declared outputs;
-- accepts mutations only at declared output and engine-owned evidence paths;
-- records original and repair prompt runtime receipts independently;
-- fails closed when the generic repair turn already consumed the repair budget;
-- never converts provider/runtime failure into successful output truth.
+New candidates retain diagnostic prompts, fingerprints, Started events and the
+`completion_turn_attempted` receipt flag before admission rejects advisory
+providers. Automatic second-prompt dispatch is retired: an attempted flag or
+`completion_repair_turn_count = 1` does not prove a provider repair prompt was
+sent. The actual repair turn count remains zero. Historical receipts retain
+separate original/repair prompt evidence and one-turn budget outcomes. Neither
+historical repair nor current diagnostic preparation converts provider/runtime
+failure into successful output truth.
 
 Every candidate persists a canonical `code_writer_completion_receipt_v1` linked
 to its `agent_execution_id`, prompt-level completion-text captures, per-output
@@ -903,7 +893,7 @@ Operator guidance for inspecting and rolling back P079 lives in [../runbooks/orc
 
 ### Implementation status
 
-P079 is implemented for the current safe repair/recovery scope. Wired today: the SQLite migration, domain schema/enums, repair-event and lease repositories, GraphQL/MCP/run-report readback, Swift DTO decode/presentation helpers, read-only macOS inspector surfacing, deterministic fixture same-session repair with lease/evidence lifecycle, MCP runtime receipt sanitization (SEC-P079-MCP-001), crash-consistent materialization (SEC-P079-SETTLEMENT-001), historical Junie plan-evidence readback, and bounded transcript/provider-envelope recovery for transport-attributed current-execution output. Raw transcript JSON and unattributed provider envelopes fail closed with typed evidence.
+P079 is implemented for the current safe repair/recovery scope. Wired today: the SQLite migration, domain schema/enums, repair-event and lease repositories, GraphQL/MCP/run-report readback, Swift DTO decode/presentation helpers, read-only macOS inspector surfacing, repair admission and lease/evidence lifecycle without automatic second-prompt dispatch, MCP runtime receipt sanitization (SEC-P079-MCP-001), crash-consistent materialization (SEC-P079-SETTLEMENT-001), historical Junie plan-evidence readback, and bounded transcript/provider-envelope recovery for transport-attributed current-execution output. Raw transcript JSON and unattributed provider envelopes fail closed with typed evidence.
 
 Current hardening includes GraphQL/MCP readback rejection of URL-encoded traversal
 in evidence and plan-evidence paths, including mixed literal/encoded forms validated
@@ -922,7 +912,7 @@ remain readable; the shared run-meta retention and purge behavior is unchanged.
 
 Per SEC-P079-HIGH-003, production same-session repair remains fail-closed for advisory-only providers until enforceable sandbox/permission restrictions exist; that fail-closed posture is part of the P079 acceptance boundary, not a remaining P079 blocker. `p079_advisory_posture_opt_in` is currently hard-wired to `false`. Historical Junie provider-mode mismatch receipts can carry `blocked_provider_mode_mismatch` as `final_output_settlement` and `manual_investigation` as `recommended_next_action`. Advisory fail-closed skips record `final_output_settlement = NULL` rather than an unchecked synthetic enum value so SQLite CHECK constraints remain authoritative.
 
-Out-of-scope future work: controlled provider fallback dispatch from frozen YAML policy, production same-session repair for providers whose permission posture is only advisory, projection artifact rebuild/recovery sweep, and independent plan-evidence purge on source-generation retirement or permanent archive. Current P079 keeps fallback schema, lease, parent-link, metric vocabulary, projection-health fields, and bounded plan-evidence readback as compatibility substrate but does not dispatch fallback child executions or own projection/retention lifecycle jobs. The implemented repair prompt, recovery attribution, and adapter idempotency/readback contracts are split into [p079-repair-prompt-template.md](p079-repair-prompt-template.md), [p079-recovery-attribution.md](p079-recovery-attribution.md), and [p079-adapter-idempotency.md](p079-adapter-idempotency.md).
+Out-of-scope future work: controlled provider fallback dispatch from frozen YAML policy, production same-session repair for providers whose permission posture is only advisory, projection artifact rebuild/recovery sweep, and independent plan-evidence purge on source-generation retirement or permanent archive. Current P079 keeps fallback schema, lease, parent-link, metric vocabulary, projection-health fields, and bounded plan-evidence readback as compatibility substrate but does not dispatch fallback child executions or own projection/retention lifecycle jobs. The retained diagnostic repair prompt, recovery attribution, and adapter idempotency/readback contracts are split into [p079-repair-prompt-template.md](p079-repair-prompt-template.md), [p079-recovery-attribution.md](p079-recovery-attribution.md), and [p079-adapter-idempotency.md](p079-adapter-idempotency.md).
 
 ### Problem
 
@@ -930,11 +920,11 @@ Chainworks can complete useful provider work and still block a run because the f
 
 ### Goals
 
-- Attempt at most one same-session corrective output repair turn for eligible missing, empty, invalid, or mode-mismatched required outputs.
-- Recover contract-valid output already present in the current invocation transcript or provider result envelope when it is transport-attributed to the current execution.
+- Retain diagnostic repair admission and historical one-turn evidence without automatically sending a second provider prompt.
+- Recover transport-attributed current-invocation output through the retained parser/materializer and its existing admission gates.
 - Allow at most one controlled provider fallback attempt after repair or recovery is unavailable or unsuccessful (deferred — see implementation status above).
 
-This section provides an in-depth reference for P079, detailing the schema, contracts, and operational aspects of the contract-aware output repair and provider fallback mechanism. This mechanism allows the system to attempt to correct agent output failures (e.g., missing, invalid, or malformed outputs) or invoke fallback strategies before blocking a run.
+This section retains the P079 evidence, admission, attribution and historical readback contracts. Automatic second-prompt repair is retired; controlled provider fallback remains deferred.
 
 ### Rollout Contract Summary
 

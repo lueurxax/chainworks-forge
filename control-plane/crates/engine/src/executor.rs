@@ -10,10 +10,9 @@ use output_discovery::{
     declared_output_has_accepted_discovery_decision,
     enforce_changed_files_manifest_evidence_status, enforce_generated_run_state_status,
     generated_run_state_failed, materialize_validated_discovery_decisions,
-    merge_repair_captured_outputs, merge_repair_discovery_settlements,
-    path_looks_like_directory_target, settle_agent_outputs_from_discovery_decisions,
-    stamp_carry_forward_report, trusted_output_root_for_run, write_discovered_output,
-    DeclaredOutputDiscoverySettlement,
+    merge_repair_discovery_settlements, path_looks_like_directory_target,
+    settle_agent_outputs_from_discovery_decisions, stamp_carry_forward_report,
+    trusted_output_root_for_run, write_discovered_output, DeclaredOutputDiscoverySettlement,
 };
 
 use std::collections::{BTreeMap, HashSet};
@@ -51,9 +50,8 @@ use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use db::write_class::{WriteLane, WriteResult};
 use db::writer::{class_a_operation, DbWriter};
 use domain::agent::{
-    AgentExecutionRuntimeFacts, AgentExecutionRuntimePromptReceiptRecord,
-    AgentExecutionRuntimeReceiptRecord, AgentFailureKind, AgentOutputSettlement, AgentStatus,
-    OperatorActionHint,
+    AgentExecutionRuntimeFacts, AgentExecutionRuntimeReceiptRecord, AgentFailureKind,
+    AgentOutputSettlement, AgentStatus, OperatorActionHint,
 };
 use domain::artifact::{Artifact, ArtifactFormat};
 use domain::artifact_contracts::{
@@ -2995,39 +2993,6 @@ fn provider_quota_retry_after_from_runtime_receipt(
             }
             _ => None,
         })
-}
-
-fn runtime_prompt_receipt_record_from_receipt(
-    agent_exec_id: domain::ids::AgentExecutionId,
-    receipt: &acp::AcpRuntimeReceipt,
-    now: chrono::DateTime<chrono::Utc>,
-    prompt_kind: &str,
-    turn_index: i64,
-    prompt_template_id: &str,
-    prompt_template_version: &str,
-    prompt_text: &str,
-    repair_or_settlement_reason: &str,
-    redacted_prompt_artifact_path: Option<&str>,
-    expected_output_contract_snapshot_sha256: Option<&str>,
-    expected_output_contract_snapshot_path: Option<&str>,
-) -> Result<AgentExecutionRuntimePromptReceiptRecord> {
-    let runtime_receipt = runtime_receipt_record_from_receipt(agent_exec_id, receipt, now)?;
-    Ok(AgentExecutionRuntimePromptReceiptRecord {
-        runtime_receipt_id: format!("{agent_exec_id}:{prompt_kind}:{turn_index}"),
-        agent_execution_id: agent_exec_id,
-        prompt_kind: prompt_kind.to_string(),
-        turn_index,
-        prompt_template_id: Some(prompt_template_id.to_string()),
-        prompt_template_version: Some(prompt_template_version.parse().unwrap_or(1)),
-        prompt_sha256: Some(sha256_hex(prompt_text.as_bytes())),
-        redacted_prompt_artifact_path: redacted_prompt_artifact_path.map(str::to_string),
-        expected_output_contract_snapshot_sha256: expected_output_contract_snapshot_sha256
-            .map(str::to_string),
-        expected_output_contract_snapshot_path: expected_output_contract_snapshot_path
-            .map(str::to_string),
-        repair_or_settlement_reason: Some(repair_or_settlement_reason.to_string()),
-        runtime_receipt,
-    })
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -10389,13 +10354,9 @@ impl BackgroundExecutor {
                                         error_settlement.as_ref(),
                                         None,
                                         &empty_capture,
-                                        None,
                                         acp::runtime_receipt_from_error(&error),
                                         None,
-                                        None,
-                                        None,
                                         false,
-                                        0,
                                         p088_operator_retry_completion_recovery,
                                         Some("skipped_no_live_session"),
                                         None,
@@ -10688,7 +10649,7 @@ impl BackgroundExecutor {
                         .as_ref()
                         .and_then(|usage| usage.input_tokens)
                         .unwrap_or(estimated_prompt_tokens);
-                    let session_turn_count = decision.generation.turn_count + 1 + repair.turn_count;
+                    let session_turn_count = decision.generation.turn_count + 1;
                     sessions::update_generation_usage(
                         &self.pool,
                         &decision.generation.id,
@@ -11391,13 +11352,9 @@ impl BackgroundExecutor {
                         declared_output_settlement.as_ref(),
                         validation_summary.as_ref(),
                         &result.completion_text_capture,
-                        repair.text_capture.as_ref(),
                         result.runtime_receipt.as_ref(),
-                        repair.runtime_receipt.as_ref(),
-                        repair.prompt_receipt.as_ref(),
                         result.runtime_tool_path_preflight_json.clone(),
                         repair.completion_attempted,
-                        repair.turn_count,
                         p088_operator_retry_completion_recovery,
                         repair.completion_result.as_deref(),
                         result.transcript_text.as_deref(),
@@ -14682,13 +14639,9 @@ async fn persist_p088_code_writer_completion_receipt(
     settlement: Option<&DeclaredOutputDiscoverySettlement>,
     validation: Option<&TaskValidationSummary>,
     original_capture: &acp::AcpCompletionTextCaptureMetadata,
-    repair_capture: Option<&acp::AcpCompletionTextCaptureMetadata>,
     original_runtime_receipt: Option<&acp::AcpRuntimeReceipt>,
-    repair_runtime_receipt: Option<&acp::AcpRuntimeReceipt>,
-    repair_runtime_prompt_receipt: Option<&AgentExecutionRuntimePromptReceiptRecord>,
     runtime_tool_path_preflight_json: Option<String>,
     completion_turn_attempted: bool,
-    generic_repair_turn_count: i64,
     operator_retry_completion_recovery: bool,
     completion_turn_result: Option<&str>,
     transcript_text: Option<&str>,
@@ -14714,29 +14667,6 @@ async fn persist_p088_code_writer_completion_receipt(
             partial_write_reasons.push(format!("original_completion_text:{error}"));
         }
     }
-    let repair_text_artifacts = match repair_capture {
-        Some(capture) => {
-            let result = persist_p088_completion_text_artifacts(
-                artifact_root,
-                agent_exec_id,
-                "code_writer_completion_repair",
-                1,
-                capture,
-            )
-            .await;
-            if let Err(error) = &result {
-                partial_write_reasons.push(format!("completion_repair_text:{error}"));
-            }
-            let paths = result.ok().flatten();
-            if let Some(paths) = &paths {
-                if let Some(error) = &paths.storage_error {
-                    partial_write_reasons.push(format!("completion_repair_text:{error}"));
-                }
-            }
-            paths
-        }
-        None => None,
-    };
     let decisions = settlement
         .map(|settlement| p088_output_decisions(&receipt_id, &settlement.decisions, validation))
         .unwrap_or_default();
@@ -14820,7 +14750,7 @@ async fn persist_p088_code_writer_completion_receipt(
         failure_class =
             Some("generic_repair_already_failed_completion_contract_required".to_string());
     }
-    let mut captures = vec![p088_text_capture_record(
+    let captures = vec![p088_text_capture_record(
         &receipt_id,
         "original",
         0,
@@ -14834,22 +14764,6 @@ async fn persist_p088_code_writer_completion_receipt(
             .and_then(|paths| paths.redacted_path.as_deref()),
         created_at,
     )];
-    if let Some(repair_capture) = repair_capture {
-        captures.push(p088_text_capture_record(
-            &receipt_id,
-            "code_writer_completion_repair",
-            1,
-            repair_runtime_receipt,
-            repair_capture,
-            repair_text_artifacts
-                .as_ref()
-                .and_then(|paths| paths.raw_path.as_deref()),
-            repair_text_artifacts
-                .as_ref()
-                .and_then(|paths| paths.redacted_path.as_deref()),
-            created_at,
-        ));
-    }
     let absence_count = captures
         .iter()
         .filter(|capture| capture.completion_text_status == "unavailable")
@@ -14883,8 +14797,7 @@ async fn persist_p088_code_writer_completion_receipt(
         session_generation_id: session_generation_id.map(str::to_string),
         original_runtime_receipt_id: original_runtime_receipt
             .map(|_| format!("{agent_exec_id}:original:0")),
-        completion_repair_runtime_receipt_id: repair_runtime_receipt
-            .map(|_| format!("{agent_exec_id}:code_writer_completion_repair:1")),
+        completion_repair_runtime_receipt_id: None,
         provider: provider.to_string(),
         model: model.map(str::to_string),
         completion_mode,
@@ -14921,7 +14834,7 @@ async fn persist_p088_code_writer_completion_receipt(
         failure_class,
         provider_runtime_family: p090_provider_runtime_family(provider),
         completion_boundary_subtype: Some(completion_boundary_subtype.to_string()),
-        final_payload_status: Some(p090_final_payload_status(original_capture, repair_capture)),
+        final_payload_status: Some(p090_final_payload_status(original_capture, None)),
         progress_before_handoff: Some(p090_progress_before_handoff(
             work_change_kind.as_deref(),
             missing,
@@ -14970,46 +14883,16 @@ async fn persist_p088_code_writer_completion_receipt(
         completion_turn_result: normalized_completion_turn_result,
         completion_text_capture_count: captures.len() as i64,
         completion_text_absence_count: absence_count,
-        completion_repair_text_status: repair_capture.map(|capture| {
-            p088_capture_status(
-                capture,
-                repair_text_artifacts
-                    .as_ref()
-                    .is_some_and(|paths| paths.raw_path.is_some()),
-                repair_text_artifacts
-                    .as_ref()
-                    .is_some_and(|paths| paths.redacted_path.is_some()),
-            )
-        }),
-        completion_repair_raw_text_artifact_path: repair_text_artifacts
-            .as_ref()
-            .and_then(|paths| paths.raw_path.clone()),
-        completion_repair_redacted_text_artifact_path: repair_text_artifacts
-            .as_ref()
-            .and_then(|paths| paths.redacted_path.clone()),
-        completion_repair_text_absence_reason: repair_capture.and_then(|capture| {
-            let text_artifact_persisted = repair_text_artifacts
-                .as_ref()
-                .is_some_and(|paths| paths.raw_path.is_some() || paths.redacted_path.is_some());
-            let storage_failed = repair_text_artifacts
-                .as_ref()
-                .is_some_and(|paths| paths.storage_error.is_some());
-            if storage_failed && !text_artifact_persisted {
-                Some("storage_write_failed".to_string())
-            } else {
-                p088_absence_reason(
-                    capture,
-                    repair_runtime_receipt.map(|receipt| receipt.status.as_str()),
-                    text_artifact_persisted,
-                )
-            }
-        }),
+        completion_repair_text_status: None,
+        completion_repair_raw_text_artifact_path: None,
+        completion_repair_redacted_text_artifact_path: None,
+        completion_repair_text_absence_reason: None,
         fresh_required_output_count: fresh as i64,
         stale_required_output_count: stale as i64,
         missing_required_output_count: missing as i64,
         control_plane_output_count: control_plane as i64,
         completion_repair_turn_count: i64::from(completion_turn_attempted),
-        generic_repair_turn_count,
+        generic_repair_turn_count: 0,
         missing_outputs,
         stale_outputs,
         transcript_status,
@@ -15065,7 +14948,7 @@ async fn persist_p088_code_writer_completion_receipt(
         &decisions,
         &settlement_rows,
         original_runtime_receipt_record.as_ref(),
-        repair_runtime_prompt_receipt,
+        None,
     )
     .await
 }
@@ -15833,134 +15716,6 @@ fn enum_snake_value<T: Serialize>(value: T) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// P079-SEC-MED-001: extract permission decisions from a runtime receipt for
-/// persistence in `output_contract_repair.v1.permission_decisions_json`.
-/// Maps each permission roundtrip to `{method, resource_kind, decision, reason}`.
-/// `resource_kind` uses the closed enum: fs_write_canonical_output_path | fs_read |
-/// shell | network | tool_mcp | tool_custom.
-///
-/// Uses structured P079 decision fields captured at evaluation time (p079_tool_name,
-/// p079_resource_kind, p079_decision_reason, p079_matched_canonical_path) when present.
-/// Falls back to heuristic classification only for roundtrips that occurred outside the
-/// P079 repair posture (p079_tool_name absent).
-fn p079_permission_decisions_from_receipt(receipt: &acp::AcpRuntimeReceipt) -> String {
-    let decisions: Vec<serde_json::Value> = receipt
-        .permission_roundtrips
-        .iter()
-        .map(|roundtrip| {
-            let granted = roundtrip.grant_sent_at_ms.is_some();
-            let decision = if granted { "allowed" } else { "denied" };
-
-            // SEC-MED-001: prefer structured P079 fields recorded at evaluation time.
-            if let Some(ref tool_name) = roundtrip.p079_tool_name {
-                let resource_kind = roundtrip
-                    .p079_resource_kind
-                    .as_deref()
-                    .unwrap_or("tool_custom");
-                let reason = roundtrip
-                    .p079_decision_reason
-                    .as_deref()
-                    .unwrap_or(if granted {
-                        "canonical_path_allowed"
-                    } else {
-                        "p079_posture_denied_unsafe_continuation"
-                    });
-                // SEC-HIGH-002: for denied requests, omit the raw requested path from
-                // evidence persistence; it may be a sensitive filesystem location (e.g.
-                // ~/.ssh, credentials). For allowed (canonical output) writes, include the
-                // matched canonical output path since it is an engine-authorized location.
-                let mut entry = serde_json::json!({
-                    "method": tool_name,
-                    "resource_kind": resource_kind,
-                    "decision": decision,
-                    "reason": reason,
-                });
-                if granted {
-                    entry["matched_canonical_path"] =
-                        serde_json::json!(roundtrip.p079_matched_canonical_path);
-                }
-                return entry;
-            }
-
-            // Fallback for non-P079 posture roundtrips: heuristic classification.
-            let reason = if receipt.p079_unsafe_continuation && !granted {
-                "p079_posture_denied_unsafe_continuation"
-            } else if !granted {
-                "grant_send_failed"
-            } else {
-                "canonical_path_allowed"
-            };
-            let method = roundtrip
-                .request_summary
-                .as_deref()
-                .and_then(|s| {
-                    s.split(';')
-                        .find(|p| p.starts_with("title="))
-                        .map(|p| &p["title=".len()..])
-                })
-                .unwrap_or("unknown");
-            let resource_kind = p079_infer_resource_kind(method, roundtrip, granted);
-            serde_json::json!({
-                "method": method,
-                "resource_kind": resource_kind,
-                "decision": decision,
-                "reason": reason,
-            })
-        })
-        .collect();
-    serde_json::to_string(&decisions).unwrap_or_else(|_| "[]".to_string())
-}
-
-/// Map a permission roundtrip to one of the closed resource_kind enum values
-/// (fs_write_canonical_output_path | fs_read | shell | network | tool_mcp | tool_custom).
-/// Granted requests that reached the P079 posture allow-list were canonical output writes.
-/// Denied requests are classified from the tool title/payload; payload is stored only as
-/// a summarised string so the mapping uses heuristics, but the closed enum is always emitted.
-fn p079_infer_resource_kind(
-    title: &str,
-    roundtrip: &acp::AcpRuntimeReceiptPermissionRoundtrip,
-    granted: bool,
-) -> &'static str {
-    // Granted under the P079 posture means the only allowed case: fs.write to a frozen
-    // canonical output path.
-    if granted {
-        return "fs_write_canonical_output_path";
-    }
-    // For denied requests, infer from the tool title and any stored payload summary.
-    let payload_hint = roundtrip.request_payload.as_deref().unwrap_or("");
-    let combined = format!("{title} {payload_hint}").to_lowercase();
-    if combined.contains("bash")
-        || combined.contains("shell")
-        || combined.contains("exec")
-        || combined.contains("run_command")
-        || combined.contains("terminal")
-        || combined.contains("computer")
-    {
-        return "shell";
-    }
-    if combined.contains("http")
-        || combined.contains("curl")
-        || combined.contains("fetch")
-        || combined.contains("web_search")
-        || combined.contains("network")
-        || combined.contains("request")
-    {
-        return "network";
-    }
-    if combined.contains("mcp") {
-        return "tool_mcp";
-    }
-    if combined.contains("read")
-        || combined.contains("view_file")
-        || combined.contains("cat ")
-        || combined.contains("list_dir")
-        || combined.contains("glob")
-    {
-        return "fs_read";
-    }
-    "tool_custom"
-}
-
 fn failed_output_validation_details(validation: &TaskValidationSummary) -> Vec<serde_json::Value> {
     validation
         .output_results
@@ -16089,7 +15844,9 @@ fn p079_repair_provider_family(provider: &str) -> Option<&'static str> {
         "claude-code" | "anthropic" => Some("claude"),
         "openai" => Some("codex"),
         "fixture" | "test" | "mock" => Some("fixture"),
-        _ => ProviderFamily::resolve(provider).ok().map(ProviderFamily::as_str),
+        _ => ProviderFamily::resolve(provider)
+            .ok()
+            .map(ProviderFamily::as_str),
     }
 }
 
@@ -16125,78 +15882,6 @@ fn p079_provider_supports_enforced_permissions(provider_family: &str) -> bool {
 #[cfg(test)]
 fn p079_advisory_posture_opt_in() -> bool {
     false
-}
-
-/// SEC-P079-003: redact and cap transport error strings before they are persisted as
-/// session event details. ACP/provider error strings can contain prompt fragments,
-/// local paths, or credential-like text; this function removes the most dangerous
-/// patterns and truncates to a safe length so readback paths don't surface raw errors.
-fn p079_redact_transport_error(raw: &str) -> String {
-    const MAX_ERROR_BYTES: usize = 256;
-    // Truncate at a UTF-8 boundary.
-    let truncated = if raw.len() > MAX_ERROR_BYTES {
-        let mut end = MAX_ERROR_BYTES;
-        while !raw.is_char_boundary(end) {
-            end -= 1;
-        }
-        &raw[..end]
-    } else {
-        raw
-    };
-    // Redact absolute path-looking substrings. Covers common Unix/macOS roots including
-    // /private (macOS canonical prefix), /tmp, /Volumes, /root (Linux root home), /proc,
-    // /sys, /run in addition to the user-data roots /Users, /home, /var, /etc.
-    let stage1 = redact_pattern(
-        truncated,
-        |s| {
-            s.contains("/Users/")
-                || s.contains("/home/")
-                || s.contains("/var/")
-                || s.contains("/etc/")
-                || s.contains("/private/")
-                || s.contains("/tmp/")
-                || s.contains("/Volumes/")
-                || s.contains("/root/")
-                || s.contains("/proc/")
-                || s.contains("/sys/")
-                || s.contains("/run/")
-        },
-        "[PATH_REDACTED]",
-    );
-    // Redact bearer / credential patterns including common API token prefixes.
-    let stage2 = redact_pattern(
-        &stage1,
-        |s| {
-            let l = s.to_lowercase();
-            l.contains("bearer ")
-                || l.contains("password")
-                || l.contains("api_key")
-                || l.contains("secret")
-                || s.contains("sk-ant-")
-                || s.contains("sk-")
-                || s.contains("ghp_")
-                || s.contains("ghs_")
-                || s.contains("gho_")
-                || s.contains("github_pat_")
-                || s.contains("AKIA")
-                || s.contains("ASIA")
-                || s.contains("xoxb-")
-                || s.contains("xoxp-")
-                || s.contains("anth-")
-        },
-        "[CREDENTIAL_REDACTED]",
-    );
-    stage2
-}
-
-/// Replace the entire string with `replacement` if `predicate` matches.
-/// Used by `p079_redact_transport_error` for a conservative token-level redaction.
-fn redact_pattern(s: &str, predicate: impl Fn(&str) -> bool, replacement: &str) -> String {
-    if predicate(s) {
-        replacement.to_string()
-    } else {
-        s.to_string()
-    }
 }
 
 /// before dispatching a same-session repair turn. Establishes the correct ordered
@@ -16524,61 +16209,6 @@ fn code_writer_completion_repair_prompt(
         OutputExampleKey::OutputName,
     );
     prompt
-}
-
-fn merge_contract_repair_result(initial: &mut acp::ExecutionResult, repair: acp::ExecutionResult) {
-    initial.status = repair.status;
-    initial.artifact_paths.extend(repair.artifact_paths);
-    initial.discovered_artifacts = repair.discovered_artifacts;
-    initial.pre_prompt_expected_outputs = repair.pre_prompt_expected_outputs;
-    initial.cost_cents =
-        Some(initial.cost_cents.unwrap_or_default() + repair.cost_cents.unwrap_or_default());
-    initial.usage = repair.usage.or_else(|| initial.usage.clone());
-    initial.provider_session_id = repair
-        .provider_session_id
-        .or(initial.provider_session_id.clone());
-    initial.reused_existing_session = repair.reused_existing_session;
-    initial.session_generation_id = repair
-        .session_generation_id
-        .or(initial.session_generation_id.clone());
-    initial.mcp_observation = repair
-        .mcp_observation
-        .or_else(|| initial.mcp_observation.clone());
-    if !repair.actual_mcp_extensions.is_empty() {
-        initial.actual_mcp_extensions = repair.actual_mcp_extensions;
-    }
-    if !repair.actual_mcp_runtime_ids.is_empty() {
-        initial.actual_mcp_runtime_ids = repair.actual_mcp_runtime_ids;
-    }
-    initial.mcp_session_startup_latency_ms = repair
-        .mcp_session_startup_latency_ms
-        .or(initial.mcp_session_startup_latency_ms);
-    initial
-        .xcode_shim_warning_events
-        .extend(repair.xcode_shim_warning_events);
-    initial.close_diagnostic = repair.close_diagnostic.or(initial.close_diagnostic.take());
-    initial.provider_session_store_capture = repair
-        .provider_session_store_capture
-        .or_else(|| initial.provider_session_store_capture.clone());
-    initial.acp_prompt_duration_ms = repair
-        .acp_prompt_duration_ms
-        .or(initial.acp_prompt_duration_ms);
-    initial.acp_pre_prompt_metadata_latency_ms = repair
-        .acp_pre_prompt_metadata_latency_ms
-        .or(initial.acp_pre_prompt_metadata_latency_ms);
-    initial.acp_pre_prompt_metadata_timeout |= repair.acp_pre_prompt_metadata_timeout;
-    initial.acp_pre_prompt_metadata_digest_bytes += repair.acp_pre_prompt_metadata_digest_bytes;
-    initial.legacy_broad_discovery_snapshot = repair
-        .legacy_broad_discovery_snapshot
-        .or_else(|| initial.legacy_broad_discovery_snapshot.clone());
-    initial.transcript_text = match (initial.transcript_text.take(), repair.transcript_text) {
-        (Some(initial_text), Some(repair_text)) => Some(format!(
-            "{initial_text}\n\n--- output contract repair turn ---\n{repair_text}"
-        )),
-        (None, Some(repair_text)) => Some(repair_text),
-        (Some(initial_text), None) => Some(initial_text),
-        (None, None) => None,
-    };
 }
 
 #[cfg(test)]

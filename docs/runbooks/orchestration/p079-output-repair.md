@@ -2,11 +2,11 @@
 
 ## Overview
 
-This runbook provides guidance for operators on understanding and observing the implemented P079 functionality: Contract-Aware Output Repair and Provider Fallback. Today, P079 records durable evidence for output-contract failures, can run deterministic fixture same-session repair, accepts bounded transport-attributed provider-envelope recovery when enabled, and fails closed for advisory-only production providers. Controlled provider fallback dispatch remains deferred.
+This runbook provides guidance for operators on understanding and observing the implemented P079 functionality: Contract-Aware Output Repair and Provider Fallback. Today, P079 records durable evidence for output-contract failures, retains diagnostic prompt artifacts and bounded transport-attributed provider-envelope recovery under its admission gates, and fails closed for advisory-only production providers. Controlled provider fallback dispatch remains deferred.
 
 ## Key Concepts
 
-*   **Output Contract Repair**: A mechanism to attempt to fix invalid or missing outputs from an agent within the same session. In production provider lanes this is currently fail-closed unless enforceable permission restrictions exist.
+*   **Output Contract Repair**: Durable output-failure evidence, diagnostic preparation and bounded attributed transcript recovery under admission gates. Automatic second-prompt dispatch is retired; production advisory providers settle as skipped.
 *   **Provider Fallback**: The schema and readback contract exist, but controlled fallback dispatch from frozen policy is not wired today.
 *   **Leasing**: A transactional mechanism to ensure single-flight execution of repair or fallback attempts.
 *   **Evidence**: Detailed records of repair and fallback attempts, including status, failure classifications, and outcomes, are stored as durable evidence.
@@ -65,7 +65,7 @@ When reviewing `OutputContractRepairEvidence`, pay attention to the following fi
     *   **Cause**: A repair or fallback attempt failed, possibly due to a logical error or persistent issue.
     *   **Action**: Examine the full `OutputContractRepairEvidence` payload for details. Look for specific error messages in logs if available. Consider re-running the agent with additional debugging if the issue is reproducible.
 *   **`status: recovered`**:
-    *   **Cause**: The system successfully repaired output in an implemented lane. Today that primarily means deterministic fixture repair; production provider repair remains fail-closed.
+    *   **Cause**: The system successfully repaired output in an implemented lane. This includes historical second-prompt repair and retained fixture transcript recovery; current production providers remain fail-closed and automatic second-prompt dispatch is retired.
     *   **Action**: No immediate action required. This indicates successful self-healing. Monitor metrics to ensure this behavior is consistent and not masking deeper issues.
 *   **Repeated `skipped` / `manual_investigation` evidence**:
     *   **Cause**: Production provider repair is advisory-only, Junie plan-mode output is ineligible, or another hold condition blocked recovery.

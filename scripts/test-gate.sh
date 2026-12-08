@@ -8531,7 +8531,12 @@ PY
       CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p db output_contract_repair -- --nocapture
       CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p db --test proposal_079_output_contract_repair -- --nocapture
       CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p engine --lib p079 -- --nocapture
-      CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p engine --test integration invoke_agent_repairs_missing_required_output_in_same_live_session -- --nocapture
+      p079_boundary_log="$(mktemp)"
+      for test_name in advisory_output_repair_records_skip_without_second_provider_prompt advisory_completion_repair_preserves_prompt_artifacts_and_attempted_receipt fixture_output_repair_records_retirement_without_second_prompt; do
+        CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p engine --test integration "$test_name" -- --exact --nocapture 2>&1 | tee "$p079_boundary_log"
+        grep -Eq "^test ${test_name} \.\.\. ok$" "$p079_boundary_log" || die "P079 boundary test did not run: $test_name"
+      done
+      rm -f "$p079_boundary_log"
       CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p acp --lib p079 -- --nocapture
       CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p acp --test integration p079 -- --nocapture
       CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p graphql-server --lib p079 -- --nocapture
