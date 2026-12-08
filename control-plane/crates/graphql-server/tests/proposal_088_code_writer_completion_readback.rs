@@ -1,6 +1,13 @@
+#[path = "support/operator.rs"]
+mod operator_fixture;
+use operator_fixture::operator_request;
+
+#[path = "support/schema.rs"]
+mod schema_fixture;
+use schema_fixture::make_schema;
+
 use std::sync::Arc;
 
-use async_graphql::Request;
 use chrono::Utc;
 use db::pool::create_pool;
 use db::repos::work_items;
@@ -10,9 +17,7 @@ use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 use domain::PrincipalClass;
 use engine::command_handler::{CommandHandler, CommandResult};
 use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
 use engine::work_queue::WorkQueue;
-use graphql_server::schema::build_schema;
 
 #[path = "../../../test-support/northbound/completion.rs"]
 mod fixtures;
@@ -95,22 +100,6 @@ async fn seed_p088_source_invoke_work_item(
     )
     .await
     .unwrap();
-}
-
-fn make_schema(pool: sqlx::SqlitePool) -> graphql_server::schema::AppSchema {
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events),
-    )
 }
 
 #[tokio::test]
@@ -228,10 +217,10 @@ async fn proposal_088_targeted_retry_recovery_carries_preserved_evidence_to_acti
     );
 
     let schema = make_schema(pool);
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                     run(id: "{run_id}") {{
                         implementationCompletion {{
                             activationSource
@@ -248,13 +237,9 @@ async fn proposal_088_targeted_retry_recovery_carries_preserved_evidence_to_acti
                         }}
                     }}
                 }}"#
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+        ),
+    )
+    .await;
     assert!(
         response.errors.is_empty(),
         "graphql errors: {:?}",
@@ -298,10 +283,10 @@ async fn proposal_088_graphql_exposes_code_writer_completion_receipts_by_run_and
     let (run_id, stage_execution_id, agent_execution_id, receipt_id) = seed_receipt(&pool).await;
     let schema = make_schema(pool);
 
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                     run(id: "{run_id}") {{
                         implementationCompletion {{
                             status {{ value raw known }}
@@ -399,13 +384,9 @@ async fn proposal_088_graphql_exposes_code_writer_completion_receipts_by_run_and
                         }}
                     }}
                 }}"#
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+        ),
+    )
+    .await;
 
     assert!(
         response.errors.is_empty(),

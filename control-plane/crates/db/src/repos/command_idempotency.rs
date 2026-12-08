@@ -22,10 +22,10 @@
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 /// A row from the command_idempotency table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct CommandIdempotencyLease {
     pub principal_id: String,
     pub request_id: String,
@@ -51,22 +51,6 @@ pub struct CommandRequestAlias {
     pub created_at: String,
 }
 
-fn map_lease(r: sqlx::sqlite::SqliteRow) -> CommandIdempotencyLease {
-    CommandIdempotencyLease {
-        principal_id: r.get("principal_id"),
-        request_id: r.get("request_id"),
-        command: r.get("command"),
-        intent_hash: r.get("intent_hash"),
-        lease_generation: r.get("lease_generation"),
-        lease_state: r.get("lease_state"),
-        acquired_at: r.get("acquired_at"),
-        expires_at: r.get("expires_at"),
-        committed_at: r.get("committed_at"),
-        outcome_json: r.get("outcome_json"),
-        failure_code: r.get("failure_code"),
-    }
-}
-
 const LEASE_SELECT: &str = r#"SELECT principal_id, request_id, command, intent_hash,
        lease_generation, lease_state, acquired_at, expires_at,
        committed_at, outcome_json, failure_code
@@ -87,7 +71,7 @@ pub async fn find_active_by_request(
     .fetch_optional(pool)
     .await
     .context("command_idempotency: find_active_by_request")?;
-    Ok(row.map(map_lease))
+    Ok(row.map(super::decode_row))
 }
 
 /// Find the active committed lease for a (principal_id, command, intent_hash).
@@ -108,7 +92,7 @@ pub async fn find_committed_by_intent(
     .fetch_optional(pool)
     .await
     .context("command_idempotency: find_committed_by_intent")?;
-    Ok(row.map(map_lease))
+    Ok(row.map(super::decode_row))
 }
 
 /// Find the most recent failed terminal lease for a (principal_id, command, intent_hash).
@@ -133,7 +117,7 @@ pub async fn find_failed_by_intent(
     .fetch_optional(pool)
     .await
     .context("command_idempotency: find_failed_by_intent")?;
-    Ok(row.map(map_lease))
+    Ok(row.map(super::decode_row))
 }
 
 /// Acquire a new pending lease. Uses INSERT OR FAIL so concurrent races

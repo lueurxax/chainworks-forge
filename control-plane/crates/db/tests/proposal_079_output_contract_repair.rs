@@ -1,27 +1,18 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{ideas, output_contract_repair as ocr_repo, runs, stages};
-use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::output_contract_repair::{
     LeaseKind, LeaseState, OutputContractRepairEventRow, OutputContractRepairLeaseRow,
 };
-use domain::run::{Run, RunStatus};
-use domain::stage::{StageExecution, StageStatus};
 
-async fn setup_db() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
-        .await
-        .expect("in-memory pool failed");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as setup_db;
 
 async fn seed_run(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId) {
     let idea_id = IdeaId::new();
@@ -30,48 +21,21 @@ async fn seed_run(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId) {
 
     ideas::insert(
         pool,
-        &Idea {
-            id: idea_id,
-            title: "P079 test".into(),
-            body: "body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
-        },
+        &workflow::active_idea(idea_id, "P079 test", Utc::now()),
     )
     .await
     .unwrap();
 
     runs::insert(
         pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-p079".into(),
-            workflow_title: "P079".into(),
-            workspace_root: "/tmp/ws".into(),
-            artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
-            ..test_records::run()
-        },
+        &workflow::running_run(run_id, idea_id, "wf-p079", "P079", Utc::now()),
     )
     .await
     .unwrap();
 
     stages::insert(
         pool,
-        &StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "state_test".into(),
-            label: "Test".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..test_records::stage_execution()
-        },
+        &workflow::running_stage(stage_id, run_id, "state_test", "Test", Utc::now()),
     )
     .await
     .unwrap();
@@ -671,4 +635,40 @@ fn p111_p079_metrics_record_antigravity_as_a_bounded_provider_label() {
         ),
         1
     );
+}
+
+#[tokio::test]
+async fn historical_junie_plan_evidence_remains_readable() {
+    let pool = setup_db().await;
+    let (run_id, stage_id) = seed_run(&pool).await;
+    let execution_id = AgentExecutionId::new();
+    let raw = r#"{
+        "paths": ["output_contract_repair/old-execution/plan_evidence/plan.md"],
+        "redactions_applied": ["[redacted:credential]", "[redacted:abs_path]"],
+        "truncated_at_cap": true,
+        "accepted_as_output": false
+    }"#;
+    let mut event = make_event_row(run_id, stage_id, execution_id);
+    event.provider_family = "junie".into();
+    event.adapter_family = "junie".into();
+    event.provider_plan_evidence_json = Some(raw.into());
+    ocr_repo::insert_repair_event(&pool, &event).await.unwrap();
+    let row = ocr_repo::get_repair_event_by_agent_execution_id(&pool, &execution_id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.provider_family, "junie");
+    assert_eq!(row.provider_plan_evidence_json.as_deref(), Some(raw));
+    let evidence: domain::output_contract_repair::ProviderPlanEvidence =
+        serde_json::from_str(row.provider_plan_evidence_json.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        evidence.paths,
+        ["output_contract_repair/old-execution/plan_evidence/plan.md"]
+    );
+    assert_eq!(
+        evidence.redactions_applied,
+        ["[redacted:credential]", "[redacted:abs_path]"]
+    );
+    assert!(evidence.truncated_at_cap);
+    assert!(!evidence.accepted_as_output);
 }

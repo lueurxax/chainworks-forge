@@ -5,46 +5,22 @@
 /// - startupRecoverySummary.toolchainCache fields are returned when present
 /// - toolchainCacheHousekeepingSummary returns None before first sweep
 /// - toolchainCacheHousekeepingSummary returns named fields after a sweep
-use std::sync::Arc;
+#[path = "../../../test-support/northbound/pool.rs"]
+mod pool_fixture;
+#[path = "support/schema.rs"]
+mod schema_fixture;
+
+use pool_fixture::test_pool;
+use schema_fixture::make_schema;
 
 use async_graphql::Request;
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::startup_repairs::{
     record_startup_recovery_readback, StartupRecoveryReadback, ToolchainCacheRecoveryReadback,
 };
 use db::repos::toolchain_cache_housekeeping::{
     insert as insert_housekeeping, ToolchainCacheHousekeepingReadback,
 };
-use engine::command_handler::CommandHandler;
-use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
-use engine::work_queue::WorkQueue;
-use graphql_server::schema::build_schema;
-
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
-
-fn make_schema(pool: sqlx::SqlitePool) -> graphql_server::schema::AppSchema {
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events),
-    )
-}
 
 fn operator_request(query: &str) -> Request {
     Request::new(query.to_string()).data(auth::Principal::new(

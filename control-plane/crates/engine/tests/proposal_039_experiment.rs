@@ -179,10 +179,7 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
         .unwrap()
         .is_none());
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM work_items"),
         0
     );
     pool.close().await;

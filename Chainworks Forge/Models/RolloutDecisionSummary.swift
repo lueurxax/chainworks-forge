@@ -31,12 +31,6 @@ struct RolloutDecisionSummary: Codable, Equatable, Sendable {
         let dataLossRisk: String
         let steps: [String]
 
-        init(mode: String, dataLossRisk: String, steps: [String]) {
-            self.mode = mode
-            self.dataLossRisk = dataLossRisk
-            self.steps = steps
-        }
-
         enum CodingKeys: String, CodingKey {
             case mode
             case dataLossRisk = "data_loss_risk"
@@ -49,71 +43,6 @@ struct RolloutDecisionSummary: Codable, Equatable, Sendable {
             case steps
         }
 
-        init(from decoder: Decoder) throws {
-            if let container = try? decoder.container(keyedBy: CodingKeys.self),
-               container.contains(.dataLossRisk) {
-                self.mode = try container.decode(String.self, forKey: .mode)
-                self.dataLossRisk = try container.decode(String.self, forKey: .dataLossRisk)
-                self.steps = try container.decodeIfPresent([String].self, forKey: .steps) ?? []
-                return
-            }
-            let container = try decoder.container(keyedBy: GraphQLCodingKeys.self)
-            self.mode = try container.decode(String.self, forKey: .mode)
-            self.dataLossRisk = try container.decode(String.self, forKey: .dataLossRisk)
-            self.steps = try container.decodeIfPresent([String].self, forKey: .steps) ?? []
-        }
-    }
-
-    init(
-        schemaVersion: String,
-        authoritativeRecordID: String?,
-        runID: String?,
-        proposalID: String?,
-        proposalRevisionID: String?,
-        status: String,
-        backendDecision: String,
-        failureReasons: [String],
-        waiverState: String,
-        waiverExpiresAt: String?,
-        enforcementMode: String,
-        enforcementModeReason: String?,
-        holdConditions: [String],
-        rollbackDisposition: RollbackDisposition,
-        enabledState: String,
-        disabledReasonCode: String?,
-        actionID: String?,
-        operatorMessage: String,
-        sourceLane: String,
-        projectionIntegrity: String,
-        cutoverPolicyRevision: String?,
-        diagnosticRedaction: String,
-        nextSteps: [String],
-        updatedAt: String?
-    ) {
-        self.schemaVersion = schemaVersion
-        self.authoritativeRecordID = authoritativeRecordID
-        self.runID = runID
-        self.proposalID = proposalID
-        self.proposalRevisionID = proposalRevisionID
-        self.status = status
-        self.backendDecision = backendDecision
-        self.failureReasons = failureReasons
-        self.waiverState = waiverState
-        self.waiverExpiresAt = waiverExpiresAt
-        self.enforcementMode = enforcementMode
-        self.enforcementModeReason = enforcementModeReason
-        self.holdConditions = holdConditions
-        self.rollbackDisposition = rollbackDisposition
-        self.enabledState = enabledState
-        self.disabledReasonCode = disabledReasonCode
-        self.actionID = actionID
-        self.operatorMessage = operatorMessage
-        self.sourceLane = sourceLane
-        self.projectionIntegrity = projectionIntegrity
-        self.cutoverPolicyRevision = cutoverPolicyRevision
-        self.diagnosticRedaction = diagnosticRedaction
-        self.nextSteps = nextSteps
-        self.updatedAt = updatedAt
     }
 
     enum CodingKeys: String, CodingKey {
@@ -170,6 +99,9 @@ struct RolloutDecisionSummary: Codable, Equatable, Sendable {
         case updatedAt
     }
 
+}
+
+extension RolloutDecisionSummary {
     init(from decoder: Decoder) throws {
         if let container = try? decoder.container(keyedBy: CodingKeys.self),
            container.contains(.schemaVersion) {
@@ -225,5 +157,21 @@ struct RolloutDecisionSummary: Codable, Equatable, Sendable {
         self.diagnosticRedaction = try container.decode(String.self, forKey: .diagnosticRedaction)
         self.nextSteps = try container.decode([String].self, forKey: .nextSteps)
         self.updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
+extension RolloutDecisionSummary.RollbackDisposition {
+    init(from decoder: Decoder) throws {
+        if let container = try? decoder.container(keyedBy: CodingKeys.self),
+           container.contains(.dataLossRisk) {
+            self.mode = try container.decode(String.self, forKey: .mode)
+            self.dataLossRisk = try container.decode(String.self, forKey: .dataLossRisk)
+            self.steps = try container.decodeIfPresent([String].self, forKey: .steps) ?? []
+            return
+        }
+        let container = try decoder.container(keyedBy: GraphQLCodingKeys.self)
+        self.mode = try container.decode(String.self, forKey: .mode)
+        self.dataLossRisk = try container.decode(String.self, forKey: .dataLossRisk)
+        self.steps = try container.decodeIfPresent([String].self, forKey: .steps) ?? []
     }
 }

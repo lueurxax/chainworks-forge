@@ -1,10 +1,27 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
+use domain::steward::CohortQuality;
 use sqlx::{Row, SqlitePool};
 
 use domain::steward::{
     StewardAnalysis, StewardAnalysisRunLink, StewardAnalysisStatus, StewardRecommendation,
 };
+
+macro_rules! select_steward_analyses {
+    ($clause:literal) => {
+        concat!(
+            "SELECT id, created_at, window_start, window_end, run_count, cohort_keys_json, cohort_quality,
+                 status, degradation_count, improvement_count, workflow_snapshot_artifact_hash,
+                 agent_catalog_snapshot_hash, steward_config_snapshot_hash, metrics_snapshot_artifact_id,
+                 baseline_snapshot_artifact_id, agent_catalog_snapshot_artifact_id,
+                 workflow_snapshot_artifact_id, config_change_log_artifact_id, health_report_artifact_id,
+                 degradation_alert_artifact_id, agent_tuning_artifact_id, workflow_tuning_artifact_id,
+                 experiment_plan_artifact_id, audit_report_artifact_id, trigger_reason, error_summary
+                 FROM steward_analyses ",
+            $clause
+        )
+    };
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingConfigChange {
@@ -16,46 +33,7 @@ pub async fn insert_analysis(pool: &SqlitePool, analysis: &StewardAnalysis) -> R
     crate::execute_repository_write!(
         pool,
         "steward.insert_analysis",
-        sqlx::query(
-            r#"
-        INSERT INTO steward_analyses
-          (id, created_at, window_start, window_end, run_count, cohort_keys_json, cohort_quality,
-           status, degradation_count, improvement_count, workflow_snapshot_artifact_hash,
-           agent_catalog_snapshot_hash, steward_config_snapshot_hash, metrics_snapshot_artifact_id,
-           baseline_snapshot_artifact_id, agent_catalog_snapshot_artifact_id,
-           workflow_snapshot_artifact_id, config_change_log_artifact_id, health_report_artifact_id,
-           degradation_alert_artifact_id, agent_tuning_artifact_id, workflow_tuning_artifact_id,
-           experiment_plan_artifact_id, audit_report_artifact_id, trigger_reason, error_summary)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
-        "#,
-        )
-        .bind(&analysis.id)
-        .bind(analysis.created_at.to_rfc3339())
-        .bind(analysis.window_start.to_rfc3339())
-        .bind(analysis.window_end.to_rfc3339())
-        .bind(analysis.run_count)
-        .bind(&analysis.cohort_keys_json)
-        .bind(analysis.cohort_quality.to_string())
-        .bind(analysis.status.to_string())
-        .bind(analysis.degradation_count)
-        .bind(analysis.improvement_count)
-        .bind(&analysis.workflow_snapshot_artifact_hash)
-        .bind(&analysis.agent_catalog_snapshot_hash)
-        .bind(&analysis.steward_config_snapshot_hash)
-        .bind(&analysis.metrics_snapshot_artifact_id)
-        .bind(&analysis.baseline_snapshot_artifact_id)
-        .bind(&analysis.agent_catalog_snapshot_artifact_id)
-        .bind(&analysis.workflow_snapshot_artifact_id)
-        .bind(&analysis.config_change_log_artifact_id)
-        .bind(&analysis.health_report_artifact_id)
-        .bind(&analysis.degradation_alert_artifact_id)
-        .bind(&analysis.agent_tuning_artifact_id)
-        .bind(&analysis.workflow_tuning_artifact_id)
-        .bind(&analysis.experiment_plan_artifact_id)
-        .bind(&analysis.audit_report_artifact_id)
-        .bind(&analysis.trigger_reason)
-        .bind(&analysis.error_summary)
+        insert_steward_analysis_query(analysis)
     )
     .context("insert steward analysis")?;
     Ok(())
@@ -87,48 +65,18 @@ pub async fn insert_recommendation(
     crate::execute_repository_write!(
         pool,
         "steward.insert_recommendation",
-        sqlx::query(
-            r#"
-        INSERT INTO steward_recommendations
-          (id, analysis_id, created_at, category, summary, target_metric, confidence_level,
-           status, source_artifact_name, decision_comment, decided_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-        "#,
-        )
-        .bind(&recommendation.id)
-        .bind(&recommendation.analysis_id)
-        .bind(recommendation.created_at.to_rfc3339())
-        .bind(&recommendation.category)
-        .bind(&recommendation.summary)
-        .bind(&recommendation.target_metric)
-        .bind(&recommendation.confidence_level)
-        .bind(&recommendation.status)
-        .bind(&recommendation.source_artifact_name)
-        .bind(&recommendation.decision_comment)
-        .bind(recommendation.decided_at.map(|t| t.to_rfc3339()))
+        insert_steward_recommendation_query(recommendation)
     )
     .context("insert steward recommendation")?;
     Ok(())
 }
 
 pub async fn find_analysis(pool: &SqlitePool, id: &str) -> Result<Option<StewardAnalysis>> {
-    let row = sqlx::query(
-        r#"
-        SELECT id, created_at, window_start, window_end, run_count, cohort_keys_json, cohort_quality,
-               status, degradation_count, improvement_count, workflow_snapshot_artifact_hash,
-               agent_catalog_snapshot_hash, steward_config_snapshot_hash, metrics_snapshot_artifact_id,
-               baseline_snapshot_artifact_id, agent_catalog_snapshot_artifact_id,
-               workflow_snapshot_artifact_id, config_change_log_artifact_id, health_report_artifact_id,
-               degradation_alert_artifact_id, agent_tuning_artifact_id, workflow_tuning_artifact_id,
-               experiment_plan_artifact_id, audit_report_artifact_id, trigger_reason, error_summary
-        FROM steward_analyses
-        WHERE id = ?1
-        "#,
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .context("find steward analysis")?;
+    let row = sqlx::query(select_steward_analyses!("WHERE id = ?1"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .context("find steward analysis")?;
 
     row.map(|r| parse_analysis_row(&r)).transpose()
 }
@@ -140,41 +88,21 @@ pub async fn list_analyses(
 ) -> Result<Vec<StewardAnalysis>> {
     let limit = limit.clamp(1, 200);
     let rows = if let Some(status) = status {
-        sqlx::query(
-            r#"
-            SELECT id, created_at, window_start, window_end, run_count, cohort_keys_json, cohort_quality,
-                   status, degradation_count, improvement_count, workflow_snapshot_artifact_hash,
-                   agent_catalog_snapshot_hash, steward_config_snapshot_hash, metrics_snapshot_artifact_id,
-                   baseline_snapshot_artifact_id, agent_catalog_snapshot_artifact_id,
-                   workflow_snapshot_artifact_id, config_change_log_artifact_id, health_report_artifact_id,
-                   degradation_alert_artifact_id, agent_tuning_artifact_id, workflow_tuning_artifact_id,
-                   experiment_plan_artifact_id, audit_report_artifact_id, trigger_reason, error_summary
-            FROM steward_analyses
-            WHERE status = ?1
+        sqlx::query(select_steward_analyses!(
+            r#"WHERE status = ?1
             ORDER BY created_at DESC
-            LIMIT ?2
-            "#,
-        )
+            LIMIT ?2"#
+        ))
         .bind(status.to_string())
         .bind(limit)
         .fetch_all(pool)
         .await
         .context("list steward analyses by status")?
     } else {
-        sqlx::query(
-            r#"
-            SELECT id, created_at, window_start, window_end, run_count, cohort_keys_json, cohort_quality,
-                   status, degradation_count, improvement_count, workflow_snapshot_artifact_hash,
-                   agent_catalog_snapshot_hash, steward_config_snapshot_hash, metrics_snapshot_artifact_id,
-                   baseline_snapshot_artifact_id, agent_catalog_snapshot_artifact_id,
-                   workflow_snapshot_artifact_id, config_change_log_artifact_id, health_report_artifact_id,
-                   degradation_alert_artifact_id, agent_tuning_artifact_id, workflow_tuning_artifact_id,
-                   experiment_plan_artifact_id, audit_report_artifact_id, trigger_reason, error_summary
-            FROM steward_analyses
-            ORDER BY created_at DESC
-            LIMIT ?1
-            "#,
-        )
+        sqlx::query(select_steward_analyses!(
+            r#"ORDER BY created_at DESC
+            LIMIT ?1"#
+        ))
         .bind(limit)
         .fetch_all(pool)
         .await
@@ -342,61 +270,4 @@ pub async fn reset_completed_run_counter(pool: &SqlitePool) -> Result<()> {
     set_runtime_state(pool, "completed_runs_since_steward_analysis", "0").await
 }
 
-fn parse_analysis_row(r: &sqlx::sqlite::SqliteRow) -> Result<StewardAnalysis> {
-    let status: String = r.get("status");
-    let quality: String = r.get("cohort_quality");
-    Ok(StewardAnalysis {
-        id: r.get("id"),
-        created_at: parse_dt(r.get("created_at"), "created_at")?,
-        window_start: parse_dt(r.get("window_start"), "window_start")?,
-        window_end: parse_dt(r.get("window_end"), "window_end")?,
-        run_count: r.get("run_count"),
-        cohort_keys_json: r.get("cohort_keys_json"),
-        cohort_quality: quality.parse().map_err(|e: String| anyhow::anyhow!(e))?,
-        status: status.parse().map_err(|e: String| anyhow::anyhow!(e))?,
-        degradation_count: r.get("degradation_count"),
-        improvement_count: r.get("improvement_count"),
-        workflow_snapshot_artifact_hash: r.get("workflow_snapshot_artifact_hash"),
-        agent_catalog_snapshot_hash: r.get("agent_catalog_snapshot_hash"),
-        steward_config_snapshot_hash: r.get("steward_config_snapshot_hash"),
-        metrics_snapshot_artifact_id: r.get("metrics_snapshot_artifact_id"),
-        baseline_snapshot_artifact_id: r.get("baseline_snapshot_artifact_id"),
-        agent_catalog_snapshot_artifact_id: r.get("agent_catalog_snapshot_artifact_id"),
-        workflow_snapshot_artifact_id: r.get("workflow_snapshot_artifact_id"),
-        config_change_log_artifact_id: r.get("config_change_log_artifact_id"),
-        health_report_artifact_id: r.get("health_report_artifact_id"),
-        degradation_alert_artifact_id: r.get("degradation_alert_artifact_id"),
-        agent_tuning_artifact_id: r.get("agent_tuning_artifact_id"),
-        workflow_tuning_artifact_id: r.get("workflow_tuning_artifact_id"),
-        experiment_plan_artifact_id: r.get("experiment_plan_artifact_id"),
-        audit_report_artifact_id: r.get("audit_report_artifact_id"),
-        trigger_reason: r.get("trigger_reason"),
-        error_summary: r.get("error_summary"),
-    })
-}
-
-fn parse_recommendation_row(r: &sqlx::sqlite::SqliteRow) -> Result<StewardRecommendation> {
-    Ok(StewardRecommendation {
-        id: r.get("id"),
-        analysis_id: r.get("analysis_id"),
-        created_at: parse_dt(r.get("created_at"), "recommendation created_at")?,
-        category: r.get("category"),
-        summary: r.get("summary"),
-        target_metric: r.get("target_metric"),
-        confidence_level: r.get("confidence_level"),
-        status: r.get("status"),
-        source_artifact_name: r.get("source_artifact_name"),
-        decision_comment: r.get("decision_comment"),
-        decided_at: parse_optional_dt(r.get("decided_at"), "recommendation decided_at")?,
-    })
-}
-
-fn parse_dt(s: String, field: &str) -> Result<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(&s)
-        .with_context(|| format!("parse steward {field}"))
-        .map(|dt| dt.with_timezone(&Utc))
-}
-
-fn parse_optional_dt(s: Option<String>, field: &str) -> Result<Option<DateTime<Utc>>> {
-    s.map(|v| parse_dt(v, field)).transpose()
-}
+include!(concat!(env!("OUT_DIR"), "/record-adapters/steward.rs"));

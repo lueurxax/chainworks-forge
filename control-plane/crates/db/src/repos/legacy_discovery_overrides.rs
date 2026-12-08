@@ -1,6 +1,6 @@
-use anyhow::{anyhow, Context, Result};
-use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use anyhow::{anyhow, Result};
+use chrono::Utc;
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use domain::discovery::{
     LegacyBroadDiscoveryPolicy, LegacyDiscoveryOverride, LegacyDiscoveryOverrideInput,
@@ -220,42 +220,6 @@ fn validate_input(input: &LegacyDiscoveryOverrideInput) -> Result<()> {
     Ok(())
 }
 
-fn parse_row(row: &sqlx::sqlite::SqliteRow) -> Result<LegacyDiscoveryOverride> {
-    let run_id: String = row.get("run_id");
-    let target_stage_execution_id: String = row.get("target_stage_execution_id");
-    let created_at: String = row.get("created_at");
-    let consumed_at: Option<String> = row.get("consumed_at");
-    let requested_policy: String = row.get("requested_policy");
-    let from_policy: String = row.get("from_policy");
-    let status: String = row.get("status");
-    Ok(LegacyDiscoveryOverride {
-        override_id: row.get("override_id"),
-        run_id: run_id.parse().map_err(|e| anyhow!("{}", e))?,
-        stage_id: row.get("stage_id"),
-        workflow_id: row.get("workflow_id"),
-        target_stage_execution_id: target_stage_execution_id
-            .parse()
-            .map_err(|e| anyhow!("{}", e))?,
-        target_attempt_number: row.get("target_attempt_number"),
-        actor_id: row.get("actor_id"),
-        reason: row.get("reason"),
-        created_at: DateTime::parse_from_rfc3339(&created_at)
-            .context("parse legacy discovery override created_at")?
-            .with_timezone(&Utc),
-        expires_at_attempt: row.get("expires_at_attempt"),
-        requested_policy: parse_policy(&requested_policy)?,
-        from_policy: parse_policy(&from_policy)?,
-        approval_source: row.get("approval_source"),
-        idempotency_key: row.get("idempotency_key"),
-        consumed_at: consumed_at
-            .map(|value| DateTime::parse_from_rfc3339(&value).map(|dt| dt.with_timezone(&Utc)))
-            .transpose()
-            .context("parse legacy discovery override consumed_at")?,
-        status: parse_status(&status)?,
-        journal_id: row.get("journal_id"),
-    })
-}
-
 fn parse_policy(value: &str) -> Result<LegacyBroadDiscoveryPolicy> {
     match value {
         "disabled" => Ok(LegacyBroadDiscoveryPolicy::Disabled),
@@ -280,3 +244,8 @@ fn parse_status(value: &str) -> Result<LegacyDiscoveryOverrideStatus> {
         _ => Err(anyhow!("unknown legacy discovery override status: {value}")),
     }
 }
+
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/legacy_discovery_overrides.rs"
+));

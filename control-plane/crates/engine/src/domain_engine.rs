@@ -93,27 +93,6 @@ impl DomainEngine {
         }
     }
 
-    /// Check if a stage transition is legal
-    pub fn is_transition_legal(from: StageStatus, to: StageStatus) -> bool {
-        use StageStatus::*;
-        matches!(
-            (from, to),
-            (Pending, Ready)
-                | (Pending, Running)
-                | (Ready, Running)
-                | (Running, WaitingApproval)
-                | (Running, Completed)
-                | (Running, Failed)
-                | (Running, Blocked)
-                | (WaitingApproval, Running)
-                | (WaitingApproval, Blocked)
-                | (Blocked, Running)
-                | (Blocked, Skipped)
-                | (Failed, Running) // retry
-                | (_, Skipped)
-        )
-    }
-
     /// Determine if a run is complete (all stages terminal)
     pub fn is_run_complete(stages: &[StageExecution]) -> bool {
         if stages.is_empty() {

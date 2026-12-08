@@ -33,14 +33,16 @@ enum SettingsTransferError: Error, LocalizedError {
 struct SettingsTransferService {
     static let currentSchemaVersion = 1
 
-    let appConfigurationStore: AppConfigurationStore
+    let readConfiguration: @MainActor () -> AppConfiguration
+    let applyConfiguration: @MainActor (AppConfiguration) -> Void
     let providerSettingsStore: ProviderSettingsStore
     /// The caller resolves existing credentials; importing never seeds or fabricates them.
     let credentialValue: @MainActor (String) throws -> String?
 
     func exportSettings(to directory: URL? = nil) throws -> URL {
+        let appConfiguration = readConfiguration()
         let outputDirectory = directory
-            ?? (appConfigurationStore.configuration.supportBundleExportPath.map {
+            ?? (appConfiguration.supportBundleExportPath.map {
                 URL(fileURLWithPath: $0, isDirectory: true)
             } ?? AppConfiguration.defaultSupportRoot().appendingPathComponent("exports", isDirectory: true))
         SecurityScopedAccess.remember(url: outputDirectory, kind: .supportBundleRoot)
@@ -56,7 +58,7 @@ struct SettingsTransferService {
 
         let package = ExportableSettingsPackage(
             transferSchemaVersion: Self.currentSchemaVersion,
-            appConfiguration: appConfigurationStore.configuration,
+            appConfiguration: appConfiguration,
             providerSettings: providerSettingsStore.settings,
             exportedAt: Date(),
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
@@ -102,7 +104,7 @@ struct SettingsTransferService {
         }
 
         try providerSettingsStore.replace(with: package.providerSettings)
-        appConfigurationStore.replace(with: package.appConfiguration)
+        applyConfiguration(package.appConfiguration)
 
         return warnings
     }

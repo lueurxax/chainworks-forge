@@ -22,6 +22,7 @@ use uuid::Uuid;
 struct Calls {
     failure_phase: Option<&'static str>,
     inspections: usize,
+    restart_at_inspection: Option<usize>,
     connect_io_error: Option<i32>,
     connect_untrusted_error: bool,
     cold: bool,
@@ -31,9 +32,11 @@ struct Calls {
     opens: usize,
     reads: Vec<Value>,
     error: bool,
-    wrong_mapping: bool,
+    open_mapping: Option<Value>,
     pause: bool,
     schema_error: bool,
+    initialized_peers: usize,
+    workspace_contents: std::collections::HashMap<String, &'static str>,
     pause_init: bool,
     corrupt_read: bool,
     hide_opened: bool,
@@ -96,6 +99,9 @@ impl HeadlessHostInspector for Apple {
         {
             let mut calls = self.calls.lock().await;
             calls.inspections += 1;
+            if calls.restart_at_inspection == Some(calls.inspections) {
+                self.host.lock().await.generation.start_usec += 1;
+            }
             if matches!(
                 (calls.failure_phase, calls.inspections),
                 (Some("host_inspection"), 1)
@@ -266,10 +272,7 @@ async fn preparation_failures_preserve_phase_without_raw_error_and_keep_unknown_
             assert_eq!(f.holds().await, 0);
         } else {
             let recorded_attempt: String =
-                sqlx::query_scalar("SELECT attempt_id FROM xcode_effect_attempts")
-                    .fetch_one(&f.pool)
-                    .await
-                    .unwrap();
+                sqlite_fixture::scalar!(&f.pool, "SELECT attempt_id FROM xcode_effect_attempts");
             assert_eq!(
                 failure.effect_attempt_id.unwrap().to_string(),
                 recorded_attempt
@@ -505,6 +508,7 @@ impl HeadlessPeer for Peer {
             self.0.sent.notify_one();
             self.0.resume.notified().await;
         }
+        self.0.calls.lock().await.initialized_peers += 1;
         Ok(())
     }
 
@@ -514,10 +518,24 @@ impl HeadlessPeer for Peer {
             .fetch_one(&self.0.pool)
             .await?;
         anyhow::ensure!(held == 1, "fixture_send_before_fence");
-        let (error, wrong, pause) = {
+        let (error, mapping, pause) = {
             let mut calls = self.0.calls.lock().await;
             calls.opens += 1;
-            (calls.error, calls.wrong_mapping, calls.pause)
+            let package = std::path::Path::new(path)
+                .file_stem()
+                .unwrap()
+                .to_str()
+                .unwrap();
+            let id = if calls.workspace_contents.contains_key(package) {
+                package
+            } else {
+                "workspace-fixture"
+            };
+            let mapping = calls
+                .open_mapping
+                .clone()
+                .unwrap_or_else(|| json!({"workspaceIdentifier":id,"workspacePath":path}));
+            (calls.error, mapping, calls.pause)
         };
         self.0.sent.notify_one();
         if pause {
@@ -542,23 +560,23 @@ impl HeadlessPeer for Peer {
                 host.open_projects.push(path.into());
             }
         }
-        Ok(json!({"isError":false,"structuredContent":{
-            "workspaceIdentifier":"workspace-fixture", "workspacePath":if wrong {"/foreign/Other.xcodeproj"} else {path}
-        }}))
+        Ok(json!({"isError":false,"structuredContent":mapping}))
     }
 
     async fn read(&mut self, arguments: Value) -> Result<Value> {
-        let corrupt = {
+        let (corrupt, content) = {
             let mut calls = self.0.calls.lock().await;
             calls.reads.push(arguments.clone());
-            calls.corrupt_read
+            let id = arguments["workspaceIdentifier"].as_str().unwrap();
+            let content = calls.workspace_contents.get(id).copied().unwrap_or("known");
+            (calls.corrupt_read, content)
         };
         if self.0.calls.lock().await.pause_read {
             self.0.sent.notify_one();
             self.0.resume.notified().await;
         }
         Ok(json!({"isError":false,"structuredContent":{
-            "content":"1\tknown", "filePath":if corrupt {json!("Foreign/Secret.txt")} else {arguments["filePath"].clone()}, "fileSize":5,
+            "content":format!("1\t{content}"), "filePath":if corrupt {json!("Foreign/Secret.txt")} else {arguments["filePath"].clone()}, "fileSize":content.len(),
             "totalLines":1,"linesRead":1,"startLine":1
         }}))
     }
@@ -872,10 +890,7 @@ impl Fixture {
     }
 
     async fn holds(&self) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds")
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
+        sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
     }
 
     async fn close(self) {
@@ -906,6 +921,64 @@ async fn new_invocation_revalidates_live_mapping_without_reopening() {
     assert_eq!(first.alias(), second.alias());
     assert_eq!(f.states().await, ["succeeded"]);
     drop((first, second));
+    f.close().await;
+}
+
+#[tokio::test]
+async fn runtime_routes_interleaved_reads_to_both_projects_across_reconnect_without_reopening() {
+    let f = Fixture::new().await;
+    let other = std::path::Path::new(&f.project.root().effective).join("Other.xcodeproj");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("project.pbxproj"), "// another").unwrap();
+    let projects = [("Fixture", "alpha"), ("Other", "beta")];
+    f.apple.calls.lock().await.workspace_contents = projects
+        .map(|(project, content)| (project.to_owned(), content))
+        .into();
+    let runtime = f.runtime();
+    let mut initial_digests = Vec::new();
+    for round in 0..2 {
+        let mut invocations = Vec::new();
+        for (index, (project, _)) in projects.iter().enumerate() {
+            let mut input = f.preparation_input();
+            input.project_selector = Some(format!("{project}.xcodeproj"));
+            input.invocation_id = Uuid::new_v4().into();
+            let mut req = f.execution_request();
+            req.agent_execution_id = Some(input.invocation_id);
+            let prepared = runtime.prepare(input, f.journal.clone()).await.unwrap();
+            if round == 0 {
+                initial_digests.push(prepared.binding_digest().to_owned());
+            } else {
+                assert_eq!(prepared.binding_digest(), initial_digests[index]);
+            }
+            runtime.commit(&prepared, &req).unwrap();
+            let prompt = runtime.begin_prompt(&req).unwrap();
+            invocations.push((req.agent_execution_id.unwrap(), prepared, prompt));
+        }
+        for index in [0, 1, 0] {
+            let (id, prepared, _) = &invocations[index];
+            let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"XcodeRead","arguments":{"filePath":"Shared/Sentinel.txt",
+                "workspaceIdentifier":format!("cw-workspace-{}", prepared.binding_digest())}
+            }});
+            let response = runtime.forward(*id, message).await.unwrap();
+            assert_eq!(
+                response["result"]["structuredContent"]["content"],
+                format!("1\t{}", projects[index].1)
+            );
+        }
+    }
+    assert_ne!(initial_digests[0], initial_digests[1]);
+    f.apple.calls.lock().await.failure_phase = Some("peer_connect");
+    let mut retry = f.preparation_input();
+    retry.project_selector = Some("Fixture.xcodeproj".into());
+    assert!(runtime.prepare(retry, f.journal.clone()).await.is_err());
+    let calls = f.apple.calls.lock().await;
+    assert_eq!(calls.initialized_peers, 4);
+    assert_eq!(calls.opens, 2);
+    assert_eq!(calls.reads.len(), 6);
+    drop(calls);
+    assert_eq!(f.states().await, ["succeeded", "succeeded"]);
+    drop(runtime);
     f.close().await;
 }
 
@@ -1042,16 +1115,53 @@ async fn lost_open_response_preserves_hold_and_blocks_same_and_new_keys() {
 
 #[tokio::test]
 async fn incorrect_open_mapping_cannot_create_a_binding_or_clear_hold() {
-    let f = Fixture::new().await;
-    f.apple.calls.lock().await.wrong_mapping = true;
-    assert!(f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
-        .is_err());
-    assert_eq!(f.states().await, ["unknown"]);
-    assert_eq!(f.holds().await, 1);
-    f.close().await;
+    for missing in [false, true] {
+        let f = Fixture::new().await;
+        let mut mapping = json!({"workspaceIdentifier":"foreign-workspace-secret"});
+        if !missing {
+            // An existing foreign path exercises the mismatch (not the filesystem error) branch.
+            mapping["workspacePath"] =
+                json!(f._dir.path().canonicalize().unwrap().join("db.sqlite"));
+        }
+        f.apple.calls.lock().await.open_mapping = Some(mapping.clone());
+        let error = f
+            .controller
+            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
+            .await
+            .err()
+            .unwrap();
+        let failure = error
+            .downcast_ref::<acp::xcode_headless::HeadlessPreparationFailure>()
+            .unwrap();
+        assert_eq!(
+            failure.phase.as_str(),
+            if missing {
+                "response_decode"
+            } else {
+                "workspace_mapping"
+            }
+        );
+        let saved = f
+            .journal
+            .get(failure.effect_attempt_id.unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let evidence = serde_json::to_string(&(failure, saved)).unwrap();
+        assert!(!evidence.contains("foreign-workspace-secret"));
+        if let Some(path) = mapping["workspacePath"].as_str() {
+            assert!(!evidence.contains(path));
+        }
+        assert_eq!(f.states().await, ["unknown"]);
+        assert_eq!(f.holds().await, 1);
+        assert!(f
+            .controller
+            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
+            .await
+            .is_err());
+        assert_eq!(f.apple.calls.lock().await.opens, 1);
+        f.close().await;
+    }
 }
 
 #[tokio::test]
@@ -1173,26 +1283,50 @@ async fn lost_dispatch_ack_revokes_preexisting_bindings_without_sending_open() {
 
 #[tokio::test]
 async fn cancelled_waiter_does_not_cancel_outcome_persistence() {
-    let f = Fixture::new().await;
-    f.apple.calls.lock().await.pause = true;
-    let (controller, project, request, journal) = (
-        f.controller.clone(),
-        f.project.clone(),
-        f.request.clone(),
-        f.journal.clone(),
-    );
-    let waiter = tokio::spawn(async move { controller.prepare(project, request, journal).await });
-    tokio::time::timeout(Duration::from_secs(10), f.apple.sent.notified())
-        .await
-        .unwrap();
-    waiter.abort();
-    assert!(waiter.await.is_err_and(|error| error.is_cancelled()));
-    f.apple.resume.notify_one();
-    f.controller.shutdown().await;
-    assert_eq!(f.states().await, ["succeeded"]);
-    assert_eq!(f.holds().await, 0);
-    assert_eq!(f.apple.calls.lock().await.opens, 1);
-    f.close().await;
+    for response_lost in [false, true] {
+        let f = Fixture::new().await;
+        {
+            let mut calls = f.apple.calls.lock().await;
+            calls.pause = true;
+            calls.error = response_lost;
+        }
+        let (controller, project, request, journal) = (
+            f.controller.clone(),
+            f.project.clone(),
+            f.request.clone(),
+            f.journal.clone(),
+        );
+        let waiter =
+            tokio::spawn(async move { controller.prepare(project, request, journal).await });
+        tokio::time::timeout(Duration::from_secs(10), f.apple.sent.notified())
+            .await
+            .unwrap();
+        waiter.abort();
+        assert!(waiter.await.is_err_and(|error| error.is_cancelled()));
+        f.apple.resume.notify_one();
+        f.controller.shutdown().await;
+        if response_lost {
+            assert_eq!(f.states().await, ["unknown"]);
+            assert_eq!(f.holds().await, 1);
+            let reason: String = sqlite_fixture::scalar!(
+                &f.pool,
+                "SELECT uncertainty_reason FROM xcode_effect_attempts"
+            );
+            assert_eq!(reason, "cancelled_after_dispatch");
+            let successor =
+                HeadlessWorkspaceController::new(f.apple.clone(), Arc::new(Peers(f.apple.clone())));
+            f.apple.calls.lock().await.pause = false;
+            assert!(successor
+                .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
+                .await
+                .is_err());
+        } else {
+            assert_eq!(f.states().await, ["succeeded"]);
+            assert_eq!(f.holds().await, 0);
+        }
+        assert_eq!(f.apple.calls.lock().await.opens, 1);
+        f.close().await;
+    }
 }
 
 #[tokio::test]
@@ -1216,6 +1350,43 @@ async fn service_restart_or_project_disappearance_prevents_read_and_reopen() {
         assert!(f.apple.calls.lock().await.reads.is_empty());
         assert_eq!(f.apple.calls.lock().await.opens, 1);
         drop(prepared);
+        f.close().await;
+    }
+}
+
+#[tokio::test]
+async fn generation_drift_before_or_after_open_and_read_stops_dispatch() {
+    // The first warm inspection pins the generation. Restart at each later boundary.
+    for (inspection, opens, reads, states, holds) in [
+        (2, 0, 0, None, 0),              // Before the journal fence
+        (3, 0, 0, Some("unknown"), 1),   // After the fence, before the open
+        (4, 1, 0, Some("unknown"), 1),   // After the open
+        (5, 1, 0, Some("succeeded"), 0), // Before the read
+        (6, 1, 1, Some("succeeded"), 0), // After the read
+    ] {
+        let f = Fixture::new().await;
+        f.apple.calls.lock().await.restart_at_inspection = Some(inspection);
+        let prepared = f
+            .controller
+            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
+            .await;
+        if inspection < 5 {
+            assert!(prepared.is_err());
+        } else {
+            let mut workspace = prepared.unwrap();
+            let args = json!({"filePath":"Fixture/Sentinel.txt"});
+            assert!(workspace.read(args.clone()).await.is_err());
+            assert!(workspace.read(args).await.is_err());
+        }
+        let calls = f.apple.calls.lock().await;
+        assert_eq!(
+            (calls.opens, calls.reads.len()),
+            (opens, reads),
+            "inspection {inspection}"
+        );
+        drop(calls);
+        assert_eq!(f.states().await, states.into_iter().collect::<Vec<_>>());
+        assert_eq!(f.holds().await, holds);
         f.close().await;
     }
 }

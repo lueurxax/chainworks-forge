@@ -1,20 +1,16 @@
-use std::sync::Arc;
+#[path = "support/operator.rs"]
+mod operator_fixture;
+use operator_fixture::operator_request;
 
-use async_graphql::Request;
-use chrono::Utc;
-use db::repos::{artifact_contracts, ideas, runs};
-use domain::artifact_contracts::{ActiveArtifactGenerationInput, ArtifactContractOverrideInput};
-use domain::idea::{Idea, IdeaStatus};
-use domain::ids::{ArtifactId, IdeaId, RunId};
-use engine::command_handler::CommandHandler;
-use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
-use engine::work_queue::WorkQueue;
-use graphql_server::schema::build_schema;
+#[path = "support/schema.rs"]
+mod schema_fixture;
+use schema_fixture::make_schema;
+
+use domain::ids::RunId;
 
 #[path = "../../../test-support/northbound/contracts.rs"]
 mod fixtures;
-use fixtures::{make_run, test_pool};
+use fixtures::test_pool;
 
 async fn seed_p094_boundary_status(pool: &sqlx::SqlitePool, run_id: RunId) {
     fixtures::seed_p094_boundary_status(pool, run_id, "p094-graphql").await;
@@ -23,91 +19,15 @@ async fn seed_p094_boundary_status(pool: &sqlx::SqlitePool, run_id: RunId) {
 #[tokio::test]
 async fn proposal_057_graphql_run_detail_exposes_canonical_artifact_contract_truth() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "Idea".into(),
-            body: "Body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    artifact_contracts::upsert_generation_and_rebuild(
-        &pool,
-        ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
-            raw_path: "review/prepush.json".into(),
-            raw_status: "PASS_WITH_NOTES".into(),
-            generation_id: "gen-1".into(),
-            source_agent_execution_id: None,
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
-            output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
-        },
-    )
-    .await
-    .unwrap();
-    artifact_contracts::create_override_and_rebuild(
-        &pool,
-        ArtifactContractOverrideInput {
-            run_id,
-            contract_id: "audit_report_v1".into(),
-            override_type: "implementation_status".into(),
-            from_status: "needs_code_fixes".into(),
-            to_status: "implemented".into(),
-            reason: "operator verified".into(),
-            owner: "operator".into(),
-            source_artifacts: vec![],
-            expires_at_stage: "state_11_manual_release".into(),
-            journal_id: "journal-1".into(),
-        },
-    )
-    .await
-    .unwrap();
+    let run_id = fixtures::seed_run(&pool, None).await;
+    fixtures::seed_prepush_generation(&pool, run_id).await;
+    fixtures::seed_audit_override(&pool, run_id, "journal-1").await;
 
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    let schema = build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events.clone()),
-    );
-    let response = schema
-        .execute(
-            Request::new(format!(
+    let schema = make_schema(pool);
+    let response = operator_request(&schema, format!(
                 r#"{{ run(id: "{}") {{ activeArtifactIndexJson runStateProjectionJson operatorOverridesJson }} }}"#,
                 run_id
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+            )).await;
     assert!(
         response.errors.is_empty(),
         "graphql errors: {:?}",
@@ -134,55 +54,18 @@ async fn proposal_057_graphql_run_detail_exposes_canonical_artifact_contract_tru
 #[tokio::test]
 async fn proposal_094_graphql_run_detail_exposes_boundary_readback() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "Idea".into(),
-            body: "Body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
-    )
-    .await
-    .unwrap();
-    let boundary_root = std::env::temp_dir().join(format!("p094-graphql-{run_id}"));
-    let mut run = make_run(run_id, idea_id);
-    run.chainworks_meta_root = Some(boundary_root.to_string_lossy().into_owned());
-    run.artifact_root = boundary_root.to_string_lossy().into_owned();
-    runs::insert(&pool, &run).await.unwrap();
+    let run_id = fixtures::seed_run(&pool, Some("p094-graphql")).await;
     seed_p094_boundary_status(&pool, run_id).await;
 
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    let schema = build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events.clone()),
-    );
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{ run(id: "{}") {{ p094BoundaryReadbackJson }} }}"#,
-                run_id
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+    let schema = make_schema(pool);
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{ run(id: "{}") {{ p094BoundaryReadbackJson }} }}"#,
+            run_id
+        ),
+    )
+    .await;
     assert!(
         response.errors.is_empty(),
         "graphql errors: {:?}",

@@ -22,6 +22,8 @@ This reference defines:
 
 ---
 
+The P082 gate and its direct Cargo fixture test materialize the historical JSON at `docs/evidence/rollout-contract/operator-readback/p082-full-surface.fixture.json`. To read it from a fresh checkout, run `python3 scripts/materialize-p082-fixture.py`. The adjacent [source fixture](../evidence/rollout-contract/operator-readback/p082-full-surface.source.json) defines the 17 ordered scenarios once. Its `$ref` objects select a scenario ID, the full matrix, or the rollout readback. The generator verifies the original SHA-256 before publishing the result.
+
 ## Scenario ID Convention
 
 Scenario IDs use the form `P082-R01` through `P082-R17`. IDs are append-only and never renumbered. When a new scenario is added it receives the next sequential suffix.

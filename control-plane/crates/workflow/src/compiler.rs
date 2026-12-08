@@ -138,7 +138,7 @@ where
         prepare_initial_catalog_snapshot(&cat, &catalog_raw, &catalog_base)?;
     let plan = compile_loaded(
         wf,
-        cat,
+        &cat,
         workflow_raw,
         catalog_raw,
         &catalog_base,
@@ -148,6 +148,7 @@ where
         Some("agent_mission_context_v1".to_string()),
     )?;
     validate_resolved_codex_matrix(&plan, &policy)?;
+    validate_new_run_providers(&plan, &cat)?;
     Ok(plan)
 }
 
@@ -203,7 +204,7 @@ fn compile_on_current_thread(workflow_path: &str, catalog_path: &str) -> Result<
 
     compile_loaded(
         wf,
-        cat,
+        &cat,
         workflow_raw,
         catalog_raw,
         &catalog_base,
@@ -260,7 +261,7 @@ fn compile_from_snapshot_json_on_current_thread(
 
     compile_loaded(
         wf,
-        cat,
+        &cat,
         workflow_raw,
         catalog_raw,
         &catalog_base,
@@ -471,7 +472,7 @@ fn referenced_external_skills(
 
 fn compile_loaded(
     wf: definition::WorkflowFile,
-    cat: catalog::AgentCatalogFile,
+    cat: &catalog::AgentCatalogFile,
     workflow_raw: serde_yaml::Value,
     catalog_raw: serde_yaml::Value,
     catalog_base: &Path,
@@ -480,10 +481,10 @@ fn compile_loaded(
     embedded_skill_bundles: Option<BTreeMap<String, crate::skill_bundle::EmbeddedSkillBundle>>,
     mission_context_version: Option<String>,
 ) -> Result<RunPlan> {
-    catalog::validate_catalog_has_exactly_one_system_lead(&cat)?;
-    catalog::validate_toolchain_cache_policies(&cat)?;
+    catalog::validate_catalog_has_exactly_one_system_lead(cat)?;
+    catalog::validate_toolchain_cache_policies(cat)?;
     let direct_command_scan =
-        crate::direct_command::scan_catalog(&cat, &wf, &workflow_raw, &catalog_raw);
+        crate::direct_command::scan_catalog(cat, &wf, &workflow_raw, &catalog_raw);
     direct_command_scan.ensure_no_errors()?;
     let workflow_family = wf
         .workflow
@@ -527,19 +528,19 @@ fn compile_loaded(
     let catalog_snapshot_json = match snapshots.as_ref() {
         Some(snapshot) => snapshot.catalog_json.clone(),
         None => catalog_snapshot_override.unwrap_or(
-            canonical_json_string(&cat).context("serializing canonical agent catalog snapshot")?,
+            canonical_json_string(cat).context("serializing canonical agent catalog snapshot")?,
         ),
     };
     let workflow_snapshot_hash = sha256_string(&workflow_snapshot_json);
     let catalog_snapshot_hash = sha256_string(&catalog_snapshot_json);
 
     let agent_lookup = build_agent_lookup(
-        &cat,
+        cat,
         catalog_base,
         &direct_command_scan,
         embedded_skill_bundles.as_ref(),
     )?;
-    let contract_lookup = build_contract_lookup(&cat);
+    let contract_lookup = build_contract_lookup(cat);
 
     // Convert variables from serde_yaml::Value to serde_json::Value.
     let variables: HashMap<String, serde_json::Value> = wf
@@ -565,14 +566,12 @@ fn compile_loaded(
     }
 
     // P060: Compile dynamic candidate bindings from routing metadata.
-    // Must happen before consuming cat.artifacts.
     let dynamic_candidate_bindings = compile_dynamic_candidate_bindings_with_resolved_agents(
-        &cat,
+        cat,
         &catalog_snapshot_hash,
         &agent_lookup,
     )?;
 
-    // P058: Compile escalation policies before any partial moves on `cat`.
     // Build the set of unsafe stage IDs for compile validation (SEC-P058-001).
     // is_unsafe_for_escalation() catches manual gates AND any non-compute stage types
     // (release, side_effect, publish, etc.) fail-closed before they exist in YAML.
@@ -625,7 +624,7 @@ fn compile_loaded(
 
     let all_stage_ids: std::collections::HashSet<String> = wf.states.keys().cloned().collect();
     let escalation_policies = compile_escalation_policies(
-        &cat,
+        cat,
         &unsafe_stage_ids,
         &unsafe_agent_ids,
         &unsafe_backend_profile_ids,
@@ -633,8 +632,7 @@ fn compile_loaded(
     )?;
 
     // Artifact name → path template from the catalog's `artifacts:` section.
-    let artifact_paths: HashMap<String, String> =
-        cat.artifacts.unwrap_or_default().into_iter().collect();
+    let artifact_paths = cat.artifacts.clone().unwrap_or_default();
 
     // P066: Set run_plan_snapshot_format_version when any compiled agent carries
     // a toolchain_cache_policy.
@@ -1110,6 +1108,71 @@ fn validate_resolved_codex_matrix(
             }
         }
     }
+    Ok(())
+}
+
+fn validate_new_run_providers(plan: &RunPlan, catalog: &catalog::AgentCatalogFile) -> Result<()> {
+    let mut states: Vec<_> = plan.states.values().collect();
+    states.sort_unstable_by(|left, right| left.id.cmp(&right.id));
+    for state in states {
+        for agent in std::iter::once(&state.owner)
+            .chain(state.tasks.iter().map(|task| &task.agent))
+            .chain(state.post_approval_tasks.iter().map(|task| &task.agent))
+        {
+            validate_new_run_provider(
+                &agent.provider,
+                format_args!("agent {:?} in stage {:?}", agent.agent_id, state.id),
+            )?;
+        }
+    }
+
+    if plan
+        .states
+        .values()
+        .any(|state| state.dynamic_parallel.is_some())
+    {
+        // Materialization consumes a persisted selector and can look up every frozen candidate.
+        for binding in &plan.dynamic_candidate_bindings {
+            let agent: ResolvedAgent = serde_json::from_str(&binding.resolved_agent_snapshot_json)?;
+            validate_new_run_provider(
+                &agent.provider,
+                format_args!("dynamic reviewer {:?}", binding.agent_id),
+            )?;
+        }
+    }
+
+    for policy in plan
+        .escalation_policies
+        .iter()
+        .filter(|policy| policy.enabled_default)
+    {
+        for tier in &policy.tiers {
+            let Some(profile_id) = tier.backend_profile_id.as_deref() else {
+                continue;
+            };
+            let profile = catalog
+                .backend_profiles
+                .as_ref()
+                .and_then(|profiles| profiles.get(profile_id))
+                .with_context(|| format!("missing escalation backend profile {profile_id:?}"))?;
+            validate_new_run_provider(
+                &profile.provider,
+                format_args!(
+                    "escalation policy {:?} tier {:?}",
+                    policy.policy_id, tier.tier_id
+                ),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_new_run_provider(provider: &str, binding: fmt::Arguments<'_>) -> Result<()> {
+    let family = ProviderFamily::resolve(provider).with_context(|| format!("{binding}"))?;
+    anyhow::ensure!(
+        family.is_admitted_for_new_runs(),
+        "new_run_provider_unavailable: {binding} selects {family}"
+    );
     Ok(())
 }
 

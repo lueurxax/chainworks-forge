@@ -45,6 +45,24 @@ pub enum SessionReuseDisposition {
     UnverifiableSessionHistory,
 }
 
+/// Whether the persisted session disposition started a new provider process.
+pub fn fresh_provider_process_for_disposition(disposition: Option<&str>) -> Option<bool> {
+    match disposition {
+        Some("reused") => Some(false),
+        Some("fresh")
+        | Some("reused_after_resume")
+        | Some("fresh_after_reset")
+        | Some("fresh_after_invalidation")
+        | Some("fresh_after_budget")
+        | Some("fresh_after_compaction")
+        | Some("fresh_after_transport_error")
+        | Some("fresh_after_timeout")
+        | Some("fresh_session_required")
+        | Some("unverifiable_session_history") => Some(true),
+        Some(_) | None => None,
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionLineage {
     pub id: String,

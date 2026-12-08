@@ -1,3 +1,9 @@
+#[path = "../../../test-support/carry-forward/storage.rs"]
+#[allow(dead_code)]
+mod continuation_fixture;
+#[path = "fixtures/registered_pool.rs"]
+mod registered_pool;
+
 use db::repos::run_continuations::{self as c, Reservation};
 use sqlx::{AssertSqlSafe, SqlitePool};
 
@@ -10,13 +16,7 @@ async fn execute(pool: &SqlitePool, sql: &str) {
 }
 
 async fn pool() -> SqlitePool {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+    let pool = registered_pool::registered_pool().await;
     for id in ["source", "other"] {
         sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?, 'Idea','Body','now')")
             .bind(format!("idea-{id}"))
@@ -66,27 +66,11 @@ fn other(sql: &str) -> String {
 }
 
 fn request() -> Reservation {
-    Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "policy".into(),
-    }
+    continuation_fixture::reservation("source".into(), "policy")
 }
 
 async fn idea_guard_fixture() -> (SqlitePool, domain::run::Run) {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+    let pool = registered_pool::registered_pool().await;
     let idea = domain::ids::IdeaId::new();
     sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20T00:00:00Z')")
         .bind(idea.to_string()).execute(&pool).await.unwrap();
@@ -136,10 +120,7 @@ async fn idea_guard_preserves_ordinary_legacy_two_running_runs() {
     assert!(rows.iter().any(|r| r.id == first));
     assert!(rows.iter().any(|r| r.id == run.id));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuations")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
     pool.close().await;
@@ -239,34 +220,14 @@ async fn idea_guard_activated_successor_is_the_only_runnable_head() {
         .await
         .unwrap();
     let claim = c::claim_preparation(&pool).await.unwrap().unwrap();
-    c::begin_step(
+    let prepared = continuation_fixture::finish_preparation(
         &pool,
         &op.operation_id,
         claim.generation,
         "materialize",
-        "{}",
-        "owned",
-    )
-    .await
-    .unwrap();
-    c::finish_step(
-        &pool,
-        &op.operation_id,
-        claim.generation,
-        "materialize",
-        &"d".repeat(64),
-    )
-    .await
-    .unwrap();
-    let prepared = c::mark_prepared(
-        &pool,
-        &op.operation_id,
-        claim.generation,
         "manifest.json",
-        &"d".repeat(64),
     )
-    .await
-    .unwrap();
+    .await;
     let mut successor = source.clone();
     successor.id = RunId(uuid::Uuid::parse_str(&op.reserved_successor_run_id).unwrap());
     successor.status = RunStatus::Pending;
@@ -490,10 +451,7 @@ async fn fence_promotion_requires_current_prepared_generation() {
     )
     .await;
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT generation FROM run_execution_fences")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT generation FROM run_execution_fences"),
         2
     );
 }
@@ -503,20 +461,16 @@ async fn replacement_cannot_reset_fence_identity_without_recursive_triggers() {
     let pool = pool().await;
     fence(&pool).await;
     let mut connection = pool.acquire().await.unwrap();
-    sqlx::query("PRAGMA recursive_triggers=OFF")
-        .execute(&mut *connection)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&mut *connection, "PRAGMA recursive_triggers=OFF");
     let error = sqlx::query("INSERT OR REPLACE INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES ('source','op',1,'reserved','rewritten')")
         .execute(&mut *connection).await.expect_err("REPLACE must not erase an existing fence");
     assert!(error.to_string().contains("continuation_"));
     assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            "SELECT created_at FROM run_execution_fences WHERE source_run_id='source'"
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            String;
+            &mut *connection,
+            "SELECT created_at FROM run_execution_fences WHERE source_run_id='source'",
+        ),
         "now"
     );
 }
@@ -528,20 +482,16 @@ async fn replacement_cannot_reset_approval_consumption_without_recursive_trigger
     sqlx::query("INSERT INTO run_continuation_approval_bindings(approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,status,consumed_transition_id) VALUES ('approval','other','other-stage','s','{}',?,1,'current','consumed')")
         .bind("e".repeat(64)).execute(&pool).await.unwrap();
     let mut connection = pool.acquire().await.unwrap();
-    sqlx::query("PRAGMA recursive_triggers=OFF")
-        .execute(&mut *connection)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&mut *connection, "PRAGMA recursive_triggers=OFF");
     let error = sqlx::query("INSERT OR REPLACE INTO run_continuation_approval_bindings(approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,status,consumed_transition_id) SELECT approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,'current',NULL FROM run_continuation_approval_bindings")
         .execute(&mut *connection).await.expect_err("REPLACE must not unconsume an approval");
     assert!(error.to_string().contains("continuation_binding"));
     assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            "SELECT consumed_transition_id FROM run_continuation_approval_bindings"
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            String;
+            &mut *connection,
+            "SELECT consumed_transition_id FROM run_continuation_approval_bindings",
+        ),
         "consumed"
     );
 }
@@ -724,10 +674,7 @@ async fn malformed_unowned_queue_json_does_not_break_historical_readback() {
     execute(&pool, "INSERT INTO work_items(id,kind,payload_json,status,created_at,scheduled_at) VALUES ('legacy','advance_run','{malformed','pending','now','now')").await;
     execute(&pool, "INSERT INTO session_events(id,lineage_id,generation_id,event_type,recorded_at) VALUES ('readback','lineage','generation','historical_readback','now')").await;
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM session_events")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM session_events"),
         1
     );
 }
@@ -756,18 +703,12 @@ async fn settled_owners_and_operation_reconciliation_remain_available() {
     let recovered = c::find(&pool, &op.operation_id).await.unwrap().unwrap();
     assert_eq!(recovered.phase, "needs_reconciliation");
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT status FROM run_continuation_steps")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM run_continuation_steps"),
         "unknown"
     );
     execute(&pool, "UPDATE output_contract_repair_events SET projection_integrity='stale',projection_rebuild_attempts=1,updated_at='later'").await;
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM side_effects")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM side_effects"),
         1
     );
 }
@@ -904,19 +845,15 @@ async fn fence_readback_exceptions_do_not_grant_execution_or_replace_history() {
         assert_fenced(&pool, sql, "continuation_in_progress").await;
     }
     assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            "SELECT attempt_kind FROM side_effect_attempts WHERE id='original'"
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            String;
+            &pool,
+            "SELECT attempt_kind FROM side_effect_attempts WHERE id='original'",
+        ),
         "initial"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT status FROM output_contract_repair_events")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM output_contract_repair_events"),
         "recovered"
     );
     pool.close().await;
@@ -969,10 +906,7 @@ async fn fence_replacement_cannot_rebind_source_or_child_identity() {
     let pool = pool().await;
     fence(&pool).await;
     let mut conn = pool.acquire().await.unwrap();
-    sqlx::query("PRAGMA recursive_triggers=OFF")
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&mut *conn, "PRAGMA recursive_triggers=OFF");
     for sql in [
         "INSERT OR REPLACE INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('source','idea-other','completed','replacement','Replacement','/other','/other/meta','later')",
         "INSERT OR REPLACE INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ('stage','other','s','Replacement','completed','later')",
@@ -982,10 +916,7 @@ async fn fence_replacement_cannot_rebind_source_or_child_identity() {
         assert!(error.to_string().contains("continuation_in_progress"), "{sql}: {error}");
     }
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT idea_id FROM runs WHERE id='source'")
-            .fetch_one(&mut *conn)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; &mut *conn, "SELECT idea_id FROM runs WHERE id='source'"),
         "idea-source"
     );
     assert_eq!(
@@ -1073,13 +1004,12 @@ async fn fence_headless_admission_dispatch_and_settlement_are_distinct() {
     sqlx::query("UPDATE xcode_effect_attempts SET state='reconciled',revision=3,completed_at='later',outcome_json=?,result_digest=?,settlement_proof_json='{}',reconciliation_json='{}',reconciliation_evidence_ref='receipt' WHERE attempt_id=?")
         .bind(outcome).bind(digest).bind(&dispatched).execute(&pool).await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            "SELECT state FROM xcode_effect_attempts WHERE attempt_id=?"
-        )
-        .bind(&dispatched)
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            String;
+            &pool,
+            "SELECT state FROM xcode_effect_attempts WHERE attempt_id=?",
+            &dispatched,
+        ),
         "reconciled"
     );
     sqlx::query("UPDATE run_continuations SET phase='prepared',version=2,manifest_ref='manifest',manifest_sha256=?")

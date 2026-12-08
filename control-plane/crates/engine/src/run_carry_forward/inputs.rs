@@ -453,7 +453,7 @@ pub(crate) async fn verify_effective_provider(
     agent_execution_id: &str,
     provider: &str,
 ) -> Result<()> {
-    use crate::orchestrator::{
+    use crate::provider_health_fallback::{
         is_health_fallback_eligible_task, is_health_fallback_source_provider,
         provider_health_fallback_failure, run_local_health_fallback_profile_candidates,
         same_provider_family_for_health_fallback,

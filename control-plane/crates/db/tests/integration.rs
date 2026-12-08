@@ -1,5 +1,7 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use chrono::Utc;
 use db::pool::create_pool;
@@ -54,66 +56,30 @@ async fn register_test_shared_writer_handle(
 }
 
 async fn insert_p017_run(pool: &sqlx::SqlitePool) -> RunId {
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "P017".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "P017", Utc::now());
     ideas::insert(pool, &idea).await.unwrap();
-    let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "wf-p017".into(),
-        workflow_title: "P017".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
-        ..test_records::run()
-    };
+    let run = workflow::running_run(RunId::new(), idea.id, "wf-p017", "P017", Utc::now());
     runs::insert(pool, &run).await.unwrap();
     run.id
 }
 
 async fn insert_p051_test_agent_execution(pool: &sqlx::SqlitePool) -> AgentExecutionId {
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
     ideas::insert(pool, &idea).await.unwrap();
 
-    let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "wf-p051".into(),
-        workflow_title: "P051".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
-        ..test_records::run()
-    };
+    let run = workflow::running_run(RunId::new(), idea.id, "wf-p051", "P051", Utc::now());
     runs::insert(pool, &run).await.unwrap();
 
     let stage = StageExecution {
-        id: StageExecutionId::new(),
-        run_id: run.id,
-        stage_id: "stage-p051".into(),
-        label: "Stage P051".into(),
-        status: StageStatus::Running,
-        iteration: 1,
-        attempt_number: 1,
-        started_at: Utc::now(),
         owner_agent: Some("xcode_agent".into()),
         provider: Some("codex".into()),
-        ..test_records::stage_execution()
+        ..workflow::running_stage(
+            StageExecutionId::new(),
+            run.id,
+            "stage-p051",
+            "Stage P051",
+            Utc::now(),
+        )
     };
     stages::insert(pool, &stage).await.unwrap();
 
@@ -286,27 +252,16 @@ async fn session_lineage_migration_renames_legacy_table_and_creates_canonical_ta
 #[tokio::test]
 async fn session_generation_usage_update_persists_budget_snapshot_fields() {
     let pool = test_pool().await;
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
-    let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "wf-session-budget".into(),
-        workflow_title: "Session Budget".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
-        ..test_records::run()
-    };
+    let run = workflow::running_run(
+        RunId::new(),
+        idea.id,
+        "wf-session-budget",
+        "Session Budget",
+        Utc::now(),
+    );
     runs::insert(&pool, &run).await.unwrap();
 
     let lineage = domain::session::SessionLineage {
@@ -408,13 +363,8 @@ async fn session_generation_usage_update_persists_budget_snapshot_fields() {
 async fn steward_run_metadata_and_project_key_roundtrip() {
     let pool = test_pool().await;
     let idea = Idea {
-        id: IdeaId::new(),
-        title: "Steward idea".into(),
-        body: "body".into(),
         project_key: Some("crypto-savings".into()),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
+        ..workflow::active_idea(IdeaId::new(), "Steward idea", Utc::now())
     };
     ideas::insert(&pool, &idea).await.unwrap();
 
@@ -425,14 +375,6 @@ async fn steward_run_metadata_and_project_key_roundtrip() {
     assert_eq!(loaded_idea.project_key.as_deref(), Some("crypto-savings"));
 
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "wf-steward".into(),
-        workflow_title: "Steward Workflow".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
         current_state: Some("start".into()),
         workflow_yaml_path: Some("/tmp/workflow.yaml".into()),
         agent_catalog_yaml_path: Some("/tmp/catalog.yaml".into()),
@@ -444,7 +386,13 @@ async fn steward_run_metadata_and_project_key_roundtrip() {
         catalog_snapshot_hash: Some("b".repeat(64)),
         workflow_snapshot_json: Some(r#"{"workflow":{"id":"wf-steward"}}"#.into()),
         catalog_snapshot_json: Some(r#"{"agents":[]}"#.into()),
-        ..test_records::run()
+        ..workflow::running_run(
+            RunId::new(),
+            idea.id,
+            "wf-steward",
+            "Steward Workflow",
+            Utc::now(),
+        )
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -512,13 +460,8 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
     ideas::insert(
         &pool,
         &Idea {
-            id: idea_id,
-            title: "Steward DB idea".into(),
-            body: "body".into(),
             project_key: Some("crypto-savings".into()),
-            status: IdeaStatus::Active,
-            created_at: now,
-            ..test_records::idea()
+            ..workflow::active_idea(idea_id, "Steward DB idea", now)
         },
     )
     .await
@@ -526,14 +469,7 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
     runs::insert(
         &pool,
         &Run {
-            id: run_id,
-            idea_id,
             status: RunStatus::Completed,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
-            workspace_root: "/tmp/ws".into(),
-            artifact_root: "/tmp/art".into(),
-            started_at: now,
             completed_at: Some(now),
             workflow_family: Some("mvp_live".into()),
             project_key: Some("crypto-savings".into()),
@@ -543,7 +479,7 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
             catalog_snapshot_hash: Some("b".repeat(64)),
             workflow_snapshot_json: Some("{}".into()),
             catalog_snapshot_json: Some("{}".into()),
-            ..test_records::run()
+            ..workflow::running_run(run_id, idea_id, "wf", "Workflow", now)
         },
     )
     .await
@@ -604,42 +540,25 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
 #[tokio::test]
 async fn agent_execution_provenance_round_trips_without_lineage_joins() {
     let pool = test_pool().await;
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "wf-session".into(),
-        workflow_title: "Session".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
         cancellation_settlement_log: Some("[{\"agent_execution_id\":\"ae-1\"}]".into()),
-        ..test_records::run()
+        ..workflow::running_run(RunId::new(), idea.id, "wf-session", "Session", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
 
     let stage = StageExecution {
-        id: StageExecutionId::new(),
-        run_id: run.id,
-        stage_id: "proposal".into(),
-        label: "Proposal".into(),
-        status: StageStatus::Running,
-        iteration: 1,
-        attempt_number: 1,
-        started_at: Utc::now(),
         owner_agent: Some("proposal_writer".into()),
         provider: Some("claude".into()),
-        ..test_records::stage_execution()
+        ..workflow::running_stage(
+            StageExecutionId::new(),
+            run.id,
+            "proposal",
+            "Proposal",
+            Utc::now(),
+        )
     };
     stages::insert(&pool, &stage).await.unwrap();
 
@@ -706,27 +625,12 @@ async fn agent_execution_provenance_round_trips_without_lineage_joins() {
 #[tokio::test]
 async fn proposal_048_persistence_fields_round_trip() {
     let pool = test_pool().await;
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "wf-p048".into(),
-        workflow_title: "P048".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
         delivery_preflight_json: Some(r#"{"passed":true}"#.into()),
-        ..test_records::run()
+        ..workflow::running_run(RunId::new(), idea.id, "wf-p048", "P048", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -826,58 +730,11 @@ async fn proposal_048_persistence_fields_round_trip() {
 #[tokio::test]
 async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
     let pool = test_pool().await;
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
-    ideas::insert(&pool, &idea).await.unwrap();
-
-    let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "wf-p051".into(),
-        workflow_title: "P051".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
-        ..test_records::run()
-    };
-    runs::insert(&pool, &run).await.unwrap();
-
-    let stage = StageExecution {
-        id: StageExecutionId::new(),
-        run_id: run.id,
-        stage_id: "stage-p051".into(),
-        label: "Stage P051".into(),
-        status: StageStatus::Running,
-        iteration: 1,
-        attempt_number: 1,
-        started_at: Utc::now(),
-        owner_agent: Some("xcode_agent".into()),
-        provider: Some("codex".into()),
-        ..test_records::stage_execution()
-    };
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let execution = AgentExecution {
-        id: AgentExecutionId::new(),
-        stage_execution_id: Some(stage.id),
-        agent_id: "xcode_agent".into(),
-        provider: "codex".into(),
-        started_at: Utc::now(),
-        status: AgentStatus::Running,
-        ..test_records::agent_execution()
-    };
-    agent_executions::insert(&pool, &execution).await.unwrap();
+    let execution_id = insert_p051_test_agent_execution(&pool).await;
 
     agent_executions::append_xcode_runtime_observation(
         &pool,
-        execution.id,
+        execution_id,
         XcodeRuntimeObservationUpdate::McpBrokerObservation(McpBrokerObservation {
             source: "xcode_mcp_broker".into(),
             backend_start_disposition: "spawned".into(),
@@ -904,7 +761,7 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
 
     agent_executions::append_xcode_runtime_observation(
         &pool,
-        execution.id,
+        execution_id,
         XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::Warning(
             XcodeShimWarningEvent {
                 ts: Utc::now(),
@@ -918,7 +775,7 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
     .await
     .unwrap();
 
-    let found = agent_executions::find_by_id(&pool, execution.id)
+    let found = agent_executions::find_by_id(&pool, execution_id)
         .await
         .unwrap()
         .unwrap();
@@ -937,18 +794,16 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
         Some("lease-1")
     );
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "UPDATE agent_executions SET actual_xcode_runtime_observation_json = ? WHERE id = ?",
-    )
-    .bind("{not-json")
-    .bind(execution.id.to_string())
-    .execute(&pool)
-    .await
-    .unwrap();
+        "{not-json",
+        execution_id.to_string(),
+    );
 
     agent_executions::append_xcode_runtime_observation(
         &pool,
-        execution.id,
+        execution_id,
         XcodeRuntimeObservationUpdate::XcodeHostExecutorEvent(XcodeHostExecutorEvent {
             ts: Utc::now(),
             tool: "xcodebuild".into(),
@@ -967,7 +822,7 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
 
     agent_executions::append_xcode_runtime_observation(
         &pool,
-        execution.id,
+        execution_id,
         XcodeRuntimeObservationUpdate::McpBrokerStatusUpdate(
             domain::xcode_runtime::McpBrokerStatusUpdate {
                 lease_id: "lease-1".into(),
@@ -979,7 +834,7 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
     .await
     .unwrap();
 
-    let recovered = agent_executions::find_by_id(&pool, execution.id)
+    let recovered = agent_executions::find_by_id(&pool, execution_id)
         .await
         .unwrap()
         .unwrap();
@@ -1164,27 +1019,16 @@ async fn proposal_051_xcode_runtime_observation_append_enforces_event_and_byte_b
 #[tokio::test]
 async fn stage_projection_validation_flag_is_attempt_scoped() {
     let pool = test_pool().await;
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
-    let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "wf-validation".into(),
-        workflow_title: "Validation".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
-        ..test_records::run()
-    };
+    let run = workflow::running_run(
+        RunId::new(),
+        idea.id,
+        "wf-validation",
+        "Validation",
+        Utc::now(),
+    );
     runs::insert(&pool, &run).await.unwrap();
 
     let failed_attempt = StageExecution {
@@ -1353,26 +1197,12 @@ async fn test_idea_insert_and_find() {
 #[tokio::test]
 async fn test_run_insert_and_find() {
     let pool = test_pool().await;
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Idea for run".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Idea for run", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
         status: RunStatus::Pending,
-        workflow_id: "wf1".into(),
-        workflow_title: "Workflow 1".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
-        ..test_records::run()
+        ..workflow::running_run(RunId::new(), idea.id, "wf1", "Workflow 1", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
     let found = runs::find_by_id(&pool, run.id).await.unwrap();
@@ -1383,25 +1213,12 @@ async fn test_run_insert_and_find() {
 #[tokio::test]
 async fn test_run_status_update() {
     let pool = test_pool().await;
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
         status: RunStatus::Pending,
-        workflow_id: "wf1".into(),
-        workflow_title: "WF".into(),
         workspace_root: "/tmp".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
-        ..test_records::run()
+        ..workflow::running_run(RunId::new(), idea.id, "wf1", "WF", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
     runs::update_status(&pool, run.id, RunStatus::Running)
@@ -1421,26 +1238,19 @@ async fn test_run_status_update() {
 async fn test_projection_parity_after_rebuild() {
     let pool = test_pool().await;
 
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Parity idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Parity idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "wf-parity".into(),
-        workflow_title: "Parity Workflow".into(),
         workspace_root: "/tmp/parity".into(),
         artifact_root: "/tmp/parity/art".into(),
-        started_at: Utc::now(),
-        ..test_records::run()
+        ..workflow::running_run(
+            RunId::new(),
+            idea.id,
+            "wf-parity",
+            "Parity Workflow",
+            Utc::now(),
+        )
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -1602,27 +1412,14 @@ fn projection_rebuild_survives_small_runtime_stack() {
 async fn test_projection_status_uses_canonical_run_when_summary_lags() {
     let pool = test_pool().await;
 
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Lagging summary idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Lagging summary idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "wf-lag".into(),
-        workflow_title: "Lag Workflow".into(),
         workspace_root: "/tmp/lag".into(),
         artifact_root: "/tmp/lag/art".into(),
-        started_at: Utc::now(),
         current_state: Some("review".into()),
-        ..test_records::run()
+        ..workflow::running_run(RunId::new(), idea.id, "wf-lag", "Lag Workflow", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
     projections::rebuild_all_for_run(&pool, run.id)
@@ -1678,14 +1475,7 @@ async fn test_projection_status_uses_canonical_run_when_summary_lags() {
 async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary_lags() {
     let pool = test_pool().await;
 
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Lagging approval summary idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Lagging approval summary idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
@@ -1826,26 +1616,19 @@ async fn test_file_backed_sqlite_durability_across_restart() {
         let pool = create_pool(&db_url).await.expect("first open failed");
         register_test_shared_writer(&pool).await;
 
-        let idea = Idea {
-            id: idea_id,
-            title: "Durable idea".into(),
-            body: "body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
-        };
+        let idea = workflow::active_idea(idea_id, "Durable idea", Utc::now());
         ideas::insert(&pool, &idea).await.unwrap();
 
         let run = Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-durable".into(),
-            workflow_title: "Durable Workflow".into(),
             workspace_root: tmp.path().to_string_lossy().into_owned(),
             artifact_root: tmp.path().to_string_lossy().into_owned(),
-            started_at: Utc::now(),
-            ..test_records::run()
+            ..workflow::running_run(
+                run_id,
+                idea_id,
+                "wf-durable",
+                "Durable Workflow",
+                Utc::now(),
+            )
         };
         runs::insert(&pool, &run).await.unwrap();
 
@@ -1961,26 +1744,13 @@ async fn test_projection_parity_matches_canonical_repo_values() {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
 
-    let idea = Idea {
-        id: idea_id,
-        title: "Parity harness idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(idea_id, "Parity harness idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
-        id: run_id,
-        idea_id,
-        status: RunStatus::Running,
-        workflow_id: "wf-parity2".into(),
-        workflow_title: "Parity Harness".into(),
         workspace_root: "/tmp/ph".into(),
         artifact_root: "/tmp/ph/art".into(),
-        started_at: Utc::now(),
-        ..test_records::run()
+        ..workflow::running_run(run_id, idea_id, "wf-parity2", "Parity Harness", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -2131,14 +1901,7 @@ async fn test_projection_parity_matches_canonical_repo_values() {
 async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
     let pool = test_pool().await;
 
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Cold idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Cold idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
@@ -2169,14 +1932,7 @@ async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
 #[tokio::test]
 async fn run_projection_derives_cancellation_settlement_summary_from_canonical_log() {
     let pool = test_pool().await;
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
@@ -2234,27 +1990,18 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
 #[tokio::test]
 async fn rebuild_all_for_run_refreshes_run_state_projection_status() {
     let pool = test_pool().await;
-    let idea = Idea {
-        id: IdeaId::new(),
-        title: "Idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..test_records::idea()
-    };
+    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
-        workflow_id: "wf-status".into(),
-        workflow_title: "Status Projection".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
         current_state: Some("state_1".into()),
-        ..test_records::run()
+        ..workflow::running_run(
+            RunId::new(),
+            idea.id,
+            "wf-status",
+            "Status Projection",
+            Utc::now(),
+        )
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -2295,14 +2042,7 @@ async fn test_approval_inbox_projection_parity_vs_canonical() {
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "Approval parity idea".into(),
-            body: "body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
-        },
+        &workflow::active_idea(idea_id, "Approval parity idea", Utc::now()),
     )
     .await
     .unwrap();
@@ -2310,15 +2050,15 @@ async fn test_approval_inbox_projection_parity_vs_canonical() {
     runs::insert(
         &pool,
         &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-approval-parity".into(),
-            workflow_title: "Approval Parity".into(),
             workspace_root: "/tmp/ap".into(),
             artifact_root: "/tmp/ap/art".into(),
-            started_at: Utc::now(),
-            ..test_records::run()
+            ..workflow::running_run(
+                run_id,
+                idea_id,
+                "wf-approval-parity",
+                "Approval Parity",
+                Utc::now(),
+            )
         },
     )
     .await

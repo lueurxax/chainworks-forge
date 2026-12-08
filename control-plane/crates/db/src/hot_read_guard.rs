@@ -201,14 +201,12 @@ mod tests {
             CheckResult::Allowed { .. } => panic!("open circuit must deny before retry_after_ms"),
         }
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "UPDATE hot_read_circuit_states SET retry_after_ms = ?, circuit_status = 'open' WHERE governed_surface = ?",
-        )
-        .bind(Utc::now().timestamp_millis() - 1)
-        .bind("storage.health")
-        .execute(&pool)
-        .await
-        .unwrap();
+            Utc::now().timestamp_millis() - 1,
+            "storage.health",
+        );
 
         let first_probe = match guard.check().await.unwrap() {
             CheckResult::Allowed {

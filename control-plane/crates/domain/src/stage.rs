@@ -3,44 +3,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{RunId, StageExecutionId};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StageStatus {
-    Pending,
-    Ready,
-    Running,
-    WaitingApproval,
-    Blocked,
-    Completed,
-    Failed,
-    Skipped,
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum StageStatus {
+        Pending => "pending",
+        Ready => "ready",
+        Running => "running",
+        WaitingApproval => "waiting_approval",
+        Blocked => "blocked",
+        Completed => "completed",
+        Failed => "failed",
+        Skipped => "skipped",
+    }
+    parse_error("Unknown StageStatus: ");
 }
 
 crate::enum_text::impl_text_codec! {
-    StageStatus, "Unknown StageStatus: ";
-    Pending => "pending",
-    Ready => "ready",
-    Running => "running",
-    WaitingApproval => "waiting_approval",
-    Blocked => "blocked",
-    Completed => "completed",
-    Failed => "failed",
-    Skipped => "skipped",
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StageSettlementKind {
-    Completed,
-    Skipped,
-    Failed,
-}
-
-crate::enum_text::impl_text_codec! {
-    StageSettlementKind, "Unknown StageSettlementKind: ";
-    Completed => "completed",
-    Skipped => "skipped",
-    Failed => "failed",
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum StageSettlementKind {
+        Completed => "completed",
+        Skipped => "skipped",
+        Failed => "failed",
+    }
+    parse_error("Unknown StageSettlementKind: ");
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

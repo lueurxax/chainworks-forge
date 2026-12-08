@@ -7,304 +7,137 @@ use serde::{Deserialize, Serialize};
 
 // ── Closed-vocabulary enums ───────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum P080StaleClass {
-    Useful,
-    WarmupPending,
-    AcpStartupStale,
-    AcpPromptStale,
-    SchedulerOwnershipDrift,
-    HelperOrphanDrift,
-    ReleaseSideEffectDrift,
-    AmbiguousOwner,
-    Unknown,
-}
-
-impl P080StaleClass {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Useful => "useful",
-            Self::WarmupPending => "warmup_pending",
-            Self::AcpStartupStale => "acp_startup_stale",
-            Self::AcpPromptStale => "acp_prompt_stale",
-            Self::SchedulerOwnershipDrift => "scheduler_ownership_drift",
-            Self::HelperOrphanDrift => "helper_orphan_drift",
-            Self::ReleaseSideEffectDrift => "release_side_effect_drift",
-            Self::AmbiguousOwner => "ambiguous_owner",
-            Self::Unknown => "unknown",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum P080StaleClass {
+        Useful => "useful",
+        WarmupPending => "warmup_pending",
+        AcpStartupStale => "acp_startup_stale",
+        AcpPromptStale => "acp_prompt_stale",
+        SchedulerOwnershipDrift => "scheduler_ownership_drift",
+        HelperOrphanDrift => "helper_orphan_drift",
+        ReleaseSideEffectDrift => "release_side_effect_drift",
+        AmbiguousOwner => "ambiguous_owner",
+        Unknown => "unknown",
     }
+    as_str(&self);
+    parse_error("unknown P080StaleClass: ");
 }
 
-impl std::str::FromStr for P080StaleClass {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "useful" => Ok(Self::Useful),
-            "warmup_pending" => Ok(Self::WarmupPending),
-            "acp_startup_stale" => Ok(Self::AcpStartupStale),
-            "acp_prompt_stale" => Ok(Self::AcpPromptStale),
-            "scheduler_ownership_drift" => Ok(Self::SchedulerOwnershipDrift),
-            "helper_orphan_drift" => Ok(Self::HelperOrphanDrift),
-            "release_side_effect_drift" => Ok(Self::ReleaseSideEffectDrift),
-            "ambiguous_owner" => Ok(Self::AmbiguousOwner),
-            "unknown" => Ok(Self::Unknown),
-            other => Err(format!("unknown P080StaleClass: {other}")),
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum P080RunningTruth {
+        Useful => "useful",
+        WarmupPending => "warmup_pending",
+        StaleSuspected => "stale_suspected",
+        NeedsOperator => "needs_operator",
+        NeedsEffectReconciliation => "needs_effect_reconciliation",
+        StaleRepaired => "stale_repaired",
+        Unknown => "unknown",
     }
+    as_str(&self);
 }
 
-impl std::fmt::Display for P080StaleClass {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum P080RepairAction {
+        None => "none",
+        DiagnoseOnly => "diagnose_only",
+        AcpSessionReset => "acp_session_reset",
+        SchedulerLeaseReclaim => "scheduler_lease_reclaim",
+        HelperReap => "helper_reap",
+        DelegatedToP037 => "delegated_to_p037",
+        DelegatedToP076 => "delegated_to_p076",
+        Hold => "hold",
+        ClearPermanentHold => "clear_permanent_hold",
     }
+    as_str(&self);
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum P080RunningTruth {
-    Useful,
-    WarmupPending,
-    StaleSuspected,
-    NeedsOperator,
-    NeedsEffectReconciliation,
-    StaleRepaired,
-    Unknown,
-}
-
-impl P080RunningTruth {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Useful => "useful",
-            Self::WarmupPending => "warmup_pending",
-            Self::StaleSuspected => "stale_suspected",
-            Self::NeedsOperator => "needs_operator",
-            Self::NeedsEffectReconciliation => "needs_effect_reconciliation",
-            Self::StaleRepaired => "stale_repaired",
-            Self::Unknown => "unknown",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum P080HoldReason {
+        None => "none",
+        CooldownActive => "cooldown_active",
+        PermanentHoldActive => "permanent_hold_active",
+        AmbiguousOwner => "ambiguous_owner",
+        SideEffectDriftUnsafe => "side_effect_drift_unsafe",
+        DependencyReadFailure => "dependency_read_failure",
+        GatewaySaturated => "gateway_saturated",
+        LiveDisable => "live_disable",
+        WarmupPending => "warmup_pending",
+        RolloutDisabled => "rollout_disabled",
+        Unknown => "unknown",
     }
+    as_str(&self);
 }
 
-impl std::fmt::Display for P080RunningTruth {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum P080Decision {
+        Diagnosed => "diagnosed",
+        Repaired => "repaired",
+        Held => "held",
+        RaceAborted => "race_aborted",
+        Delegated => "delegated",
+        Cleared => "cleared",
+        AlreadyCleared => "already_cleared",
+        Rejected => "rejected",
     }
+    as_str(&self);
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum P080RepairAction {
-    None,
-    DiagnoseOnly,
-    AcpSessionReset,
-    SchedulerLeaseReclaim,
-    HelperReap,
-    DelegatedToP037,
-    DelegatedToP076,
-    Hold,
-    ClearPermanentHold,
-}
-
-impl P080RepairAction {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::DiagnoseOnly => "diagnose_only",
-            Self::AcpSessionReset => "acp_session_reset",
-            Self::SchedulerLeaseReclaim => "scheduler_lease_reclaim",
-            Self::HelperReap => "helper_reap",
-            Self::DelegatedToP037 => "delegated_to_p037",
-            Self::DelegatedToP076 => "delegated_to_p076",
-            Self::Hold => "hold",
-            Self::ClearPermanentHold => "clear_permanent_hold",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum P080SideEffectStatus {
+        NotApplicable => "not_applicable",
+        RetrySafe => "retry_safe",
+        Unsafe => "unsafe",
+        Unknown => "unknown",
     }
+    as_str(&self);
 }
 
-impl std::fmt::Display for P080RepairAction {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum P080RolloutDisablement {
+        None => "none",
+        PhaseNotReached => "phase_not_reached",
+        ClassDisabled => "class_disabled",
+        LiveDisabled => "live_disabled",
     }
+    as_str(&self);
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum P080HoldReason {
-    None,
-    CooldownActive,
-    PermanentHoldActive,
-    AmbiguousOwner,
-    SideEffectDriftUnsafe,
-    DependencyReadFailure,
-    GatewaySaturated,
-    LiveDisable,
-    WarmupPending,
-    RolloutDisabled,
-    Unknown,
-}
-
-impl P080HoldReason {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::CooldownActive => "cooldown_active",
-            Self::PermanentHoldActive => "permanent_hold_active",
-            Self::AmbiguousOwner => "ambiguous_owner",
-            Self::SideEffectDriftUnsafe => "side_effect_drift_unsafe",
-            Self::DependencyReadFailure => "dependency_read_failure",
-            Self::GatewaySaturated => "gateway_saturated",
-            Self::LiveDisable => "live_disable",
-            Self::WarmupPending => "warmup_pending",
-            Self::RolloutDisabled => "rollout_disabled",
-            Self::Unknown => "unknown",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum P080ProjectionIntegrity {
+        Valid => "valid",
+        Stale => "stale",
+        TamperDetected => "tamper_detected",
     }
+    as_str(&self);
 }
 
-impl std::fmt::Display for P080HoldReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum P080ExecutorReregistrationState {
+        Expected => "expected",
+        Seen => "seen",
+        Missing => "missing",
+        Stale => "stale",
+        Recovered => "recovered",
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum P080Decision {
-    Diagnosed,
-    Repaired,
-    Held,
-    RaceAborted,
-    Delegated,
-    Cleared,
-    AlreadyCleared,
-    Rejected,
-}
-
-impl P080Decision {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Diagnosed => "diagnosed",
-            Self::Repaired => "repaired",
-            Self::Held => "held",
-            Self::RaceAborted => "race_aborted",
-            Self::Delegated => "delegated",
-            Self::Cleared => "cleared",
-            Self::AlreadyCleared => "already_cleared",
-            Self::Rejected => "rejected",
-        }
-    }
-}
-
-impl std::fmt::Display for P080Decision {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum P080SideEffectStatus {
-    NotApplicable,
-    RetrySafe,
-    Unsafe,
-    Unknown,
-}
-
-impl P080SideEffectStatus {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::NotApplicable => "not_applicable",
-            Self::RetrySafe => "retry_safe",
-            Self::Unsafe => "unsafe",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-impl std::fmt::Display for P080SideEffectStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum P080RolloutDisablement {
-    None,
-    PhaseNotReached,
-    ClassDisabled,
-    LiveDisabled,
-}
-
-impl P080RolloutDisablement {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::PhaseNotReached => "phase_not_reached",
-            Self::ClassDisabled => "class_disabled",
-            Self::LiveDisabled => "live_disabled",
-        }
-    }
-}
-
-impl std::fmt::Display for P080RolloutDisablement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum P080ProjectionIntegrity {
-    Valid,
-    Stale,
-    TamperDetected,
-}
-
-impl P080ProjectionIntegrity {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Valid => "valid",
-            Self::Stale => "stale",
-            Self::TamperDetected => "tamper_detected",
-        }
-    }
-}
-
-impl std::fmt::Display for P080ProjectionIntegrity {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum P080ExecutorReregistrationState {
-    Expected,
-    Seen,
-    Missing,
-    Stale,
-    Recovered,
-}
-
-impl P080ExecutorReregistrationState {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Expected => "expected",
-            Self::Seen => "seen",
-            Self::Missing => "missing",
-            Self::Stale => "stale",
-            Self::Recovered => "recovered",
-        }
-    }
-}
-
-impl std::fmt::Display for P080ExecutorReregistrationState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
+    as_str(&self);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

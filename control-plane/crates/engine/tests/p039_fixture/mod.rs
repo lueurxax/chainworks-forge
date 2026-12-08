@@ -2,8 +2,7 @@ use db::repos::run_continuations::{self as continuations, Continuation, Reservat
 use domain::{ids::RunId, run::DeliveryConfiguration, run_carry_forward::ContentDigest};
 use engine::run_carry_forward::{
     preview::{
-        preview, InputReference, PreparedPlan, PreviewInput, PreviewOutcome, PreviewSelection,
-        PreviewTarget,
+        self as preview_types, preview, InputReference, PreparedPlan, PreviewInput, PreviewOutcome,
     },
     CarryForwardFinalizer, CarryForwardService, PreparationJob, PreparationLane, ServiceConfig,
 };
@@ -18,38 +17,8 @@ use std::{
 };
 use uuid::Uuid;
 
-pub(crate) fn git(root: &Path, args: &[&str]) {
-    let out = Command::new("/usr/bin/git")
-        .current_dir(root)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-pub(crate) fn copy_tree(source: &Path, target: &Path) {
-    fs::create_dir_all(target).unwrap();
-    for item in fs::read_dir(source).unwrap() {
-        let item = item.unwrap();
-        if item.file_type().unwrap().is_dir() {
-            copy_tree(&item.path(), &target.join(item.file_name()));
-        } else {
-            fs::copy(item.path(), target.join(item.file_name())).unwrap();
-        }
-    }
-}
+mod repository;
+pub(crate) use repository::git;
 
 pub(crate) struct Fixture {
     pub(crate) _temp: tempfile::TempDir,
@@ -231,14 +200,21 @@ impl Fixture {
     }
 
     pub(crate) async fn new() -> Self {
-        Self::new_with_storage(None).await
+        Self::new_with_storage(None, None).await
+    }
+
+    pub(crate) async fn with_source_rename(destination: &str) -> Self {
+        Self::new_with_storage(None, Some(destination)).await
     }
 
     pub(crate) async fn sharing_storage(other: &Self) -> Self {
-        Self::new_with_storage(Some((other.pool.clone(), other.owned.clone()))).await
+        Self::new_with_storage(Some((other.pool.clone(), other.owned.clone())), None).await
     }
 
-    async fn new_with_storage(storage: Option<(SqlitePool, PathBuf)>) -> Self {
+    async fn new_with_storage(
+        storage: Option<(SqlitePool, PathBuf)>,
+        source_rename: Option<&str>,
+    ) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(temp.path()).unwrap();
         let root = base.join("repo");
@@ -250,44 +226,14 @@ impl Fixture {
         if storage.is_none() {
             fs::create_dir(&owned).unwrap();
         }
-        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        copy_tree(&repo.join("examples/agents"), &root.join("examples/agents"));
-        fs::create_dir_all(root.join("examples/workflows")).unwrap();
-        let original = fs::read_to_string(repo.join("examples/workflows/workflow.yaml")).unwrap();
-        let workflow = root.join("examples/workflows/current.yaml");
-        fs::write(&workflow, &original).unwrap();
-        let catalog = root.join("examples/agents/agents.yaml");
-        let old = workflow::compiler::compile_for_new_run_v1(
-            workflow.to_str().unwrap(),
-            catalog.to_str().unwrap(),
-        )
-        .unwrap()
-        .into_plan();
-        let mut current: Value = serde_yaml::from_str(&original).unwrap();
-        current["blocked_run_continuation"] = json!({
-            "schema_version":"blocked_run_continuation_profile_v1", "profile":"implementation_restart_v1",
-            "review_state":"state_4_proposal_reviewed", "approval_state":"state_6_implementation_approval",
-            "preparation_state":"state_7_implementation_started", "proposal_input":"proposal_current",
-            "preparation_task":"freeze_approved_proposal_and_prepare_worktree"
-        });
-        fs::write(&workflow, serde_yaml::to_string(&current).unwrap()).unwrap();
+        let (old, catalog) = repository::install_restart_workflow(&root);
         fs::write(root.join(".gitignore"), ".chainworks/\n").unwrap();
         fs::write(root.join("product.txt"), "base\n").unwrap();
-        git(&root, &["init", "-q"]);
-        git(&root, &["add", "."]);
-        git(
-            &root,
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "commit",
-                "-qm",
-                "base",
-            ],
-        );
+        repository::commit_fixture_base(&root, "base");
         fs::write(root.join("product.txt"), "dirty source\n").unwrap();
+        if let Some(destination) = source_rename {
+            fs::rename(root.join("product.txt"), root.join(destination)).unwrap();
+        }
         let pool = if let Some((pool, _)) = storage {
             pool
         } else {
@@ -344,25 +290,12 @@ impl Fixture {
         sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_6_implementation_approval','granted','2026-09-19T00:00:00Z','2026-09-19T01:00:00Z')")
             .bind(Uuid::new_v4().to_string()).bind(run.to_string()).execute(&pool).await.unwrap();
         let seed_id = Uuid::new_v4();
-        let input = PreviewInput {
-            source_run_id: run,
-            target: PreviewTarget {
-                workflow_yaml_path: "examples/workflows/current.yaml".into(),
-                agent_catalog_yaml_path: "examples/agents/agents.yaml".into(),
-                expected_workflow_snapshot_hash: None,
-                expected_catalog_snapshot_hash: None,
-                delivery_configuration_json: serde_json::to_string(&delivery).unwrap(),
-            },
-            selection: PreviewSelection {
-                proposal_input: InputReference::Artifact { id: seed_id },
-                reference_inputs: vec![],
-                include_dirty_work: true,
-                excluded_workspace_paths: BTreeMap::new(),
-            },
-            profile: "implementation_restart_v1".into(),
-            cursor: None,
-            limit: Some(2),
-        };
+        let input = repository::preview_input(
+            run,
+            serde_json::to_string(&delivery).unwrap(),
+            InputReference::Artifact { id: seed_id },
+            Some(2),
+        );
         let f = Self {
             _temp: temp,
             root,
@@ -411,6 +344,10 @@ impl Fixture {
             .bind(hex(&ContentDigest::of(bytes))).bind(bytes.len() as i64).execute(&self.pool).await.unwrap();
     }
 
+    pub(crate) async fn operation(&self, id: &str) -> Continuation {
+        continuations::find(&self.pool, id).await.unwrap().unwrap()
+    }
+
     pub(crate) async fn plan(&self) -> PreparedPlan {
         match preview(&self.pool, self.input.clone()).await.unwrap() {
             PreviewOutcome::Page { prepared, .. } => prepared,
@@ -456,6 +393,17 @@ impl Fixture {
         lane.shutdown().await.unwrap();
         result
     }
+}
+
+pub(crate) fn input_by_role(
+    manifest: &engine::run_carry_forward::ManifestV1,
+    role: domain::run_carry_forward::EntryRole,
+) -> &db::repos::run_continuation_inputs::PreparedInput {
+    manifest
+        .inputs
+        .iter()
+        .find(|input| input.role == role)
+        .unwrap()
 }
 
 pub(crate) fn hex(digest: &ContentDigest) -> &str {

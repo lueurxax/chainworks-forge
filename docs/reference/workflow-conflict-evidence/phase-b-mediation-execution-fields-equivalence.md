@@ -5,7 +5,7 @@
 | Retained historical alias | `proposal-017` |
 | Schema migration of record | `control-plane/crates/db/migrations/029_p017_nullable_mediation_stage_execution.sql` (retained historical alias) |
 | CHECK constraint of record | `control-plane/crates/db/migrations/029_p017_nullable_mediation_stage_execution.sql:42-46` (retained historical alias) |
-| Equivalence test | `control-plane/crates/engine/tests/integration.rs::p017_mediation_execution_fields_equivalence` (retained historical alias) |
+| Equivalence test | `control-plane/crates/engine/tests/integration/workflow_conflicts.rs::p017_mediation_execution_fields_equivalence` (retained historical alias) |
 
 ## Recorded Design Decision
 
@@ -91,7 +91,7 @@ without behavior delta. We document it here instead.
 ## What we proved
 
 The integration test `p017_mediation_execution_fields_equivalence` (retained historical alias, in
-`control-plane/crates/engine/tests/integration.rs`) constructs:
+`control-plane/crates/engine/tests/integration/workflow_conflicts.rs`) constructs:
 
 - A stage-owned `agent_executions` row.
 - A mediation-owned `agent_executions` row.

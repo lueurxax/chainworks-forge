@@ -576,11 +576,9 @@ mod tests {
                 id: idea_id,
                 title: "Test idea".into(),
                 body: "body".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: IdeaStatus::Active,
                 created_at: Utc::now(),
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await
@@ -594,32 +592,8 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
             current_state: Some(state_id.into()),
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         };
         runs::insert(&pool, &run).await.unwrap();
 
@@ -634,17 +608,9 @@ mod tests {
                 status: StageStatus::Completed,
                 iteration: 50,
                 attempt_number: 1,
-                settlement_kind: None,
                 started_at: Utc::now(),
                 completed_at: Some(Utc::now()),
-                owner_agent: None,
-                provider: None,
-                model: None,
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
+                ..crate::test_records::stage_execution()
             },
         )
         .await
@@ -678,23 +644,16 @@ mod tests {
             ),
             run_id: run_id.to_string(),
             stage_execution_id: Some(completed_stage_id.to_string()),
-            lineage_id: None,
             current_state_id: state_id.into(),
             reason,
             operator_label: "No declarative workflow transition matched".into(),
             status: WorkflowConflictStatus::OperatorConfirmationRequired,
             candidate_transitions: candidates,
             candidate_transition_hash: candidate_hash,
-            advisory_evidence_refs: Vec::new(),
-            lead_agent_id: None,
-            mediation_record_id: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
-            resolved_at: None,
-            superseded_by_conflict_id: None,
-            resolution_record_json: None,
-            terminal_failure_reason: None,
             diagnostic_redaction_tier: "operator_safe".into(),
+            ..crate::test_records::workflow_conflict()
         };
         let conflict_id = conflict.conflict_id.clone();
         workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)

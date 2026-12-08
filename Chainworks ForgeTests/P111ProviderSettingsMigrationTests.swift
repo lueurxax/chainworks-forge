@@ -229,7 +229,7 @@ struct P111ProviderSettingsMigrationTests {
     func importRemovesOnlyRetiredSecretPlaceholdersAndExportsVersionTwo(version: Int) throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let configurationStore = AppConfigurationStore(
+        let configurationStore = try SettingsPackageConfigurationFixture(
             fileURL: directory.appendingPathComponent("app-configuration.json")
         )
         let providerStore = ProviderSettingsStore(
@@ -237,7 +237,8 @@ struct P111ProviderSettingsMigrationTests {
         )
         var credentials: [String: String] = [:]
         let transfer = SettingsTransferService(
-            appConfigurationStore: configurationStore,
+            readConfiguration: { configurationStore.configuration },
+            applyConfiguration: { configurationStore.replace(with: $0) },
             providerSettingsStore: providerStore,
             credentialValue: { credentials[$0] }
         )
@@ -369,11 +370,12 @@ struct P111ProviderSettingsMigrationTests {
         let originalSettings = providerStore.settings
         let originalProviderBytes = try Data(contentsOf: providerURL)
         let configurationURL = directory.appendingPathComponent("app-configuration.json")
-        let configurationStore = AppConfigurationStore(fileURL: configurationURL)
+        let configurationStore = try SettingsPackageConfigurationFixture(fileURL: configurationURL)
         let originalConfiguration = configurationStore.configuration
         let originalConfigurationBytes = try Data(contentsOf: configurationURL)
         let transfer = SettingsTransferService(
-            appConfigurationStore: configurationStore,
+            readConfiguration: { configurationStore.configuration },
+            applyConfiguration: { configurationStore.replace(with: $0) },
             providerSettingsStore: providerStore,
             credentialValue: { _ in nil }
         )
@@ -431,5 +433,35 @@ struct P111ProviderSettingsMigrationTests {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+}
+
+
+@MainActor
+private final class SettingsPackageConfigurationFixture {
+    private let fileURL: URL
+    private(set) var configuration: AppConfiguration
+
+    init(fileURL: URL) throws {
+        self.fileURL = fileURL
+        configuration = AppConfiguration.seededDefault()
+        try persist(configuration)
+    }
+
+    func replace(with value: AppConfiguration) {
+        do {
+            try persist(value)
+            configuration = value
+        } catch {
+            Issue.record("Could not persist settings-package configuration fixture: \(error)")
+        }
+    }
+
+    private func persist(_ value: AppConfiguration) throws {
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(value).write(to: fileURL, options: .atomic)
     }
 }

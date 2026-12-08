@@ -191,6 +191,7 @@ fn symlinked_package_parent_or_metadata_cannot_escape_root() {
     let outside = tempfile::tempdir().unwrap();
     let external = bundle(outside.path(), "External.xcodeproj");
     symlink(&external, temp.path().join("Link.xcodeproj")).unwrap();
+    assert!(TrustedProject::resolve(root(temp.path()), None, 501).is_err());
     symlink(outside.path(), temp.path().join("nested")).unwrap();
     let internal = bundle(temp.path(), "Internal.xcodeproj");
     fs::remove_file(internal.join("project.pbxproj")).unwrap();

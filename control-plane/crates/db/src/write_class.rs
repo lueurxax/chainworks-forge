@@ -382,6 +382,10 @@ pub const METRIC_EVIDENCE_METADATA_CONFLICT_TOTAL: &str = "evidence_metadata_con
 pub const METRIC_LANE_STARVATION_TOTAL: &str = "lane_starvation_total";
 
 #[cfg(test)]
+#[path = "../tests/fixtures/write_operation.rs"]
+pub(crate) mod write_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -464,17 +468,8 @@ mod tests {
     #[test]
     fn write_operation_validate_deadline_exceeds_policy() {
         let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_barrier",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
             deadline: Duration::from_millis(15_000), // exceeds 5_000 ms policy
-            deadline_reason: None,
-            idempotency_key: "key".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
+            ..write_fixture::operation(WriteClass::A, "test_barrier", "key")
         };
         let result = op.validate();
         assert!(result.is_err());
@@ -488,17 +483,8 @@ mod tests {
     #[test]
     fn write_operation_validate_class_a_within_policy() {
         let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_barrier",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
             deadline: Duration::from_millis(2000), // within policy
-            deadline_reason: None,
-            idempotency_key: "key".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
+            ..write_fixture::operation(WriteClass::A, "test_barrier", "key")
         };
         assert!(op.validate().is_ok());
     }
@@ -506,17 +492,8 @@ mod tests {
     #[test]
     fn write_operation_validate_class_a_at_max_policy() {
         let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_barrier",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
             deadline: WriteClass::MAX_CLASS_A_DEADLINE,
-            deadline_reason: None,
-            idempotency_key: "key".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
+            ..write_fixture::operation(WriteClass::A, "test_barrier", "key")
         };
         // Exactly at the limit is allowed (policy is strictly >).
         assert!(op.validate().is_ok());
@@ -525,17 +502,9 @@ mod tests {
     #[test]
     fn write_operation_validate_class_a_extended_deadline_with_reason_is_allowed() {
         let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_long_barrier",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
             deadline: Duration::from_millis(10_000), // exceeds cap but reason provided
             deadline_reason: Some("multi-stage migration requiring extended durable window"),
-            idempotency_key: "key".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
+            ..write_fixture::operation(WriteClass::A, "test_long_barrier", "key")
         };
         // With deadline_reason, the extended deadline is allowed (P075 §deadlines.caller_override).
         assert!(
@@ -547,19 +516,7 @@ mod tests {
     #[test]
     fn write_operation_validate_rejects_idempotency_key_over_1024_bytes() {
         let long_key = "a".repeat(1025);
-        let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_op",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
-            deadline: WriteClass::A.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: long_key,
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
-        };
+        let op = write_fixture::operation(WriteClass::A, "test_op", long_key);
         assert!(
             matches!(
                 op.validate(),
@@ -575,19 +532,7 @@ mod tests {
     #[test]
     fn write_operation_validate_accepts_idempotency_key_at_1024_bytes() {
         let key_1024 = "a".repeat(1024);
-        let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_op",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
-            deadline: WriteClass::A.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: key_1024,
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
-        };
+        let op = write_fixture::operation(WriteClass::A, "test_op", key_1024);
         assert!(
             op.validate().is_ok(),
             "idempotency_key at exactly 1024 bytes must pass"
@@ -596,19 +541,7 @@ mod tests {
 
     #[test]
     fn write_operation_validate_rejects_nul_in_idempotency_key() {
-        let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_op",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
-            deadline: WriteClass::A.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/stage\x00/key".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
-        };
+        let op = write_fixture::operation(WriteClass::A, "test_op", "run-1/stage\x00/key");
         assert!(
             matches!(
                 op.validate(),
@@ -623,19 +556,7 @@ mod tests {
 
     #[test]
     fn write_operation_validate_rejects_newline_in_idempotency_key() {
-        let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_op",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
-            deadline: WriteClass::A.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/stage\n/injection".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
-        };
+        let op = write_fixture::operation(WriteClass::A, "test_op", "run-1/stage\n/injection");
         assert!(
             matches!(
                 op.validate(),
@@ -650,19 +571,11 @@ mod tests {
 
     #[test]
     fn write_operation_validate_accepts_clean_idempotency_key() {
-        let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_op",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
-            deadline: WriteClass::A.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/stage-1/agent-1/transcript-001".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
-        };
+        let op = write_fixture::operation(
+            WriteClass::A,
+            "test_op",
+            "run-1/stage-1/agent-1/transcript-001",
+        );
         assert!(
             op.validate().is_ok(),
             "clean idempotency_key must pass validation"
@@ -683,19 +596,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     fn make_class_a_op() -> WriteOperation {
-        WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_barrier",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
-            deadline: WriteClass::A.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/barrier-1".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
-        }
+        write_fixture::operation(WriteClass::A, "test_barrier", "run-1/barrier-1")
     }
 
     #[test]
@@ -741,17 +642,8 @@ mod tests {
     #[test]
     fn validate_rejects_class_c_in_coalesced_projection_lane() {
         let op = WriteOperation {
-            class: WriteClass::C,
             lane: WriteLane::CoalescedProjection,
-            operation_name: "test_c_in_b_lane",
-            expected_rows: 1,
-            batchable: false,
-            barrier: false,
-            deadline: WriteClass::C.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/path-1".to_string(),
-            replay_policy: ReplayPolicy::ChecksumIdempotent,
-            observed_at: None,
+            ..write_fixture::operation(WriteClass::C, "test_c_in_b_lane", "run-1/path-1")
         };
         let result = op.validate();
         assert!(
@@ -803,17 +695,12 @@ mod tests {
     #[test]
     fn validate_rejects_class_b_with_natural_key_replay() {
         let op = WriteOperation {
-            class: WriteClass::B,
-            lane: WriteLane::CoalescedProjection,
-            operation_name: "test_b_wrong_replay",
-            expected_rows: 1,
-            batchable: true,
-            barrier: false,
-            deadline: WriteClass::B.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/surface-1/proj-1".to_string(),
             replay_policy: ReplayPolicy::NaturalKey, // wrong for Class B
-            observed_at: None,
+            ..write_fixture::operation(
+                WriteClass::B,
+                "test_b_wrong_replay",
+                "run-1/surface-1/proj-1",
+            )
         };
         assert!(
             matches!(
@@ -830,17 +717,12 @@ mod tests {
     #[test]
     fn validate_rejects_class_c_with_telemetry_merge_replay() {
         let op = WriteOperation {
-            class: WriteClass::C,
-            lane: WriteLane::EvidenceMetadata,
-            operation_name: "test_c_wrong_replay",
-            expected_rows: 1,
-            batchable: false,
-            barrier: false,
-            deadline: WriteClass::C.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/evidence/ts.jsonl".to_string(),
             replay_policy: ReplayPolicy::TelemetryMerge, // wrong for Class C
-            observed_at: None,
+            ..write_fixture::operation(
+                WriteClass::C,
+                "test_c_wrong_replay",
+                "run-1/evidence/ts.jsonl",
+            )
         };
         assert!(
             matches!(
@@ -856,19 +738,11 @@ mod tests {
 
     #[test]
     fn validate_accepts_class_c_with_checksum_idempotent_replay() {
-        let op = WriteOperation {
-            class: WriteClass::C,
-            lane: WriteLane::EvidenceMetadata,
-            operation_name: "test_c_correct_replay",
-            expected_rows: 1,
-            batchable: false,
-            barrier: false,
-            deadline: WriteClass::C.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/evidence/ts.jsonl".to_string(),
-            replay_policy: ReplayPolicy::ChecksumIdempotent,
-            observed_at: None,
-        };
+        let op = write_fixture::operation(
+            WriteClass::C,
+            "test_c_correct_replay",
+            "run-1/evidence/ts.jsonl",
+        );
         assert!(
             op.validate().is_ok(),
             "Class C with ChecksumIdempotent must pass"
@@ -878,17 +752,8 @@ mod tests {
     #[test]
     fn validate_accepts_class_d_with_telemetry_merge_replay() {
         let op = WriteOperation {
-            class: WriteClass::D,
-            lane: WriteLane::TelemetryRollup,
-            operation_name: "test_d_telemetry",
-            expected_rows: 1,
             batchable: true,
-            barrier: false,
-            deadline: WriteClass::D.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "metric-bucket-1".to_string(),
-            replay_policy: ReplayPolicy::TelemetryMerge,
-            observed_at: None,
+            ..write_fixture::operation(WriteClass::D, "test_d_telemetry", "metric-bucket-1")
         };
         assert!(
             op.validate().is_ok(),
@@ -900,17 +765,8 @@ mod tests {
     fn validate_accepts_class_a_projection_invalidation_lane() {
         // ProjectionInvalidation accepts both Class A and Class B.
         let op = WriteOperation {
-            class: WriteClass::A,
             lane: WriteLane::ProjectionInvalidation,
-            operation_name: "test_a_proj_inv",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
-            deadline: WriteClass::A.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/proj-inv-1".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
+            ..write_fixture::operation(WriteClass::A, "test_a_proj_inv", "run-1/proj-inv-1")
         };
         assert!(
             op.validate().is_ok(),
@@ -921,17 +777,9 @@ mod tests {
     #[test]
     fn validate_accepts_class_b_projection_invalidation_lane() {
         let op = WriteOperation {
-            class: WriteClass::B,
             lane: WriteLane::ProjectionInvalidation,
-            operation_name: "test_b_proj_inv",
-            expected_rows: 1,
-            batchable: true,
-            barrier: false,
-            deadline: WriteClass::B.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/surface-1/proj-1".to_string(),
-            replay_policy: ReplayPolicy::LastWriterWins,
             observed_at: Some(12345),
+            ..write_fixture::operation(WriteClass::B, "test_b_proj_inv", "run-1/surface-1/proj-1")
         };
         assert!(
             op.validate().is_ok(),

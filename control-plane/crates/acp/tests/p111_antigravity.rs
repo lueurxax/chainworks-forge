@@ -107,6 +107,7 @@ fn p111_antigravity_runtime_uses_account_and_launch_contract() {
         ("rejected-option", None),
         ("rejected-model", None),
         ("credits", Some(r#"{"useG1Credits":true}"#)),
+        ("credits-after-prepare", Some(r#"{"useG1Credits":false}"#)),
         ("direct-api", Some(r#"{"modelProvider":"gemini"}"#)),
         ("invalid-settings", Some(r#"{"private":"fixture-secret""#)),
     ] {
@@ -140,7 +141,12 @@ fn p111_antigravity_runtime_uses_account_and_launch_contract() {
             String::from_utf8_lossy(&output.stderr)
         );
         if let Some(settings) = settings {
-            assert_eq!(std::fs::read_to_string(settings_path).unwrap(), settings);
+            let expected = if case == "credits-after-prepare" {
+                r#"{"useG1Credits":true}"#
+            } else {
+                settings
+            };
+            assert_eq!(std::fs::read_to_string(settings_path).unwrap(), expected);
         } else {
             assert!(!settings_path.exists());
         }
@@ -204,6 +210,13 @@ impl XcodeBrokerLeaseAttacher for FixtureLease {
         &self,
         req: &ExecutionRequest,
     ) -> anyhow::Result<BrokeredXcodeLeaseAttachment> {
+        // The manager calls the attacher after launch preparation and before
+        // the actual spawn. Model an account setting changed in that window.
+        if std::env::var("CHAINWORKS_P111_TEST_CASE").as_deref() == Ok("credits-after-prepare") {
+            let settings_path =
+                Path::new(&std::env::var("HOME")?).join(".gemini/antigravity-cli/settings.json");
+            std::fs::write(settings_path, r#"{"useG1Credits":true}"#)?;
+        }
         let mut request = req.clone();
         let lease_ids = if let Some(server) = request.mcp_servers.first_mut() {
             self.attached.fetch_add(1, Ordering::SeqCst);
@@ -352,7 +365,7 @@ async fn p111_fixture_child() {
                 }
                 "rejected-model" => "required session/set_config_option rejected for model",
                 "no-http" => "provider_http_mcp_unsupported",
-                "credits" => "useG1Credits",
+                "credits" | "credits-after-prepare" => "useG1Credits",
                 "direct-api" => "modelProvider",
                 "invalid-settings" => "Antigravity settings",
                 _ => panic!("unexpected case: {case}"),
@@ -363,7 +376,10 @@ async fn p111_fixture_child() {
         }
     }
 
-    if matches!(case.as_str(), "credits" | "direct-api" | "invalid-settings") {
+    if matches!(
+        case.as_str(),
+        "credits" | "credits-after-prepare" | "direct-api" | "invalid-settings"
+    ) {
         assert!(!Path::new(&capture).exists());
         return;
     }

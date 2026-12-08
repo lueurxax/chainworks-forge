@@ -100,15 +100,18 @@ impl AsRef<str> for SideEffectSettlementId {
 
 // ── EffectKind ───────────────────────────────────────────────────────────────
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EffectKind {
-    GitCommit,
-    GitPush,
-    BuildArchive,
-    ConnectUpload,
-    TagCreate,
-    ArtifactPublish,
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum EffectKind {
+        GitCommit => "git_commit",
+        GitPush => "git_push",
+        BuildArchive => "build_archive",
+        ConnectUpload => "connect_upload",
+        TagCreate => "tag_create",
+        ArtifactPublish => "artifact_publish",
+    }
+    parse_error("unknown EffectKind: ");
 }
 
 impl EffectKind {
@@ -143,29 +146,22 @@ impl EffectKind {
     }
 }
 
-crate::enum_text::impl_text_codec! {
-    EffectKind, "unknown EffectKind: ";
-    GitCommit => "git_commit",
-    GitPush => "git_push",
-    BuildArchive => "build_archive",
-    ConnectUpload => "connect_upload",
-    TagCreate => "tag_create",
-    ArtifactPublish => "artifact_publish",
-}
-
 // ── SideEffectStatus ─────────────────────────────────────────────────────────
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SideEffectStatus {
-    Prepared,
-    Executing,
-    ExternallyObserved,
-    NeedsReconciliation,
-    Settled,
-    Reconciled,
-    Conflict,
-    Unrecoverable,
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SideEffectStatus {
+        Prepared => "prepared",
+        Executing => "executing",
+        ExternallyObserved => "externally_observed",
+        NeedsReconciliation => "needs_reconciliation",
+        Settled => "settled",
+        Reconciled => "reconciled",
+        Conflict => "conflict",
+        Unrecoverable => "unrecoverable",
+    }
+    parse_error("unknown SideEffectStatus: ");
 }
 
 impl SideEffectStatus {
@@ -212,18 +208,6 @@ impl SideEffectStatus {
             _ => false,
         }
     }
-}
-
-crate::enum_text::impl_text_codec! {
-    SideEffectStatus, "unknown SideEffectStatus: ";
-    Prepared => "prepared",
-    Executing => "executing",
-    ExternallyObserved => "externally_observed",
-    NeedsReconciliation => "needs_reconciliation",
-    Settled => "settled",
-    Reconciled => "reconciled",
-    Conflict => "conflict",
-    Unrecoverable => "unrecoverable",
 }
 
 // ── SideEffect row ───────────────────────────────────────────────────────────
@@ -379,29 +363,17 @@ impl RequiresEffectReconciliationEnvelope {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReconciliationBlockReason {
-    UnresolvedPrepared,
-    UnresolvedExecuting,
-    ExternallyObservedPending,
-    NeedsReconciliation,
-    Conflict,
-    Unrecoverable,
-    LedgerReadbackError,
-}
-
-impl std::fmt::Display for ReconciliationBlockReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UnresolvedPrepared => write!(f, "unresolved_prepared"),
-            Self::UnresolvedExecuting => write!(f, "unresolved_executing"),
-            Self::ExternallyObservedPending => write!(f, "externally_observed_pending"),
-            Self::NeedsReconciliation => write!(f, "needs_reconciliation"),
-            Self::Conflict => write!(f, "conflict"),
-            Self::Unrecoverable => write!(f, "unrecoverable"),
-            Self::LedgerReadbackError => write!(f, "ledger_readback_error"),
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ReconciliationBlockReason {
+        UnresolvedPrepared => "unresolved_prepared",
+        UnresolvedExecuting => "unresolved_executing",
+        ExternallyObservedPending => "externally_observed_pending",
+        NeedsReconciliation => "needs_reconciliation",
+        Conflict => "conflict",
+        Unrecoverable => "unrecoverable",
+        LedgerReadbackError => "ledger_readback_error",
     }
 }
 

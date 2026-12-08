@@ -27,31 +27,23 @@ pub const IMPLEMENTATION_CLOSEOUT_INPUTS_ARTIFACT_PATH: &str =
 pub const CLOSEOUT_HANDOFF_STATUS_V1_CONTRACT_ID: &str = "closeout_handoff_status_v1";
 pub const CLOSEOUT_HANDOFF_STATUS_ARTIFACT_PATH: &str = "review/closeout-handoff-status.json";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CloseoutReadinessStatus {
-    Ready,
-    ReadyWithRisks,
-    HandoffRequired,
-    NotReady,
-    Blocked,
-    Invalid,
-    Unknown,
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CloseoutReadinessStatus {
+        Ready => "ready",
+        ReadyWithRisks => "ready_with_risks",
+        HandoffRequired => "handoff_required",
+        NotReady => "not_ready",
+        Blocked => "blocked",
+        Invalid => "invalid",
+        Unknown => "unknown",
+    }
+    as_str(&self);
+    parse_error("unknown CloseoutReadinessStatus: ");
 }
 
 impl CloseoutReadinessStatus {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            CloseoutReadinessStatus::Ready => "ready",
-            CloseoutReadinessStatus::ReadyWithRisks => "ready_with_risks",
-            CloseoutReadinessStatus::HandoffRequired => "handoff_required",
-            CloseoutReadinessStatus::NotReady => "not_ready",
-            CloseoutReadinessStatus::Blocked => "blocked",
-            CloseoutReadinessStatus::Invalid => "invalid",
-            CloseoutReadinessStatus::Unknown => "unknown",
-        }
-    }
-
     /// True for well-formed fail-closed domain statuses per R14.
     /// These ARE valid active generations even though they fail closed.
     pub fn is_fail_closed_domain_status(&self) -> bool {
@@ -64,71 +56,19 @@ impl CloseoutReadinessStatus {
     }
 }
 
-impl std::fmt::Display for CloseoutReadinessStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.as_str())
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CloseoutReadinessDecision {
+        EnterManualRelease => "enter_manual_release",
+        ReturnToCodeRefine => "return_to_code_refine",
+        AwaitNonCodeHandoff => "await_non_code_handoff",
+        AwaitGateDefinition => "await_gate_definition",
+        AwaitOperatorDecision => "await_operator_decision",
+        BlockWithEvidence => "block_with_evidence",
     }
-}
-
-impl std::str::FromStr for CloseoutReadinessStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "ready" => Ok(CloseoutReadinessStatus::Ready),
-            "ready_with_risks" => Ok(CloseoutReadinessStatus::ReadyWithRisks),
-            "handoff_required" => Ok(CloseoutReadinessStatus::HandoffRequired),
-            "not_ready" => Ok(CloseoutReadinessStatus::NotReady),
-            "blocked" => Ok(CloseoutReadinessStatus::Blocked),
-            "invalid" => Ok(CloseoutReadinessStatus::Invalid),
-            "unknown" => Ok(CloseoutReadinessStatus::Unknown),
-            other => Err(format!("unknown CloseoutReadinessStatus: {other}")),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CloseoutReadinessDecision {
-    EnterManualRelease,
-    ReturnToCodeRefine,
-    AwaitNonCodeHandoff,
-    AwaitGateDefinition,
-    AwaitOperatorDecision,
-    BlockWithEvidence,
-}
-
-impl CloseoutReadinessDecision {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            CloseoutReadinessDecision::EnterManualRelease => "enter_manual_release",
-            CloseoutReadinessDecision::ReturnToCodeRefine => "return_to_code_refine",
-            CloseoutReadinessDecision::AwaitNonCodeHandoff => "await_non_code_handoff",
-            CloseoutReadinessDecision::AwaitGateDefinition => "await_gate_definition",
-            CloseoutReadinessDecision::AwaitOperatorDecision => "await_operator_decision",
-            CloseoutReadinessDecision::BlockWithEvidence => "block_with_evidence",
-        }
-    }
-}
-
-impl std::fmt::Display for CloseoutReadinessDecision {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.as_str())
-    }
-}
-
-impl std::str::FromStr for CloseoutReadinessDecision {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "enter_manual_release" => Ok(CloseoutReadinessDecision::EnterManualRelease),
-            "return_to_code_refine" => Ok(CloseoutReadinessDecision::ReturnToCodeRefine),
-            "await_non_code_handoff" => Ok(CloseoutReadinessDecision::AwaitNonCodeHandoff),
-            "await_gate_definition" => Ok(CloseoutReadinessDecision::AwaitGateDefinition),
-            "await_operator_decision" => Ok(CloseoutReadinessDecision::AwaitOperatorDecision),
-            "block_with_evidence" => Ok(CloseoutReadinessDecision::BlockWithEvidence),
-            other => Err(format!("unknown CloseoutReadinessDecision: {other}")),
-        }
-    }
+    as_str(&self);
+    parse_error("unknown CloseoutReadinessDecision: ");
 }
 
 /// Fingerprint composition per R14 §architecture.fingerprint.

@@ -5,62 +5,36 @@ use serde::{Deserialize, Serialize};
 // Top-level status enum (api-contract-r2-001)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OutputContractRepairStatus {
-    NotAttempted,
-    InProgress,
-    Recovered,
-    Blocked,
-    Skipped,
-    Cancelled,
-    Failed,
-}
-
-impl std::fmt::Display for OutputContractRepairStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::NotAttempted => "not_attempted",
-            Self::InProgress => "in_progress",
-            Self::Recovered => "recovered",
-            Self::Blocked => "blocked",
-            Self::Skipped => "skipped",
-            Self::Cancelled => "cancelled",
-            Self::Failed => "failed",
-        };
-        write!(f, "{s}")
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum OutputContractRepairStatus {
+        NotAttempted => "not_attempted",
+        InProgress => "in_progress",
+        Recovered => "recovered",
+        Blocked => "blocked",
+        Skipped => "skipped",
+        Cancelled => "cancelled",
+        Failed => "failed",
     }
-}
-
-impl std::str::FromStr for OutputContractRepairStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "not_attempted" => Ok(Self::NotAttempted),
-            "in_progress" => Ok(Self::InProgress),
-            "recovered" => Ok(Self::Recovered),
-            "blocked" => Ok(Self::Blocked),
-            "skipped" => Ok(Self::Skipped),
-            "cancelled" => Ok(Self::Cancelled),
-            "failed" => Ok(Self::Failed),
-            other => Err(format!("Unknown OutputContractRepairStatus: {other}")),
-        }
-    }
+    parse_error("Unknown OutputContractRepairStatus: ");
 }
 
 // ---------------------------------------------------------------------------
 // Presentation category (macos-r3-001)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PresentationCategory {
-    Informational,
-    Recovered,
-    Blocked,
-    Skipped,
-    Failed,
-    Cancelled,
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PresentationCategory {
+        Informational => "informational",
+        Recovered => "recovered",
+        Blocked => "blocked",
+        Skipped => "skipped",
+        Failed => "failed",
+        Cancelled => "cancelled",
+    }
 }
 
 impl PresentationCategory {
@@ -78,62 +52,22 @@ impl PresentationCategory {
     }
 }
 
-impl std::fmt::Display for PresentationCategory {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::Informational => "informational",
-            Self::Recovered => "recovered",
-            Self::Blocked => "blocked",
-            Self::Skipped => "skipped",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-        };
-        write!(f, "{s}")
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Initial failure classification
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InitialFailureClass {
-    NoOutputProduced,
-    EmptyOutput,
-    MissingRequiredOutputs,
-    InvalidRequiredOutputs,
-    OutputContractMismatch,
-    ProviderModeMismatch,
-}
-
-impl std::fmt::Display for InitialFailureClass {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::NoOutputProduced => "no_output_produced",
-            Self::EmptyOutput => "empty_output",
-            Self::MissingRequiredOutputs => "missing_required_outputs",
-            Self::InvalidRequiredOutputs => "invalid_required_outputs",
-            Self::OutputContractMismatch => "output_contract_mismatch",
-            Self::ProviderModeMismatch => "provider_mode_mismatch",
-        };
-        write!(f, "{s}")
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum InitialFailureClass {
+        NoOutputProduced => "no_output_produced",
+        EmptyOutput => "empty_output",
+        MissingRequiredOutputs => "missing_required_outputs",
+        InvalidRequiredOutputs => "invalid_required_outputs",
+        OutputContractMismatch => "output_contract_mismatch",
+        ProviderModeMismatch => "provider_mode_mismatch",
     }
-}
-
-impl std::str::FromStr for InitialFailureClass {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "no_output_produced" => Ok(Self::NoOutputProduced),
-            "empty_output" => Ok(Self::EmptyOutput),
-            "missing_required_outputs" => Ok(Self::MissingRequiredOutputs),
-            "invalid_required_outputs" => Ok(Self::InvalidRequiredOutputs),
-            "output_contract_mismatch" => Ok(Self::OutputContractMismatch),
-            "provider_mode_mismatch" => Ok(Self::ProviderModeMismatch),
-            other => Err(format!("Unknown InitialFailureClass: {other}")),
-        }
-    }
+    parse_error("Unknown InitialFailureClass: ");
 }
 
 /// Provider-mode mismatch subtypes (closed for v1).
@@ -150,28 +84,16 @@ pub enum ProviderModeMismatchSubtype {
 // Adapter and provider family
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AdapterFamily {
-    Codex,
-    Claude,
-    Junie,
-    Auggie,
-    Antigravity,
-    Fixture,
-}
-
-impl std::fmt::Display for AdapterFamily {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-            Self::Junie => "junie",
-            Self::Auggie => "auggie",
-            Self::Antigravity => "antigravity",
-            Self::Fixture => "fixture",
-        };
-        write!(f, "{s}")
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AdapterFamily {
+        Codex => "codex",
+        Claude => "claude",
+        Antigravity => "antigravity",
+        Junie => "junie",
+        Auggie => "auggie",
+        Fixture => "fixture",
     }
 }
 
@@ -190,50 +112,23 @@ pub enum ProviderFamily {
 // Lease state machine
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LeaseState {
-    Reserved,
-    PromptSent,
-    Settled,
-}
-
-impl std::fmt::Display for LeaseState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::Reserved => "reserved",
-            Self::PromptSent => "prompt_sent",
-            Self::Settled => "settled",
-        };
-        write!(f, "{s}")
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum LeaseState {
+        Reserved => "reserved",
+        PromptSent => "prompt_sent",
+        Settled => "settled",
     }
+    parse_error("Unknown LeaseState: ");
 }
 
-impl std::str::FromStr for LeaseState {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "reserved" => Ok(Self::Reserved),
-            "prompt_sent" => Ok(Self::PromptSent),
-            "settled" => Ok(Self::Settled),
-            other => Err(format!("Unknown LeaseState: {other}")),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LeaseKind {
-    Repair,
-    Fallback,
-}
-
-impl std::fmt::Display for LeaseKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Repair => write!(f, "repair"),
-            Self::Fallback => write!(f, "fallback"),
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum LeaseKind {
+        Repair => "repair",
+        Fallback => "fallback",
     }
 }
 
@@ -252,43 +147,19 @@ pub enum LeaseSettledResult {
     BudgetExhausted,
 }
 
-/// Full reclamation reason vocabulary per approved proposal.
-/// Matches the CHECK constraint in migrations/095_p079_output_contract_repair.sql.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LeaseReclamationReason {
-    TtlExpiredReserved,
-    TtlExpiredPromptSent,
-    Cancellation,
-    Supersession,
-    PrincipalRevoked,
-}
-
-impl std::fmt::Display for LeaseReclamationReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::TtlExpiredReserved => "ttl_expired_reserved",
-            Self::TtlExpiredPromptSent => "ttl_expired_prompt_sent",
-            Self::Cancellation => "cancellation",
-            Self::Supersession => "supersession",
-            Self::PrincipalRevoked => "principal_revoked",
-        };
-        write!(f, "{s}")
+crate::enum_text::impl_text_codec! {
+    /// Full reclamation reason vocabulary per approved proposal.
+    /// Matches the CHECK constraint in migrations/095_p079_output_contract_repair.sql.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum LeaseReclamationReason {
+        TtlExpiredReserved => "ttl_expired_reserved",
+        TtlExpiredPromptSent => "ttl_expired_prompt_sent",
+        Cancellation => "cancellation",
+        Supersession => "supersession",
+        PrincipalRevoked => "principal_revoked",
     }
-}
-
-impl std::str::FromStr for LeaseReclamationReason {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "ttl_expired_reserved" => Ok(Self::TtlExpiredReserved),
-            "ttl_expired_prompt_sent" => Ok(Self::TtlExpiredPromptSent),
-            "cancellation" => Ok(Self::Cancellation),
-            "supersession" => Ok(Self::Supersession),
-            "principal_revoked" => Ok(Self::PrincipalRevoked),
-            other => Err(format!("Unknown LeaseReclamationReason: {other}")),
-        }
-    }
+    parse_error("Unknown LeaseReclamationReason: ");
 }
 
 // ---------------------------------------------------------------------------
@@ -733,6 +604,77 @@ pub const INFRA_RETRY_BACKOFF_MS: u64 = 250;
 pub const PROJECTION_REBUILD_MAX_ATTEMPTS: u32 = 12;
 /// Transcript recovery byte limit.
 pub const MAX_RECOVERY_PAYLOAD_BYTES: usize = 256 * 1024;
+
+// P079-SEC-LOW-002: cap per-field JSON deserialization to prevent resource exhaustion.
+pub fn parse_readback_json(s: &str) -> Option<serde_json::Value> {
+    const MAX_BYTES: usize = 256 * 1024;
+    if s.len() > MAX_BYTES {
+        return None;
+    }
+    serde_json::from_str(s).ok()
+}
+
+// P079-SEC-LOW-001 / SEC-MED-002: reject absolute paths and all traversal forms before
+// returning evidence_artifact_path or provider_plan_evidence paths to callers.
+// Also rejects fully-encoded (%2e%2e, %2f, %5c) AND mixed literal/encoded traversal
+// (e.g. %2e. or .%2e) by validating the percent-decoded form as well (SEC-P079-LOW-001).
+fn percent_decode_ascii(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_ascii_lowercase();
+            let lo = (bytes[i + 2] as char).to_ascii_lowercase();
+            let h = match hi {
+                '0'..='9' => (hi as u8) - b'0',
+                'a'..='f' => (hi as u8) - b'a' + 10,
+                _ => {
+                    out.push(bytes[i] as char);
+                    i += 1;
+                    continue;
+                }
+            };
+            let l = match lo {
+                '0'..='9' => (lo as u8) - b'0',
+                'a'..='f' => (lo as u8) - b'a' + 10,
+                _ => {
+                    out.push(bytes[i] as char);
+                    i += 1;
+                    continue;
+                }
+            };
+            out.push((h << 4 | l) as char);
+            i += 3;
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn path_has_traversal(p: &str) -> bool {
+    p.starts_with('/')
+        || p.starts_with('\\')
+        || p.contains("../")
+        || p.contains("..\\")
+        || p.split('/').any(|c| c == "..")
+        || p.split('\\').any(|c| c == "..")
+}
+
+pub fn safe_evidence_relative_path(path: Option<&str>) -> Option<&str> {
+    path.filter(|p| {
+        let p_lower = p.to_lowercase();
+        // SEC-P079-LOW-001: reject fully URL-encoded traversal sequences.
+        let no_encoded =
+            !p_lower.contains("%2e%2e") && !p_lower.contains("%2f") && !p_lower.contains("%5c");
+        // SEC-P079-LOW-001: also validate the percent-decoded form to catch mixed
+        // literal/encoded traversal such as %2e. or .%2e (e.g. "%2e./etc/passwd").
+        let decoded = percent_decode_ascii(p);
+        !path_has_traversal(p) && no_encoded && !path_has_traversal(&decoded)
+    })
+}
 /// Transcript recovery JSON depth.
 pub const MAX_JSON_DEPTH: u32 = 32;
 /// Transcript recovery chunk scan limit.

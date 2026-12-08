@@ -177,25 +177,15 @@ impl std::str::FromStr for WorkflowConflictStatus {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CandidateTransitionResult {
-    Matched,
-    NotMatched,
-    MissingInput,
-    InvalidExpression,
-    EvaluationError,
-}
-
-impl std::fmt::Display for CandidateTransitionResult {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            CandidateTransitionResult::Matched => "matched",
-            CandidateTransitionResult::NotMatched => "not_matched",
-            CandidateTransitionResult::MissingInput => "missing_input",
-            CandidateTransitionResult::InvalidExpression => "invalid_expression",
-            CandidateTransitionResult::EvaluationError => "evaluation_error",
-        })
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CandidateTransitionResult {
+        Matched => "matched",
+        NotMatched => "not_matched",
+        MissingInput => "missing_input",
+        InvalidExpression => "invalid_expression",
+        EvaluationError => "evaluation_error",
     }
 }
 
@@ -443,23 +433,14 @@ pub struct AdvisoryHintExtraction {
     pub included_in_candidate_transition_hash: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AggregateFieldAuthority {
-    TransitionAuthoritative,
-    AdvisoryOnly,
-    ContradictionBearing,
-    NonAuthoritative,
-}
-
-impl std::fmt::Display for AggregateFieldAuthority {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            AggregateFieldAuthority::TransitionAuthoritative => "transition_authoritative",
-            AggregateFieldAuthority::AdvisoryOnly => "advisory_only",
-            AggregateFieldAuthority::ContradictionBearing => "contradiction_bearing",
-            AggregateFieldAuthority::NonAuthoritative => "non_authoritative",
-        })
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AggregateFieldAuthority {
+        TransitionAuthoritative => "transition_authoritative",
+        AdvisoryOnly => "advisory_only",
+        ContradictionBearing => "contradiction_bearing",
+        NonAuthoritative => "non_authoritative",
     }
 }
 

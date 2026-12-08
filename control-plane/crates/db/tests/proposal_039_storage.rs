@@ -1,13 +1,13 @@
+#[path = "../../../test-support/carry-forward/storage.rs"]
+#[allow(dead_code)]
+mod continuation_fixture;
+#[path = "fixtures/registered_pool.rs"]
+mod registered_pool;
+
 use sqlx::SqlitePool;
 
 async fn pool() -> SqlitePool {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+    let pool = registered_pool::registered_pool().await;
     sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ('00000000-0000-4000-8000-000000000039','Idea','Body','2026-09-20')").execute(&pool).await.unwrap();
     insert_run(&pool, "source", "blocked").await.unwrap();
     pool
@@ -67,10 +67,7 @@ async fn duplicate_source_or_idea_reservation_is_rejected() {
         .is_err());
     assert!(insert_run(&pool, "start-race", "pending").await.is_err());
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuations")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
         1
     );
 }
@@ -117,15 +114,9 @@ async fn fence_cannot_be_released_until_explicit_abort_settles() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("DELETE FROM run_execution_fences")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&pool, "DELETE FROM run_execution_fences");
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT status FROM runs WHERE id='source'")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM runs WHERE id='source'"),
         "blocked"
     );
 }
@@ -148,19 +139,9 @@ async fn stale_step_generation_and_unknown_effects_cannot_authorize_abort() {
 
 #[tokio::test]
 async fn reservation_is_atomic_replays_original_identity_and_never_creates_a_run() {
-    use db::repos::run_continuations::{reserve, Reservation};
+    use db::repos::run_continuations::reserve;
     let pool = pool().await;
-    let request = Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "current policy".into(),
-    };
+    let request = reservation();
     let first = reserve(&pool, &request).await.unwrap();
     let replay = reserve(&pool, &request).await.unwrap();
     assert_eq!(first.operation_id, replay.operation_id);
@@ -188,17 +169,11 @@ async fn reservation_is_atomic_replays_original_identity_and_never_creates_a_run
     );
     cassert_receipt_replay(&receipt);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_execution_fences")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_execution_fences"),
         1
     );
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items WHERE kind='prepare_run_continuation' AND run_id IS NULL").fetch_one(&pool).await.unwrap(), 1);
@@ -265,37 +240,21 @@ async fn abort_command_replays_original_outcome_without_releasing_active_worker(
 
 #[tokio::test]
 async fn canonical_busy_work_prevents_reservation_without_partial_rows() {
-    use db::repos::run_continuations::{reserve, Reservation};
+    use db::repos::run_continuations::reserve;
     let pool = pool().await;
     sqlx::query("INSERT INTO work_items(id,kind,payload_json,run_id,created_at,scheduled_at) VALUES ('work','advance_run','{}','source','now','later')").execute(&pool).await.unwrap();
-    let request = Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "current policy".into(),
-    };
+    let request = reservation();
     assert!(reserve(&pool, &request)
         .await
         .unwrap_err()
         .to_string()
         .contains("source_busy"));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuations")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM command_journal")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
         0
     );
 }
@@ -304,17 +263,7 @@ async fn canonical_busy_work_prevents_reservation_without_partial_rows() {
 async fn preparation_claim_is_single_flight_and_restart_never_repeats_dispatched_step() {
     use db::repos::run_continuations as c;
     let pool = pool().await;
-    let request = c::Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "current policy".into(),
-    };
+    let request = reservation();
     let op = c::reserve(&pool, &request).await.unwrap();
     assert!(c::claim_preparation_for(&pool, "missing")
         .await
@@ -347,17 +296,11 @@ async fn preparation_claim_is_single_flight_and_restart_never_repeats_dispatched
     .await
     .is_err());
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT status FROM run_continuation_steps")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM run_continuation_steps"),
         "unknown"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_execution_fences")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_execution_fences"),
         1
     );
 }
@@ -366,17 +309,7 @@ async fn preparation_claim_is_single_flight_and_restart_never_repeats_dispatched
 async fn abort_revokes_worker_generation_before_any_fence_release() {
     use db::repos::run_continuations as c;
     let pool = pool().await;
-    let request = c::Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "current policy".into(),
-    };
+    let request = reservation();
     let op = c::reserve(&pool, &request).await.unwrap();
     let claim = c::claim_preparation(&pool).await.unwrap().unwrap();
     let abort = c::begin_abort(&pool, &op.operation_id, claim.version)
@@ -406,26 +339,13 @@ async fn abort_revokes_worker_generation_before_any_fence_release() {
         .unwrap();
     c::check_source_guard(&pool, "source").await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT status FROM runs")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM runs"),
         "blocked"
     );
 }
 
 fn reservation() -> db::repos::run_continuations::Reservation {
-    db::repos::run_continuations::Reservation {
-        source_run_id: "source".into(),
-        caller_fingerprint: "operator".into(),
-        caller_request_id: uuid::Uuid::new_v4().to_string(),
-        intent_sha256: "a".repeat(64),
-        plan_ref: "plan.json".into(),
-        plan_sha256: "b".repeat(64),
-        target_ref: "target.json".into(),
-        source_witness_sha256: "c".repeat(64),
-        reason: "current policy".into(),
-    }
+    continuation_fixture::reservation("source".into(), "current policy")
 }
 
 #[tokio::test]
@@ -479,19 +399,15 @@ async fn explicit_reconciliation_records_a_hold_without_retry_or_releasing_unkno
     assert!(after.worker_claimed);
     assert_eq!(after.generation, before.generation);
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT status FROM run_continuation_steps")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM run_continuation_steps"),
         "unknown"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')"
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &pool,
+            "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')",
+        ),
         0
     );
     assert!(c::check_source_guard(&pool, "source").await.is_err());
@@ -503,10 +419,7 @@ async fn ordinary_queue_does_not_claim_preparation_or_stall_other_ideas() {
     db::repos::run_continuations::reserve(&pool, &reservation())
         .await
         .unwrap();
-    sqlx::query("UPDATE work_items SET scheduled_at='2020-01-01T00:00:00Z'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&pool, "UPDATE work_items SET scheduled_at='2020-01-01T00:00:00Z'");
     assert!(db::repos::work_items::claim_next_non_invoke(&pool)
         .await
         .unwrap()
@@ -537,34 +450,14 @@ async fn activation_creates_exactly_one_successor_and_advance_with_historical_so
     )
     .await
     .is_err());
-    c::begin_step(
+    let prepared = continuation_fixture::finish_preparation(
         &pool,
         &op.operation_id,
         claim.generation,
         "materialize",
-        "{}",
-        "owned",
-    )
-    .await
-    .unwrap();
-    c::finish_step(
-        &pool,
-        &op.operation_id,
-        claim.generation,
-        "materialize",
-        &"d".repeat(64),
-    )
-    .await
-    .unwrap();
-    let prepared = c::mark_prepared(
-        &pool,
-        &op.operation_id,
-        claim.generation,
         "manifest.json",
-        &"d".repeat(64),
     )
-    .await
-    .unwrap();
+    .await;
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "e".repeat(64);
     let identity = db::repos::run_continuation_commands::CommandIdentity {
@@ -644,10 +537,7 @@ async fn activation_creates_exactly_one_successor_and_advance_with_historical_so
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT status FROM runs WHERE id='source'")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM runs WHERE id='source'"),
         "blocked"
     );
     assert!(c::check_source_guard(&pool, "source")
@@ -656,10 +546,7 @@ async fn activation_creates_exactly_one_successor_and_advance_with_historical_so
         .to_string()
         .contains("source_continued"));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM approvals")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM approvals"),
         0
     );
 

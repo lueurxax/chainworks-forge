@@ -12,6 +12,9 @@ use db::repos::{
 };
 use db::write_class::WriteLane;
 use db::writer::class_a_operation;
+// boundary-no-op: both transports use the same readback limits, path checks and session mapping.
+use domain::output_contract_repair::{parse_readback_json, safe_evidence_relative_path};
+use domain::session::fresh_provider_process_for_disposition;
 use domain::agent::{AgentExecution, AgentExecutionRuntimeFacts};
 use domain::artifact::Artifact;
 use domain::ids::RunId;
@@ -19,94 +22,6 @@ use domain::xcode_runtime::XcodeRuntimeObservation;
 use engine::command_handler::CommandHandler;
 
 use crate::protocol::McpTool;
-
-fn fresh_provider_process_for_disposition(disposition: Option<&str>) -> Option<bool> {
-    match disposition {
-        Some("reused") => Some(false),
-        Some("fresh")
-        | Some("reused_after_resume")
-        | Some("fresh_after_reset")
-        | Some("fresh_after_invalidation")
-        | Some("fresh_after_budget")
-        | Some("fresh_after_compaction")
-        | Some("fresh_after_transport_error")
-        | Some("fresh_after_timeout")
-        | Some("fresh_session_required")
-        | Some("unverifiable_session_history") => Some(true),
-        Some(_) | None => None,
-    }
-}
-
-// P079-SEC-LOW-002: cap per-field JSON deserialization to prevent resource exhaustion.
-fn p079_parse_json_capped(s: &str) -> Option<serde_json::Value> {
-    const MAX_BYTES: usize = 256 * 1024;
-    if s.len() > MAX_BYTES {
-        return None;
-    }
-    serde_json::from_str(s).ok()
-}
-
-// P079-SEC-LOW-001 / SEC-MED-002: reject absolute paths and all traversal forms before
-// returning evidence_artifact_path or provider_plan_evidence paths to callers.
-// Also rejects fully-encoded (%2e%2e, %2f, %5c) AND mixed literal/encoded traversal
-// (e.g. %2e. or .%2e) by validating the percent-decoded form as well (SEC-P079-LOW-001).
-fn p079_percent_decode_ascii(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_ascii_lowercase();
-            let lo = (bytes[i + 2] as char).to_ascii_lowercase();
-            let h = match hi {
-                '0'..='9' => (hi as u8) - b'0',
-                'a'..='f' => (hi as u8) - b'a' + 10,
-                _ => {
-                    out.push(bytes[i] as char);
-                    i += 1;
-                    continue;
-                }
-            };
-            let l = match lo {
-                '0'..='9' => (lo as u8) - b'0',
-                'a'..='f' => (lo as u8) - b'a' + 10,
-                _ => {
-                    out.push(bytes[i] as char);
-                    i += 1;
-                    continue;
-                }
-            };
-            out.push((h << 4 | l) as char);
-            i += 3;
-        } else {
-            out.push(bytes[i] as char);
-            i += 1;
-        }
-    }
-    out
-}
-
-fn p079_path_has_traversal(p: &str) -> bool {
-    p.starts_with('/')
-        || p.starts_with('\\')
-        || p.contains("../")
-        || p.contains("..\\")
-        || p.split('/').any(|c| c == "..")
-        || p.split('\\').any(|c| c == "..")
-}
-
-fn p079_safe_relative_path(path: Option<&str>) -> Option<&str> {
-    path.filter(|p| {
-        let p_lower = p.to_lowercase();
-        // SEC-P079-LOW-001: reject fully URL-encoded traversal sequences.
-        let no_encoded =
-            !p_lower.contains("%2e%2e") && !p_lower.contains("%2f") && !p_lower.contains("%5c");
-        // SEC-P079-LOW-001: also validate the percent-decoded form to catch mixed
-        // literal/encoded traversal such as %2e. or .%2e (e.g. "%2e./etc/passwd").
-        let decoded = p079_percent_decode_ascii(p);
-        !p079_path_has_traversal(p) && no_encoded && !p079_path_has_traversal(&decoded)
-    })
-}
 
 /// P079-SEC-MED-002: sanitize all path-bearing fields inside provider_plan_evidence
 /// before returning to MCP callers. Mirrors the GraphQL path sanitization.
@@ -117,7 +32,7 @@ fn p079_sanitize_plan_evidence_paths(evidence: serde_json::Value) -> serde_json:
                 if let serde_json::Value::Array(paths) = paths_val {
                     for path_entry in paths.iter_mut() {
                         if let serde_json::Value::String(s) = path_entry {
-                            if p079_safe_relative_path(Some(s.as_str())).is_none() {
+                            if safe_evidence_relative_path(Some(s.as_str())).is_none() {
                                 *path_entry =
                                     serde_json::Value::String("[redacted:unsafe_path]".to_string());
                             }
@@ -128,7 +43,7 @@ fn p079_sanitize_plan_evidence_paths(evidence: serde_json::Value) -> serde_json:
             for key in &["path", "file_path", "evidence_path"] {
                 if let Some(val) = map.get_mut(*key) {
                     if let serde_json::Value::String(s) = val {
-                        if p079_safe_relative_path(Some(s.as_str())).is_none() {
+                        if safe_evidence_relative_path(Some(s.as_str())).is_none() {
                             *val = serde_json::Value::String("[redacted:unsafe_path]".to_string());
                         }
                     }
@@ -1025,7 +940,7 @@ pub(crate) async fn execution_mcp_truth_json(
                     // and principal redaction. Must be pre-computed: json! does not support blocks.
                     let provider_fallback_value = {
                         let fb = row.provider_fallback_json.as_deref()
-                            .and_then(p079_parse_json_capped)
+                            .and_then(parse_readback_json)
                             .unwrap_or_else(|| serde_json::json!({"result": "not_needed", "deadline_seconds": 0}));
                         p079_redact_fallback_principal(fb, include_operator_debug)
                     };
@@ -1033,7 +948,7 @@ pub(crate) async fn execution_mcp_truth_json(
                     // redacted for non-operator callers. Must be pre-computed because serde_json::json!
                     // does not support block expressions inline.
                     let permission_decisions_value = {
-                        let raw = p079_parse_json_capped(&row.permission_decisions_json)
+                        let raw = parse_readback_json(&row.permission_decisions_json)
                             .unwrap_or(serde_json::Value::Array(vec![]));
                         if include_operator_debug {
                             raw
@@ -1068,10 +983,10 @@ pub(crate) async fn execution_mcp_truth_json(
                         // v1_compatibility_defaults: nested objects are non-null when the
                         // parent row exists; absent JSON columns materialize approved defaults.
                         "same_session_repair": row.same_session_repair_json.as_deref()
-                            .and_then(p079_parse_json_capped)
+                            .and_then(parse_readback_json)
                             .unwrap_or_else(|| serde_json::json!({"result": "not_needed", "turn_count": 0})),
                         "transcript_recovery": row.transcript_recovery_json.as_deref()
-                            .and_then(p079_parse_json_capped)
+                            .and_then(parse_readback_json)
                             .unwrap_or_else(|| serde_json::json!({
                                 "result": "not_needed",
                                 "max_recovery_payload_bytes": 262144,
@@ -1083,7 +998,7 @@ pub(crate) async fn execution_mcp_truth_json(
                         // fallback_principal_capability_hash for non-operator callers.
                         "provider_fallback": provider_fallback_value,
                         "provider_plan_evidence": row.provider_plan_evidence_json.as_deref()
-                            .and_then(p079_parse_json_capped)
+                            .and_then(parse_readback_json)
                             .map(p079_sanitize_plan_evidence_paths)
                             .unwrap_or_else(|| serde_json::json!({
                                 "paths": [],
@@ -1093,12 +1008,12 @@ pub(crate) async fn execution_mcp_truth_json(
                             })),
                         // P079-SEC-MED-001: canonical paths in required_outputs are operator-grade.
                         "required_outputs": if include_operator_debug {
-                            p079_parse_json_capped(&row.required_outputs_json)
+                            parse_readback_json(&row.required_outputs_json)
                                 .unwrap_or(serde_json::Value::Array(vec![]))
                         } else {
                             // Non-operator view: emit output names and contract IDs only,
                             // not canonical_path.
-                            p079_parse_json_capped(&row.required_outputs_json)
+                            parse_readback_json(&row.required_outputs_json)
                                 .and_then(|arr| arr.as_array().cloned().map(|entries| {
                                     serde_json::Value::Array(entries.into_iter().map(|mut e| {
                                         if let Some(obj) = e.as_object_mut() {
@@ -1119,11 +1034,11 @@ pub(crate) async fn execution_mcp_truth_json(
                         },
                         "repair_prompt_template_version": row.repair_prompt_template_version,
                         "recovery_parser_version": row.recovery_parser_version,
-                        "policy_feature_flags": p079_parse_json_capped(&row.policy_feature_flags_json)
+                        "policy_feature_flags": parse_readback_json(&row.policy_feature_flags_json)
                             .unwrap_or(serde_json::Value::Array(vec![])),
                         // P079-SEC-MED-001: evidence_artifact_path is operator-grade diagnostics.
                         "evidence_artifact_path": if include_operator_debug {
-                            p079_safe_relative_path(row.evidence_artifact_path.as_deref())
+                            safe_evidence_relative_path(row.evidence_artifact_path.as_deref())
                         } else {
                             None
                         },
@@ -2143,27 +2058,26 @@ pub(crate) async fn p089_temp_artifact_inventory_release_receipt_section(
 
 #[cfg(test)]
 mod tests {
+    use crate::test_fixtures::artifact_readback::{
+        persist_rollout_contract_readback, RolloutFixture,
+    };
+    use crate::test_fixtures::pool::test_pool;
+    use crate::test_fixtures::run::{make_idea, seed_run};
+    use crate::test_fixtures::validation::{
+        seed_validation_attempt_with, validation_failure_payload, validation_failure_record,
+    };
+    use crate::test_fixtures::workflow_conflict::make_lead_mediation_record;
+    const VALIDATION_FAILURE_ID: &str = "11111111-1111-1111-1111-111111111111";
     use super::*;
 
     use chrono::Utc;
-    use db::pool::create_pool;
-    use db::repos::{
-        artifact_contracts, artifacts, ideas, rollout_contract_checks, runs, validation,
-        workflow_conflicts,
-    };
+
+    use db::repos::{artifacts, ideas, runs, validation, workflow_conflicts};
     use domain::artifact::{Artifact, ArtifactFormat};
-    use domain::artifact_contracts::{
-        parse_implementation_self_assessment_v2, ContractParseContext,
-        IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
-        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-    };
-    use domain::idea::{Idea, IdeaStatus};
+    use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
+
     use domain::ids::{ArtifactId, IdeaId, RunId};
-    use domain::mediation::{LeadConflictMediationRecord, LeadMediationStatus};
-    use domain::validation::{
-        ContractValidationMetadata, OutputValidationResult, RecoveryRecommendation,
-        ValidationFailureClass, ValidationFailureRecord, ValidationStatus,
-    };
+
     use domain::workflow_conflict::{
         candidate_transition_hash, workflow_conflict_fingerprint, CandidateTransitionEvaluation,
         CandidateTransitionResult, WorkflowConflictReason, WorkflowConflictRecord,
@@ -2171,114 +2085,6 @@ mod tests {
     };
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
-
-    fn make_idea(id: IdeaId) -> Idea {
-        Idea {
-            id,
-            title: "Test idea".into(),
-            body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        }
-    }
-
-    fn validation_failure_payload(run_id: RunId) -> serde_json::Value {
-        serde_json::json!({
-            "id": "11111111-1111-1111-1111-111111111111",
-            "timestamp": "2026-04-15T09:30:00Z",
-            "agentID": "validation_agent",
-            "stageID": "stage_1",
-            "runID": run_id.to_string(),
-            "outputResults": [{
-                "outputName": "report",
-                "contractID": "report_v1",
-                "status": "failed",
-                "missingFields": ["summary"],
-                "validationError": "Missing required fields: summary",
-                "rawPayloadSize": 17
-            }],
-            "failureSummary": "report: Missing required fields: summary",
-            "failureClass": "output_contract_mismatch",
-            "contractMetadata": [{
-                "outputName": "report",
-                "contractID": "report_v1",
-                "machineFormat": "json",
-                "validationMode": "strict_structured",
-                "requiredFieldCount": 1,
-                "rawArtifactName": "report_raw",
-                "normalizedArtifactName": "report"
-            }],
-            "rawOutputExists": true,
-            "receiptExists": false,
-            "transcriptExists": true,
-            "recoveryRecommendation": {
-                "action": "retry_failed_agent",
-                "explanation": "Retry the agent with the same inputs.",
-                "source": "runtime_policy"
-            }
-        })
-    }
-
-    fn validation_failure_record(
-        artifact_id: ArtifactId,
-        run_id: RunId,
-        stage_execution_id: domain::ids::StageExecutionId,
-        agent_execution_id: domain::ids::AgentExecutionId,
-    ) -> ValidationFailureRecord {
-        ValidationFailureRecord {
-            id: "11111111-1111-1111-1111-111111111111".to_string(),
-            artifact_id,
-            timestamp: chrono::DateTime::parse_from_rfc3339("2026-04-15T09:30:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
-            agent_id: "validation_agent".to_string(),
-            stage_id: "stage_1".to_string(),
-            stage_execution_id,
-            agent_execution_id,
-            run_id,
-            output_results: vec![OutputValidationResult {
-                output_name: "report".to_string(),
-                contract_id: Some("report_v1".to_string()),
-                status: ValidationStatus::Failed,
-                missing_fields: vec!["summary"].into_iter().map(String::from).collect(),
-                validation_error: Some("Missing required fields: summary".to_string()),
-                raw_payload_size: 17,
-            }],
-            failure_summary: "report: Missing required fields: summary".to_string(),
-            failure_class: ValidationFailureClass::OutputContractMismatch,
-            contract_metadata: vec![ContractValidationMetadata {
-                output_name: "report".to_string(),
-                contract_id: "report_v1".to_string(),
-                machine_format: "json".to_string(),
-                validation_mode: "strict_structured".to_string(),
-                required_field_count: 1,
-                raw_artifact_name: Some("report_raw".to_string()),
-                normalized_artifact_name: Some("report".to_string()),
-            }],
-            raw_output_exists: true,
-            receipt_exists: false,
-            transcript_exists: true,
-            recovery_recommendation: RecoveryRecommendation {
-                action: "retry_failed_agent".to_string(),
-                explanation: "Retry the agent with the same inputs.".to_string(),
-            },
-            diagnostic_artifact_paths: vec![],
-        }
-    }
-
-    async fn test_pool() -> sqlx::SqlitePool {
-        let pool = create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool failed");
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
-    }
 
     #[tokio::test]
     async fn xcode_headless_preflight_readback_preserves_operator_details_and_hides_paths_from_other_callers(
@@ -2321,135 +2127,6 @@ mod tests {
         }
     }
 
-    async fn seed_validation_attempt(
-        pool: &sqlx::SqlitePool,
-        run_id: RunId,
-    ) -> (domain::ids::StageExecutionId, domain::ids::AgentExecutionId) {
-        let stage_execution_id = domain::ids::StageExecutionId::new();
-        let agent_execution_id = domain::ids::AgentExecutionId::new();
-        db::repos::stages::insert(
-            pool,
-            &domain::stage::StageExecution {
-                id: stage_execution_id,
-                run_id,
-                stage_id: "stage_1".to_string(),
-                label: "Stage 1".to_string(),
-                status: domain::stage::StageStatus::Failed,
-                iteration: 1,
-                attempt_number: 1,
-                settlement_kind: Some(domain::stage::StageSettlementKind::Failed),
-                started_at: Utc::now(),
-                completed_at: Some(Utc::now()),
-                owner_agent: Some("validation_agent".to_string()),
-                provider: Some("system".to_string()),
-                model: None,
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::agent_executions::insert(
-            pool,
-            &domain::agent::AgentExecution {
-                id: agent_execution_id,
-                stage_execution_id: Some(stage_execution_id),
-                agent_id: "validation_agent".to_string(),
-                provider: "system".to_string(),
-                model: None,
-                started_at: Utc::now(),
-                completed_at: Some(Utc::now()),
-                status: domain::agent::AgentStatus::Failed,
-                owner_execution_lineage_id: None,
-                session_lineage_id: None,
-                session_generation_id: None,
-                rehydrated_from_checkpoint_artifact_id: None,
-                invocation_owner_key: None,
-                session_reuse_scope: None,
-                session_family_id: None,
-                session_reuse_disposition: Some("reused".into()),
-                session_reset_reason: Some("operator_reset".into()),
-                backend_profile_id: Some("codex_with_mcp".into()),
-                requested_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
-                predicted_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
-                predicted_mcp_runtime_ids_json: Some(r#"["fs-runtime"]"#.into()),
-                actual_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
-                actual_mcp_runtime_ids_json: Some(r#"["fs-runtime"]"#.into()),
-                denied_mcp_extensions_json: Some("[]".into()),
-                mcp_blocking_issues_json: Some("[]".into()),
-                actual_mcp_observation_json: Some(
-                    r#"{"source":"provider_session_new_response"}"#.into(),
-                ),
-                actual_xcode_runtime_observation_json: Some(
-                    serde_json::json!({
-                        "version": 1,
-                        "mcp_broker_observations": [{
-                            "source": "xcode_mcp_broker",
-                            "backend_start_disposition": "lease_reserved",
-                            "pool_id": "pool-1",
-                            "lease_id": "lease-1",
-                            "xcode_pid": "1234",
-                            "backend_process_id": 5678,
-                            "http_endpoint": "127.0.0.1:<redacted>",
-                            "xcode_home_disposition": "host_user_home",
-                            "xcode_tmpdir_disposition": "host_user_tmpdir",
-                            "simulator_selection": {
-                                "mode": "explicit_uuid",
-                                "simulator_id": "SIM-1"
-                            },
-                            "sibling_leases_at_spawn": 1,
-                            "backend_initialize_wait_ms": 42,
-                            "backend_startup_latency_ms": 73,
-                            "http_session_startup_latency_ms": 17,
-                            "backend_failure_class": null,
-                            "originating_execution_id": agent_execution_id.to_string(),
-                            "prompt_cycle_index": 0,
-                            "status_update": null
-                        }],
-                        "xcode_shim_events": [],
-                        "xcode_host_executor_events": [],
-                        "storage": {
-                            "max_events": 1000,
-                            "max_bytes": 1048576,
-                            "truncated": false,
-                            "total_events_dropped": 0,
-                            "mcp_broker_observations_dropped": 0,
-                            "xcode_shim_events_dropped": 0,
-                            "xcode_host_executor_events_dropped": 0,
-                            "corrupt_json_recovery_count": 0,
-                            "corrupt_json_quarantined_bytes": 0
-                        }
-                    })
-                    .to_string(),
-                ),
-                mcp_session_startup_latency_ms: Some(17),
-                owner_kind: None,
-                owner_id: None,
-                lead_mediation_record_id: None,
-                origin_stage_execution_id: None,
-                total_cost_cents: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_input_tokens: None,
-                transcript_artifact_id: None,
-                actual_toolchain_mapping_diagnostics_json: None,
-                escalation_policy_id: None,
-                escalation_policy_hash: None,
-                escalation_tier_id: None,
-                escalation_tier_kind_raw: None,
-                escalation_trigger_raw: None,
-                escalation_digest_version: None,
-                escalation_ledger_id: None,
-            },
-        )
-        .await
-        .unwrap();
-        (stage_execution_id, agent_execution_id)
-    }
-
     fn make_command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
         let events = event_bus::new_bus(64);
         let work_queue = WorkQueue::new(pool.clone());
@@ -2463,13 +2140,8 @@ mod tests {
     #[tokio::test]
     async fn p082_reports_get_rejects_non_operator_before_report_lanes_are_loaded() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        persist_rollout_contract_readback(&pool, run_id).await;
+        let (_, run_id) = seed_run(&pool, make_run).await;
+        persist_rollout_contract_readback(&pool, run_id, RolloutFixture::Report).await;
         let handler = make_command_handler(pool.clone());
 
         for class in [auth::PrincipalClass::Agent, auth::PrincipalClass::Observer] {
@@ -2571,35 +2243,11 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-1\",\"repo_root\":\"/repo\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 
@@ -2613,168 +2261,22 @@ mod tests {
             contract_id: name.into(),
             format: ArtifactFormat::Json,
             file_path: format!("/tmp/art/{name}.json"),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "custom".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: report_kind.map(|s| s.to_string()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         }
-    }
-
-    async fn persist_rollout_contract_readback(pool: &sqlx::SqlitePool, run_id: RunId) {
-        use rollout_contract_checks::{
-            ProjectionIntegrity, RolloutContractDecision, RolloutContractEnforcementMode,
-            RolloutContractLifecycleState, RolloutContractStatus, UpsertRolloutContractCheck,
-        };
-
-        rollout_contract_checks::upsert_rollout_contract_check(
-            pool,
-            &UpsertRolloutContractCheck {
-                id: uuid::Uuid::new_v4(),
-                run_id: run_id.inner(),
-                proposal_id: "proposal-084".to_string(),
-                proposal_revision_id: "p084-r5".to_string(),
-                proposal_content_hash: "sha256:proposal".to_string(),
-                contract_object_hash: "sha256:contract".to_string(),
-                content_snapshot_id: "artifact-1".to_string(),
-                checker_version: "test-checker".to_string(),
-                status: RolloutContractStatus::Pass,
-                decision: RolloutContractDecision::Release,
-                lifecycle_state: RolloutContractLifecycleState::Terminal,
-                enforcement_mode: RolloutContractEnforcementMode::Enforce,
-                failure_reasons: vec![],
-                diagnostics: vec![],
-                waiver: None,
-                rollback_disposition: serde_json::json!({
-                    "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-                    "data_loss_risk": "none",
-                    "steps": ["Move enforcement mode through an audited mutation."]
-                }),
-                projection_integrity: ProjectionIntegrity::Valid,
-                cutover_policy_revision: Some("cutover-p084-test".to_string()),
-                redaction_state: "partial".to_string(),
-                retry_count: 0,
-                preflight_timeout_seconds: 45,
-            },
-            Utc::now(),
-        )
-        .await
-        .unwrap();
     }
 
     fn make_workflow_conflict(run_id: RunId) -> WorkflowConflictRecord {
-        let candidates = vec![CandidateTransitionEvaluation {
-            transition_id: "review_to_complete".into(),
-            from_state_id: "review".into(),
-            to_state_id: "complete".into(),
-            condition_expression_id: Some("proposal_review_summary.pass == true".into()),
-            result: CandidateTransitionResult::MissingInput,
-            required_artifacts: vec!["proposal_review_summary".into()],
-            missing_artifacts: vec!["proposal_review_summary".into()],
-            missing_fields: vec![],
-            source_artifact_ids: vec![],
-            source_agent_execution_id: None,
-            sanitized_diagnostic: Some("proposal_review_summary is required".into()),
-        }];
-        let reason = WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition;
-        let candidate_hash = candidate_transition_hash(&candidates);
-        WorkflowConflictRecord {
-            conflict_id: uuid::Uuid::new_v4().to_string(),
-            conflict_fingerprint: workflow_conflict_fingerprint(
-                &run_id.to_string(),
-                "review",
-                &reason,
-                &candidate_hash,
-                &[],
-            ),
-            run_id: run_id.to_string(),
-            stage_execution_id: None,
-            lineage_id: Some("lineage-p017".into()),
-            current_state_id: "review".into(),
-            reason,
-            operator_label: "Required transition input is missing".into(),
-            status: WorkflowConflictStatus::Unresolved,
-            candidate_transitions: candidates,
-            candidate_transition_hash: candidate_hash,
-            advisory_evidence_refs: vec![],
-            lead_agent_id: None,
-            mediation_record_id: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            resolved_at: None,
-            superseded_by_conflict_id: None,
-            resolution_record_json: None,
-            terminal_failure_reason: None,
-            diagnostic_redaction_tier: "operator_safe".into(),
-        }
-    }
-
-    fn make_lead_mediation_record(
-        run_id: RunId,
-        conflict: &WorkflowConflictRecord,
-        mediation_id: &str,
-    ) -> LeadConflictMediationRecord {
-        LeadConflictMediationRecord {
-            id: mediation_id.to_string(),
-            run_id: run_id.to_string(),
-            conflict_id: conflict.conflict_id.clone(),
-            conflict_fingerprint: conflict.conflict_fingerprint.clone(),
-            lead_agent_id: "lead-agent-1".into(),
-            status: LeadMediationStatus::OperatorConfirmationRequired,
-            settlement_result: Some("operator_confirmed".into()),
-            recovery_action: None,
-            chosen_action: Some("advance".into()),
-            chosen_next_state_id: Some("release".into()),
-            chosen_next_state_label: Some("Release".into()),
-            operator_rationale: Some("PRIVATE rationale must not leave storage".into()),
-            sanitized_progress: Some("Lead mediation selected a release transition.".into()),
-            validation_errors_json: Some(
-                serde_json::json!([{"field": "summary", "message": "safe validation note"}])
-                    .to_string(),
-            ),
-            cost_summary_json: Some(
-                serde_json::json!({
-                    "total_cost_cents": 42,
-                    "input_tokens": 100,
-                    "output_tokens": 25
-                })
-                .to_string(),
-            ),
-            metric_event_id: Some("metric-1".into()),
-            superseded_by_event_ref: Some("event-2".into()),
-            agent_execution_id: Some("agent-exec-1".into()),
-            confirmation_subject_id: Some("confirmation-1".into()),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            settled_at: None,
-        }
+        crate::test_fixtures::workflow_conflict::make_workflow_conflict(
+            run_id,
+            "complete",
+            "proposal_review_summary.pass == true",
+        )
     }
 
     async fn persist_handoff_required_summary(pool: &sqlx::SqlitePool, run_id: RunId) {
-        let artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
-            stage_id: "state_8_implementation_continued".into(),
-            agent_id: "code_writer".into(),
-            name: "implementation_self_assessment".into(),
-            contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
-            format: ArtifactFormat::Json,
-            file_path: "/tmp/implementation/self-assessment.json".into(),
-            checksum_sha256: None,
-            size_bytes: None,
-            provider: "test".into(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
-        artifacts::insert(pool, &artifact).await.unwrap();
         let raw = serde_json::json!({
             "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
             "implementation_complete": true,
@@ -2791,41 +2293,71 @@ mod tests {
             "tests_run": ["proposal-054: green"],
             "docs_impacted": []
         });
-        let summary = parse_implementation_self_assessment_v2(
-            &raw,
-            ContractParseContext {
-                run_id: run_id.to_string(),
-                run_age: None,
-                declared_contract_id: Some(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into()),
-                canonical_artifact_path: IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.into(),
-                raw_artifact_path: Some(artifact.file_path.clone()),
-                source_generation_id: None,
-                artifact_created_at: Some(artifact.created_at),
-                v2_generation_seen_for_run: true,
-                legacy_v1_generation_available: false,
-            },
-        );
-        artifact_contracts::persist_implementation_self_assessment_summary(
+        crate::test_fixtures::artifact_readback::persist_implementation_summary(pool, run_id, raw)
+            .await;
+    }
+
+    fn xcode_runtime_observation(agent_execution_id: domain::ids::AgentExecutionId) -> String {
+        serde_json::json!({
+            "version": 1,
+            "mcp_broker_observations": [{
+                "source": "xcode_mcp_broker",
+                "backend_start_disposition": "lease_reserved",
+                "pool_id": "pool-1",
+                "lease_id": "lease-1",
+                "xcode_pid": "1234",
+                "backend_process_id": 5678,
+                "http_endpoint": "127.0.0.1:<redacted>",
+                "xcode_home_disposition": "host_user_home",
+                "xcode_tmpdir_disposition": "host_user_tmpdir",
+                "simulator_selection": {
+                    "mode": "explicit_uuid",
+                    "simulator_id": "SIM-1"
+                },
+                "sibling_leases_at_spawn": 1,
+                "backend_initialize_wait_ms": 42,
+                "backend_startup_latency_ms": 73,
+                "http_session_startup_latency_ms": 17,
+                "backend_failure_class": null,
+                "originating_execution_id": agent_execution_id.to_string(),
+                "prompt_cycle_index": 0,
+                "status_update": null
+            }],
+            "xcode_shim_events": [],
+            "xcode_host_executor_events": [],
+            "storage": {
+                "max_events": 1000,
+                "max_bytes": 1048576,
+                "truncated": false,
+                "total_events_dropped": 0,
+                "mcp_broker_observations_dropped": 0,
+                "xcode_shim_events_dropped": 0,
+                "xcode_host_executor_events_dropped": 0,
+                "corrupt_json_recovery_count": 0,
+                "corrupt_json_quarantined_bytes": 0
+            }
+        })
+        .to_string()
+    }
+
+    async fn operator_reports(pool: &SqlitePool, run_id: RunId) -> Vec<serde_json::Value> {
+        let handler = make_command_handler(pool.clone());
+        let mut result = execute(
+            "reports.get",
+            serde_json::json!({ "run_id": run_id.to_string() }),
             pool,
-            run_id,
-            artifact.id,
-            &artifact.contract_id,
-            &summary,
-            artifact.created_at,
+            &handler,
+            &test_principal(),
         )
         .await
         .unwrap();
+        serde_json::from_value(result["reports"].take()).expect("reports.get must return a reports array")
     }
 
     #[tokio::test]
     async fn reports_get_includes_release_artifacts_and_report_kind_entries() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
 
         artifacts::insert(&pool, &make_artifact(run_id, "release_manifest", None))
             .await
@@ -2843,21 +2375,7 @@ mod tests {
             .await
             .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        // reports.get returns enriched serde_json::Value objects with file_path stripped,
-        // so we extract names from the JSON array rather than deserializing as Vec<Artifact>.
-        let reports: Vec<serde_json::Value> = serde_json::from_value(result).unwrap();
+        let reports = operator_reports(&pool, run_id).await;
         let names: Vec<String> = reports
             .into_iter()
             .filter_map(|v| v["name"].as_str().map(String::from))
@@ -2872,13 +2390,8 @@ mod tests {
     #[tokio::test]
     async fn reports_get_exposes_rollout_readback_on_run_and_release_reports() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        persist_rollout_contract_readback(&pool, run_id).await;
+        let (_, run_id) = seed_run(&pool, make_run).await;
+        persist_rollout_contract_readback(&pool, run_id, RolloutFixture::Report).await;
 
         artifacts::insert(&pool, &make_artifact(run_id, "delivery_receipt", None))
             .await
@@ -2890,19 +2403,7 @@ mod tests {
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -2936,27 +2437,10 @@ mod tests {
     #[tokio::test]
     async fn reports_get_includes_implementation_self_assessment_summary() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         persist_handoff_required_summary(&pool, run_id).await;
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -2977,30 +2461,13 @@ mod tests {
     #[tokio::test]
     async fn proposal_017_reports_get_includes_current_workflow_conflict() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let conflict = make_workflow_conflict(run_id);
         workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
             .await
             .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -3025,12 +2492,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_017_reports_get_exposes_refine_instruction_action_hint() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let mut conflict = make_workflow_conflict(run_id);
         conflict.reason = WorkflowConflictReason::NoDeclarativeTransitionMatched;
         conflict.operator_label = "No declarative workflow transition matched".into();
@@ -3062,19 +2524,7 @@ mod tests {
             .await
             .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -3088,12 +2538,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_017_reports_get_includes_sanitized_lead_mediation_readback() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
 
         let mediation_id = "mediation-p017-readback";
         let mut conflict = make_workflow_conflict(run_id);
@@ -3109,19 +2554,7 @@ mod tests {
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -3201,12 +2634,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_017_workflow_conflict_lead_mediation_execution_attempts() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
 
         let mediation_id = "mediation-p017-attempts";
         let mut conflict = make_workflow_conflict(run_id);
@@ -3225,50 +2653,16 @@ mod tests {
         // Insert two mediation-owned agent_executions (no stage_execution_id).
         let exec_one = AgentExecution {
             id: domain::ids::AgentExecutionId::new(),
-            stage_execution_id: None,
             agent_id: "lead-agent-1".into(),
             provider: "claude".into(),
             model: Some("sonnet".into()),
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             status: domain::agent::AgentStatus::Failed,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
             owner_kind: Some("lead_conflict_mediation".into()),
             owner_id: Some(mediation_id.into()),
             lead_mediation_record_id: Some(mediation_id.into()),
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         };
         let exec_one_id = exec_one.id;
         db::repos::agent_executions::insert(&pool, &exec_one)
@@ -3297,15 +2691,11 @@ mod tests {
             contract_id: "session_transcript".into(),
             format: ArtifactFormat::Markdown,
             file_path: "/tmp/session_transcript.md".into(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "claude".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("session_transcript".into()),
             report_version: Some(1),
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         let transcript_artifact_id = transcript_artifact.id.to_string();
         artifacts::insert(&pool, &transcript_artifact)
@@ -3323,19 +2713,7 @@ mod tests {
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|r| r["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -3443,17 +2821,14 @@ mod tests {
     #[tokio::test]
     async fn reports_get_decodes_validation_failure_payload() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
 
-        let payload = validation_failure_payload(run_id);
+        let payload = validation_failure_payload(VALIDATION_FAILURE_ID, run_id);
         let payload_path = std::env::temp_dir().join(format!("validation-failure-{}.json", run_id));
         std::fs::write(&payload_path, serde_json::to_vec(&payload).unwrap()).unwrap();
-        let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
+        let (stage_execution_id, agent_execution_id) =
+            seed_validation_attempt_with(&pool, run_id, |id| Some(xcode_runtime_observation(id)))
+                .await;
 
         let artifact = Artifact {
             id: ArtifactId::new(),
@@ -3464,37 +2839,26 @@ mod tests {
             contract_id: "validation_failure_record".into(),
             format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("validation_failure".into()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         validation::insert(
             &pool,
-            &validation_failure_record(artifact.id, run_id, stage_execution_id, agent_execution_id),
+            &validation_failure_record(
+                VALIDATION_FAILURE_ID,
+                artifact.id,
+                run_id,
+                stage_execution_id,
+                agent_execution_id,
+            ),
         )
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("array");
+        let reports = operator_reports(&pool, run_id).await;
         let validation_failure = reports
             .iter()
             .find(|artifact| artifact["report_kind"] == serde_json::json!("validation_failure"))
@@ -3521,27 +2885,10 @@ mod tests {
     #[tokio::test]
     async fn reports_mcp_resolution_truth_tests() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        seed_validation_attempt(&pool, run_id).await;
+        let (_, run_id) = seed_run(&pool, make_run).await;
+        seed_validation_attempt_with(&pool, run_id, |id| Some(xcode_runtime_observation(id))).await;
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let mcp_truth = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("mcp_execution_truth"))
@@ -3579,13 +2926,8 @@ mod tests {
     #[tokio::test]
     async fn proposal_041_reports_get_readback_parity_surface() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        seed_validation_attempt(&pool, run_id).await;
+        let (_, run_id) = seed_run(&pool, make_run).await;
+        seed_validation_attempt_with(&pool, run_id, |id| Some(xcode_runtime_observation(id))).await;
         artifacts::insert(
             &pool,
             &make_artifact(run_id, "p041_operator_report", Some("operator_summary")),
@@ -3593,18 +2935,7 @@ mod tests {
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         assert!(reports.iter().any(|report| {
             report["name"] == serde_json::json!("p041_operator_report")
                 && report["report_kind"] == serde_json::json!("operator_summary")
@@ -3668,32 +2999,17 @@ mod tests {
                 contract_id: "failed_stage_evidence".into(),
                 format: ArtifactFormat::Json,
                 file_path: payload_path.to_string_lossy().to_string(),
-                checksum_sha256: None,
-                size_bytes: None,
                 provider: "system".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("failed_stage_evidence".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let evidence = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("failed_stage_evidence"))
@@ -3744,32 +3060,17 @@ mod tests {
                 format: ArtifactFormat::Json,
                 // Crafted to point outside artifact_root — containment must block this.
                 file_path: outside_path.to_string_lossy().to_string(),
-                checksum_sha256: None,
-                size_bytes: None,
                 provider: "system".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("failed_stage_evidence".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
         .unwrap();
 
-        let handler = make_command_handler(pool.clone());
-        let principal = test_principal();
-        let result = execute(
-            "reports.get",
-            serde_json::json!({ "run_id": run_id.to_string() }),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-        let reports = result.as_array().expect("reports array");
+        let reports = operator_reports(&pool, run_id).await;
         let evidence = reports
             .iter()
             .find(|report| report["report_kind"] == serde_json::json!("failed_stage_evidence"))
@@ -3826,16 +3127,16 @@ mod tests {
         );
     }
 
-    // P079-SEC-LOW-003 parity: p079_safe_relative_path in MCP rejects absolute and traversal paths.
+    // P079-SEC-LOW-003 parity: safe_evidence_relative_path in MCP rejects absolute and traversal paths.
     #[test]
     fn p079_mcp_safe_relative_path_rejects_absolute_and_traversal() {
-        assert_eq!(p079_safe_relative_path(Some("/etc/passwd")), None);
-        assert_eq!(p079_safe_relative_path(Some("../../secret")), None);
+        assert_eq!(safe_evidence_relative_path(Some("/etc/passwd")), None);
+        assert_eq!(safe_evidence_relative_path(Some("../../secret")), None);
         assert_eq!(
-            p079_safe_relative_path(Some("output_contract_repair/abc/plan.json")),
+            safe_evidence_relative_path(Some("output_contract_repair/abc/plan.json")),
             Some("output_contract_repair/abc/plan.json")
         );
-        assert_eq!(p079_safe_relative_path(None), None);
+        assert_eq!(safe_evidence_relative_path(None), None);
     }
 
     // SEC-P079-LOW-001: server-side safe_relative_path must reject URL-encoded traversal
@@ -3844,31 +3145,31 @@ mod tests {
     fn p079_mcp_safe_relative_path_rejects_url_encoded_traversal() {
         // %2e%2e is URL-encoded ".."
         assert_eq!(
-            p079_safe_relative_path(Some("%2e%2e/secret")),
+            safe_evidence_relative_path(Some("%2e%2e/secret")),
             None,
             "%2e%2e traversal must be rejected"
         );
         // Mixed case
         assert_eq!(
-            p079_safe_relative_path(Some("%2E%2E/secret")),
+            safe_evidence_relative_path(Some("%2E%2E/secret")),
             None,
             "uppercase %2E%2E must be rejected"
         );
         // %2f is URL-encoded "/"
         assert_eq!(
-            p079_safe_relative_path(Some("foo%2fetc%2fpasswd")),
+            safe_evidence_relative_path(Some("foo%2fetc%2fpasswd")),
             None,
             "%2f slash must be rejected"
         );
         // %5c is URL-encoded backslash
         assert_eq!(
-            p079_safe_relative_path(Some("foo%5csecret")),
+            safe_evidence_relative_path(Some("foo%5csecret")),
             None,
             "%5c backslash must be rejected"
         );
         // Safe path still passes
         assert_eq!(
-            p079_safe_relative_path(Some("output_contract_repair/abc/plan.json")),
+            safe_evidence_relative_path(Some("output_contract_repair/abc/plan.json")),
             Some("output_contract_repair/abc/plan.json"),
             "safe path must still pass"
         );
@@ -3878,32 +3179,32 @@ mod tests {
     #[test]
     fn p079_mcp_safe_relative_path_rejects_mixed_encoded_traversal() {
         assert_eq!(
-            p079_safe_relative_path(Some("%2e./etc/passwd")),
+            safe_evidence_relative_path(Some("%2e./etc/passwd")),
             None,
             "%2e. must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some(".%2e/etc/passwd")),
+            safe_evidence_relative_path(Some(".%2e/etc/passwd")),
             None,
             ".%2e must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some("%2E./etc/passwd")),
+            safe_evidence_relative_path(Some("%2E./etc/passwd")),
             None,
             "%2E. uppercase must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some(".%2E/etc/passwd")),
+            safe_evidence_relative_path(Some(".%2E/etc/passwd")),
             None,
             ".%2E uppercase must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some("..%2Fetc%2Fpasswd")),
+            safe_evidence_relative_path(Some("..%2Fetc%2Fpasswd")),
             None,
             "..%2F must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some("output_contract_repair/plan_evidence/plan.md")),
+            safe_evidence_relative_path(Some("output_contract_repair/plan_evidence/plan.md")),
             Some("output_contract_repair/plan_evidence/plan.md"),
             "safe path must still pass"
         );

@@ -13,10 +13,10 @@
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 
 /// A row from the shutdown_interrupted_receipts table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ShutdownInterruptedReceipt {
     pub receipt_id: String,
     pub provider_session_id: String,
@@ -30,7 +30,7 @@ pub struct ShutdownInterruptedReceipt {
 }
 
 /// A row from the shutdown_signal_side_effects table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ShutdownSignalSideEffect {
     pub signal_effect_id: String,
     pub provider_session_id: String,
@@ -45,37 +45,6 @@ pub struct ShutdownSignalSideEffect {
     pub observed_exit_at_monotonic_ms: Option<i64>,
     pub baseline_sample_id: Option<String>,
     pub error_code: Option<String>,
-}
-
-fn map_receipt(r: sqlx::sqlite::SqliteRow) -> ShutdownInterruptedReceipt {
-    ShutdownInterruptedReceipt {
-        receipt_id: r.get("receipt_id"),
-        provider_session_id: r.get("provider_session_id"),
-        shutdown_epoch: r.get("shutdown_epoch"),
-        receipt_generation: r.get("receipt_generation"),
-        interrupted_state: r.get("interrupted_state"),
-        queue_rank: r.get("queue_rank"),
-        created_at: r.get("created_at"),
-        recovered_at: r.get("recovered_at"),
-    }
-}
-
-fn map_signal(r: sqlx::sqlite::SqliteRow) -> ShutdownSignalSideEffect {
-    ShutdownSignalSideEffect {
-        signal_effect_id: r.get("signal_effect_id"),
-        provider_session_id: r.get("provider_session_id"),
-        shutdown_epoch: r.get("shutdown_epoch"),
-        process_id: r.get("process_id"),
-        process_start_identity: r.get("process_start_identity"),
-        signal_kind: r.get("signal_kind"),
-        generation: r.get("generation"),
-        intent_state: r.get("intent_state"),
-        issued_at_monotonic_ms: r.get("issued_at_monotonic_ms"),
-        issued_at_wall_clock: r.get("issued_at_wall_clock"),
-        observed_exit_at_monotonic_ms: r.get("observed_exit_at_monotonic_ms"),
-        baseline_sample_id: r.get("baseline_sample_id"),
-        error_code: r.get("error_code"),
-    }
 }
 
 const RECEIPT_SELECT: &str = r#"SELECT receipt_id, provider_session_id, shutdown_epoch,
@@ -150,7 +119,7 @@ pub async fn find_receipts_by_session(
     .fetch_all(pool)
     .await
     .context("shutdown_interrupted_receipts: find_by_session")?;
-    Ok(rows.into_iter().map(map_receipt).collect())
+    Ok(rows.into_iter().map(super::decode_row).collect())
 }
 
 /// Find a specific receipt by (provider_session_id, shutdown_epoch, generation).
@@ -170,7 +139,7 @@ pub async fn find_receipt_by_key(
     .fetch_optional(pool)
     .await
     .context("shutdown_interrupted_receipts: find_by_key")?;
-    Ok(row.map(map_receipt))
+    Ok(row.map(super::decode_row))
 }
 
 // ── shutdown_signal_side_effects ─────────────────────────────────────────────
@@ -381,7 +350,7 @@ pub async fn find_active_signal(
     .fetch_optional(pool)
     .await
     .context("shutdown_signal_side_effects: find_active")?;
-    Ok(row.map(map_signal))
+    Ok(row.map(super::decode_row))
 }
 
 /// Find all signals for a provider session ordered by epoch and generation.
@@ -397,5 +366,5 @@ pub async fn find_signals_by_session(
     .fetch_all(pool)
     .await
     .context("shutdown_signal_side_effects: find_by_session")?;
-    Ok(rows.into_iter().map(map_signal).collect())
+    Ok(rows.into_iter().map(super::decode_row).collect())
 }

@@ -1,8 +1,9 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use chrono::{Duration, Utc};
-use db::pool::create_pool;
 use db::repos::{
     agent_execution_runtime_receipts, agent_executions, code_writer_completion_receipts, ideas,
     runs, stages,
@@ -15,22 +16,12 @@ use domain::code_writer_completion::{
     CodeWriterCompletionOutputDecisionRecord, CodeWriterCompletionReceiptRecord,
     CodeWriterCompletionTextCaptureRecord,
 };
-use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
-use domain::run::{Run, RunStatus};
-use domain::stage::{StageExecution, StageStatus};
 use sqlx::Row;
 
-async fn setup_db() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
-        .await
-        .expect("in-memory pool failed");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as setup_db;
 
 async fn seed_execution(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId, AgentExecutionId) {
     let idea_id = IdeaId::new();
@@ -40,48 +31,27 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId, Ag
 
     ideas::insert(
         pool,
-        &Idea {
-            id: idea_id,
-            title: "P088 test".into(),
-            body: "body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
-        },
+        &workflow::active_idea(idea_id, "P088 test", Utc::now()),
     )
     .await
     .unwrap();
 
     runs::insert(
         pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-p088".into(),
-            workflow_title: "P088".into(),
-            workspace_root: "/tmp/ws".into(),
-            artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
-            ..test_records::run()
-        },
+        &workflow::running_run(run_id, idea_id, "wf-p088", "P088", Utc::now()),
     )
     .await
     .unwrap();
 
     stages::insert(
         pool,
-        &StageExecution {
-            id: stage_id,
+        &workflow::running_stage(
+            stage_id,
             run_id,
-            stage_id: "state_implementation".into(),
-            label: "Implementation".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..test_records::stage_execution()
-        },
+            "state_implementation",
+            "Implementation",
+            Utc::now(),
+        ),
     )
     .await
     .unwrap();
@@ -279,14 +249,12 @@ async fn set_completion_link_updated_at(
     receipt_id: &str,
     updated_at: chrono::DateTime<Utc>,
 ) {
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         "UPDATE code_writer_completion_receipt_links SET updated_at = ?1 WHERE receipt_id = ?2",
-    )
-    .bind(updated_at.to_rfc3339())
-    .bind(receipt_id)
-    .execute(pool)
-    .await
-    .unwrap();
+        updated_at.to_rfc3339(),
+        receipt_id,
+    );
 }
 
 #[tokio::test]
@@ -1048,4 +1016,53 @@ async fn proposal_090_settlement_rows_are_receipt_linked_and_idempotent_by_candi
             .contains("code_writer_output_settlement_conflict"),
         "unexpected error: {error:#}"
     );
+}
+
+#[tokio::test]
+async fn proposal_090_historical_failure_envelopes_remain_readable() {
+    let pool = setup_db().await;
+    let (run_id, stage_id, _) = seed_execution(&pool).await;
+    let evidence = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../docs/evidence/090/junie-runtime-hardening/fixtures");
+    for (name, repair) in [
+        ("valid-engine-failure-envelope.fixture.json", false),
+        ("valid-repair-failure-envelope.fixture.json", true),
+    ] {
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(evidence.join(name)).unwrap()).unwrap();
+        let envelope = fixture["envelope"].to_string();
+        let exec_id = seed_additional_execution(&pool, stage_id, "code_writer").await;
+        let mut receipt = minimal_completion_receipt(
+            name,
+            run_id,
+            stage_id,
+            exec_id,
+            "missing_required_outputs",
+            Utc::now(),
+        );
+        receipt.provider = "junie".into();
+        receipt.completion_boundary_subtype = fixture["envelope"]["completion_boundary_subtype"]
+            .as_str()
+            .map(str::to_owned);
+        receipt.engine_failure_envelope_json = (!repair).then(|| envelope.clone());
+        receipt.repair_failure_envelope_json = repair.then(|| envelope.clone());
+        code_writer_completion_receipts::upsert(&pool, &receipt, &[], &[])
+            .await
+            .unwrap();
+        let canonical = code_writer_completion_receipts::find_by_execution_id(&pool, exec_id)
+            .await
+            .unwrap()
+            .expect("historical receipt");
+        assert_eq!(canonical.receipt, receipt);
+        let summary =
+            domain::code_writer_completion::project_implementation_completion(&[canonical]);
+        assert_eq!(
+            summary.engine_failure_envelope_json,
+            receipt.engine_failure_envelope_json
+        );
+        assert_eq!(
+            summary.repair_failure_envelope_json,
+            receipt.repair_failure_envelope_json
+        );
+    }
 }

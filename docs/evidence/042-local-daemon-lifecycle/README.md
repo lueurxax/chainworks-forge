@@ -13,14 +13,16 @@ The implemented contract is documented in
 
 ## Implementation evidence
 
-The implementation-ready proof log is:
+The [archived 2026-04-20 gate log](https://github.com/lueurxax/chainworks-forge/blob/a17b1cd04ac38f46f61111c647911f03844b4a33/docs/evidence/042-local-daemon-lifecycle/proposal-042-gate-20260420T063230Z.log)
+records a passing `proposal-042` run with focused Rust and Swift tests and full
+Rust workspace regression.
 
-```text
-proposal-042-gate-20260420T063230Z.log
+SHA-256 `a1f8a3bba284044da406b2ff16ff9663d64e58a7a44601d2a0968693ee3e314c`. To read the original offline, run this from
+a repository checkout with the archive commit.
+
+```sh
+git show 'a17b1cd04ac38f46f61111c647911f03844b4a33:docs/evidence/042-local-daemon-lifecycle/proposal-042-gate-20260420T063230Z.log'
 ```
-
-It records a green `proposal-042` run with focused Rust tests, Swift focused
-tests, and full Rust workspace regression.
 
 ## Release-host packaging evidence
 

@@ -610,10 +610,13 @@ dependencies = [
  "chrono",
  "domain",
  "libc",
+ "quote",
  "rand 0.10.2",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlite-fixture",
+ "syn 2.0.119",
  "sqlx",
  "tempfile",
  "thiserror",
@@ -719,6 +722,7 @@ name = "domain"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "frozen-fixtures",
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
@@ -763,13 +767,17 @@ dependencies = [
  "db",
  "dirs",
  "domain",
+ "frozen-fixtures",
  "libc",
  "md-5 0.10.6",
+ "proc-macro2",
  "serde",
  "serde_json",
  "serde_yaml",
  "sha2 0.10.9",
+ "sqlite-fixture",
  "sqlx",
+ "syn 2.0.119",
  "tempfile",
  "thiserror",
  "tokio",
@@ -876,6 +884,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "frozen-fixtures"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -1046,6 +1064,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlite-fixture",
  "sqlx",
  "tempfile",
  "tokio",
@@ -1480,6 +1499,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlite-fixture",
  "sqlx",
  "tempfile",
  "tokio",
@@ -2098,6 +2118,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
  "lock_api",
+]
+
+[[package]]
+name = "sqlite-fixture"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
 ]
 
 [[package]]
@@ -2996,6 +3023,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "domain",
+ "frozen-fixtures",
  "libc",
  "serde",
  "serde_json",

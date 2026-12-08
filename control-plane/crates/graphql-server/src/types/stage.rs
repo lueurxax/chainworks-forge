@@ -5,6 +5,8 @@ use db::repos::code_writer_completion_receipts;
 use db::repos::output_contract_repair;
 use db::repos::projections::StageSummaryRow;
 use db::repos::sessions;
+use domain::output_contract_repair::{parse_readback_json, safe_evidence_relative_path};
+use domain::session::fresh_provider_process_for_disposition;
 use domain::ids::StageExecutionId;
 use domain::session::{SessionGeneration, SessionLineage};
 use domain::stage::StageExecution;
@@ -16,94 +18,6 @@ use serde_json::Value as JsonValue;
 
 use crate::types::p031::{freshness_from_projection_lag, GqlFreshnessState};
 use crate::types::run::GqlCodeWriterCompletionReceipt;
-
-fn fresh_provider_process_for_disposition(disposition: Option<&str>) -> Option<bool> {
-    match disposition {
-        Some("reused") => Some(false),
-        Some("fresh")
-        | Some("reused_after_resume")
-        | Some("fresh_after_reset")
-        | Some("fresh_after_invalidation")
-        | Some("fresh_after_budget")
-        | Some("fresh_after_compaction")
-        | Some("fresh_after_transport_error")
-        | Some("fresh_after_timeout")
-        | Some("fresh_session_required")
-        | Some("unverifiable_session_history") => Some(true),
-        Some(_) | None => None,
-    }
-}
-
-// P079-SEC-LOW-002: cap per-field JSON deserialization to prevent resource exhaustion.
-fn p079_parse_json_capped(s: &str) -> Option<serde_json::Value> {
-    const MAX_BYTES: usize = 256 * 1024;
-    if s.len() > MAX_BYTES {
-        return None;
-    }
-    serde_json::from_str(s).ok()
-}
-
-// P079-SEC-LOW-001 / SEC-MED-002: reject absolute paths and all traversal forms before
-// returning evidence_artifact_path or provider_plan_evidence paths to callers.
-// Also rejects fully-encoded (%2e%2e, %2f, %5c) AND mixed literal/encoded traversal
-// (e.g. %2e. or .%2e) by validating the percent-decoded form as well (SEC-P079-LOW-001).
-fn p079_percent_decode_ascii(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_ascii_lowercase();
-            let lo = (bytes[i + 2] as char).to_ascii_lowercase();
-            let h = match hi {
-                '0'..='9' => (hi as u8) - b'0',
-                'a'..='f' => (hi as u8) - b'a' + 10,
-                _ => {
-                    out.push(bytes[i] as char);
-                    i += 1;
-                    continue;
-                }
-            };
-            let l = match lo {
-                '0'..='9' => (lo as u8) - b'0',
-                'a'..='f' => (lo as u8) - b'a' + 10,
-                _ => {
-                    out.push(bytes[i] as char);
-                    i += 1;
-                    continue;
-                }
-            };
-            out.push((h << 4 | l) as char);
-            i += 3;
-        } else {
-            out.push(bytes[i] as char);
-            i += 1;
-        }
-    }
-    out
-}
-
-fn p079_path_has_traversal(p: &str) -> bool {
-    p.starts_with('/')
-        || p.starts_with('\\')
-        || p.contains("../")
-        || p.contains("..\\")
-        || p.split('/').any(|c| c == "..")
-        || p.split('\\').any(|c| c == "..")
-}
-
-fn p079_safe_relative_path(path: Option<&str>) -> Option<&str> {
-    path.filter(|p| {
-        let p_lower = p.to_lowercase();
-        // SEC-P079-LOW-001: reject fully URL-encoded traversal sequences.
-        let no_encoded =
-            !p_lower.contains("%2e%2e") && !p_lower.contains("%2f") && !p_lower.contains("%5c");
-        // SEC-P079-LOW-001: also validate the percent-decoded form to catch mixed
-        // literal/encoded traversal such as %2e. or .%2e (e.g. "%2e./etc/passwd").
-        let decoded = p079_percent_decode_ascii(p);
-        !p079_path_has_traversal(p) && no_encoded && !p079_path_has_traversal(&decoded)
-    })
-}
 
 #[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
 #[graphql(name = "AgentFailureKind", rename_items = "SCREAMING_SNAKE_CASE")]
@@ -1272,7 +1186,7 @@ fn gql_permission_resource_kind(s: &str) -> GqlPermissionResourceKind {
 // --- P079 JSON parsing helpers (256 KiB cap enforced) ---
 
 fn p079_gql_same_session_repair(json: Option<&str>) -> Option<GqlSameSessionRepair> {
-    let v = p079_parse_json_capped(json?)?;
+    let v = parse_readback_json(json?)?;
     Some(GqlSameSessionRepair {
         result: gql_same_session_repair_result(v["result"].as_str().unwrap_or("unavailable")),
         turn_count: v["turn_count"].as_i64().unwrap_or(0),
@@ -1283,7 +1197,7 @@ fn p079_gql_same_session_repair(json: Option<&str>) -> Option<GqlSameSessionRepa
 }
 
 fn p079_gql_transcript_recovery(json: Option<&str>) -> Option<GqlTranscriptRecovery> {
-    let v = p079_parse_json_capped(json?)?;
+    let v = parse_readback_json(json?)?;
     Some(GqlTranscriptRecovery {
         result: gql_transcript_recovery_result(v["result"].as_str().unwrap_or("unavailable")),
         result_subtype: v["result_subtype"].as_str().map(ToOwned::to_owned),
@@ -1303,7 +1217,7 @@ fn p079_gql_provider_fallback(
     json: Option<&str>,
     include_operator_debug: bool,
 ) -> Option<GqlProviderFallback> {
-    let v = p079_parse_json_capped(json?)?;
+    let v = parse_readback_json(json?)?;
     Some(GqlProviderFallback {
         result: gql_provider_fallback_result(v["result"].as_str().unwrap_or("skipped_ineligible")),
         fallback_profile: v["fallback_profile"].as_str().map(ToOwned::to_owned),
@@ -1334,14 +1248,14 @@ fn p079_gql_provider_fallback(
 }
 
 fn p079_gql_provider_plan_evidence(json: Option<&str>) -> Option<GqlProviderPlanEvidence> {
-    let v = p079_parse_json_capped(json?)?;
+    let v = parse_readback_json(json?)?;
     let raw_paths: Vec<String> = v["paths"]
         .as_array()
         .map(|arr| {
             arr.iter()
                 .filter_map(|e| e.as_str())
                 .map(|p| {
-                    if p079_safe_relative_path(Some(p)).is_some() {
+                    if safe_evidence_relative_path(Some(p)).is_some() {
                         p.to_owned()
                     } else {
                         "[redacted:unsafe_path]".to_owned()
@@ -1373,7 +1287,7 @@ fn p079_gql_required_outputs_with_redaction(
     json: &str,
     include_operator_debug: bool,
 ) -> Vec<GqlRequiredOutputBinding> {
-    p079_parse_json_capped(json)
+    parse_readback_json(json)
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .into_iter()
@@ -1399,7 +1313,7 @@ fn p079_gql_permission_decisions(
     json: &str,
     _include_operator_debug: bool,
 ) -> Vec<GqlPermissionDecision> {
-    p079_parse_json_capped(json)
+    parse_readback_json(json)
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .into_iter()
@@ -1421,7 +1335,7 @@ fn p079_gql_policy_feature_flags(json: &str) -> Vec<String> {
     // {flag, value} objects, but the original implementation only accepted
     // plain string entries. This function now handles both shapes so the
     // permission_enforcement_advisory flag is visible to GraphQL clients.
-    p079_parse_json_capped(json)
+    parse_readback_json(json)
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .into_iter()
@@ -1710,7 +1624,7 @@ impl GqlAgentExecution {
             // MCP redaction policy; prevents non-operator callers from learning run-meta
             // path layout via the GraphQL surface.
             evidence_artifact_path: if include_operator_debug {
-                p079_safe_relative_path(row.evidence_artifact_path.as_deref())
+                safe_evidence_relative_path(row.evidence_artifact_path.as_deref())
                     .map(ToOwned::to_owned)
             } else {
                 None
@@ -2070,43 +1984,8 @@ mod tests {
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             status: AgentStatus::Failed,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
             actual_xcode_runtime_observation_json: Some(raw_observation),
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         };
 
         let gql = GqlAgentExecution::from(execution);
@@ -2194,16 +2073,16 @@ mod tests {
         assert!(obj.contains_key("key"), "key must be present");
     }
 
-    // P079-SEC-LOW-003 parity: pin that p079_safe_relative_path rejects absolute and traversal paths.
+    // P079-SEC-LOW-003 parity: pin that safe_evidence_relative_path rejects absolute and traversal paths.
     #[test]
     fn p079_safe_relative_path_rejects_absolute_and_traversal() {
-        assert_eq!(p079_safe_relative_path(Some("/etc/passwd")), None);
-        assert_eq!(p079_safe_relative_path(Some("../secret")), None);
+        assert_eq!(safe_evidence_relative_path(Some("/etc/passwd")), None);
+        assert_eq!(safe_evidence_relative_path(Some("../secret")), None);
         assert_eq!(
-            p079_safe_relative_path(Some("output_contract_repair/abc/plan.json")),
+            safe_evidence_relative_path(Some("output_contract_repair/abc/plan.json")),
             Some("output_contract_repair/abc/plan.json")
         );
-        assert_eq!(p079_safe_relative_path(None), None);
+        assert_eq!(safe_evidence_relative_path(None), None);
     }
 
     // SEC-P079-LOW-001: server-side safe_relative_path must reject URL-encoded traversal
@@ -2212,31 +2091,31 @@ mod tests {
     fn p079_safe_relative_path_rejects_url_encoded_traversal() {
         // %2e%2e is URL-encoded ".."
         assert_eq!(
-            p079_safe_relative_path(Some("%2e%2e/secret")),
+            safe_evidence_relative_path(Some("%2e%2e/secret")),
             None,
             "%2e%2e must be rejected"
         );
         // Mixed case
         assert_eq!(
-            p079_safe_relative_path(Some("%2E%2E/secret")),
+            safe_evidence_relative_path(Some("%2E%2E/secret")),
             None,
             "uppercase %2E%2E must be rejected"
         );
         // %2f is URL-encoded "/"
         assert_eq!(
-            p079_safe_relative_path(Some("foo%2fetc%2fpasswd")),
+            safe_evidence_relative_path(Some("foo%2fetc%2fpasswd")),
             None,
             "%2f slash must be rejected"
         );
         // %5c is URL-encoded backslash
         assert_eq!(
-            p079_safe_relative_path(Some("foo%5csecret")),
+            safe_evidence_relative_path(Some("foo%5csecret")),
             None,
             "%5c backslash must be rejected"
         );
         // Safe path still passes
         assert_eq!(
-            p079_safe_relative_path(Some("output_contract_repair/abc/plan.json")),
+            safe_evidence_relative_path(Some("output_contract_repair/abc/plan.json")),
             Some("output_contract_repair/abc/plan.json"),
             "safe path must still pass after adding encoded-traversal rejection"
         );
@@ -2248,36 +2127,36 @@ mod tests {
     fn p079_safe_relative_path_rejects_mixed_encoded_traversal() {
         // %2e. is percent-encoded '.' followed by literal '.' → decoded ".." = traversal
         assert_eq!(
-            p079_safe_relative_path(Some("%2e./etc/passwd")),
+            safe_evidence_relative_path(Some("%2e./etc/passwd")),
             None,
             "%2e. must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some(".%2e/etc/passwd")),
+            safe_evidence_relative_path(Some(".%2e/etc/passwd")),
             None,
             ".%2e must be rejected"
         );
         // Uppercase variants
         assert_eq!(
-            p079_safe_relative_path(Some("%2E./etc/passwd")),
+            safe_evidence_relative_path(Some("%2E./etc/passwd")),
             None,
             "%2E. uppercase must be rejected"
         );
         assert_eq!(
-            p079_safe_relative_path(Some(".%2E/etc/passwd")),
+            safe_evidence_relative_path(Some(".%2E/etc/passwd")),
             None,
             ".%2E uppercase must be rejected"
         );
         // Fully encoded / as %2F in a traversal sequence
         assert_eq!(
-            p079_safe_relative_path(Some("..%2Fetc%2Fpasswd")),
+            safe_evidence_relative_path(Some("..%2Fetc%2Fpasswd")),
             None,
             "..%2F must be rejected"
         );
         // Double-encoded %252e (decoded once = %2e, still single-encode — not further decoded here, but reject %25)
         // A normal safe path must still pass
         assert_eq!(
-            p079_safe_relative_path(Some("output_contract_repair/plan_evidence/plan.md")),
+            safe_evidence_relative_path(Some("output_contract_repair/plan_evidence/plan.md")),
             Some("output_contract_repair/plan_evidence/plan.md"),
             "safe path must still pass"
         );

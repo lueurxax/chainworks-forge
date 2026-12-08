@@ -1,21 +1,11 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use domain::ids::{IdeaId, RunId};
 use domain::run::{Run, RunStatus};
 
 use crate::writer::begin_registered_immediate_transaction;
-
-const SELECT_COLS: &str = r#"id, idea_id, status, workflow_id, workflow_title, workspace_root,
-             artifact_root, started_at, completed_at, cancellation_requested_at,
-             cancellation_settled_at, cancellation_settlement_log, current_state, workflow_yaml_path,
-             agent_catalog_yaml_path, worktree_root, base_branch, base_revision,
-             target_branch, delivery_configuration_json, delivery_preflight_json,
-             workflow_family, project_key, risk_class, stack, workflow_snapshot_hash,
-             catalog_snapshot_hash, workflow_snapshot_json, catalog_snapshot_json,
-             drift_detected_at, drift_details_json, chainworks_meta_root, review_routing_json,
-             closeout_readiness_mode"#;
 
 pub async fn insert(pool: &SqlitePool, run: &Run) -> Result<()> {
     let mut tx = begin_registered_immediate_transaction(
@@ -34,65 +24,10 @@ pub async fn insert(pool: &SqlitePool, run: &Run) -> Result<()> {
 }
 
 pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, run: &Run) -> Result<()> {
-    let id = run.id.to_string();
-    let idea_id = run.idea_id.to_string();
-    let status = run.status.to_string();
-    let started_at = run.started_at.to_rfc3339();
-    let completed_at = run.completed_at.map(|t| t.to_rfc3339());
-    let cancellation_requested_at = run.cancellation_requested_at.map(|t| t.to_rfc3339());
-    let cancellation_settled_at = run.cancellation_settled_at.map(|t| t.to_rfc3339());
-
-    sqlx::query(
-        r#"
-        INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root,
-                          started_at, completed_at, cancellation_requested_at, cancellation_settled_at,
-                          cancellation_settlement_log, current_state, workflow_yaml_path, agent_catalog_yaml_path,
-                          worktree_root, base_branch, base_revision, target_branch,
-                          delivery_configuration_json, delivery_preflight_json, workflow_family, project_key,
-                          risk_class, stack, workflow_snapshot_hash, catalog_snapshot_hash,
-                          workflow_snapshot_json, catalog_snapshot_json, drift_detected_at, drift_details_json,
-                          chainworks_meta_root, review_routing_json, closeout_readiness_mode)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
-                ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)
-        "#,
-    )
-    .bind(id)
-    .bind(idea_id)
-    .bind(status)
-    .bind(&run.workflow_id)
-    .bind(&run.workflow_title)
-    .bind(&run.workspace_root)
-    .bind(&run.artifact_root)
-    .bind(started_at)
-    .bind(completed_at)
-    .bind(cancellation_requested_at)
-    .bind(cancellation_settled_at)
-    .bind(&run.cancellation_settlement_log)
-    .bind(&run.current_state)
-    .bind(&run.workflow_yaml_path)
-    .bind(&run.agent_catalog_yaml_path)
-    .bind(&run.worktree_root)
-    .bind(&run.base_branch)
-    .bind(&run.base_revision)
-    .bind(&run.target_branch)
-    .bind(&run.delivery_configuration_json)
-    .bind(&run.delivery_preflight_json)
-    .bind(&run.workflow_family)
-    .bind(&run.project_key)
-    .bind(&run.risk_class)
-    .bind(&run.stack)
-    .bind(&run.workflow_snapshot_hash)
-    .bind(&run.catalog_snapshot_hash)
-    .bind(&run.workflow_snapshot_json)
-    .bind(&run.catalog_snapshot_json)
-    .bind(run.drift_detected_at.map(|t| t.to_rfc3339()))
-    .bind(&run.drift_details_json)
-    .bind(&run.chainworks_meta_root)
-    .bind(&run.review_routing_json)
-    .bind(&run.closeout_readiness_mode)
-    .execute(&mut **tx)
-    .await
-    .context("insert run")?;
+    insert_run_query(run)
+        .execute(&mut **tx)
+        .await
+        .context("insert run")?;
     Ok(())
 }
 
@@ -246,22 +181,6 @@ pub async fn update_drift_detection(
         .bind(id.to_string())
     )
     .context("update run drift detection")?;
-    Ok(())
-}
-
-pub async fn update_drift_detection_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-    id: RunId,
-    detected_at: DateTime<Utc>,
-    details_json: &str,
-) -> Result<()> {
-    sqlx::query(r#"UPDATE runs SET drift_detected_at = ?1, drift_details_json = ?2 WHERE id = ?3"#)
-        .bind(detected_at.to_rfc3339())
-        .bind(details_json)
-        .bind(id.to_string())
-        .execute(&mut **tx)
-        .await
-        .context("update run drift detection")?;
     Ok(())
 }
 
@@ -447,76 +366,4 @@ pub async fn update_worktree_fields(
     Ok(())
 }
 
-fn parse_run_row(r: &sqlx::sqlite::SqliteRow) -> Result<Run> {
-    let id: String = r.get("id");
-    let idea_id: String = r.get("idea_id");
-    let status: String = r.get("status");
-    let started_at: String = r.get("started_at");
-    let completed_at: Option<String> = r.get("completed_at");
-    let cancellation_requested_at: Option<String> = r.get("cancellation_requested_at");
-    let cancellation_settled_at: Option<String> = r.get("cancellation_settled_at");
-    let cancellation_settlement_log: Option<String> = r.get("cancellation_settlement_log");
-
-    let run_id: RunId = id.parse::<uuid::Uuid>().context("parse run id")?.into();
-    let idea_id_val: IdeaId = idea_id
-        .parse::<uuid::Uuid>()
-        .context("parse run idea_id")?
-        .into();
-    let run_status: RunStatus = status.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-    let started_at_dt: DateTime<Utc> = DateTime::parse_from_rfc3339(&started_at)
-        .context("parse run started_at")?
-        .with_timezone(&Utc);
-    let completed_at_dt = parse_optional_dt(completed_at, "run completed_at")?;
-    let cancellation_requested_at_dt =
-        parse_optional_dt(cancellation_requested_at, "run cancellation_requested_at")?;
-    let cancellation_settled_at_dt =
-        parse_optional_dt(cancellation_settled_at, "run cancellation_settled_at")?;
-    let drift_detected_at: Option<String> = r.get("drift_detected_at");
-    let drift_detected_at_dt = parse_optional_dt(drift_detected_at, "run drift_detected_at")?;
-
-    Ok(Run {
-        id: run_id,
-        idea_id: idea_id_val,
-        status: run_status,
-        workflow_id: r.get("workflow_id"),
-        workflow_title: r.get("workflow_title"),
-        workspace_root: r.get("workspace_root"),
-        artifact_root: r.get("artifact_root"),
-        started_at: started_at_dt,
-        completed_at: completed_at_dt,
-        cancellation_requested_at: cancellation_requested_at_dt,
-        cancellation_settled_at: cancellation_settled_at_dt,
-        cancellation_settlement_log,
-        current_state: r.get("current_state"),
-        workflow_yaml_path: r.get("workflow_yaml_path"),
-        agent_catalog_yaml_path: r.get("agent_catalog_yaml_path"),
-        worktree_root: r.get("worktree_root"),
-        base_branch: r.get("base_branch"),
-        base_revision: r.get("base_revision"),
-        target_branch: r.get("target_branch"),
-        delivery_configuration_json: r.get("delivery_configuration_json"),
-        delivery_preflight_json: r.get("delivery_preflight_json"),
-        workflow_family: r.get("workflow_family"),
-        project_key: r.get("project_key"),
-        risk_class: r.get("risk_class"),
-        stack: r.get("stack"),
-        workflow_snapshot_hash: r.get("workflow_snapshot_hash"),
-        catalog_snapshot_hash: r.get("catalog_snapshot_hash"),
-        workflow_snapshot_json: r.get("workflow_snapshot_json"),
-        catalog_snapshot_json: r.get("catalog_snapshot_json"),
-        drift_detected_at: drift_detected_at_dt,
-        drift_details_json: r.get("drift_details_json"),
-        chainworks_meta_root: r.get("chainworks_meta_root"),
-        review_routing_json: r.get("review_routing_json"),
-        closeout_readiness_mode: r.get("closeout_readiness_mode"),
-    })
-}
-
-fn parse_optional_dt(s: Option<String>, field: &str) -> Result<Option<DateTime<Utc>>> {
-    s.map(|v| {
-        DateTime::parse_from_rfc3339(&v)
-            .with_context(|| format!("parse {field}"))
-            .map(|dt| dt.with_timezone(&Utc))
-    })
-    .transpose()
-}
+include!(concat!(env!("OUT_DIR"), "/record-adapters/runs.rs"));

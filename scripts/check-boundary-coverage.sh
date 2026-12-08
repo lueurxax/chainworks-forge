@@ -122,10 +122,10 @@ while IFS= read -r file; do
         # Extract only added/modified lines from the diff for this file (lines starting with +).
         changed_lines=$(git -C "$REPO_ROOT" diff "$BASE"...HEAD -- "$file" 2>/dev/null \
             | grep '^+' | grep -v '^+++' || true)
-        if echo "$changed_lines" | grep -qE '//[[:space:]]*boundary-no-op:[[:space:]]+\S'; then
+        if grep -qE '//[[:space:]]*boundary-no-op:[[:space:]]+[^[:space:]]' <<< "$changed_lines"; then
             has_no_op_label=true
         fi
-        if echo "$changed_lines" | grep -qE '//[[:space:]]*matrix_row:[[:space:]]+p081\.[a-z0-9_]+\.[a-z0-9_]+\.[a-z0-9_]+'; then
+        if grep -qE '//[[:space:]]*matrix_row:[[:space:]]+p081\.[a-z0-9_]+\.[a-z0-9_]+\.[a-z0-9_]+' <<< "$changed_lines"; then
             has_matrix_row_citation=true
         fi
     fi

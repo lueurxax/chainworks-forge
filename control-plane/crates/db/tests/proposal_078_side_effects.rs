@@ -85,10 +85,7 @@ async fn proposal_078_migration_049_creates_tables() {
 async fn proposal_078_migration_additive_existing_tables_unaffected() {
     let pool = test_pool().await;
     // Insert a run and verify it's still readable (migration was additive)
-    let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let run_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM runs");
     assert_eq!(run_count, 0, "runs table must be intact");
 }
 

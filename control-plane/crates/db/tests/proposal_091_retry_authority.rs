@@ -1,77 +1,48 @@
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{ideas, projections, retry_stage_execution_authorities, runs, stages};
-use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{IdeaId, RunId, StageExecutionId};
 use domain::retry_authority::{
     RetryAuthorityEntryKind, RetryAuthorityState, RetryStageExecutionAuthority,
 };
-use domain::run::{Run, RunStatus};
-use domain::stage::{StageExecution, StageSettlementKind, StageStatus};
+use domain::stage::{StageExecution, StageSettlementKind};
 
-async fn setup_db() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
-        .await
-        .expect("in-memory pool failed");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as setup_db;
 
 async fn seed_run_and_stage(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId) {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     let stage_execution_id = StageExecutionId::new();
-    ideas::insert(
-        pool,
-        &Idea {
-            id: idea_id,
-            title: "P091".into(),
-            body: "body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
-        },
-    )
-    .await
-    .unwrap();
+    ideas::insert(pool, &workflow::active_idea(idea_id, "P091", Utc::now()))
+        .await
+        .unwrap();
     runs::insert(
         pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf-p091".into(),
-            workflow_title: "P091".into(),
-            workspace_root: "/tmp/ws".into(),
-            artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
-            ..test_records::run()
-        },
+        &workflow::running_run(run_id, idea_id, "wf-p091", "P091", Utc::now()),
     )
     .await
     .unwrap();
     stages::insert(
         pool,
         &StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "implementation".into(),
-            label: "Implementation".into(),
-            status: StageStatus::Running,
-            iteration: 1,
             attempt_number: 2,
-            started_at: Utc::now(),
             owner_agent: Some("code_writer".into()),
             provider: Some("junie".into()),
             model: Some("junie".into()),
             retry_reason: Some("operator_retry".into()),
-            ..test_records::stage_execution()
+            ..workflow::running_stage(
+                stage_execution_id,
+                run_id,
+                "implementation",
+                "Implementation",
+                Utc::now(),
+            )
         },
     )
     .await

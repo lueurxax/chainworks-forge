@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use chrono::Utc;
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::IdeaId;
@@ -72,19 +72,7 @@ pub async fn find_by_id(pool: &SqlitePool, id: IdeaId) -> Result<Option<Idea>> {
     .await
     .context("find idea by id")?;
 
-    row.map(|r| {
-        parse_idea_row(
-            r.get("id"),
-            r.get("title"),
-            r.get("body"),
-            r.get("workspace_root_path"),
-            r.get("project_key"),
-            r.get("status"),
-            r.get("created_at"),
-            r.get("archived_at"),
-        )
-    })
-    .transpose()
+    row.map(parse_idea_row).transpose()
 }
 
 pub async fn find_by_id_tx(tx: &mut Transaction<'_, Sqlite>, id: IdeaId) -> Result<Option<Idea>> {
@@ -98,19 +86,7 @@ pub async fn find_by_id_tx(tx: &mut Transaction<'_, Sqlite>, id: IdeaId) -> Resu
     .await
     .context("find idea by id")?;
 
-    row.map(|r| {
-        parse_idea_row(
-            r.get("id"),
-            r.get("title"),
-            r.get("body"),
-            r.get("workspace_root_path"),
-            r.get("project_key"),
-            r.get("status"),
-            r.get("created_at"),
-            r.get("archived_at"),
-        )
-    })
-    .transpose()
+    row.map(parse_idea_row).transpose()
 }
 
 pub async fn list(pool: &SqlitePool, include_archived: bool) -> Result<Vec<Idea>> {
@@ -132,20 +108,7 @@ pub async fn list(pool: &SqlitePool, include_archived: bool) -> Result<Vec<Idea>
         .context("list ideas (non-archived)")?
     };
 
-    rows.into_iter()
-        .map(|r| {
-            parse_idea_row(
-                r.get("id"),
-                r.get("title"),
-                r.get("body"),
-                r.get("workspace_root_path"),
-                r.get("project_key"),
-                r.get("status"),
-                r.get("created_at"),
-                r.get("archived_at"),
-            )
-        })
-        .collect()
+    rows.into_iter().map(parse_idea_row).collect()
 }
 
 pub async fn update_status(pool: &SqlitePool, id: IdeaId, status: IdeaStatus) -> Result<()> {
@@ -189,37 +152,4 @@ pub async fn update_status_tx(
     Ok(())
 }
 
-fn parse_idea_row(
-    id: String,
-    title: String,
-    body: String,
-    workspace_root_path: Option<String>,
-    project_key: Option<String>,
-    status: String,
-    created_at: String,
-    archived_at: Option<String>,
-) -> Result<Idea> {
-    let idea_id: IdeaId = id.parse::<uuid::Uuid>().context("parse idea id")?.into();
-    let idea_status: IdeaStatus = status.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-    let created_at_dt: DateTime<Utc> = DateTime::parse_from_rfc3339(&created_at)
-        .context("parse idea created_at")?
-        .with_timezone(&Utc);
-    let archived_at_dt: Option<DateTime<Utc>> = archived_at
-        .map(|s| {
-            DateTime::parse_from_rfc3339(&s)
-                .context("parse idea archived_at")
-                .map(|dt| dt.with_timezone(&Utc))
-        })
-        .transpose()?;
-
-    Ok(Idea {
-        id: idea_id,
-        title,
-        body,
-        workspace_root_path,
-        project_key,
-        status: idea_status,
-        created_at: created_at_dt,
-        archived_at: archived_at_dt,
-    })
-}
+include!(concat!(env!("OUT_DIR"), "/record-adapters/ideas.rs"));

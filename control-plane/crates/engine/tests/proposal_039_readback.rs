@@ -202,10 +202,7 @@ async fn p039_receipt_retains_canonical_links_but_requires_actual_release_result
     );
     assert_eq!(value["release_result"]["succeeded"], false);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM artifacts")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM artifacts"),
         0
     );
 }

@@ -41,10 +41,7 @@ impl HistoricalDb {
             .await
             .unwrap();
         MIGRATOR.run_to(100, &pool).await.unwrap();
-        sqlx::query("PRAGMA foreign_keys=ON")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "PRAGMA foreign_keys=ON");
         assert_schema(&pool, 100, false).await;
 
         insert_history(&pool, "checkpointed").await;
@@ -122,17 +119,12 @@ async fn run_ids(pool: &SqlitePool) -> Vec<String> {
 }
 
 async fn assert_schema(pool: &SqlitePool, version: i64, p039_present: bool) {
-    let actual: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let actual: i64 = sqlite_fixture::scalar!(pool, "SELECT MAX(version) FROM _sqlx_migrations");
     assert_eq!(actual, version);
-    let p039: i64 = sqlx::query_scalar(
+    let p039: i64 = sqlite_fixture::scalar!(
+        pool,
         "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='run_continuations'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    );
     assert_eq!(p039, i64::from(p039_present));
 }
 

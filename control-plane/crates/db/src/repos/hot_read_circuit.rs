@@ -295,12 +295,10 @@ mod tests {
             .await
             .unwrap();
 
-        let stored: String = sqlx::query_scalar(
+        let stored: String = sqlite_fixture::scalar!(
+            &pool,
             "SELECT last_violation_kind FROM hot_read_circuit_states WHERE governed_surface = 'storage.health'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(stored, "timeout");
         assert!(!stored.contains("/Users/user"));
         assert!(!stored.contains("sk-secret"));

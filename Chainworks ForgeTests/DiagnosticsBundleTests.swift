@@ -20,25 +20,46 @@ struct DiagnosticsBundleTests {
 
     // MARK: - Fixtures
 
-    private func makeInputs(
-        appSupport: URL,
-        logs: URL,
-        status: DaemonStatus?,
-        principalsPath: URL? = nil,
-        storageHealth: Data? = nil,
-        evidenceSpoolSummary: Data? = nil,
-        systemInfo: String = "system_info stub"
-    ) -> DiagnosticsBundleInputs {
-        DiagnosticsBundleInputs(
-            status: status,
-            appSupportDirectory: appSupport,
-            logsDirectory: logs,
-            principalsPath: principalsPath
-                ?? appSupport.appendingPathComponent("_missing_principals.json"),
-            storageHealthSnapshotData: storageHealth,
-            evidenceSpoolSummaryData: evidenceSpoolSummary,
-            systemInfoProducer: { systemInfo }
-        )
+    @MainActor
+    private struct BundleFixture {
+        private let root: URL
+        let appSupport: URL
+        let logs: URL
+        let archive: URL
+
+        init() throws {
+            let fm = FileManager.default
+            root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            appSupport = root.appendingPathComponent("Application Support", isDirectory: true)
+            logs = root.appendingPathComponent("Logs", isDirectory: true)
+            archive = fm.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).zip")
+            try fm.createDirectory(at: appSupport, withIntermediateDirectories: true)
+            try fm.createDirectory(at: logs, withIntermediateDirectories: true)
+        }
+
+        func cleanup() {
+            try? FileManager.default.removeItem(at: archive)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        func export(
+            status: DaemonStatus?,
+            principalsPath: URL? = nil,
+            storageHealth: Data? = nil,
+            evidenceSpoolSummary: Data? = nil,
+            systemInfo: String = "system_info stub"
+        ) throws -> DiagnosticsExportResult {
+            let inputs = DiagnosticsBundleInputs(
+                status: status,
+                appSupportDirectory: appSupport,
+                logsDirectory: logs,
+                principalsPath: principalsPath ?? appSupport.appendingPathComponent("_missing_principals.json"),
+                storageHealthSnapshotData: storageHealth,
+                evidenceSpoolSummaryData: evidenceSpoolSummary,
+                systemInfoProducer: { systemInfo }
+            )
+            return try DiagnosticsBundleBuilder.export(inputs: inputs, to: archive)
+        }
     }
 
     private func sampleStatus() -> DaemonStatus {
@@ -61,20 +82,10 @@ struct DiagnosticsBundleTests {
         )
     }
 
-    private func stageTmp() throws -> (appSupport: URL, logs: URL, cleanup: () -> Void) {
-        let fm = FileManager.default
-        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let appSupport = base.appendingPathComponent("Application Support", isDirectory: true)
-        let logs = base.appendingPathComponent("Logs", isDirectory: true)
-        try fm.createDirectory(at: appSupport, withIntermediateDirectories: true)
-        try fm.createDirectory(at: logs, withIntermediateDirectories: true)
-        return (appSupport, logs, { try? fm.removeItem(at: base) })
-    }
-
     // MARK: - Tests
 
     @Test func `Diagnostics bundle includes every present component`() throws {
-        let stage = try stageTmp()
+        let stage = try BundleFixture()
         defer { stage.cleanup() }
         try Data("dead-beef".utf8)
             .write(to: stage.appSupport.appendingPathComponent("build-sha.txt"))
@@ -85,18 +96,9 @@ struct DiagnosticsBundleTests {
         try Data("info\nerror\n".utf8)
             .write(to: stage.logs.appendingPathComponent("daemon.log.2026-04-18"))
 
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).zip")
-        defer { try? FileManager.default.removeItem(at: out) }
+        let out = stage.archive
 
-        let result = try DiagnosticsBundleBuilder.export(
-            inputs: makeInputs(
-                appSupport: stage.appSupport,
-                logs: stage.logs,
-                status: sampleStatus()
-            ),
-            to: out
-        )
+        let result = try stage.export(status: sampleStatus())
         #expect(result.hasStatusSnapshot)
         #expect(result.hasBuildSha)
         #expect(result.hasDaemonLog)
@@ -112,19 +114,10 @@ struct DiagnosticsBundleTests {
         // system_info.txt is always produced (the producer closure is
         // never nil), so `hasSystemInfo` is true here and the overall
         // bundle passes the "at least one component" gate.
-        let stage = try stageTmp()
+        let stage = try BundleFixture()
         defer { stage.cleanup() }
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).zip")
-        defer { try? FileManager.default.removeItem(at: out) }
-        let result = try DiagnosticsBundleBuilder.export(
-            inputs: makeInputs(
-                appSupport: stage.appSupport,
-                logs: stage.logs,
-                status: sampleStatus()
-            ),
-            to: out
-        )
+        let out = stage.archive
+        let result = try stage.export(status: sampleStatus())
         #expect(result.hasStatusSnapshot)
         #expect(!result.hasBuildSha)
         #expect(!result.hasDaemonLog)
@@ -137,7 +130,7 @@ struct DiagnosticsBundleTests {
     }
 
     @Test func `Diagnostics bundle redacts principals tokens in place`() throws {
-        let stage = try stageTmp()
+        let stage = try BundleFixture()
         defer { stage.cleanup() }
         // Write a principals file with two tokens.
         let principalsURL = stage.appSupport.appendingPathComponent("principals.json")
@@ -151,18 +144,8 @@ struct DiagnosticsBundleTests {
         """
         try Data(principalsRaw.utf8).write(to: principalsURL)
 
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).zip")
-        defer { try? FileManager.default.removeItem(at: out) }
-        let result = try DiagnosticsBundleBuilder.export(
-            inputs: makeInputs(
-                appSupport: stage.appSupport,
-                logs: stage.logs,
-                status: sampleStatus(),
-                principalsPath: principalsURL
-            ),
-            to: out
-        )
+        let out = stage.archive
+        let result = try stage.export(status: sampleStatus(), principalsPath: principalsURL)
         #expect(result.hasPrincipalsRedacted)
 
         // Unzip the result to a scratch dir and inspect the redacted
@@ -187,45 +170,26 @@ struct DiagnosticsBundleTests {
     }
 
     @Test func `Diagnostics bundle reports build sha from file when present`() throws {
-        let stage = try stageTmp()
+        let stage = try BundleFixture()
         defer { stage.cleanup() }
         try Data("cafebabe1234\n".utf8)
             .write(to: stage.appSupport.appendingPathComponent("build-sha.txt"))
 
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).zip")
-        defer { try? FileManager.default.removeItem(at: out) }
-        let result = try DiagnosticsBundleBuilder.export(
-            inputs: makeInputs(
-                appSupport: stage.appSupport,
-                logs: stage.logs,
-                status: sampleStatus()
-            ),
-            to: out
-        )
+        let result = try stage.export(status: sampleStatus())
         #expect(result.hasBuildSha)
         #expect(result.buildShaReported == "cafebabe1234")
     }
 
     @Test func `Diagnostics bundle compresses daemon log to gz`() throws {
-        let stage = try stageTmp()
+        let stage = try BundleFixture()
         defer { stage.cleanup() }
         // 16 KB of lorem ipsum compresses well and proves gzip ran.
         let log = String(repeating: "lorem ipsum dolor sit amet, ", count: 600)
         try Data(log.utf8)
             .write(to: stage.logs.appendingPathComponent("daemon.log.2026-04-18"))
 
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).zip")
-        defer { try? FileManager.default.removeItem(at: out) }
-        _ = try DiagnosticsBundleBuilder.export(
-            inputs: makeInputs(
-                appSupport: stage.appSupport,
-                logs: stage.logs,
-                status: sampleStatus()
-            ),
-            to: out
-        )
+        let out = stage.archive
+        _ = try stage.export(status: sampleStatus())
         let unzipped = try unzipToScratch(bundle: out)
         defer { try? FileManager.default.removeItem(at: unzipped) }
         let gz = unzipped.appendingPathComponent("daemon.log.gz")
@@ -239,19 +203,12 @@ struct DiagnosticsBundleTests {
     }
 
     @Test func `Diagnostics bundle includes system info txt`() throws {
-        let stage = try stageTmp()
+        let stage = try BundleFixture()
         defer { stage.cleanup() }
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).zip")
-        defer { try? FileManager.default.removeItem(at: out) }
-        let result = try DiagnosticsBundleBuilder.export(
-            inputs: makeInputs(
-                appSupport: stage.appSupport,
-                logs: stage.logs,
-                status: sampleStatus(),
-                systemInfo: "os: macOS 15.5\napp: com.chainworks.forge 1.0\n"
-            ),
-            to: out
+        let out = stage.archive
+        let result = try stage.export(
+            status: sampleStatus(),
+            systemInfo: "os: macOS 15.5\napp: com.chainworks.forge 1.0\n"
         )
         #expect(result.hasSystemInfo)
         let unzipped = try unzipToScratch(bundle: out)
@@ -263,20 +220,13 @@ struct DiagnosticsBundleTests {
     }
 
     @Test func `Diagnostics bundle includes p075 storage snapshots when supplied`() throws {
-        let stage = try stageTmp()
+        let stage = try BundleFixture()
         defer { stage.cleanup() }
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).zip")
-        defer { try? FileManager.default.removeItem(at: out) }
-        let result = try DiagnosticsBundleBuilder.export(
-            inputs: makeInputs(
-                appSupport: stage.appSupport,
-                logs: stage.logs,
-                status: sampleStatus(),
-                storageHealth: Data("{\"schemaVersion\":\"storage_health.v1\"}".utf8),
-                evidenceSpoolSummary: Data("{\"metadataRowsTotal\":1}".utf8)
-            ),
-            to: out
+        let out = stage.archive
+        let result = try stage.export(
+            status: sampleStatus(),
+            storageHealth: Data("{\"schemaVersion\":\"storage_health.v1\"}".utf8),
+            evidenceSpoolSummary: Data("{\"metadataRowsTotal\":1}".utf8)
         )
         #expect(result.hasStorageHealth)
         #expect(result.hasEvidenceSpoolSummary)
@@ -313,19 +263,10 @@ struct DiagnosticsBundleTests {
         // (The `.noComponentsFound` error path still exists for the
         // theoretical case where the system_info closure returns empty
         // AND no other inputs are present — tested below.)
-        let stage = try stageTmp()
+        let stage = try BundleFixture()
         defer { stage.cleanup() }
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).zip")
-        defer { try? FileManager.default.removeItem(at: out) }
-        let result = try DiagnosticsBundleBuilder.export(
-            inputs: makeInputs(
-                appSupport: stage.appSupport,
-                logs: stage.logs,
-                status: nil
-            ),
-            to: out
-        )
+        let out = stage.archive
+        let result = try stage.export(status: nil)
         #expect(result.hasSystemInfo)
         #expect(!result.hasStatusSnapshot)
         #expect(!result.hasBuildSha)
@@ -338,21 +279,10 @@ struct DiagnosticsBundleTests {
         // every other input is absent. This is the only path that
         // still raises `.noComponentsFound`, preserved so misconfigured
         // call sites don't ship silently-empty zips.
-        let stage = try stageTmp()
+        let stage = try BundleFixture()
         defer { stage.cleanup() }
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).zip")
-        defer { try? FileManager.default.removeItem(at: out) }
         let error = #expect(throws: (any Error).self) {
-            try DiagnosticsBundleBuilder.export(
-                inputs: makeInputs(
-                    appSupport: stage.appSupport,
-                    logs: stage.logs,
-                    status: nil,
-                    systemInfo: ""
-                ),
-                to: out
-            )
+            try stage.export(status: nil, systemInfo: "")
         }
         if case DiagnosticsBundleError.noComponentsFound? = error {} else {
             Issue.record("expected .noComponentsFound, got \(String(describing: error))")
@@ -374,22 +304,12 @@ struct DiagnosticsBundleTests {
         // all" would still be visible through the protocol's static
         // recorder.
 
-        let stage = try stageTmp()
+        let stage = try BundleFixture()
         defer { stage.cleanup() }
         try Data("dead-beef".utf8)
             .write(to: stage.appSupport.appendingPathComponent("build-sha.txt"))
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).zip")
-        defer { try? FileManager.default.removeItem(at: out) }
 
-        _ = try DiagnosticsBundleBuilder.export(
-            inputs: makeInputs(
-                appSupport: stage.appSupport,
-                logs: stage.logs,
-                status: sampleStatus()
-            ),
-            to: out
-        )
+        _ = try stage.export(status: sampleStatus())
         #expect(
             recorder.requests.count == 0,
             "diagnostics export must not invoke URLSession"

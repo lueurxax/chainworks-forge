@@ -1,8 +1,20 @@
-use std::sync::Arc;
+#[path = "support/operator.rs"]
+mod operator_fixture;
+use operator_fixture::operator_request;
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
+#[path = "../../../test-support/northbound/pool.rs"]
+mod pool_fixture;
+#[path = "support/schema.rs"]
+mod schema_fixture;
+
+use pool_fixture::test_pool;
+use schema_fixture::make_schema;
 
 use async_graphql::Request;
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{agent_work_continuations, ideas, runs, sessions, stages};
 use domain::agent::{AgentExecution, AgentStatus};
 use domain::continuation::ResurrectionPhase;
@@ -11,19 +23,6 @@ use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::run::{Run, RunStatus};
 use domain::session::{SessionGeneration, SessionGenerationStatus, SessionLineage};
 use domain::stage::{StageExecution, StageStatus};
-use engine::command_handler::CommandHandler;
-use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
-use engine::work_queue::WorkQueue;
-use graphql_server::schema::build_schema;
-
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
@@ -35,32 +34,10 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/artifacts".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("state_10_implementation_refined".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
         worktree_root: Some("/tmp/ws/.chainworks/worktrees/p086".into()),
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
         chainworks_meta_root: Some("/tmp/ws/.chainworks/runs/p086".into()),
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     }
 }
 
@@ -82,11 +59,9 @@ async fn seed_continuation_readback(
             id: idea_id,
             title: "P086 idea".into(),
             body: "Body".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: now,
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -104,17 +79,13 @@ async fn seed_continuation_readback(
             status: StageStatus::Completed,
             iteration: 10,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("code_writer".into()),
             provider: Some("claude".into()),
             model: Some("claude-sonnet".into()),
             stage_type: Some("agent".into()),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..test_records::stage_execution()
         },
     )
     .await
@@ -144,7 +115,6 @@ async fn seed_continuation_readback(
             invocation_owner_key: "code_writer:state_10".into(),
             provider_session_id: Some("provider-session-p086".into()),
             binding_fingerprint: "binding-p086".into(),
-            rehydrated_from_checkpoint_artifact_id: None,
             working_directory: "/tmp/ws/.chainworks/worktrees/p086".into(),
             workspace_mode: "worktree".into(),
             runtime_provider: "claude".into(),
@@ -152,15 +122,12 @@ async fn seed_continuation_readback(
             status: SessionGenerationStatus::Active,
             turn_count: 1,
             estimated_input_tokens: 100,
-            latest_cached_input_tokens: None,
             latest_output_tokens: Some(20),
-            latest_model_context_window: None,
             cumulative_prompt_tokens: 100,
             cumulative_cost_cents: 1,
             created_at: now,
             last_activity_at: Some(now),
-            ended_at: None,
-            end_reason: None,
+            ..crate::test_records::session_generation()
         },
     )
     .await
@@ -176,43 +143,15 @@ async fn seed_continuation_readback(
             started_at: now,
             completed_at: Some(now),
             status: AgentStatus::Completed,
-            owner_execution_lineage_id: None,
             session_lineage_id: Some(session_lineage_id),
             session_generation_id: Some(session_generation_id),
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: None,
             session_reuse_scope: Some("run".into()),
             session_family_id: Some("family-code-writer".into()),
             session_reuse_disposition: Some("reused".into()),
-            session_reset_reason: None,
             backend_profile_id: Some("claude_code_writer_acp".into()),
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
             owner_kind: Some("stage_execution".into()),
             owner_id: Some(stage_execution_id.to_string()),
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..test_records::agent_execution()
         },
     )
     .await
@@ -404,19 +343,7 @@ async fn p086_graphql_continuation_readback_exposes_terminal_fields_without_muta
     let pool = test_pool().await;
     let (run_id, _stage_execution_id, agent_execution_id, continuation_id) =
         seed_continuation_readback(&pool).await;
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    let schema = build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events.clone()),
-    );
+    let schema = make_schema(pool);
 
     let sdl = schema.sdl();
     assert!(
@@ -424,10 +351,10 @@ async fn p086_graphql_continuation_readback_exposes_terminal_fields_without_muta
         "P086 must remain read-only over GraphQL; continuation mutation leaked into SDL"
     );
 
-    let response = schema
-        .execute(
-            Request::new(format!(
-                r#"{{
+    let response = operator_request(
+        &schema,
+        format!(
+            r#"{{
                   continuationStatus(agentExecutionId: "{agent_execution_id}") {{
                     freshnessState
                     active {{ id }}
@@ -507,13 +434,9 @@ async fn p086_graphql_continuation_readback_exposes_terminal_fields_without_muta
                     continuationReportArtifactId
                   }}
                 }}"#
-            ))
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+        ),
+    )
+    .await;
 
     assert!(
         response.errors.is_empty(),
@@ -618,19 +541,7 @@ async fn p086_graphql_continuation_readback_exposes_terminal_fields_without_muta
 #[tokio::test]
 async fn p086_graphql_attach_receipt_requires_run_id_for_raw_readback_scope() {
     let pool = test_pool().await;
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    let schema = build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events.clone()),
-    );
+    let schema = make_schema(pool);
 
     let sdl = schema.sdl();
     assert!(
@@ -638,19 +549,13 @@ async fn p086_graphql_attach_receipt_requires_run_id_for_raw_readback_scope() {
         "P086 SEC-001: providerSessionAttachReceipt must require runId for run-scoped raw receipt access"
     );
 
-    let response = schema
-        .execute(
-            Request::new(
-                r#"{
+    let response = operator_request(
+        &schema,
+        r#"{
                   providerSessionAttachReceipt(continuationId: "p086-continuation-readback")
                 }"#,
-            )
-            .data(auth::Principal::new(
-                "operator",
-                auth::PrincipalClass::Operator,
-            )),
-        )
-        .await;
+    )
+    .await;
 
     assert!(
         !response.errors.is_empty(),
@@ -663,19 +568,7 @@ async fn p086_graphql_attach_receipt_wrong_run_rejects_non_operator_projections(
     let pool = test_pool().await;
     let (_run_id, _stage_execution_id, _agent_execution_id, continuation_id) =
         seed_continuation_readback(&pool).await;
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    let schema = build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events.clone()),
-    );
+    let schema = make_schema(pool);
 
     for principal_class in [
         auth::PrincipalClass::Observer,

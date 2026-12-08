@@ -52,10 +52,7 @@ impl Fixture {
     }
 
     async fn holds(&self) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds")
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
+        sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
     }
 
     async fn close(self) {
@@ -612,10 +609,7 @@ async fn invalid_inputs_do_not_write_and_only_lifecycle_open_can_omit_binding() 
             matches!(journal::prepare(f.tx().await, &bad, now(0)).await, Err(JournalError::InvalidInput(e)) if e.code == code)
         );
     }
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM xcode_effect_attempts")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+    let count: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT count(*) FROM xcode_effect_attempts");
     assert_eq!(count, 1);
     f.close().await;
 }
@@ -1027,10 +1021,7 @@ async fn file_backed_mutation_requires_existing_writer_admission() {
             .await
             .is_err()
     );
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM xcode_effect_attempts")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let count: i64 = sqlite_fixture::scalar!(&pool, "SELECT count(*) FROM xcode_effect_attempts");
     assert_eq!(count, 0);
     pool.close().await;
 }
@@ -1088,10 +1079,7 @@ async fn deferred_commit_failure_preserves_outcome_and_hold_after_reopen() {
     sqlx::query("CREATE TABLE commit_failure (attempt_id TEXT REFERENCES xcode_effect_attempts(attempt_id) DEFERRABLE INITIALLY DEFERRED)")
         .execute(&f.pool).await.unwrap();
     let mut tx = f.tx().await;
-    sqlx::query("INSERT INTO commit_failure VALUES ('absent-attempt')")
-        .execute(&mut **tx)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&mut **tx, "INSERT INTO commit_failure VALUES ('absent-attempt')");
     assert!(matches!(
         journal::complete(
             tx,
@@ -1116,10 +1104,7 @@ async fn deferred_commit_failure_preserves_outcome_and_hold_after_reopen() {
         a
     );
     assert_eq!(f.holds().await, 1);
-    let failed_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM commit_failure")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+    let failed_rows: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT count(*) FROM commit_failure");
     assert_eq!(failed_rows, 0);
     f.close().await;
 }

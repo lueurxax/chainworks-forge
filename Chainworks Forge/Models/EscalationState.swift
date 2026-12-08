@@ -5,39 +5,16 @@ import Foundation
 /// Per-execution escalation attribution matching GqlEscalationExecutionMeta from GraphQL readback.
 struct EscalationExecutionMetaDTO: Codable, Sendable, Equatable {
     let agentExecutionId: String
-    let escalationLedgerId: String?
+    private(set) var escalationLedgerId: String?
     let tierId: String
     let tierKindRaw: String
     let tierAttemptIndex: Int
-    let triggerRaw: String?
-    let digestVersion: String?
-    let capacityProbeCounter: Int?
-    let createdAt: String?
-    let updatedAt: String?
+    private(set) var triggerRaw: String?
+    private(set) var digestVersion: String?
+    private(set) var capacityProbeCounter: Int?
+    private(set) var createdAt: String?
+    private(set) var updatedAt: String?
 
-    nonisolated init(
-        agentExecutionId: String,
-        escalationLedgerId: String? = nil,
-        tierId: String,
-        tierKindRaw: String,
-        tierAttemptIndex: Int,
-        triggerRaw: String? = nil,
-        digestVersion: String? = nil,
-        capacityProbeCounter: Int? = nil,
-        createdAt: String? = nil,
-        updatedAt: String? = nil
-    ) {
-        self.agentExecutionId = agentExecutionId
-        self.escalationLedgerId = escalationLedgerId
-        self.tierId = tierId
-        self.tierKindRaw = tierKindRaw
-        self.tierAttemptIndex = tierAttemptIndex
-        self.triggerRaw = triggerRaw
-        self.digestVersion = digestVersion
-        self.capacityProbeCounter = capacityProbeCounter
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
 }
 
 /// Forward-compatible DTO for one escalation chain decoded from GraphQL.
@@ -61,68 +38,16 @@ struct EscalationChainStateDTO: Codable, Sendable, Equatable {
     let pauseReasonRaw: String?
     let operatorActionHint: String?
     let runbookAnchor: String?
-    let waitingRetryAfterUntil: String?
-    let traceUnavailableReasonRaw: String?
-    let escalationTraceJSONRedacted: String?
-    let policyDriftState: String?
-    let externalAcknowledgementRef: String?
-    let featureFlagState: String?
+    private(set) var waitingRetryAfterUntil: String?
+    private(set) var traceUnavailableReasonRaw: String?
+    private(set) var escalationTraceJSONRedacted: String?
+    private(set) var policyDriftState: String?
+    private(set) var externalAcknowledgementRef: String?
+    private(set) var featureFlagState: String?
     let createdAt: String
     let updatedAt: String
-    let executionMetas: [EscalationExecutionMetaDTO]?
-    let executionMetasTruncated: Bool?
-
-    nonisolated init(
-        id: String,
-        runId: String,
-        stageId: String,
-        agentId: String,
-        policyId: String,
-        policyHash: String,
-        statusRaw: String,
-        currentTierId: String?,
-        currentTierKindRaw: String?,
-        chainAttemptIndex: Int,
-        triggerRaw: String?,
-        pauseReasonRaw: String?,
-        operatorActionHint: String?,
-        runbookAnchor: String?,
-        waitingRetryAfterUntil: String? = nil,
-        traceUnavailableReasonRaw: String? = nil,
-        escalationTraceJSONRedacted: String? = nil,
-        policyDriftState: String? = nil,
-        externalAcknowledgementRef: String? = nil,
-        featureFlagState: String? = nil,
-        createdAt: String,
-        updatedAt: String,
-        executionMetas: [EscalationExecutionMetaDTO]? = nil,
-        executionMetasTruncated: Bool? = nil
-    ) {
-        self.id = id
-        self.runId = runId
-        self.stageId = stageId
-        self.agentId = agentId
-        self.policyId = policyId
-        self.policyHash = policyHash
-        self.statusRaw = statusRaw
-        self.currentTierId = currentTierId
-        self.currentTierKindRaw = currentTierKindRaw
-        self.chainAttemptIndex = chainAttemptIndex
-        self.triggerRaw = triggerRaw
-        self.pauseReasonRaw = pauseReasonRaw
-        self.operatorActionHint = operatorActionHint
-        self.runbookAnchor = runbookAnchor
-        self.waitingRetryAfterUntil = waitingRetryAfterUntil
-        self.traceUnavailableReasonRaw = traceUnavailableReasonRaw
-        self.escalationTraceJSONRedacted = escalationTraceJSONRedacted
-        self.policyDriftState = policyDriftState
-        self.externalAcknowledgementRef = externalAcknowledgementRef
-        self.featureFlagState = featureFlagState
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-        self.executionMetas = executionMetas
-        self.executionMetasTruncated = executionMetasTruncated
-    }
+    private(set) var executionMetas: [EscalationExecutionMetaDTO]?
+    private(set) var executionMetasTruncated: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id

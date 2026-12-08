@@ -45,7 +45,7 @@ It does not cover the SwiftUI operator shell or the implemented thin-client read
 
 ## Architecture
 
-The daemon is a single Rust binary built from a 9-crate workspace at `control-plane/`.
+The `control-plane/` workspace contains nine production crates and test-only SQLite and frozen-fixture support crates. It builds a single daemon binary.
 
 ```text
                    GraphQL clients           MCP clients
@@ -388,40 +388,28 @@ Legacy recursive broad discovery is post-prompt only, disabled by default, and r
 
 Each provider adapter specifies an `AcpSessionConfig` with:
 
-| Field | Claude | Codex | Auggie / Junie | Antigravity |
-|---|---|---|---|---|
-| `model` | `"default"` | `"o4-mini"` | varies | Configured through the ACP `model` option |
-| `mode` | `"bypassPermissions"` | `"full-access"` | `"bypassPermissions"` | CLI default |
-| `extra` | `_meta.claudeCode.options` | `None` | `None` | `None` |
+| Field | Claude | Codex | Antigravity |
+|---|---|---|---|
+| `model` | `"default"` | `"o4-mini"` | Configured through the ACP `model` option |
+| `mode` | `"bypassPermissions"` | `"full-access"` | CLI default |
+| `extra` | `_meta.claudeCode.options` | `None` | `None` |
 
 ### Registered adapters
 
-The `AcpRuntimeManager` (`crates/acp/src/manager.rs`) pre-registers five adapters:
+The `AcpRuntimeManager` (`crates/acp/src/manager.rs`) pre-registers three adapters:
 
 | Adapter | Provider name | Binary env var |
 |---|---|---|
 | `ClaudeAgentAdapter` | `claude` | `CHAINWORKS_CLAUDE_ACP_BINARY` |
 | `CodexAdapter` | `codex` | `CHAINWORKS_CODEX_ACP_BINARY` |
 | `AntigravityAdapter` | `antigravity` | `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` |
-| `AuggieAdapter` | `auggie` | `CHAINWORKS_AUGGIE_ACP_BINARY` |
-| `JunieAdapter` | `junie` | `CHAINWORKS_JUNIE_ACP_BINARY` |
 
 Each adapter reads its binary path from the environment at construction and spawns the subprocess with piped stdio in its own process group when `execute()` is called. Runtime provider subprocesses are launched with cwd set to the run worktree when write-enabled, otherwise to `workspace_root`; capability probes remain cwd-neutral preflight checks.
-`JunieAdapter` passes `--acp true` at launch so the local Junie CLI enters ACP JSON-RPC mode.
-The retained `proposal-089|p089` gate exercises Junie through this adapter with
-the production `code_writer` binding, full declared output set, and engine
-settlement/materialization path.
 
-Junie `code_writer` launch is guarded by adapter preflight over the execution
-root, project readability, required output parent writeability, runtime cache,
-and temporary directory. Enforced preflight fails closed with
-`runtime_preflight_phase = failed_no_launch` before provider spawn; diagnostic
-mode records the same lifecycle facts while allowing launch. Runtime-cache and
-wrong-cwd failures get one remediation attempt and preserve
-`preflight_remediating` as a durable receipt fact. After preflight passes, the
-engine persists the provider launch lease before spawning Junie, so
-preflight-only rows are excluded from capacity and launched rows count against
-the canonical `junie` provider cap.
+The [Junie canary archive](../evidence/junie-canary-archive.md) preserves the
+former ACP launch configuration and preflight receipts. The
+[P090 fixture gate](test-gates.md#proposal-090p090) checks historical subtype
+readback and the shared completion and per-output settlement contracts.
 
 ### Timeouts
 
@@ -454,6 +442,17 @@ Escalation state is persisted in three main tables:
 
 The system's persistence model is designed to keep SQLite as a compact canonical state, storing high-volume evidence in file-backed storage, and facilitating hot operator reads on projections or bounded snapshots.
 
+Flat repository records use their canonical Rust struct fields as the source for DB adapters.
+`crates/db/build-support/records.rs` reads those fields; `record_policies.rs` selects
+SQL tables, existing INSERT variants, date grammars and explicit legacy exceptions.
+A persisted-shape fingerprint requires codec and migration review when fields change.
+Cargo writes passive decoders, query builders and column lists under `OUT_DIR/record-adapters`.
+Repositories retain execution, transactions, authorization, write-operation names and CAS policy.
+Decoders visit fields in canonical struct order and attach schema/field diagnostic context;
+valid values, SQL error causes, strict/relaxed dates and legacy defaults remain explicit contracts.
+Security checks and exceptional structured records stay handwritten.
+Use managed Cargo for builds and direct crate tests; relocation tests exercise the actual build entry point.
+
 ### SQLite configuration
 
 The `db` crate creates the pool at `crates/db/src/pool.rs`:
@@ -473,8 +472,8 @@ work rather than by adding external infrastructure:
 - 10 active runs are allowed only when executor backpressure keeps active agent executions bounded.
 - Active run count is not active agent execution count; surplus agent work remains queued.
 - Active execution target: 20 total.
-- Default provider caps are Codex 10, Claude 8, Antigravity 4, Auggie 1, and Junie 1.
-- Provider aliases are normalized to canonical families `claude`, `codex`, `antigravity`, `auggie`, and `junie`.
+- Default live provider caps: Claude 8, Codex 10 and Antigravity 4.
+- Live admission normalizes provider aliases to `claude`, `codex` or `antigravity`. Historical Auggie and Junie identities remain readable.
 - Capacity pressure leaves work pending/backpressured; capacity alone must not mark work failed.
 - Capacity state is durable, visible to operators, and supports backpressure alerts via GraphQL subscriptions and MCP notifications.
 
@@ -599,22 +598,22 @@ agent entry in the catalog can define a `toolchain_cache_policy` to control how
 build and toolchain caches are mapped and isolated.
 
 **Policy Scope:**
-- `run` (default for Xcode): Cache root is tied to the run ID. Preserves 
-  incremental build value across sessions in the same run. Serialized behind 
+- `run` (default for Xcode): Cache root is tied to the run ID. Preserves
+  incremental build value across sessions in the same run. Serialized behind
   an exclusive per-run lease for host-executed Xcode tools.
-- `session` (default for Go): Cache root is tied to the ACP session 
+- `session` (default for Go): Cache root is tied to the ACP session
   generation. Naturally resets after crashes or explicit session reuse failure.
 
 **Adapter-Specific Mappings:**
-- **Xcode**: Redirects `DerivedData`, `SourcePackages`, and `TMPDIR` via 
-  `-derivedDataPath` and `-clonedSourcePackagesDirPath` arguments plus 
-  environment shaping. Same-run Xcode work is serialized to prevent 
+- **Xcode**: Redirects `DerivedData`, `SourcePackages`, and `TMPDIR` via
+  `-derivedDataPath` and `-clonedSourcePackagesDirPath` arguments plus
+  environment shaping. Same-run Xcode work is serialized to prevent
   concurrent DerivedData corruption.
-- **Go**: Redirects `GOCACHE`, `GOMODCACHE`, `GOPATH`, and `TMPDIR`. 
+- **Go**: Redirects `GOCACHE`, `GOMODCACHE`, `GOPATH`, and `TMPDIR`.
   Enforces `GOENV=off` to prevent host-global overrides.
 
-The scheduler remains language-neutral: it allocates bounded execution capacity 
-and writable roots, while provider adapters map the generic toolchain root to 
+The scheduler remains language-neutral: it allocates bounded execution capacity
+and writable roots, while provider adapters map the generic toolchain root to
 tool-specific environment variables or command arguments.
 
 Invocations that declare `requires_xcode_host_execution` or
@@ -624,16 +623,16 @@ the provider subprocess receives the task, and MCP registry/broker failures fail
 closed before launching the agent.
 
 **Diagnostics and Readback:**
-Each `AgentExecution` records `actualToolchainMappingDiagnostics` (GraphQL) / 
-`actual_toolchain_mapping_diagnostics` (MCP/Report). This document includes 
-setup status, effective scope, created directories, and any validation or 
+Each `AgentExecution` records `actualToolchainMappingDiagnostics` (GraphQL) /
+`actual_toolchain_mapping_diagnostics` (MCP/Report). This document includes
+setup status, effective scope, created directories, and any validation or
 queue-wait latency.
 
 **Housekeeping and Cleanup:**
-- **Startup Recovery**: `startupRecoverySummary.toolchainCache` reports on 
+- **Startup Recovery**: `startupRecoverySummary.toolchainCache` reports on
   session-scoped root reclamation after daemon restarts.
-- **Periodic Housekeeping**: `toolchainCacheHousekeepingSummary` reports on 
-  run-scoped root pruning (default 7-day retention) and disk-pressure 
+- **Periodic Housekeeping**: `toolchainCacheHousekeepingSummary` reports on
+  run-scoped root pruning (default 7-day retention) and disk-pressure
   eviction health.
 
 ### Schema
@@ -794,11 +793,7 @@ The executor uses a capacity-aware claim/start gate for `InvokeAgent`: it checks
 provider, and per-run active execution caps before mutating ownership, and leaves
 capacity-blocked work pending.
 
-- **Default caps** are 20 globally and 4 per Run. Provider caps are Claude 8, Codex 10, Antigravity 4, Auggie 1, and Junie 1.
-- **Junie Preflight Boundary**: Junie `code_writer` rows with
-  `runtime_preflight_provider_launched=false` do not consume provider capacity;
-  the ACP provider launch gate persists launch state after preflight and before
-  subprocess spawn.
+- **Default caps**: global 20, per-run 4, Claude 8, Codex 10 and Antigravity 4.
 - **Backpressure Visibility**: Blocked work remains `pending` and is exposed via
   `scheduler_queue_summaries` and `scheduler_health_snapshots` projections.
 - **Wake-up**: `InvokeAgent` completion inserts an idempotent post-completion
@@ -880,8 +875,6 @@ Provider binary paths (required when executing agents):
 - `CHAINWORKS_CLAUDE_ACP_BINARY` -- path to Claude Agent ACP binary
 - `CHAINWORKS_CODEX_ACP_BINARY` -- path to Codex ACP binary
 - `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` overrides the Antigravity executable. The default is `agy`.
-- `CHAINWORKS_AUGGIE_ACP_BINARY` -- path to Auggie ACP binary
-- `CHAINWORKS_JUNIE_ACP_BINARY` -- path to Junie ACP binary
 
 ### Startup sequence
 
