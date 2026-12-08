@@ -139,6 +139,7 @@ pub struct AcpLaunchSpec {
     pub env: Vec<(String, String)>,
     removed_env: Vec<&'static str>,
     pub cleanup_paths: Vec<CleanupPathSpec>,
+    pub current_dir_override: Option<PathBuf>,
     pub provider_launch_gate: Option<Arc<dyn AcpProviderLaunchGate>>,
     pub xcode_shim_runtime: Option<XcodeShimLaunchRuntime>,
     pub provider_runtime_home: Option<PathBuf>,
@@ -153,6 +154,7 @@ impl std::fmt::Debug for AcpLaunchSpec {
             .field("env", &self.env)
             .field("removed_env", &self.removed_env)
             .field("cleanup_paths", &self.cleanup_paths)
+            .field("current_dir_override", &self.current_dir_override)
             .field(
                 "provider_launch_gate",
                 &self.provider_launch_gate.as_ref().map(|_| "<configured>"),
@@ -223,6 +225,7 @@ impl AcpLaunchSpec {
             env: vec![("PATH".to_string(), default_provider_path_value())],
             removed_env: Vec::new(),
             cleanup_paths: Vec::new(),
+            current_dir_override: None,
             provider_launch_gate: None,
             xcode_shim_runtime: None,
             provider_runtime_home: None,
@@ -1039,7 +1042,10 @@ pub trait AcpAdapter: Send + Sync {
         if let Some(gate) = launch_spec.provider_launch_gate.as_ref() {
             gate.before_provider_launch(req).await?;
         }
-        let execution_root = provider_execution_root(req)?;
+        let execution_root = match launch_spec.current_dir_override.as_ref() {
+            Some(path) => path.clone(),
+            None => provider_execution_root(req)?,
+        };
         ensure_provider_execution_root(&execution_root)?;
         launch_spec.verify_capability_fingerprint()?;
         let mut command = launch_spec.command();
@@ -1824,6 +1830,30 @@ mod tests {
         launch.env.retain(|(name, _)| name != "AGY_ADC_AUTH");
         let same_account_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
         assert!(same_account_key == account_key);
+    }
+
+    #[test]
+    fn p111_probe_key_and_command_track_the_prepared_execution_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut launch = AcpLaunchSpec::new("/usr/bin/true");
+        assert!(launch.current_dir_override.is_none());
+        let inherited_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
+
+        launch.current_dir_override = Some(tmp.path().to_path_buf());
+        let assigned_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
+        assert_ne!(inherited_key, assigned_key);
+        assert_eq!(
+            launch.command().as_std().get_current_dir(),
+            Some(tmp.path())
+        );
+
+        let mut historical_key = serde_json::to_value(&assigned_key).unwrap();
+        historical_key
+            .as_object_mut()
+            .unwrap()
+            .remove("current_dir");
+        let historical_key: ProbeKey = serde_json::from_value(historical_key).unwrap();
+        assert!(historical_key.current_dir.is_none());
     }
 
     #[test]
