@@ -1,4 +1,19 @@
 {
-  "state": "pending local fast-forward after evidence commit",
-  "expected_main_before": "8196204054ed8f6208153d36acddabfc5715dbb7"
+  "state": "local fast-forward observed",
+  "verified_at": "2026-12-08T19:30:27.615274+00:00",
+  "main_before": "8196204054ed8f6208153d36acddabfc5715dbb7",
+  "main_after_fast_forward": "678615986580dd54937c7357e681e8caa61e16db",
+  "worktree": "/Users/user/.codex/worktrees/p111-main-integration/chainworks-forge",
+  "branch": "main",
+  "clean_after_fast_forward": true,
+  "production_candidate": "fb1150c0812ce7bc8f151c8214bb5648f281b7f0",
+  "qualification_candidate": "3c70bbfd0d61ea5f084f374eafe6a49063e78fce",
+  "original_head_unchanged": true,
+  "original_branch_unchanged": true,
+  "original_index_byte_identical": true,
+  "original_baseline_paths_missing": [],
+  "original_source_mutations_by_this_task": 0,
+  "receipt_commit_may_follow": "Only this readback and its checksum manifest; production/tests/build/gates remain unchanged.",
+  "remote_git_push_performed": false,
+  "installed_application_or_daemon_updated": false
 }
