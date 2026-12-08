@@ -1,7 +1,8 @@
 # P079 Repair Prompt Template
 
-This is the implemented P079 same-session output repair prompt contract.
-Operational behavior is owned by the Rust executor in
+This is the retained P079 diagnostic repair prompt contract. The private
+second-prompt dispatcher is retired; prompt artifacts and historical version
+readback remain. Operational behavior is owned by the Rust executor in
 `control-plane/crates/engine/src/executor.rs`.
 
 ## Version
@@ -85,16 +86,15 @@ Returned content still passes normal declared-output validation, exact canonical
 path binding, source-generation settlement, and P079 repair posture checks
 before it can update active artifact truth.
 
-Production providers remain fail-closed for same-session repair unless their
-runtime exposes an enforceable filesystem/tool/network permission boundary.
-Fixture transport qualifies for deterministic tests because it cannot perform
-arbitrary file I/O.
+Production providers retain advisory rejection before transcript materialization.
+The former fixture-only second-prompt dispatcher is retired; generic ACP
+prompting remains outside this private repair contract.
 
 ## Gate Coverage
 
 `./scripts/test-gate.sh proposal-079` covers the prompt through focused Rust
 tests named for `output_contract_repair_prompt`, repair posture tests, and the
-deterministic fixture same-session repair path.
+advisory no-second-prompt/artifact/attempted-receipt boundary scenarios.
 
 The original generated rollout placeholders remain available in the
 [negative-scenario archive](https://github.com/lueurxax/chainworks-forge/tree/4065ae3128420bb9e1a437423568304bd20f1f78/docs/evidence/rollout-contract/p079/negative)

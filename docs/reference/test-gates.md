@@ -1720,7 +1720,7 @@ Scope (what this gate proves today):
 - domain types, enums, presentation projection, and schema constants exposed by `crates/domain/src/output_contract_repair.rs`
 - DB repository slices for repair events and leases
 - engine fail-closed advisory posture, provider-support checks, plan-evidence redaction, SEC-002 transcript-recovery bounds, and accepted transport-attributed provider-envelope recovery
-- deterministic fixture same-session repair dispatch through `invoke_agent_repairs_missing_required_output_in_same_live_session`; output repair is always-on settlement behavior and does not require a daemon environment flag
+- real-provider advisory rejection through `advisory_output_repair_records_skip_without_second_provider_prompt` and `advisory_completion_repair_preserves_prompt_artifacts_and_attempted_receipt`; both selectors must execute, retaining one provider prompt, skip/lease settlement, P088 artifacts, and the attempted receipt fields; `fixture_output_repair_records_retirement_without_second_prompt` pins the explicit fixture-dispatch retirement
 - Swift DTO build + the `Proposal079ContractRepairReadbackTests` fixture-decode and run-detail presenter slice, including GraphQL enum casing and inspector readback selection (also runnable standalone via `./scripts/test-gate.sh p079-swift-readback`)
 
 Command:
@@ -1735,7 +1735,7 @@ Important:
 
 - this gate is a closeout proof for the intentionally narrowed safe scope; controlled provider fallback dispatch, projection artifact rebuild/recovery sweep, independent plan-evidence purge, and full provider-fallback rollout metric readback are future proposal work, not P079 acceptance criteria
 - the gate requires the durable P079 reference docs for the implemented lanes: [p079-repair-prompt-template.md](p079-repair-prompt-template.md), [p079-recovery-attribution.md](p079-recovery-attribution.md), and [p079-adapter-idempotency.md](p079-adapter-idempotency.md)
-- production same-session repair is fail-closed for advisory-only providers per SEC-P079-HIGH-003; `CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE=1` is for gate fixtures only, not production
+- production same-session repair is fail-closed for advisory-only providers per SEC-P079-HIGH-003; `CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE` does not enable repair dispatch
 - the gate is local and deterministic: no live providers, network access, or remote macOS host required
 
 ### `proposal-088|p088`

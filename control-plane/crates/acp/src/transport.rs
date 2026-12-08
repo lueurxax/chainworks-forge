@@ -3213,7 +3213,7 @@ fn p079_sanitize_method_name(raw: &str) -> String {
 fn p079_redact_method_name_credential_patterns(name: &str) -> String {
     // Embedded absolute path: tool names like "write_file_/Users/user/.ssh/id_rsa".
     // Check for both leading slash and common absolute path components anywhere.
-    // Aligns with p079_redact_transport_error path roots (same sanitizer family).
+    // Includes common absolute path roots before credential-pattern redaction.
     if name.starts_with('/')
         || name.contains("/Users/")
         || name.contains("/home/")

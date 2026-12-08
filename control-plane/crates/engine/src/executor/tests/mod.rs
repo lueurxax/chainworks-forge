@@ -2227,49 +2227,6 @@ fn code_writer_completion_repair_prompt_lists_allowed_handoff_owner_classes() {
 }
 
 #[test]
-fn proposal_090_repair_validation_merges_repaired_outputs_with_original_passes() {
-    let declared_outputs = vec![
-        implementation_progress_output(),
-        implementation_assessment_output(&["status"]),
-        declared_output(
-            "tests_result",
-            "/workspace/.chainworks/implementation/tests.json",
-            Some(json_output_schema(
-                "tests_result_v1",
-                &["status", "summary"],
-            )),
-        ),
-    ];
-
-    let original = vec![
-            captured_output(declared_outputs[0].clone(), Some(
-                    br#"{"status":"complete","current_phase":"implementation","completed_items":[],"deferred_items":[],"notes":""}"#
-                        .to_vec(),
-                )),
-            captured_output(declared_outputs[1].clone(), None),
-            captured_output(declared_outputs[2].clone(), Some(br#"{"status":"green","summary":""}"#.to_vec())),
-        ];
-    let repair = vec![
-            captured_output(declared_outputs[0].clone(), None),
-            captured_output(declared_outputs[1].clone(), Some(
-                    br#"{"status":"complete","implementation_complete":true,"verification_green":true,"remaining_code_tasks":[],"handoff_tasks":[{"owner_class":"ops","target_stage":"pre_push","blocking_review":false,"summary":"clean up","evidence":"validation failure repaired through completion repair"}],"known_risks":[],"tests_run":["./scripts/test-gate.sh proposal-058"],"docs_impacted":[]}"#
-                        .to_vec(),
-                )),
-            captured_output(declared_outputs[2].clone(), None),
-        ];
-
-    let merged = merge_repair_captured_outputs(&original, &repair);
-    let validation = validate_task_outputs(&merged);
-
-    assert!(validation.failure_class.is_none());
-    assert_eq!(validation.output_results.len(), 3);
-    assert!(validation
-        .output_results
-        .iter()
-        .all(|result| result.status == domain::validation::ValidationStatus::Passed));
-}
-
-#[test]
 fn output_contract_repair_keeps_xcode_shim_session_alive_without_cross_invocation_reuse() {
     let transient_decision = test_session_policy_decision("none");
     let mut reusable_decision = test_session_policy_decision("same_agent_family_within_run");
@@ -5825,66 +5782,6 @@ fn p079_orphan_event_settlement_uses_valid_enum_values() {
 }
 
 #[test]
-fn p079_redact_transport_error_caps_at_256_bytes() {
-    // SEC-P079-003: very long error strings must be truncated at 256 bytes.
-    let long_err = "x".repeat(1024);
-    let result = p079_redact_transport_error(&long_err);
-    assert!(
-        result.len() <= 256,
-        "p079_redact_transport_error must cap at 256 bytes; got {}",
-        result.len()
-    );
-}
-
-#[test]
-fn p079_redact_transport_error_redacts_absolute_path() {
-    // SEC-P079-003: error strings containing filesystem paths must be redacted.
-    let err = "failed to read /Users/user/.ssh/id_rsa: permission denied";
-    let result = p079_redact_transport_error(err);
-    assert_eq!(result, "[PATH_REDACTED]");
-}
-
-#[test]
-fn p079_redact_transport_error_preserves_safe_errors() {
-    // SEC-P079-003: generic error strings with no sensitive content must be preserved.
-    let err = "output validation failed: missing required field";
-    let result = p079_redact_transport_error(err);
-    assert_eq!(result, err);
-}
-
-#[test]
-fn p079_redact_transport_error_utf8_safe_truncation() {
-    // SEC-P079-003: truncation must not panic on multibyte UTF-8 characters.
-    let emoji_err = "🔥".repeat(100); // 400 bytes total
-    let result = p079_redact_transport_error(&emoji_err);
-    assert!(result.len() <= 256);
-    assert!(std::str::from_utf8(result.as_bytes()).is_ok());
-}
-
-#[test]
-fn p079_redact_transport_error_redacts_macos_private_path() {
-    // SEC-P079-003: /private paths (macOS canonical /var symlink target) must be redacted.
-    let err = "read failed: /private/var/folders/xyz/output.json not found";
-    let result = p079_redact_transport_error(err);
-    assert_eq!(result, "[PATH_REDACTED]");
-}
-
-#[test]
-fn p079_redact_transport_error_redacts_tmp_path() {
-    let err = "spawned in /tmp/cw-run-abc/workspace";
-    let result = p079_redact_transport_error(err);
-    assert_eq!(result, "[PATH_REDACTED]");
-}
-
-#[test]
-fn p079_redact_transport_error_redacts_api_token_prefix() {
-    // SEC-P079-003: API token prefixes (sk-, ghp_, AKIA, etc.) must be redacted.
-    let err = "auth failed: token=sk-ant-api03-XXXXXXXX";
-    let result = p079_redact_transport_error(err);
-    assert_eq!(result, "[CREDENTIAL_REDACTED]");
-}
-
-#[test]
 fn p079_provider_supports_enforced_permissions_returns_false_for_production_providers() {
     // SEC-P079-001: no production provider supports enforced permissions; all are advisory-only.
     for provider in &["claude", "codex", "antigravity"] {
@@ -5968,19 +5865,6 @@ fn p079_policy_feature_flags_json_is_array_of_strings() {
     assert_eq!(
         arr[0].as_str().unwrap(),
         "permission_enforcement_advisory:true"
-    );
-}
-
-#[test]
-fn sec_p079_low_002_p088_error_uses_redaction_on_repair_failure() {
-    // SEC-P079-LOW-002: the P088 CodeWriterCompletionFailed error field on the repair
-    // failure path must use p079_redact_transport_error, not raw error.to_string().
-    // Verify that the redaction helper strips absolute paths.
-    let raw = "/Users/operator/.ssh/id_rsa: access denied";
-    let redacted = p079_redact_transport_error(raw);
-    assert_eq!(
-        redacted, "[PATH_REDACTED]",
-        "repair failure P088 error must be redacted before readback"
     );
 }
 

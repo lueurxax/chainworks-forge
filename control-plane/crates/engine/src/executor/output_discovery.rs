@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
-use crate::contracts::{CapturedOutput, DeclaredOutput, TaskValidationSummary};
+use crate::contracts::{DeclaredOutput, TaskValidationSummary};
 use crate::git_manifest::GitManifestStatus;
 use domain::discovery::{
     DiscoveryFilesystem, DiscoveryPathKind, ExpectedOutputSpec, ExpectedPathBaselineStatus,
@@ -996,29 +996,6 @@ fn materialize_validated_output_candidate(
         );
     };
     write_discovered_output(target_path, bytes, trusted_output_root)
-}
-
-pub(super) fn merge_repair_captured_outputs(
-    original: &[CapturedOutput],
-    repair: &[CapturedOutput],
-) -> Vec<CapturedOutput> {
-    original
-        .iter()
-        .map(|original_output| {
-            let repair_output = repair.iter().find(|candidate| {
-                candidate.declared.output_name == original_output.declared.output_name
-            });
-            CapturedOutput {
-                declared: original_output.declared.clone(),
-                machine_bytes: repair_output
-                    .and_then(|output| output.machine_bytes.clone())
-                    .or_else(|| original_output.machine_bytes.clone()),
-                companion_bytes: repair_output
-                    .and_then(|output| output.companion_bytes.clone())
-                    .or_else(|| original_output.companion_bytes.clone()),
-            }
-        })
-        .collect()
 }
 
 pub(super) fn merge_repair_discovery_settlements(

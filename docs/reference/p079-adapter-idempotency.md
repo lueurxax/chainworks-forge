@@ -40,9 +40,9 @@ Repair/fallback leases use:
 - `prompt_sent`
 - `settled`
 
-The durable commit invariant is: `reserved -> prompt_sent` commits before
-provider dispatch. Restart recovery must not issue a second repair prompt after
-`prompt_sent`; it should settle or reclaim the existing lease.
+Current admission evidence settles from `reserved` without provider dispatch.
+Historical `prompt_sent` rows retain the prior commit-before-dispatch invariant;
+restart recovery settles or reclaims them without issuing another repair prompt.
 
 Expired leases are reclaimed by the repository sweep:
 
@@ -53,16 +53,14 @@ Expired leases are reclaimed by the repository sweep:
 
 ## Adapter Boundary
 
-An adapter can participate in production same-session repair only when it can
-enforce a server-side filesystem/tool/network permission boundary for the
-repair turn. Prompt instructions and voluntary provider permission messages are
-not an enforceable sandbox.
+Any future production repair dispatcher requires a proven server-side
+filesystem/tool/network permission boundary. Prompt instructions and voluntary
+provider permission messages are not an enforceable sandbox.
 
 Current status:
 
-- `fixture`: enabled for deterministic tests,
-- `codex`, `claude`, and `antigravity`: fail-closed for production
-  same-session repair until a real permission boundary is available.
+- automatic second-prompt repair dispatch is retired,
+- `codex`, `claude`, and `antigravity` still record the advisory fail-closed skip.
 
 The environment variable `CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE` is
 not accepted as production authority. Tests assert that advisory posture cannot
@@ -86,5 +84,5 @@ themselves.
 - lease reclamation and budget rules,
 - fallback parent-link storage/readback,
 - metric declaration/recordability,
-- deterministic fixture same-session repair,
+- advisory no-second-prompt settlement with retained diagnostic artifacts,
 - fail-closed production provider posture.

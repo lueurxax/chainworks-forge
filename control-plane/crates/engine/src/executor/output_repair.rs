@@ -1,4 +1,4 @@
-//! Output-contract repair admission, dispatch and post-import settlement.
+//! Output-contract repair diagnostics, admission and transcript settlement.
 
 use super::*;
 
@@ -29,14 +29,10 @@ pub(super) struct RepairInputs<'a> {
 
 #[derive(Default)]
 pub(super) struct RepairOutcome {
-    pub(super) turn_count: i64,
     pub(super) succeeded: bool,
     materialized: Option<(CommittedRepair, &'static str)>,
     pub(super) completion_attempted: bool,
     pub(super) completion_result: Option<String>,
-    pub(super) text_capture: Option<acp::AcpCompletionTextCaptureMetadata>,
-    pub(super) runtime_receipt: Option<acp::AcpRuntimeReceipt>,
-    pub(super) prompt_receipt: Option<AgentExecutionRuntimePromptReceiptRecord>,
 }
 
 impl RepairSession<'_> {
@@ -368,8 +364,7 @@ impl RepairSession<'_> {
         };
         let attempt_id = &repair.attempt_id;
         let lease_key = &repair.lease_key;
-        let mut repair_req = req.clone();
-        repair_req.prompt = if p088_completion_eligible {
+        let repair_prompt_text = if p088_completion_eligible {
             code_writer_completion_repair_prompt(&validation, &declared_outputs)
         } else {
             output_contract_repair_prompt(
@@ -382,30 +377,9 @@ impl RepairSession<'_> {
                 &agent_exec_id.to_string(),
             )
         };
-        repair_req.reuse_existing_session = true;
-        repair_req.keep_session_alive = true;
-        repair_req.session_generation_id = Some(session_generation_id.clone());
-        repair_req.provider_session_id = result
-            .provider_session_id
-            .clone()
-            .or_else(|| repair_req.provider_session_id.clone());
-        // P079-SEC-HIGH-001: set repair permission posture so transport
-        // only grants fs.write to the failed output canonical paths.
-        let p079_failed_canonical_paths: Vec<String> = declared_outputs
-            .iter()
-            .filter(|o| {
-                validation.output_results.iter().any(|r| {
-                    r.output_name == o.output_name
-                        && r.status != domain::validation::ValidationStatus::Passed
-                })
-            })
-            .map(|o| o.target_path.clone())
-            .collect();
-        repair_req.p079_repair_canonical_paths = Some(p079_failed_canonical_paths);
-        let repair_prompt_text = repair_req.prompt.clone();
-        let repair_prompt_bytes = repair_req.prompt.len();
+        let repair_prompt_bytes = repair_prompt_text.len();
         let failed_outputs = failed_output_validation_details(&validation);
-        let p088_repair_prompt_artifact_path = if p088_completion_eligible {
+        let _p088_repair_prompt_artifact_path = if p088_completion_eligible {
             persist_p088_prompt_artifact(
                 &run.artifact_root,
                 agent_exec_id,
@@ -418,7 +392,7 @@ impl RepairSession<'_> {
         } else {
             None
         };
-        let p088_expected_output_snapshot = if p088_completion_eligible {
+        let _p088_expected_output_snapshot = if p088_completion_eligible {
             persist_p088_expected_output_snapshot(
                 &run.artifact_root,
                 agent_exec_id,
@@ -464,7 +438,7 @@ impl RepairSession<'_> {
         }
 
         let repair_guard_enabled = p088_completion_eligible && worktree_write_enabled;
-        let (p088_pre_completion_repair_fingerprint, _) = self
+        let (_p088_pre_completion_repair_fingerprint, _) = self
             .capture_fingerprint(
                 repair_guard_enabled,
                 Some(&session_generation_id),
@@ -617,556 +591,24 @@ impl RepairSession<'_> {
             }
             return Ok(outcome);
         }
-        let dispatch_ts = chrono::Utc::now().to_rfc3339();
-        if let Err(lease_err) = ocr_repo::transition_lease_to_prompt_sent(
-            &executor.pool,
-            lease_key,
-            &dispatch_ts,
-            &dispatch_ts,
-        )
-        .await
-        {
-            error!(
-                run_id = %run_id,
-                stage_id = %stage_id,
-                lease_key = %lease_key,
-                error = %lease_err,
-                "P079 repair lease transition to prompt_sent failed; dispatch blocked (fail-closed)"
-            );
-            return Ok(outcome);
-        }
-        match executor
-            .acp
-            .prompt_session(&session_generation_id, repair_req)
+        // The fixture-only second-prompt runtime is retired.
+        // Pre-gate evidence and accepted transcript recovery retain their existing effects.
+        let now = chrono::Utc::now().to_rfc3339();
+        if let Err(error) = repair
+            .settle(
+                &executor.pool,
+                "skipped",
+                "manual_investigation",
+                None,
+                "skipped_ineligible",
+                &now,
+            )
             .await
         {
-            Ok(repair_result) => {
-                outcome.turn_count += 1;
-                if p088_completion_eligible {
-                    outcome.text_capture = Some(repair_result.completion_text_capture.clone());
-                    outcome.runtime_receipt = repair_result.runtime_receipt.clone();
-                }
-                if let Some(receipt) = &repair_result.runtime_receipt {
-                    let record = self
-                        .record_prompt_receipt(
-                            receipt,
-                            p088_completion_eligible,
-                            outcome.turn_count,
-                            &repair_prompt_text,
-                            p088_repair_prompt_artifact_path.as_deref(),
-                            p088_expected_output_snapshot.as_ref(),
-                        )
-                        .await;
-                    if p088_completion_eligible {
-                        outcome.prompt_receipt = record;
-                    }
-                }
-                let p088_completion_repair_mutation_failure = if repair_guard_enabled {
-                    let (observed, _) = self
-                        .capture_fingerprint(
-                            true,
-                            Some(&session_generation_id),
-                            CapturePhase::PostCompletionRepair,
-                            p088_pre_completion_repair_fingerprint.as_ref(),
-                            "P088 post-completion repair worktree fingerprint capture failed",
-                        )
-                        .await;
-                    match observed {
-                        Some(fingerprint) => {
-                            (fingerprint.summary.current_attempt_changed_path_count > 0)
-                                .then_some("unexpected_worktree_mutation_during_completion_repair")
-                        }
-                        None => Some("completion_repair_mutation_guard_unavailable"),
-                    }
-                } else {
-                    None
-                };
-                if let Some(failure_kind) = p088_completion_repair_mutation_failure {
-                    outcome.completion_result = Some(failure_kind.to_string());
-                    warn!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        agent_id = %agent_id,
-                        agent_execution_id = %agent_exec_id,
-                        session_generation_id = %session_generation_id,
-                        failure_kind,
-                        "P088 completion repair rejected by mutation guard"
-                    );
-                    self.record(
-                        domain::session::SessionEventType::OutputContractRepairFailed,
-                        serde_json::json!({
-                            "failure_kind": failure_kind,
-                        }),
-                    )
-                    .await;
-                    if p088_completion_eligible {
-                        self.record(
-                            domain::session::SessionEventType::CodeWriterCompletionFailed,
-                            serde_json::json!({
-                                "repair_turn_count": outcome.turn_count,
-                                "result": "failed_unexpected_worktree_mutation",
-                                "failure_kind": failure_kind,
-                            }),
-                        )
-                        .await;
-                    }
-                } else {
-                    let repair_settlement =
-                        build_declared_output_discovery_settlement_with_generated_run_state(
-                            &expected_outputs,
-                            &repair_result.discovered_artifacts,
-                            &repair_result.pre_prompt_expected_outputs,
-                            &StdDiscoveryFilesystem,
-                            generated_run_state,
-                        );
-                    let repair_captured = build_captured_outputs_from_discovery_decisions(
-                        &declared_outputs,
-                        &repair_settlement.decisions,
-                        &repair_settlement.accepted_payloads,
-                    );
-                    let merged_repair_settlement = declared_output_settlement
-                        .as_ref()
-                        .map(|original_settlement| {
-                            merge_repair_discovery_settlements(
-                                original_settlement,
-                                &repair_settlement,
-                            )
-                        })
-                        .unwrap_or_else(|| repair_settlement.clone());
-                    let merged_repair_captured =
-                        merge_repair_captured_outputs(&captured, &repair_captured);
-                    let (
-                        repair_found_count,
-                        repair_missing_count,
-                        repair_stale_count,
-                        repair_rejected_count,
-                    ) = output_discovery_decision_counts(&repair_settlement.decisions);
-                    let repair_validation = executor
-                        .validate_task_outputs_with_conflict_resolution_context(
-                            run_id,
-                            &stage_id,
-                            &agent_id,
-                            &merged_repair_captured,
-                        )
-                        .await?;
-                    let repair_materialized_partially =
-                        repair_validation.failure_class.is_some() && repair_found_count > 0;
-                    *declared_output_settlement = Some(merged_repair_settlement);
-                    if repair_validation.failure_class.is_none() {
-                        // P079: mark that the repair turn produced
-                        // valid outputs so import_declared_contract_outputs
-                        // records ValidOutputsFromRepair, not
-                        // ValidOutputsFromCompletedExecution.
-                        outcome.succeeded = true;
-                        if p088_completion_eligible {
-                            outcome.completion_result = Some("succeeded".to_string());
-                        }
-                        // P079-SEC-HIGH-001: extract permission
-                        // decisions before repair_result is moved.
-                        let p079_perm_decisions_accepted = repair_result
-                            .runtime_receipt
-                            .as_ref()
-                            .map(|r| p079_permission_decisions_from_receipt(r));
-                        merge_contract_repair_result(result, repair_result);
-                        info!(
-                            run_id = %run_id,
-                            stage_id = %stage_id,
-                            agent_id = %agent_id,
-                            agent_execution_id = %agent_exec_id,
-                            session_generation_id = %session_generation_id,
-                            repair_found_count,
-                            repair_missing_count,
-                            repair_stale_count,
-                            repair_rejected_count,
-                            "Output contract repair turn produced valid declared outputs"
-                        );
-                        self.record(
-                            domain::session::SessionEventType::OutputContractRepairSucceeded,
-                            serde_json::json!({
-                                "repair_found_count": repair_found_count,
-                                "repair_missing_count": repair_missing_count,
-                                "repair_stale_count": repair_stale_count,
-                                "repair_rejected_count": repair_rejected_count,
-                            }),
-                        )
-                        .await;
-                        // SEC-P079-SETTLEMENT-001: materialize
-                        // validated outputs BEFORE advancing the DB
-                        // evidence row to "recovered". A crash after
-                        // file write but before DB settle leaves the
-                        // evidence row in_progress; recovery will
-                        // re-validate and re-settle. Settling first
-                        // risks a false-recovered state because the
-                        // evidence row does not store payload bytes.
-                        materialize_validated_discovery_decisions(
-                            &declared_outputs,
-                            &repair_settlement,
-                            &repair_validation,
-                            Some(&trusted_output_root_for_run(&run)),
-                        )?;
-                        // P079: update evidence row to recovered only
-                        // after materialization succeeds.
-                        // SEC-MED-001: use explicit error handling so
-                        // failures are visible in logs; a silent
-                        // best-effort swallow can leave in_progress
-                        // evidence rows that confuse operator readback.
-                        let p079_now = chrono::Utc::now().to_rfc3339();
-                        let repair_json = serde_json::json!({
-                            "result": "accepted",
-                            "turn_count": outcome.turn_count,
-                            "repair_attempt_id": attempt_id,
-                        })
-                        .to_string();
-                        if let Err(e) = ocr_repo::update_repair_event_subobjects(
-                            &executor.pool,
-                            attempt_id,
-                            Some(&repair_json),
-                            None,
-                            None,
-                            p079_perm_decisions_accepted.as_deref(),
-                            true,
-                            false,
-                            &p079_now,
-                        )
-                        .await
-                        {
-                            error!(
-                                repair_attempt_id = %attempt_id,
-                                error = %e,
-                                "P079: failed to update repair event subobjects; evidence may be incomplete"
-                            );
-                        }
-                        outcome.materialized = Some((repair.clone(), "valid_outputs_from_repair"));
-                        if p088_completion_eligible {
-                            self.record(
-                                domain::session::SessionEventType::CodeWriterCompletionSucceeded,
-                                serde_json::json!({
-                                    "repair_turn_count": outcome.turn_count,
-                                    "result": "succeeded",
-                                    "repair_found_count": repair_found_count,
-                                    "repair_missing_count": repair_missing_count,
-                                    "repair_stale_count": repair_stale_count,
-                                    "repair_rejected_count": repair_rejected_count,
-                                }),
-                            )
-                            .await;
-                        }
-                    } else {
-                        if p088_completion_eligible {
-                            outcome.completion_result = Some(if repair_materialized_partially {
-                                "partial_outputs_materialized_missing_outputs".to_string()
-                            } else {
-                                "failed_missing_outputs".to_string()
-                            });
-                        }
-                        let repair_failed_outputs =
-                            failed_output_validation_details(&repair_validation);
-                        warn!(
-                            run_id = %run_id,
-                            stage_id = %stage_id,
-                            agent_id = %agent_id,
-                            agent_execution_id = %agent_exec_id,
-                            session_generation_id = %session_generation_id,
-                            repair_found_count,
-                            repair_missing_count,
-                            repair_stale_count,
-                            repair_rejected_count,
-                            failed_output_count = repair_failed_outputs.len(),
-                            failure = ?repair_validation.failure_summary,
-                            "Output contract repair turn did not produce valid declared outputs"
-                        );
-                        self.record(
-                            domain::session::SessionEventType::OutputContractRepairFailed,
-                            serde_json::json!({
-                                "failure_kind": "validation_failed",
-                                "failure_summary": repair_validation.failure_summary,
-                                "repair_found_count": repair_found_count,
-                                "repair_missing_count": repair_missing_count,
-                                "repair_stale_count": repair_stale_count,
-                                "repair_rejected_count": repair_rejected_count,
-                                "failed_outputs": repair_failed_outputs,
-                            }),
-                        )
-                        .await;
-                        // P079: update evidence row to blocked.
-                        // SEC-MED-001: explicit error handling so failures are
-                        // visible in logs rather than silently swallowed.
-                        let p079_now = chrono::Utc::now().to_rfc3339();
-                        let repair_json = serde_json::json!({
-                            "result": "rejected_invalid",
-                            "turn_count": outcome.turn_count,
-                            "repair_attempt_id": attempt_id,
-                        })
-                        .to_string();
-                        // Persist permission decisions from the repair turn receipt.
-                        let perm_decisions_json = repair_result
-                            .runtime_receipt
-                            .as_ref()
-                            .map(|r| p079_permission_decisions_from_receipt(r));
-                        if let Err(e) = ocr_repo::update_repair_event_subobjects(
-                            &executor.pool,
-                            attempt_id,
-                            Some(&repair_json),
-                            None,
-                            None,
-                            perm_decisions_json.as_deref(),
-                            true,
-                            false,
-                            &p079_now,
-                        )
-                        .await
-                        {
-                            error!(
-                                repair_attempt_id = %attempt_id,
-                                error = %e,
-                                "P079: failed to update blocked repair event subobjects; evidence may be incomplete"
-                            );
-                        }
-                        let p079_final_settlement = match &repair_validation.failure_class {
-                            Some(
-                                domain::validation::ValidationFailureClass::InvalidRequiredOutputs,
-                            ) => "blocked_invalid_required_outputs",
-                            Some(
-                                domain::validation::ValidationFailureClass::ProviderModeMismatch,
-                            ) => "blocked_provider_mode_mismatch",
-                            _ => "blocked_missing_required_outputs",
-                        };
-                        if let Err(e) = repair
-                            .settle(
-                                &executor.pool,
-                                "blocked",
-                                "inspect_repair_evidence",
-                                Some(p079_final_settlement),
-                                "rejected_invalid",
-                                &p079_now,
-                            )
-                            .await
-                        {
-                            error!(
-                                repair_attempt_id = %attempt_id,
-                                lease_key = %lease_key,
-                                error = %e,
-                                "P079: failed to atomically settle blocked repair event+lease; evidence may show stale in_progress"
-                            );
-                        }
-                        if p088_completion_eligible {
-                            self.record(
-                                domain::session::SessionEventType::CodeWriterCompletionFailed,
-                                serde_json::json!({
-                                    "repair_turn_count": outcome.turn_count,
-                                    "result": "failed_missing_outputs",
-                                    "failure_kind": "validation_failed",
-                                    "failure_summary": repair_validation.failure_summary,
-                                    "repair_found_count": repair_found_count,
-                                    "repair_missing_count": repair_missing_count,
-                                    "repair_stale_count": repair_stale_count,
-                                    "repair_rejected_count": repair_rejected_count,
-                                    "failed_outputs": repair_failed_outputs,
-                                }),
-                            )
-                            .await;
-                        }
-                    }
-                }
-            }
-            Err(error) => {
-                // P079-SEC-HIGH-001: distinguish unsafe_continuation
-                // (posture denial) from generic transport errors.
-                let repair_receipt = acp::runtime_receipt_from_error(&error);
-                let is_unsafe_continuation = repair_receipt
-                    .map(|r| r.p079_unsafe_continuation)
-                    .unwrap_or(false);
-                let (
-                    failure_kind,
-                    p079_final_settlement,
-                    p079_status,
-                    recommended_action,
-                    lease_result,
-                ) = if is_unsafe_continuation {
-                    (
-                        "unsafe_continuation",
-                        "blocked_missing_required_outputs",
-                        "failed",
-                        "inspect_repair_evidence",
-                        "rejected_invalid",
-                    )
-                } else {
-                    (
-                        "prompt_failed",
-                        "failed_transport",
-                        "blocked",
-                        "retry_after_transport_restored",
-                        "failed_transport",
-                    )
-                };
-                if p088_completion_eligible {
-                    outcome.completion_result = Some("failed_missing_outputs".to_string());
-                }
-                if is_unsafe_continuation {
-                    warn!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        agent_id = %agent_id,
-                        agent_execution_id = %agent_exec_id,
-                        session_generation_id = %session_generation_id,
-                        "P079 repair turn terminated: unsafe_continuation (non-canonical permission denied)"
-                    );
-                } else {
-                    warn!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        agent_id = %agent_id,
-                        agent_execution_id = %agent_exec_id,
-                        session_generation_id = %session_generation_id,
-                        error = %error,
-                        "Output contract repair turn failed"
-                    );
-                }
-                self.record(
-                    domain::session::SessionEventType::OutputContractRepairFailed,
-                    serde_json::json!({
-                        "failure_kind": failure_kind,
-                        // SEC-P079-003: redact raw transport errors before persistence
-                        // to prevent prompt fragments or credential-like text leaking
-                        // through session event, GraphQL, or MCP readback paths.
-                        "error": p079_redact_transport_error(&error.to_string()),
-                    }),
-                )
-                .await;
-                // P079: update evidence row (best-effort for subobjects;
-                // atomic for terminal status + lease — DEFECT-004 fix).
-                let p079_now = chrono::Utc::now().to_rfc3339();
-                // Persist repair JSON + permission decisions (best-effort, before tx).
-                let perm_decisions_json =
-                    repair_receipt.map(|r| p079_permission_decisions_from_receipt(r));
-                let repair_json = serde_json::json!({
-    "result": if is_unsafe_continuation { "rejected_invalid" } else { "failed_transport" },
-    "turn_count": outcome.turn_count,
-    "repair_attempt_id": attempt_id,
-    "failure_subtype": if is_unsafe_continuation { "unsafe_continuation" } else { "transport_error" },
-}).to_string();
-                if let Err(e) = ocr_repo::update_repair_event_subobjects(
-                    &executor.pool,
-                    attempt_id,
-                    Some(&repair_json),
-                    None,
-                    None,
-                    perm_decisions_json.as_deref(),
-                    true,
-                    false,
-                    &p079_now,
-                )
-                .await
-                {
-                    error!(
-                        repair_attempt_id = %attempt_id,
-                        error = %e,
-                        "P079: failed to update repair event subobjects on error path; evidence may be incomplete"
-                    );
-                }
-                // DEFECT-001 fix: promote initial_failure_subtype
-                // to the top-level field for unsafe_continuation.
-                if is_unsafe_continuation {
-                    if let Err(e) = ocr_repo::update_initial_failure_subtype(
-                        &executor.pool,
-                        attempt_id,
-                        "unsafe_continuation",
-                        &p079_now,
-                    )
-                    .await
-                    {
-                        error!(
-                            repair_attempt_id = %attempt_id,
-                            error = %e,
-                            "P079 failed to update initial_failure_subtype for unsafe_continuation"
-                        );
-                    }
-                }
-                if let Err(e) = repair
-                    .settle(
-                        &executor.pool,
-                        p079_status,
-                        recommended_action,
-                        Some(p079_final_settlement),
-                        lease_result,
-                        &p079_now,
-                    )
-                    .await
-                {
-                    error!(
-                        repair_attempt_id = %attempt_id,
-                        lease_key = %lease_key,
-                        p079_status = p079_status,
-                        error = %e,
-                        "P079 failed to atomically settle terminal event and lease"
-                    );
-                }
-                if p088_completion_eligible {
-                    self.record(
-                        domain::session::SessionEventType::CodeWriterCompletionFailed,
-                        serde_json::json!({
-                            "repair_turn_count": outcome.turn_count,
-                            "result": "failed_missing_outputs",
-                            "failure_kind": failure_kind,
-                            // SEC-P079-LOW-002: redact raw transport error on the P088
-                            // completion event for the same reason as the P079 repair
-                            // event above; provider errors can contain prompt fragments
-                            // or paths that must not reach P088 readback paths.
-                            "error": p079_redact_transport_error(&error.to_string()),
-                        }),
-                    )
-                    .await;
-                }
-            }
+            error!(repair_attempt_id = %attempt_id, lease_key = %lease_key, error = %error,
+                "P079 fixture repair retirement settlement failed");
         }
         Ok(outcome)
-    }
-
-    async fn record_prompt_receipt(
-        &self,
-        receipt: &acp::AcpRuntimeReceipt,
-        completion: bool,
-        turn: i64,
-        prompt_text: &str,
-        prompt_path: Option<&str>,
-        snapshot: Option<&(String, String)>,
-    ) -> Option<AgentExecutionRuntimePromptReceiptRecord> {
-        let (kind, template, warning) = if completion {
-            (
-                "code_writer_completion_repair",
-                "code_writer_completion_repair_v1",
-                "Failed to persist P088 completion repair runtime receipt",
-            )
-        } else {
-            (
-                "output_contract_repair",
-                "output_contract_repair_v1",
-                "Failed to persist output contract repair runtime receipt",
-            )
-        };
-        let record = runtime_prompt_receipt_record_from_receipt(
-            self.execution_id,
-            receipt,
-            chrono::Utc::now(),
-            kind,
-            turn,
-            template,
-            "1",
-            prompt_text,
-            "missing_required_outputs",
-            prompt_path,
-            snapshot.map(|v| v.0.as_str()),
-            snapshot.map(|v| v.1.as_str()),
-        )
-        .ok()?;
-        if let Err(error) =
-            agent_execution_runtime_receipts::upsert_prompt_receipt(&self.executor.pool, &record)
-                .await
-        {
-            warn!(run_id = %self.run_id, stage_id = %self.stage_id, agent_id = %self.agent_id,
-                  agent_execution_id = %self.execution_id, error = %error, "{}", warning);
-        }
-        Some(record)
     }
 
     /// A repair may proceed only after its evidence and reserved lease commit together.
