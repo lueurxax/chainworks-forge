@@ -1735,25 +1735,13 @@ fn storage_thresholds() -> Value {
     ])
 }
 
-fn parse_snapshot_row(row: sqlx::sqlite::SqliteRow) -> Result<StorageWritePressureSnapshot> {
-    let payload: String = row.get("payload_json");
-    Ok(StorageWritePressureSnapshot {
-        id: row.get("id"),
-        window_start: parse_time(row.get("window_start"))?,
-        window_end: parse_time(row.get("window_end"))?,
-        payload_json: serde_json::from_str(&payload).context("parse storage pressure payload")?,
-        created_at: parse_time(row.get("created_at"))?,
-    })
-}
-
-fn parse_time(value: String) -> Result<DateTime<Utc>> {
-    Ok(DateTime::parse_from_rfc3339(&value)
-        .context("parse storage write pressure timestamp")?
-        .with_timezone(&Utc))
-}
-
 #[cfg(test)]
 pub(crate) static P087_STORAGE_HEALTH_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/storage_health.rs"
+));
 
 #[cfg(test)]
 mod tests {

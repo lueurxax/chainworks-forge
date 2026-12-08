@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use chrono::Utc;
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::IdeaId;
@@ -152,36 +152,4 @@ pub async fn update_status_tx(
     Ok(())
 }
 
-fn parse_idea_row(row: sqlx::sqlite::SqliteRow) -> Result<Idea> {
-    let id: String = row.get("id");
-    let title: String = row.get("title");
-    let body: String = row.get("body");
-    let workspace_root_path: Option<String> = row.get("workspace_root_path");
-    let project_key: Option<String> = row.get("project_key");
-    let status: String = row.get("status");
-    let created_at: String = row.get("created_at");
-    let archived_at: Option<String> = row.get("archived_at");
-    let idea_id: IdeaId = id.parse::<uuid::Uuid>().context("parse idea id")?.into();
-    let idea_status: IdeaStatus = status.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-    let created_at_dt: DateTime<Utc> = DateTime::parse_from_rfc3339(&created_at)
-        .context("parse idea created_at")?
-        .with_timezone(&Utc);
-    let archived_at_dt: Option<DateTime<Utc>> = archived_at
-        .map(|s| {
-            DateTime::parse_from_rfc3339(&s)
-                .context("parse idea archived_at")
-                .map(|dt| dt.with_timezone(&Utc))
-        })
-        .transpose()?;
-
-    Ok(Idea {
-        id: idea_id,
-        title,
-        body,
-        workspace_root_path,
-        project_key,
-        status: idea_status,
-        created_at: created_at_dt,
-        archived_at: archived_at_dt,
-    })
-}
+include!(concat!(env!("OUT_DIR"), "/record-adapters/ideas.rs"));

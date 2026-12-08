@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolchainCacheHousekeepingReadback {
@@ -26,21 +26,7 @@ pub async fn insert(
     crate::execute_repository_write!(
         pool,
         "toolchain_cache_housekeeping.insert",
-        sqlx::query(
-            r#"INSERT INTO toolchain_cache_housekeeping_readbacks
-           (id, last_sweep_started_at, run_scoped_roots_pruned, run_scoped_prune_failures,
-            oldest_eligible_root_age_days, disk_pressure_blocks, quarantined_roots_created,
-            created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
-        )
-        .bind(&readback.id)
-        .bind(readback.last_sweep_started_at.to_rfc3339())
-        .bind(readback.run_scoped_roots_pruned)
-        .bind(readback.run_scoped_prune_failures)
-        .bind(readback.oldest_eligible_root_age_days)
-        .bind(readback.disk_pressure_blocks)
-        .bind(readback.quarantined_roots_created)
-        .bind(readback.created_at.to_rfc3339())
+        insert_toolchain_cache_housekeeping_readback_query(readback)
     )
     .context("insert toolchain_cache_housekeeping_readback")?;
     Ok(())
@@ -62,21 +48,47 @@ pub async fn latest(pool: &SqlitePool) -> Result<Option<ToolchainCacheHousekeepi
     row.map(parse_row).transpose()
 }
 
-fn parse_row(row: sqlx::sqlite::SqliteRow) -> Result<ToolchainCacheHousekeepingReadback> {
-    Ok(ToolchainCacheHousekeepingReadback {
-        id: row.get("id"),
-        last_sweep_started_at: parse_datetime(row.get("last_sweep_started_at"))?,
-        run_scoped_roots_pruned: row.get("run_scoped_roots_pruned"),
-        run_scoped_prune_failures: row.get("run_scoped_prune_failures"),
-        oldest_eligible_root_age_days: row.get("oldest_eligible_root_age_days"),
-        disk_pressure_blocks: row.get("disk_pressure_blocks"),
-        quarantined_roots_created: row.get("quarantined_roots_created"),
-        created_at: parse_datetime(row.get("created_at"))?,
-    })
-}
-
 fn parse_datetime(raw: &str) -> Result<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(raw)
         .with_context(|| format!("parse datetime: {raw}"))?
         .with_timezone(&Utc))
+}
+
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/toolchain_cache_housekeeping.rs"
+));
+
+#[cfg(test)]
+mod record_adapter_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn malformed_timestamp_keeps_raw_retry_classification_context() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let valid = "2026-01-02T03:04:05Z";
+        for raw in ["busy", "locked"] {
+            for (started, created) in [(raw, valid), (valid, raw)] {
+                let row = sqlx::query(
+                    "SELECT 'fixture' AS id, ? AS last_sweep_started_at,
+                    0 AS run_scoped_roots_pruned, 0 AS run_scoped_prune_failures,
+                    0.0 AS oldest_eligible_root_age_days, 0 AS disk_pressure_blocks,
+                    0 AS quarantined_roots_created, ? AS created_at",
+                )
+                .bind(started)
+                .bind(created)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                let error = parse_row(row).unwrap_err();
+                assert!(error.downcast_ref::<chrono::ParseError>().is_some());
+                assert!(crate::p046_retry::is_transient_db_error(&error));
+                assert!(
+                    error.chain().any(|source| source.to_string().contains(raw)),
+                    "{error:#}"
+                );
+            }
+        }
+        pool.close().await;
+    }
 }

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use domain::approval::{Approval, ApprovalDecision};
 use domain::ids::{ApprovalId, RunId};
@@ -208,51 +208,4 @@ pub async fn expire_pending_by_run_tx(
     Ok(result.rows_affected())
 }
 
-fn parse_approval_row(row: sqlx::sqlite::SqliteRow) -> Result<Approval> {
-    let id: String = row.get("id");
-    let run_id: String = row.get("run_id");
-    let stage_id: String = row.get("stage_id");
-    let decision: String = row.get("decision");
-    let requested_at: String = row.get("requested_at");
-    let decided_at: Option<String> = row.get("decided_at");
-    let comment: Option<String> = row.get("comment");
-    let expires_at: Option<String> = row.get("expires_at");
-    let approval_id: ApprovalId = id
-        .parse::<uuid::Uuid>()
-        .context("parse approval id")?
-        .into();
-    let run_id_val: RunId = run_id
-        .parse::<uuid::Uuid>()
-        .context("parse approval run_id")?
-        .into();
-    let decision_val: ApprovalDecision =
-        decision.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-    let requested_at_dt: DateTime<Utc> = DateTime::parse_from_rfc3339(&requested_at)
-        .context("parse approval requested_at")?
-        .with_timezone(&Utc);
-    let decided_at_dt = decided_at
-        .map(|s| {
-            DateTime::parse_from_rfc3339(&s)
-                .context("parse approval decided_at")
-                .map(|dt| dt.with_timezone(&Utc))
-        })
-        .transpose()?;
-    let expires_at_dt = expires_at
-        .map(|s| {
-            DateTime::parse_from_rfc3339(&s)
-                .context("parse approval expires_at")
-                .map(|dt| dt.with_timezone(&Utc))
-        })
-        .transpose()?;
-
-    Ok(Approval {
-        id: approval_id,
-        run_id: run_id_val,
-        stage_id,
-        decision: decision_val,
-        requested_at: requested_at_dt,
-        decided_at: decided_at_dt,
-        comment,
-        expires_at: expires_at_dt,
-    })
-}
+include!(concat!(env!("OUT_DIR"), "/record-adapters/approvals.rs"));

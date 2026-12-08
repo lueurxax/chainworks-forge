@@ -1325,23 +1325,6 @@ async fn insert_metric_event_tx(
     Ok(())
 }
 
-fn decode_metric_event_row(row: &sqlx::sqlite::SqliteRow) -> Result<WorkflowConflictMetricEvent> {
-    let labels_raw: String = row.get("labels_json");
-    let occurred_raw: String = row.get("occurred_at");
-    Ok(WorkflowConflictMetricEvent {
-        event_id: row.get("event_id"),
-        run_id: row.get("run_id"),
-        conflict_id: row.get("conflict_id"),
-        metric_name: row.get("metric_name"),
-        labels_json: serde_json::from_str(&labels_raw).context("decode metric labels_json")?,
-        value: row.get("value"),
-        unit: row.get("unit"),
-        occurred_at: DateTime::parse_from_rfc3339(&occurred_raw)
-            .context("parse metric occurred_at")?
-            .with_timezone(&Utc),
-    })
-}
-
 /// Update the lead_agent_id, mediation_record_id, and status on a conflict record
 /// to link it to a newly created mediation. Used by the orchestrator when Phase B
 /// mediation is initiated for an eligible conflict.
@@ -1410,3 +1393,8 @@ fn decode_rejection_row(row: &sqlx::sqlite::SqliteRow) -> Result<WorkflowAdvisor
     let raw: String = row.get("record_json");
     serde_json::from_str(&raw).context("decode WorkflowAdvisoryRejectionRecord")
 }
+
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/workflow_conflicts.rs"
+));

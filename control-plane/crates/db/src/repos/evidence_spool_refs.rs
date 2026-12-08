@@ -970,50 +970,17 @@ pub async fn update_status_via_dbwriter(
     }
 }
 
-fn parse_row(row: sqlx::sqlite::SqliteRow) -> Result<EvidenceSpoolRef> {
-    let kind_str: String = row.try_get("kind").context("kind")?;
-    let kind = EvidenceKind::from_str(&kind_str)
-        .ok_or_else(|| anyhow::anyhow!("unknown evidence kind: {kind_str}"))?;
-
-    let status_str: String = row.try_get("status").context("status")?;
-    let status = EvidenceSpoolRefStatus::from_str(&status_str)
-        .ok_or_else(|| anyhow::anyhow!("unknown evidence status: {status_str}"))?;
-
-    let created_at_str: String = row.try_get("created_at").context("created_at")?;
-    let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-        .context("parse created_at")?
-        .with_timezone(&Utc);
-
-    Ok(EvidenceSpoolRef {
-        id: row.try_get("id").context("id")?,
-        metadata_version: row
-            .try_get("metadata_version")
-            .context("metadata_version")?,
-        run_id: row.try_get("run_id").context("run_id")?,
-        stage_execution_id: row
-            .try_get("stage_execution_id")
-            .context("stage_execution_id")?,
-        stage_id: row.try_get("stage_id").context("stage_id")?,
-        agent_execution_id: row
-            .try_get("agent_execution_id")
-            .context("agent_execution_id")?,
-        agent_id: row.try_get("agent_id").context("agent_id")?,
-        kind,
-        relative_path: row.try_get("relative_path").context("relative_path")?,
-        size_bytes: row.try_get("size_bytes").context("size_bytes")?,
-        checksum_algorithm: row
-            .try_get("checksum_algorithm")
-            .context("checksum_algorithm")?,
-        checksum: row.try_get("checksum").context("checksum")?,
-        producer_operation: row
-            .try_get("producer_operation")
-            .context("producer_operation")?,
-        content_type: row.try_get("content_type").context("content_type")?,
-        summary_json: row.try_get("summary_json").context("summary_json")?,
-        created_at,
-        status,
-    })
+fn decode_evidence_kind(value: String) -> Result<EvidenceKind> {
+    EvidenceKind::from_str(&value).ok_or_else(|| anyhow::anyhow!("unknown evidence kind: {value}"))
 }
+fn decode_evidence_status(value: String) -> Result<EvidenceSpoolRefStatus> {
+    EvidenceSpoolRefStatus::from_str(&value)
+        .ok_or_else(|| anyhow::anyhow!("unknown evidence status: {value}"))
+}
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/evidence_spool_refs.rs"
+));
 
 #[cfg(test)]
 mod tests {

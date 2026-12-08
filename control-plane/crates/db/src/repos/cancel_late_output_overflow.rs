@@ -217,27 +217,6 @@ pub struct CancelLateOutputOverflowRow {
     pub latched_at: String,
 }
 
-fn map_overflow_row(row: sqlx::sqlite::SqliteRow) -> CancelLateOutputOverflowRow {
-    use sqlx::Row;
-    let pmb: i64 = row.get("projection_mutation_blocked");
-    CancelLateOutputOverflowRow {
-        overflow_id: row.get("overflow_id"),
-        scope: row.get("scope"),
-        run_id: row.get("run_id"),
-        provider_session_id: row.get("provider_session_id"),
-        cancellation_epoch: row.get("cancellation_epoch"),
-        overflow_kind: row.get("overflow_kind"),
-        dropped_message_count: row.get("dropped_message_count"),
-        dropped_byte_count: row.get("dropped_byte_count"),
-        quarantine_uri: row.get("quarantine_uri"),
-        reservation_release_state: row.get("reservation_release_state"),
-        projection_mutation_blocked: pmb != 0,
-        normalized_run_id: row.get("normalized_run_id"),
-        normalized_provider_session_id: row.get("normalized_provider_session_id"),
-        latched_at: row.get("latched_at"),
-    }
-}
-
 /// Find all cancel_late_output_overflow rows for a run by run_id.
 /// Used for GraphQL/MCP readback per post_cancel_late_output_contract_v1.
 pub async fn find_by_run_id(
@@ -283,6 +262,11 @@ pub async fn find_by_provider_session_id(
     .context("cancel_late_output_overflow: find_by_provider_session_id")?;
     Ok(rows.into_iter().map(map_overflow_row).collect())
 }
+
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/cancel_late_output_overflow.rs"
+));
 
 #[cfg(test)]
 mod tests {

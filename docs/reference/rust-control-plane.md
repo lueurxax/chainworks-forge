@@ -442,6 +442,17 @@ Escalation state is persisted in three main tables:
 
 The system's persistence model is designed to keep SQLite as a compact canonical state, storing high-volume evidence in file-backed storage, and facilitating hot operator reads on projections or bounded snapshots.
 
+Flat repository records use their canonical Rust struct fields as the source for DB adapters.
+`crates/db/build-support/records.rs` reads those fields; `record_policies.rs` selects
+SQL tables, existing INSERT variants, date grammars and explicit legacy exceptions.
+A persisted-shape fingerprint requires codec and migration review when fields change.
+Cargo writes passive decoders, query builders and column lists under `OUT_DIR/record-adapters`.
+Repositories retain execution, transactions, authorization, write-operation names and CAS policy.
+Decoders visit fields in canonical struct order and attach schema/field diagnostic context;
+valid values, SQL error causes, strict/relaxed dates and legacy defaults remain explicit contracts.
+Security checks and exceptional structured records stay handwritten.
+Use managed Cargo for builds and direct crate tests; relocation tests exercise the actual build entry point.
+
 ### SQLite configuration
 
 The `db` crate creates the pool at `crates/db/src/pool.rs`:

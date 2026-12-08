@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::sqlite::SqliteRow;
+
 use sqlx::{Executor, Row, Sqlite, SqlitePool, Transaction};
 use std::time::Instant;
 
@@ -4167,44 +4167,10 @@ pub async fn list_by_status(pool: &SqlitePool, status: WorkItemStatus) -> Result
     rows.into_iter().map(parse_work_item_row).collect()
 }
 
-fn parse_work_item_row(row: SqliteRow) -> Result<WorkItem> {
-    let kind: String = row.get("kind");
-    let status: String = row.get("status");
-    let run_id: Option<String> = row.get("run_id");
-    let created_at: String = row.get("created_at");
-    let scheduled_at: String = row.get("scheduled_at");
-    let kind_val: WorkItemKind = kind.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-    let status_val: WorkItemStatus = status.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-    let run_id_val: Option<RunId> = run_id
-        .map(|s| {
-            s.parse::<uuid::Uuid>()
-                .context("parse work item run_id")
-                .map(|u| u.into())
-        })
-        .transpose()?;
-    let created_at_dt: DateTime<Utc> = DateTime::parse_from_rfc3339(&created_at)
-        .context("parse work item created_at")?
-        .with_timezone(&Utc);
-    let scheduled_at_dt: DateTime<Utc> = DateTime::parse_from_rfc3339(&scheduled_at)
-        .context("parse work item scheduled_at")?
-        .with_timezone(&Utc);
-
-    Ok(WorkItem {
-        id: row.get("id"),
-        kind: kind_val,
-        payload_json: row.get("payload_json"),
-        status: status_val,
-        run_id: run_id_val,
-        stage_id: row.get("stage_id"),
-        created_at: created_at_dt,
-        scheduled_at: scheduled_at_dt,
-        attempt_count: row.get("attempt_count"),
-        last_error: row.get("last_error"),
-    })
-}
-
 #[cfg(test)]
 mod fixtures;
 
 #[cfg(test)]
 mod tests;
+
+include!(concat!(env!("OUT_DIR"), "/record-adapters/work_items.rs"));
