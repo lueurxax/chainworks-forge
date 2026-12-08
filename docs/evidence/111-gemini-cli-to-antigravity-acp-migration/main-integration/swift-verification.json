@@ -1,0 +1,68 @@
+[
+  {
+    "name": "guardrails",
+    "candidate": "88ecbf71dab38401c758b80b3133736c221b968e",
+    "prebuilt_daemon_candidate": "fb1150c0812ce7bc8f151c8214bb5648f281b7f0",
+    "command": [
+      "./scripts/test-gate.sh",
+      "guardrails"
+    ],
+    "started_at": "2026-12-08T19:03:08.370903+00:00",
+    "exit_code": 0,
+    "finished_at": "2026-12-08T19:03:12.512721+00:00",
+    "log_sha256": "062c789fd9fdb98e81399b8ee8e57a33e3756185206acb96bf8864e39f4c2435"
+  },
+  {
+    "name": "fast",
+    "candidate": "88ecbf71dab38401c758b80b3133736c221b968e",
+    "prebuilt_daemon_candidate": "fb1150c0812ce7bc8f151c8214bb5648f281b7f0",
+    "command": [
+      "./scripts/test-gate.sh",
+      "fast"
+    ],
+    "started_at": "2026-12-08T19:03:12.513322+00:00",
+    "exit_code": 0,
+    "finished_at": "2026-12-08T19:04:31.709565+00:00",
+    "log_sha256": "4bf731137c72a7239564820a535b94e7a8d39325fe2bbaf5fb7aef9885caddbb"
+  },
+  {
+    "name": "proposal-058",
+    "candidate": "88ecbf71dab38401c758b80b3133736c221b968e",
+    "prebuilt_daemon_candidate": "fb1150c0812ce7bc8f151c8214bb5648f281b7f0",
+    "command": [
+      "./scripts/test-gate.sh",
+      "proposal-058"
+    ],
+    "started_at": "2026-12-08T19:04:31.710799+00:00",
+    "exit_code": 0,
+    "finished_at": "2026-12-08T19:13:26.652585+00:00",
+    "log_sha256": "8b269eec5f94c5cfe906f78aeec3e4906915b2a599cb99e6de536d4dc6092709"
+  },
+  {
+    "name": "proposal-051",
+    "candidate": "3c70bbfd0d61ea5f084f374eafe6a49063e78fce",
+    "prebuilt_daemon_candidate": "fb1150c0812ce7bc8f151c8214bb5648f281b7f0",
+    "command": [
+      "./scripts/test-gate.sh",
+      "proposal-051"
+    ],
+    "started_at": "2026-12-08T19:21:15.255951+00:00",
+    "exit_code": 0,
+    "finished_at": "2026-12-08T19:28:59.604519+00:00",
+    "log_sha256": "e293feb4a06ca95915874c3a7de0c76c7b47ab9528bc60708355ff463e4fdb6f"
+  },
+  {
+    "name": "build",
+    "candidate": "3c70bbfd0d61ea5f084f374eafe6a49063e78fce",
+    "prebuilt_daemon_candidate": "fb1150c0812ce7bc8f151c8214bb5648f281b7f0",
+    "command": [
+      "./scripts/test-gate.sh",
+      "build",
+      "Release"
+    ],
+    "started_at": "2026-12-08T19:21:13.880670+00:00",
+    "exit_code": 0,
+    "finished_at": "2026-12-08T19:21:58.410268+00:00",
+    "log_sha256": "2b3fb76ff84f401f592e32a1aa4f0f64160ad0c49ed1edefbc0cfb6fc64a5bc2"
+  }
+]

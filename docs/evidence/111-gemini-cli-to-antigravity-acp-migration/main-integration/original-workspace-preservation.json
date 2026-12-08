@@ -1,0 +1,164 @@
+{
+  "at": "2026-12-08T19:29:36.949944+00:00",
+  "head_unchanged": true,
+  "branch_unchanged": true,
+  "index_byte_identical": true,
+  "status_byte_identical": false,
+  "baseline_dirty_paths": 374,
+  "missing_baseline_paths": [],
+  "changed_paths_since_snapshot": [
+    {
+      "path": "control-plane/Cargo.lock",
+      "before_sha256": "85b44df37ae831c2554808693c6bd9e559e2ef790ca4f55084960ec9c257aefb",
+      "after_sha256": "00cacf3cd2d68bbdf3ad086fc12d946e766b2f8c8c5f8a225965676959972a29"
+    },
+    {
+      "path": "control-plane/crates/db/src/repos/side_effects.rs",
+      "before_sha256": "18a3db1b6a49f9d62a1783dee63efd466aadd45b02d1ba58906fe7f1e8ea2417",
+      "after_sha256": "20dfe6b2928752493937887ae169dfcc605c339dc06d8397900b998284d0a16c"
+    },
+    {
+      "path": "control-plane/crates/db/src/repos/workflow_outputs.rs",
+      "before_sha256": "0b5ab40f66b7152f55f3516ae64653150b86893667a202328919ad146a320291",
+      "after_sha256": "ad17ce0d4f440a58b5800a65acebd2f63b2a07c77de402d738e7cc58616d6f37"
+    },
+    {
+      "path": "control-plane/crates/engine/src/command_handler.rs",
+      "before_sha256": "656ac46e6beef2f84a83a54f7e705ee62be9cbeac841aa25eb6348a8f82c0833",
+      "after_sha256": "c30b5b50749245fb0c466e660504115dc599140bd48894f3708d81fde1477d0c"
+    },
+    {
+      "path": "control-plane/crates/engine/src/executor.rs",
+      "before_sha256": "386448696eb507f409817b1db26d108198c54f1372d9ec824bad89fbffefa47b",
+      "after_sha256": "4fa1396a3960399bdac641e39394c625a67322008afc3257c38d366fa82da90b"
+    },
+    {
+      "path": "control-plane/crates/engine/src/executor/record_release.rs",
+      "before_sha256": "3578043f30016e9a9f795fc16be6838eb0642f8f6c457798f2a32e5a52d316dd",
+      "after_sha256": "8429f9ab23120980a87f91bf175c8821d4877b0f7adcce5039f2e396ded33dd3"
+    },
+    {
+      "path": "control-plane/crates/engine/src/orchestrator/tests/versioned_boundary_outputs.rs",
+      "before_sha256": "96bc73ba27a19867624f32e529656d93691ddd6038d3a84eec7a231911026f0e",
+      "after_sha256": "a54095c2f56eea56d4f96e4e772cffabdddf1591299285ee28f3cc8ed99010f0"
+    },
+    {
+      "path": "control-plane/crates/engine/src/release/git.rs",
+      "before_sha256": "3bece06ef23977e019145662af33fd13fca430b8a5b9bda7c823b16dada69a46",
+      "after_sha256": "00b8719654768df30b9e5ad25ba54baabc1359d3e2a02b8e170b486702c5aa44"
+    },
+    {
+      "path": "control-plane/crates/engine/src/release/mod.rs",
+      "before_sha256": "bce7c0a7f0d5058514648b164997e372c8fe28cd14bcac1ea756c84f3b73ed62",
+      "after_sha256": "b50f4df10eb98ba14dc7f692a92862fd06e045b6bd963539c4bf46bf3f5187cb"
+    },
+    {
+      "path": "control-plane/crates/engine/src/release/record_evidence.rs",
+      "before_sha256": "4e7c15333de018dfe66160c8b1f9d74bebe5aa8a58a887683a8a7a4c45f9154e",
+      "after_sha256": "635675553057864b0d95fc5fd68f6cf62b9dd2154091ebf754f12fb05ac47bfc"
+    },
+    {
+      "path": "control-plane/crates/engine/tests/agent_context_skills.rs",
+      "before_sha256": "aebf006a12883b0b7285158ac1836631011a9d17bf77785a352702dac84afd95",
+      "after_sha256": "5923b1f7a39d2578869cbf3ac9793e7a67d4babfa745a9cddc212ae38c0a3e5e"
+    },
+    {
+      "path": "control-plane/crates/engine/tests/release.rs",
+      "before_sha256": "c7c5f5c8e47f2cefb0e3861f38e72546996af25ca9e13dec237581af5e5ca5c2",
+      "after_sha256": "251065a611ca17b2d7db896d4e51f86d650c98b4b043e3e01e4f04a9ceafb66a"
+    },
+    {
+      "path": "control-plane/crates/mcp-server/src/server.rs",
+      "before_sha256": "cb34d954ae860860fb79bfde431f7b7fb6af316739a261670cba64838f75e3be",
+      "after_sha256": "7e863d71135483e2b293d893bcec8396d8feb9a6e442043f9486d57f7f5484f0"
+    },
+    {
+      "path": "control-plane/crates/mcp-server/src/tools/effects.rs",
+      "before_sha256": "33f614fd03d4667245812e9c5f4b46a845ae483e50cdf432c91667fc7dc045d0",
+      "after_sha256": "ac7fa121c9ce73939af1f3f4f013f2b26663784d73e86d6c2b75de67b37decac"
+    },
+    {
+      "path": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs",
+      "before_sha256": "ff95a46b150b6e9c84292bcc751ec74017d6955da31e390fdcd19bd52ea2999c",
+      "after_sha256": "35ab1479a9753e3d96984062b68958f3da89aa1de84fab4678149c39ab131d1f"
+    },
+    {
+      "path": "docs/evidence/2026-12-08-p117/README.md",
+      "before_sha256": "1d4255e48f6d2fce0e35612f2934d28ac18d0ba49e3a8de83b7ee3ac0d675307",
+      "after_sha256": "8d95d9bb2a4c3211943111608e8a88b268a49577b255c336277c8e892b34cdeb"
+    },
+    {
+      "path": "docs/evidence/2026-12-08-p117/native-cutover/README.md",
+      "before_sha256": "bd8a2b331d21ab12cd849091c384dc510e5078267f4f0de7026291b988f68126",
+      "after_sha256": "696edb3df68273c6700f9bfa7bb79fb80bf1a157c3f2b7e7632b7845f0efe2c2"
+    }
+  ],
+  "own_original_source_mutations": 0,
+  "handling": "Original checkout was never switched, stashed, reset, staged, or edited. Concurrent source changes are retained in place; no baseline bytes are restored.",
+  "concurrent_status_records_added": [
+    " M control-plane/crates/db/src/repos/mcp_command_idempotency.rs",
+    " M control-plane/crates/db/src/repos/work_items.rs",
+    " M control-plane/crates/engine/Cargo.toml",
+    " M control-plane/crates/mcp-server/src/tools/stages.rs",
+    " M docs/reference/release-gate.md",
+    "?? control-plane/crates/db/migrations/109_workflow_git_push_holds.sql",
+    "?? control-plane/crates/engine/src/release/git_recovery.rs",
+    "?? docs/evidence/2026-12-08-p117/native-cutover/candidate-d7752e27b912/SHA256SUMS",
+    "?? docs/evidence/2026-12-08-p117/native-cutover/candidate-d7752e27b912/verification.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/README.md",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/approval-p99.md",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/archived_trials.py",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/baseline-correct-decision.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/archive-audit.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/archive-comparison.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/archive-verification.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/clean.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/crash-p070-r14-api.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/crash-p070-r14-files.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/crash-p106-r5-api.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/crash-p106-r5-files.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/db3.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/e1-bounded-filesystem.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/functional-replays.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/legacy-receiver-probe.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/legacy-settled-readback.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/load-1-A.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/load-1-F.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/load-readiness.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/lost-approval-p070-r14-files.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/lost-approval-p106-r5-files.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/p070-r4-fast-comparison.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/p070-r4-fast.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/p070-r4-repair-retry.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/race.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/receiver-amendment.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/receiver-invalid-force-payload.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/receiver-recovery.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/recovery-registration.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/registration.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/regression-tests.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/reject.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/release-suffix.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/stale.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/stock-p070-r14.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/stock-p106-r5-workspace-at-start.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/stock-p106-r5-workspace-retry.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/compare.py",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/followthrough-baseline.md",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/followthrough-before.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/followthrough.py",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/freeze.py",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/legacy_receipt.py",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/p99-previous-windows.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/p99-profile-analysis.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/p99-profile-raw.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/p99-profile-seeds.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/p99_profile.py",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/p99_timing.py",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/preflight-force-route.json",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/protocol.md",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/receiver_trial.py",
+    "?? docs/evidence/2026-12-08-p117/receipt-recovery/timed_trials.py"
+  ],
+  "concurrent_status_records_removed": []
+}

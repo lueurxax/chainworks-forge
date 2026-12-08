@@ -1,0 +1,6 @@
+{
+  "lock_order_normalization_preserved_complete_graph": true,
+  "current_complete_lock_graph_matches_fetched_main": true,
+  "main": "f7ad2ba28a04e931716d2f0250d253c4fcc0da8f",
+  "compared_package_fields": "all TOML package/version/checksum/source/dependency fields, dependency array order normalized"
+}
