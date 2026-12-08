@@ -1,6 +1,6 @@
 # Provider replacement closeout
 
-This historical record closes the documentation for P111. The implemented system is described by the reference owners below. It does not use this record or retired proposal files as a runtime contract.
+**Decision: CLOSED WITH RETAINED HISTORY.** This historical record closes the documentation for P111. The implemented system is described by the reference owners below. It does not use this record or retired proposal files as a runtime contract.
 
 ## Readiness and retained history
 
@@ -32,3 +32,11 @@ The docs index, reference index and current-system baseline point to these owner
 `p111-catalog`, `p111-settings`, `p111-swift`, `p111-ownership` and `p111-ui` are retained historical gate aliases. The gate reference documents their current behavior. Migration `103_p111_antigravity_repair_family.sql`, named Rust/Swift tests, the captured historical-repair SQL fixture and all evidence manifests remain implementation/proof assets. They are not retirement candidates.
 
 The original dirty checkout remains a preserved source copy; no unrelated file, staged change, DB, runtime state or worktree is changed by this closeout. The closeout target is `codex/p111-antigravity`. No source, tests, schemas, configuration, migrations or scripts change, and no integration into another branch or external publication occurs.
+
+## Documentation verification
+
+The approved remote Mac passed `./scripts/test-gate.sh guardrails` on the exact closeout documentation commit `301278c014b15ca309d4fd56d6af171a6d52de93`. The local attempt refused to start because the installed GUI was open; no application shutdown or gate override was used. The remote proof used a temporary clean checkout, then removed only that owned checkout and transfer bundle. The existing remote checkout remained clean on its original revision. [Gate receipt](closeout/guardrails.json) · [Gate log](closeout/guardrails.log)
+
+All 271 local link targets in changed/new documentation resolved. The bundled global link helper reported the same 40 findings before and after closeout, confined to three unrelated documents; it is not claimed globally clean. The documentation sweep's remaining P111 matches were reviewed as immutable evidence, explicitly historical plans, documented gate aliases, and implementation/test/fixture identifiers. No active proposal artifact or downstream dependency remains in the closeout target. Frozen planned-binding terminology still describes current request intent.
+
+The original dirty checkout, all 48 prior manifest entries and the runtime/source/test/configuration tree remain unchanged. The final documentation review and `git diff --check` pass. Full builds and UI suites were already accepted by R3 and were not rerun for these documentation edits. [Verification receipt](closeout/verification.json) · [Proof hashes](closeout/SHA256SUMS)

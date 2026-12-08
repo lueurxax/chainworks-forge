@@ -1,0 +1,49 @@
+{
+  "decision": "CLOSED WITH RETAINED HISTORY",
+  "at": "2026-12-08T20:06:31.132010+02:00",
+  "closeout_candidate": "301278c014b15ca309d4fd56d6af171a6d52de93",
+  "accepted_implementation_head": "31682cc851848f0d1669b72db449d62e01dab574",
+  "runtime_source": "2291f08cab669370ccf678660a3b9a91fefacf13",
+  "audit_history_commit": "92b50b3cc0a52dc211f6f73e3ba1282c2ec97274",
+  "readiness": "R3 Implemented / Ready; 47 implemented and3 explicitly excluded requirements",
+  "changed_doc_local_links_checked": 271,
+  "new_broken_links": 0,
+  "global_link_helper": {
+    "result": "UNCHANGED BASELINE",
+    "findings_before": 40,
+    "findings_after": 40,
+    "files": [
+      "docs/research/goose_swiftui_agent_architecture_research.md",
+      "docs/evidence/xcode-headless-i1-live-2026-09-19.md",
+      "examples/skills/proposal-review-triad/evals/README.md"
+    ],
+    "scope_note": "Existing findings and conservative parser matches remain outside this closeout; no global clean-link claim."
+  },
+  "doc_sweep": {
+    "result": "PASS AFTER MANUAL CLASSIFICATION",
+    "remaining_hit_classes": [
+      "immutable evidence/history",
+      "historical plans with Git pins",
+      "documented historical gate aliases",
+      "implementation/test/fixture aliases"
+    ],
+    "active_proposal_artifacts": 0,
+    "active_downstream_P111_dependencies": 0,
+    "language_note": "Frozen planned-binding vocabulary is current contract terminology; unrelated future-work prose was not rewritten."
+  },
+  "guardrails": {
+    "local_attempt_exit": 2,
+    "local_attempt_reason": "Installed GUI active; no app shutdown or gate override",
+    "remote_exit": 0,
+    "same_docs_commit": true
+  },
+  "preservation": {
+    "original_dirty_checkout_unchanged": true,
+    "implementation_diff_empty": true,
+    "retained_evidence_manifest_entries_verified": 48,
+    "owned_temporary_remote_worktree_removed": true,
+    "owned_transfer_bundle_removed": true,
+    "existing_remote_checkout_head_unchanged": true
+  },
+  "limits": "Docs-only closeout. Runtime tests and UI gates were already accepted by R3 and were not rerun."
+}
