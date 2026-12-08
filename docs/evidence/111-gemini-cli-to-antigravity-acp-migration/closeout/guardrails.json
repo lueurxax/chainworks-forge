@@ -1,0 +1,12 @@
+{
+  "candidate": "301278c014b15ca309d4fd56d6af171a6d52de93",
+  "gate": "guardrails",
+  "remote_host": "approved macOS test host",
+  "started_at": "2026-12-08T18:05:14.866185+00:00",
+  "isolated_checkout": true,
+  "original_owned_checkout_head": "2291f08cab669370ccf678660a3b9a91fefacf13",
+  "exit_code": 0,
+  "finished_at": "2026-12-08T18:05:20.249108+00:00",
+  "checkout_clean": true,
+  "stable_checkout_head_unchanged": true
+}
