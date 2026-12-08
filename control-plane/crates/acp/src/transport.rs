@@ -128,11 +128,6 @@ pub struct AcpSessionConfig<'a> {
     /// apply `session/new.params.mode`. For those providers, send
     /// `session/set_mode` with `modeId` immediately after session creation.
     pub set_mode_after_session_new: bool,
-
-    /// Best-effort debounce before auto-granting ACP permission requests.
-    /// Some providers emit the request slightly before their permission
-    /// registry is ready to accept the JSON-RPC response.
-    pub permission_grant_debounce: Duration,
 }
 
 impl Default for AcpSessionConfig<'_> {
@@ -155,7 +150,6 @@ impl Default for AcpSessionConfig<'_> {
             config_options: Vec::new(),
             required_config_options: Vec::new(),
             set_mode_after_session_new: false,
-            permission_grant_debounce: Duration::ZERO,
         }
     }
 }
@@ -3560,7 +3554,6 @@ pub struct AcpTransportSession {
     closed: bool,
     provider: String,
     model: Option<String>,
-    permission_grant_debounce: Duration,
     xcode_shim_injected: bool,
     requires_xcode_host_execution: bool,
     claude_sdk_debug_file_path: Option<String>,
@@ -5168,7 +5161,6 @@ impl AcpTransportSession {
             closed: false,
             provider: req.provider.clone(),
             model: req.model.clone(),
-            permission_grant_debounce: config.permission_grant_debounce,
             xcode_shim_injected: req.xcode_shim_injection_signal,
             requires_xcode_host_execution: req.requires_xcode_host_execution,
             claude_sdk_debug_file_path: claude_sdk_debug_file_path(req)
@@ -6283,9 +6275,6 @@ impl AcpTransportSession {
                                         request = %request_summary,
                                         "ACP: auto-granting permission request"
                                     );
-                                }
-                                if !self.permission_grant_debounce.is_zero() {
-                                    tokio::time::sleep(self.permission_grant_debounce).await;
                                 }
                                 // SEC-P079-001: in P079 repair mode only grant allow_once; never allow_always.
                                 let grant_option = if tool_preflight_denial.is_some() {

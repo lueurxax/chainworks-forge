@@ -174,7 +174,7 @@ async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_
         async fn open_session(
             &self,
             _req: &ExecutionRequest,
-        ) -> anyhow::Result<acp::adapters::OpenedAcpAdapterSession> {
+        ) -> anyhow::Result<acp::session::AcpSessionHandle> {
             anyhow::bail!("P057 fixture adapter does not provide reusable sessions")
         }
 
@@ -316,7 +316,7 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
         async fn open_session(
             &self,
             _req: &ExecutionRequest,
-        ) -> anyhow::Result<acp::adapters::OpenedAcpAdapterSession> {
+        ) -> anyhow::Result<acp::session::AcpSessionHandle> {
             anyhow::bail!("P057 failed fixture adapter does not provide reusable sessions")
         }
 

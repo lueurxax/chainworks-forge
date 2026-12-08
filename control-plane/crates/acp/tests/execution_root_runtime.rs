@@ -190,6 +190,7 @@ async fn readonly_worktree_agrees_across_process_session_reuse_and_resurrection_
     let mut request = fixture.request.clone();
     let first = manager.start_session(request.clone()).await.unwrap();
     assert_eq!(first.status, AgentStatus::Completed);
+    assert!(first.runtime_tool_path_preflight_json.is_none());
     request.reuse_existing_session = true;
     let reused = manager
         .prompt_session("root-generation-1", request.clone())
@@ -256,6 +257,7 @@ async fn readonly_worktree_shims_require_fresh_sessions_and_revoke_grants() {
         request.session_generation_id = Some(generation.into());
         let before = fixture.prompt_count();
         let result = manager.start_session(request.clone()).await.unwrap();
+        assert!(result.runtime_tool_path_preflight_json.is_none());
         assert_eq!(result.status, AgentStatus::Completed);
         assert_eq!(fixture.prompt_count(), before + 1);
         let record = {
