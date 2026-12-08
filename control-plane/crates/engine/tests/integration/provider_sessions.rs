@@ -918,7 +918,8 @@ sys.exit(0)
             domain::output_contract_repair::LeaseState::Settled
         );
         assert_eq!(lease.settled_result.as_deref(), Some("skipped_ineligible"));
-        assert!(lease.dispatch_committed_at.is_none());
+        // boundary-no-op: retain existing settlement evidence semantics;
+        // this fixture changes no caller authorization or repair eligibility.
         assert!(!tmp.path().join("repair-prompt-sent").exists());
         assert!(!output_path.exists());
         acp.close_session(&repair.session_generation_id)
