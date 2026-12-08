@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -n "${CHAINWORKS_FROZEN_FIXTURES_BIN:-}" ]]; then
+  exec "$CHAINWORKS_FROZEN_FIXTURES_BIN" --root "$ROOT_DIR"
+fi
+if [[ -n "${CARGO_MANIFEST_DIR:-}" || -n "${CARGO:-}" ]]; then
+  printf '%s\n' 'Historical fixtures are missing during Cargo; call frozen_fixtures::materialize or provide CHAINWORKS_FROZEN_FIXTURES_BIN.' >&2
+  exit 2
+fi
+exec "$ROOT_DIR/scripts/cargo-managed" run \
+  --manifest-path "$ROOT_DIR/control-plane/Cargo.toml" --locked \
+  --package frozen-fixtures --bin materialize-frozen-fixtures -- --root "$ROOT_DIR"

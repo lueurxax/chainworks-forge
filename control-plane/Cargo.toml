@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "test-support/sqlite-fixture",
+    "test-support/frozen-fixtures",
     "crates/domain",
     "crates/db",
     "crates/acp",

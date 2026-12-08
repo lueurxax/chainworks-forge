@@ -45,7 +45,7 @@ It does not cover the SwiftUI operator shell or the implemented thin-client read
 
 ## Architecture
 
-The `control-plane/` workspace contains nine production crates and a test-only SQLite fixture crate. It builds a single daemon binary.
+The `control-plane/` workspace contains nine production crates and test-only SQLite and frozen-fixture support crates. It builds a single daemon binary.
 
 ```text
                    GraphQL clients           MCP clients
