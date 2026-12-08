@@ -3316,6 +3316,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
     private struct P111UIFixture: Decodable {
         let port: Int
         let antigravityPath: String
+        let protectedSettingsPath: String
     }
 
     private func p111UIFixture() throws -> (file: String, data: P111UIFixture) {
@@ -3326,13 +3327,22 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let data = try JSONDecoder().decode(P111UIFixture.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         XCTAssertTrue((1...65_535).contains(data.port))
         XCTAssertTrue(data.antigravityPath.hasPrefix("/"))
+        XCTAssertTrue(data.protectedSettingsPath.hasPrefix("/"))
         return (path, data)
     }
 
     private func p111HistoryRow(_ title: String, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier == %@ AND label CONTAINS[c] %@", "runs-home-run-row", title)
+        app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "runs-home-run-row", title)
         ).firstMatch
+    }
+
+    private func p111Text(_ text: String, in root: XCUIElement) -> XCUIElement {
+        root.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", text, text)).firstMatch
+    }
+
+    private func p111AccessibilityText(_ element: XCUIElement) -> String {
+        element.label.isEmpty ? accessibilityValueString(element) : element.label
     }
 
     private func p111AttachReadback(_ lines: [String], name: String) {
@@ -3356,88 +3366,78 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let inspectorButton = app.buttons["run-inspector-toggle-button"].firstMatch
         XCTAssertTrue(inspectorButton.waitForExistence(timeout: 10), "Run inspector must be reachable")
         inspectorButton.click()
-        let inspector = anyElement(app, identifier: "run-inspector-panel")
+        let inspector = app.scrollViews["run-inspector-panel"].firstMatch
         XCTAssertTrue(inspector.waitForExistence(timeout: 10))
-        let provider = try XCTUnwrap(waitForLabelContaining(["Provider family: Unknown (gemini)"], in: app, timeout: 10))
-        let adapter = try XCTUnwrap(waitForLabelContaining(["Adapter family: Unknown (gemini)"], in: app, timeout: 10))
-        let repairAttempt = try XCTUnwrap(waitForLabelContaining(
-            ["c310edf9-c616-4431-a1f9-3b02a6fcb5b2"],
-            in: app,
-            timeout: 10
-        ))
-        XCTAssertNotNil(waitForLabelContaining(["Repair skipped"], in: app, timeout: 5))
+        let provider = p111Text("Provider family: Unknown (gemini)", in: inspector)
+        let adapter = p111Text("Adapter family: Unknown (gemini)", in: inspector)
+        let repairAttempt = p111Text("c310edf9-c616-4431-a1f9-3b02a6fcb5b2", in: inspector)
+        let skipped = p111Text("Repair skipped", in: inspector)
+        XCTAssertTrue(provider.waitForExistence(timeout: 10))
+        XCTAssertTrue(adapter.waitForExistence(timeout: 10))
+        XCTAssertTrue(repairAttempt.waitForExistence(timeout: 10))
+        XCTAssertTrue(skipped.waitForExistence(timeout: 10))
         XCTAssertTrue(scrollToMakeElementHittable(adapter, in: inspector), "Raw repair identities must be visible")
+        XCTAssertTrue(provider.isHittable, "Both raw repair identities must be visible together")
         screenshot(app, name: "P111 Historical Gemini repair inspector")
         p111AttachReadback(
-            [historical.label, provider.label, adapter.label, repairAttempt.label],
+            [historical.label] + [provider, adapter, repairAttempt, skipped].map(p111AccessibilityText),
             name: "P111 historical repair accessibility readback"
         )
 
         let unrelated = p111HistoryRow("Unrelated completed run", in: app)
         XCTAssertTrue(unrelated.waitForExistence(timeout: 10))
         unrelated.click()
-        let detail = anyElement(app, identifier: "run-detail-panel")
-        XCTAssertTrue(detail.staticTexts["Unrelated completed run"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertFalse(anyElement(app, identifier: "p079-output-contract-repair-section").exists)
+        let detail = app.scrollViews["run-detail-panel"].firstMatch
+        XCTAssertTrue(p111Text("Unrelated completed run", in: detail).waitForExistence(timeout: 10))
+        let disappeared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: provider)
+        XCTAssertEqual(XCTWaiter.wait(for: [disappeared], timeout: 10), .completed, "Unrelated history must not inherit repair evidence")
         screenshot(app, name: "P111 Unrelated completed history")
     }
 
     func testP111ProtectedSettingsStartupAndAntigravityDiagnostics() throws {
         let fixture = try p111UIFixture()
-        let temporaryRoot = FileManager.default.temporaryDirectory
-        let directory = temporaryRoot
-            .appendingPathComponent("p111-protected-settings-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let settings = directory.appendingPathComponent("provider-settings.json")
-        let original = Data("""
-        {
-          "migration_version": 1,
-          "configuredProviders": [{"id":"ABCDEF00-0000-4000-8000-000000000001","family":"geminiACP"}],
-          "preferredProviderIDsByFamily": {},
-          "notificationOnProviderFailure": false,
-          "runStartRequiresCleanPreflight": false
-        }
-        """.utf8)
-        try original.write(to: settings)
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        // The approved host stages this fixture under the app's user temporary directory.
+        let settings = URL(fileURLWithPath: fixture.data.protectedSettingsPath)
+        let original = try Data(contentsOf: settings)
+        let legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        XCTAssertEqual(legacy["migration_version"] as? Int, 1)
+        let providers = try XCTUnwrap(legacy["configuredProviders"] as? [[String: Any]])
+        XCTAssertTrue(providers.contains { $0["family"] as? String == "geminiACP" })
 
         let app = makeApp(initialTab: "Settings", daemonFixturePath: fixture.file)
-        app.launchEnvironment["TMPDIR"] = temporaryRoot.path
         app.launchEnvironment["CHAINWORKS_UI_TEST_PROVIDER_SETTINGS_PATH"] = settings.path
         defer { terminateIfRunning(app) }
         launchClean(app)
 
-        let issue = try XCTUnwrap(waitForLabelContaining(
+        let issue = try XCTUnwrap(waitForStaticTextValueContaining(
             ["Failed to load or migrate provider settings"],
             in: app,
             timeout: 10
         ))
-        let readiness = anyElement(app, identifier: "system-readiness-view")
+        XCTAssertTrue(issue.isHittable, "The startup diagnostic must be visible")
+        let readiness = app.outlines["settings-view"].firstMatch
         XCTAssertTrue(readiness.waitForExistence(timeout: 10), "Protected settings must leave Settings usable")
-        XCTAssertNotNil(waitForLabelContaining(["Antigravity CLI"], in: app, timeout: 10))
-        let available = app.staticTexts["Available"].firstMatch
-        XCTAssertTrue(available.waitForExistence(timeout: 10), "The fixture daemon must report Antigravity available")
-        let executable = app.staticTexts.matching(
-            NSPredicate(format: "label == %@ OR value == %@", fixture.data.antigravityPath, fixture.data.antigravityPath)
+        let antigravity = readiness.outlineRows.containing(
+            NSPredicate(format: "label == %@ OR value == %@", "Antigravity CLI", "Antigravity CLI")
         ).firstMatch
+        let available = p111Text("Available", in: antigravity)
+        XCTAssertTrue(available.waitForExistence(timeout: 10), "The fixture daemon must report Antigravity available")
+        let executable = p111Text(fixture.data.antigravityPath, in: readiness)
         XCTAssertFalse(executable.exists, "The selected executable path is disclosed with diagnostics detail")
 
-        let toggle = anyElement(app, identifier: "settings-diagnostics-detail-toggle")
-        XCTAssertTrue(scrollToRevealElement(toggle, in: readiness))
-        XCTAssertTrue(scrollToMakeElementHittable(toggle, in: readiness))
+        let toggle = readiness.checkBoxes["settings-diagnostics-detail-toggle"].firstMatch
+        let scrollView = app.scrollViews.containing(.outline, identifier: "settings-view").firstMatch
+        XCTAssertTrue(scrollToRevealElement(toggle, in: scrollView))
+        XCTAssertTrue(scrollToMakeElementHittable(toggle, in: scrollView))
         toggle.click()
-        for _ in 0..<6 where !executable.isHittable {
-            readiness.swipeDown()
-        }
         XCTAssertTrue(executable.waitForExistence(timeout: 10), "Settings must show the exact daemon-selected executable")
+        for _ in 0..<6 where !executable.isHittable {
+            scrollView.swipeDown()
+        }
         XCTAssertTrue(executable.isHittable, "The selected executable must be visible")
         screenshot(app, name: "P111 Startup migration error and Antigravity installation")
         p111AttachReadback(
-            [issue.label, available.label, executable.label],
+            [issue, available, executable].map(p111AccessibilityText),
             name: "P111 startup and daemon accessibility readback"
         )
 

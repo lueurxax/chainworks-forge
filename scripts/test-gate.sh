@@ -8729,8 +8729,7 @@ PY
     (
       cd "$ROOT_DIR/control-plane"
       p111_test_name=p111_selected_reviewers_settle_only_their_current_declared_output
-      RUST_MIN_STACK="${RUST_MIN_STACK:-8388608}" \
-        cargo test --locked --offline -p engine --test integration "$p111_test_name" -- --exact --nocapture \
+      cargo test --locked --offline -p engine --test integration "$p111_test_name" -- --exact --nocapture \
         | awk -v test_name="$p111_test_name" '
           $0 == "test " test_name " ... ok" { named_passes++ }
           /^test result:/ {

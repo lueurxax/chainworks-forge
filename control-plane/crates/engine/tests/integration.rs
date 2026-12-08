@@ -22028,8 +22028,23 @@ async fn p017_settlement_service_expire_path() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn p111_selected_reviewers_settle_only_their_current_declared_output() -> anyhow::Result<()> {
+#[test]
+fn p111_selected_reviewers_settle_only_their_current_declared_output() -> anyhow::Result<()> {
+    // The full executor path can exceed the default libtest thread stack in debug builds.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(check_p111_selected_reviewer_ownership())
+        })?
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[cfg(unix)]
+async fn check_p111_selected_reviewer_ownership() -> anyhow::Result<()> {
     use acp::adapters::{AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard};
     use anyhow::Context;
     use db::repos::agent_execution_discovery_diagnostics;
