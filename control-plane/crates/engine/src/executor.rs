@@ -538,10 +538,7 @@ mod p039_launch_tests {
         let gate = DbAcpProviderLaunchGate { pool: pool.clone() };
         for provider in ["codex", "claude", "gemini", "auggie", "junie"] {
             let req:acp::ExecutionRequest=serde_json::from_value(serde_json::json!({"run_id":run,"stage_id":"s","agent_id":"writer","provider":provider,"workspace_root":"/repo","prompt":"test"})).unwrap();
-            let error = gate
-                .before_provider_launch(&req)
-                .await
-                .expect_err(provider);
+            let error = gate.before_provider_launch(&req).await.expect_err(provider);
             assert!(
                 error.to_string().contains("continuation_in_progress"),
                 "{provider}: {error}"
@@ -9089,27 +9086,27 @@ impl BackgroundExecutor {
             WorkItemKind::InvokeAgent => {
                 let mut payload: serde_json::Value = serde_json::from_str(&item.payload_json)?;
                 let run_id = self.extract_run_id(&item)?;
-                let preclaimed_start = payload
-                    .get("p058_claimed")
-                    .map(|claimed| claimed_invoke_agent_start_from_payload(&item, claimed))
-                    .transpose()?;
+                // Every InvokeAgent reaches dispatch through the atomic claim/start lane,
+                // including persisted work queued before that lane was introduced.
+                let claimed = claimed_invoke_agent_start_from_payload(
+                    &item,
+                    payload.get("p058_claimed").ok_or_else(|| {
+                        anyhow::anyhow!("InvokeAgent payload missing p058_claimed")
+                    })?,
+                )?;
 
-                if let Some(claimed) = preclaimed_start.as_ref() {
-                    let execution =
-                        agent_executions::find_by_id(&self.pool, claimed.agent_execution_id)
-                            .await?
-                            .ok_or_else(|| {
-                                anyhow::anyhow!("preclaimed agent execution is missing")
-                            })?;
-                    if execution.status != AgentStatus::Running {
-                        // boundary-no-op: terminal replay retains existing authorization and completion proof checks.
-                        // A persistence retry may retain a terminal preclaim. Only
-                        // finish queue settlement: complete_attempt still requires
-                        // same-owner, valid-output proof, otherwise fail_attempt
-                        // preserves the failure and schedules stage settlement.
-                        // Never re-enter session policy or the provider for it.
-                        return Ok(());
-                    }
+                let execution =
+                    agent_executions::find_by_id(&self.pool, claimed.agent_execution_id)
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("preclaimed agent execution is missing"))?;
+                if execution.status != AgentStatus::Running {
+                    // boundary-no-op: terminal replay retains existing authorization and completion proof checks.
+                    // A persistence retry may retain a terminal preclaim. Only
+                    // finish queue settlement: complete_attempt still requires
+                    // same-owner, valid-output proof, otherwise fail_attempt
+                    // preserves the failure and schedules stage settlement.
+                    // Never re-enter session policy or the provider for it.
+                    return Ok(());
                 }
 
                 let stage_id = payload["stage_id"]
@@ -9313,10 +9310,7 @@ impl BackgroundExecutor {
                     crate::mcp::xcode_broker_contract_hash(&mcp_resolution.payloads);
                 let resolved_model = model.clone().unwrap_or_else(|| "default".into());
                 let now = chrono::Utc::now();
-                let agent_exec_id = preclaimed_start
-                    .as_ref()
-                    .map(|claimed| claimed.agent_execution_id)
-                    .unwrap_or_else(domain::ids::AgentExecutionId::new);
+                let agent_exec_id = claimed.agent_execution_id;
                 append_retry_operator_instruction_for_invocation(
                     &self.pool,
                     &payload,
@@ -9328,19 +9322,18 @@ impl BackgroundExecutor {
                     &mut prompt,
                 )
                 .await?;
-                if preclaimed_start.is_some() {
-                    agent_executions::update_mcp_provenance(
-                        &self.pool,
-                        agent_exec_id,
-                        backend_profile_id.as_deref(),
-                        Some(&requested_mcp_extensions_json),
-                        Some(&predicted_mcp_extensions_json),
-                        Some(&predicted_mcp_runtime_ids_json),
-                        Some(&denied_mcp_extensions_json),
-                        Some(&mcp_blocking_issues_json),
-                    )
-                    .await?;
-                }
+                agent_executions::update_mcp_provenance(
+                    &self.pool,
+                    agent_exec_id,
+                    backend_profile_id.as_deref(),
+                    Some(&requested_mcp_extensions_json),
+                    Some(&predicted_mcp_extensions_json),
+                    Some(&predicted_mcp_runtime_ids_json),
+                    Some(&denied_mcp_extensions_json),
+                    Some(&mcp_blocking_issues_json),
+                )
+                .await?;
+
                 // P017: Owner-aware lineage. For mediation-owned executions, the
                 // owner_id (mediation record id) is the lineage anchor; for stage-owned
                 // executions, the stage_execution_id remains the lineage anchor.
@@ -9612,9 +9605,7 @@ impl BackgroundExecutor {
                         }
                     }
                 }
-                if let (Some(claimed), Some(decision)) =
-                    (preclaimed_start.as_ref(), policy_decision.as_ref())
-                {
+                if let Some(decision) = policy_decision.as_ref() {
                     let disposition = serde_json::to_value(&decision.disposition)
                         .ok()
                         .and_then(|value| value.as_str().map(String::from));
@@ -9661,89 +9652,6 @@ impl BackgroundExecutor {
                     .await?;
                 }
 
-                if preclaimed_start.is_none() {
-                    let agent_exec = domain::agent::AgentExecution {
-                        id: agent_exec_id,
-                        stage_execution_id,
-                        agent_id: agent_id.clone(),
-                        provider: provider.clone(),
-                        model: model.clone(),
-                        status: domain::agent::AgentStatus::Running,
-                        started_at: now,
-                        completed_at: None,
-                        owner_execution_lineage_id: Some(owner_execution_lineage_id.clone()),
-                        session_lineage_id: policy_decision
-                            .as_ref()
-                            .map(|decision| decision.lineage.id.clone()),
-                        session_generation_id: policy_decision
-                            .as_ref()
-                            .map(|decision| decision.generation.id.clone()),
-                        rehydrated_from_checkpoint_artifact_id: policy_decision.as_ref().and_then(
-                            |decision| {
-                                decision
-                                    .generation
-                                    .rehydrated_from_checkpoint_artifact_id
-                                    .clone()
-                            },
-                        ),
-                        invocation_owner_key: policy_decision
-                            .as_ref()
-                            .map(|decision| decision.generation.invocation_owner_key.clone()),
-                        session_reuse_scope: session_reuse_scope.clone(),
-                        session_family_id: session_family_id.clone(),
-                        session_reuse_disposition: policy_decision.as_ref().and_then(|decision| {
-                            serde_json::to_value(&decision.disposition)
-                                .ok()
-                                .and_then(|value| value.as_str().map(String::from))
-                        }),
-                        session_reset_reason: policy_decision
-                            .as_ref()
-                            .and_then(|decision| decision.session_reset_reason.clone()),
-                        backend_profile_id: backend_profile_id.clone(),
-                        requested_mcp_extensions_json: Some(requested_mcp_extensions_json.clone()),
-                        predicted_mcp_extensions_json: Some(predicted_mcp_extensions_json.clone()),
-                        predicted_mcp_runtime_ids_json: Some(
-                            predicted_mcp_runtime_ids_json.clone(),
-                        ),
-                        actual_mcp_extensions_json: None,
-                        actual_mcp_runtime_ids_json: None,
-                        denied_mcp_extensions_json: Some(denied_mcp_extensions_json.clone()),
-                        mcp_blocking_issues_json: Some(mcp_blocking_issues_json.clone()),
-                        actual_mcp_observation_json: None,
-                        actual_xcode_runtime_observation_json: None,
-                        mcp_session_startup_latency_ms: None,
-                        owner_kind: Some(owner_kind.clone()),
-                        // MF-PRE-ENABLE-003: For mediation-owned executions, owner_id
-                        // must come from the payload — never fall back to synthetic stage ID.
-                        owner_id: if is_mediation_owned {
-                            owner_id.clone()
-                        } else {
-                            owner_id
-                                .clone()
-                                .or_else(|| stage_execution_id.map(|id| id.to_string()))
-                        },
-                        lead_mediation_record_id: mediation_record_id.clone(),
-                        origin_stage_execution_id: origin_stage_execution_id.clone(),
-                        // P017 R4 / API-002: cost & transcript filled in by
-                        // update_attempt_attribution_tx after the provider
-                        // returns; insertion-time row holds None.
-                        total_cost_cents: None,
-                        input_tokens: None,
-                        output_tokens: None,
-                        cached_input_tokens: None,
-                        transcript_artifact_id: None,
-                        actual_toolchain_mapping_diagnostics_json: None,
-                        escalation_policy_id: None,
-                        escalation_policy_hash: None,
-                        escalation_tier_id: None,
-                        escalation_tier_kind_raw: None,
-                        escalation_trigger_raw: None,
-                        escalation_digest_version: None,
-                        escalation_ledger_id: None,
-                    };
-                    agent_executions::insert(&self.pool, &agent_exec).await?;
-                }
-
                 if let Some(error) = headless_preparation_error {
                     let failed_at = chrono::Utc::now();
                     let facts = runtime_facts_for_headless_preparation_error(
@@ -9761,13 +9669,12 @@ impl BackgroundExecutor {
                     let still_running = agent_executions::find_by_id_tx(&mut tx, agent_exec_id)
                         .await?
                         .is_some_and(|execution| execution.status == AgentStatus::Running);
-                    let current_attempt = preclaimed_start.is_none()
-                        || work_items::is_current_invoke_agent_attempt_tx(
-                            &mut tx,
-                            &item.id,
-                            agent_exec_id,
-                        )
-                        .await?;
+                    let current_attempt = work_items::is_current_invoke_agent_attempt_tx(
+                        &mut tx,
+                        &item.id,
+                        agent_exec_id,
+                    )
+                    .await?;
                     if still_running
                         && current_attempt
                         && !work_items::host_interruption_cleanup_holds_attempt_tx(
@@ -9794,9 +9701,7 @@ impl BackgroundExecutor {
                 // Reconcile pre-claimed agent execution with freshly evaluated session policy.
                 // When InvokeAgent items are claimed via claim_next_invoke_agent_with_start,
                 // the agent execution row is created without session policy data. Update it now.
-                if let (Some(claimed), Some(decision)) =
-                    (preclaimed_start.as_ref(), policy_decision.as_ref())
-                {
+                if let Some(decision) = policy_decision.as_ref() {
                     let disposition = serde_json::to_value(&decision.disposition)
                         .ok()
                         .and_then(|value| value.as_str().map(String::from));
@@ -10296,51 +10201,49 @@ impl BackgroundExecutor {
                             );
                             return Err(error);
                         }
-                        if let Some(claimed) = preclaimed_start.as_ref() {
-                            if self
-                                .auto_requeue_session_identity_conflict_before_prompt(
-                                    &item,
-                                    claimed,
-                                    policy_decision.as_ref(),
-                                    run_id,
-                                    &stage_id,
-                                    &agent_id,
-                                    &provider,
-                                    &error,
-                                    completed_at,
-                                )
-                                .await?
-                            {
-                                return Err(WorkItemRequeued {
-                                    work_item_id: item.id.clone(),
-                                    reason: "session_identity_conflict_before_prompt",
-                                }
-                                .into());
+                        if self
+                            .auto_requeue_session_identity_conflict_before_prompt(
+                                &item,
+                                &claimed,
+                                policy_decision.as_ref(),
+                                run_id,
+                                &stage_id,
+                                &agent_id,
+                                &provider,
+                                &error,
+                                completed_at,
+                            )
+                            .await?
+                        {
+                            return Err(WorkItemRequeued {
+                                work_item_id: item.id.clone(),
+                                reason: "session_identity_conflict_before_prompt",
                             }
+                            .into());
                         }
-                        if let Some(claimed) = preclaimed_start.as_ref() {
-                            if self
-                                .auto_requeue_active_prompt_close(
-                                    &item,
-                                    claimed,
-                                    policy_decision.as_ref(),
-                                    run_id,
-                                    &stage_id,
-                                    &agent_id,
-                                    &provider,
-                                    &error,
-                                    completed_at,
-                                    !p088_code_writer_completion_candidate,
-                                )
-                                .await?
-                            {
-                                return Err(WorkItemRequeued {
-                                    work_item_id: item.id.clone(),
-                                    reason: "active_prompt_transport_closed",
-                                }
-                                .into());
+
+                        if self
+                            .auto_requeue_active_prompt_close(
+                                &item,
+                                &claimed,
+                                policy_decision.as_ref(),
+                                run_id,
+                                &stage_id,
+                                &agent_id,
+                                &provider,
+                                &error,
+                                completed_at,
+                                !p088_code_writer_completion_candidate,
+                            )
+                            .await?
+                        {
+                            return Err(WorkItemRequeued {
+                                work_item_id: item.id.clone(),
+                                reason: "active_prompt_transport_closed",
                             }
+                            .into());
                         }
+
                         let runtime_facts =
                             runtime_facts_for_acp_error(agent_exec_id, &error, completed_at);
                         if let Err(update_error) = agent_executions::update_completed(
@@ -11146,17 +11049,7 @@ impl BackgroundExecutor {
                 })?;
                 let mut persisted_paths = std::collections::HashSet::new();
                 let mut persisted_artifacts = Vec::new();
-                let artifact_claim_key = preclaimed_start
-                    .as_ref()
-                    .map(|claimed| claimed.artifact_claim_key.clone())
-                    .unwrap_or_else(|| ArtifactSourceGenerationClaimKey {
-                        run_id,
-                        owner_kind: domain::mediation::OwnerKind::StageExecution,
-                        owner_id: stage_execution_id.to_string(),
-                        stage_execution_id: Some(stage_execution_id),
-                        agent_execution_id: agent_exec_id,
-                        source_work_item_id: item.id.clone(),
-                    });
+                let artifact_claim_key = claimed.artifact_claim_key.clone();
                 // Prefer the policy decision's generation id when available,
                 // because reconciliation updated the DB claim to match it.
                 // The claimed.session_generation_id may be stale (a random UUID
@@ -11164,11 +11057,7 @@ impl BackgroundExecutor {
                 let source_session_generation_id = policy_decision
                     .as_ref()
                     .map(|decision| decision.generation.id.as_str())
-                    .or_else(|| {
-                        preclaimed_start
-                            .as_ref()
-                            .and_then(|claimed| claimed.session_generation_id.as_deref())
-                    });
+                    .or(claimed.session_generation_id.as_deref());
                 let transcript_artifact = self
                     .persist_transcript_artifact_if_present(
                         &run,
