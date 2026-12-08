@@ -15,34 +15,6 @@ pub struct ContractParseContext {
     pub legacy_v1_generation_available: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImplementationSelfAssessmentV2 {
-    pub implementation_complete: bool,
-    pub verification_green: bool,
-    pub remaining_code_tasks: Vec<RemainingCodeTask>,
-    pub handoff_tasks: Vec<HandoffTask>,
-    pub known_risks: Vec<String>,
-    pub tests_run: Vec<String>,
-    pub docs_impacted: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RemainingCodeTask {
-    pub summary: String,
-    pub owner: String,
-    pub blocking: bool,
-    pub evidence: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HandoffTask {
-    pub summary: String,
-    pub owner_class: HandoffOwnerClass,
-    pub target_stage: String,
-    pub blocking_review: bool,
-    pub evidence: String,
-}
-
 crate::enum_text::impl_text_codec! {
     #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]

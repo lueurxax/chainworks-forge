@@ -222,33 +222,6 @@ pub fn build_schema_with_storage_writer_and_boundary_policy(
     )
 }
 
-/// Like `build_schema_with_storage_writer` but also returns the live principal handle
-/// so the caller (daemon) can update it when principals.json changes, enabling
-/// revocation without a daemon restart.
-pub fn build_schema_with_storage_writer_and_handle(
-    pool: SqlitePool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-    storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
-) -> (AppSchema, P046LivePrincipalHandle) {
-    let p046 = default_p046_config();
-    let live_handle = P046LivePrincipalHandle::new(principal_table.clone());
-    let schema = build_schema_inner_with_p046_and_handle(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        Some(storage_writer_heartbeat),
-        Some(embedded_shadow_boundary_policy()),
-        p046,
-        live_handle.clone(),
-    );
-    (schema, live_handle)
-}
-
 pub fn build_schema_with_storage_writer_boundary_policy_and_handle(
     pool: SqlitePool,
     cmd_handler: Arc<CommandHandler>,

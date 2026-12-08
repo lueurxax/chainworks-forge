@@ -1143,20 +1143,6 @@ pub fn get_p058_metric_sample_count(metric_name: &str) -> u64 {
         .unwrap_or(0)
 }
 
-pub fn get_p058_metric_latest(metric_name: &str) -> Option<u64> {
-    let m = metrics().lock().unwrap();
-    m.p058_metric_samples
-        .get(metric_name)
-        .and_then(Histogram::latest)
-}
-
-pub fn get_p058_metric_p95(metric_name: &str) -> Option<u64> {
-    let m = metrics().lock().unwrap();
-    m.p058_metric_samples
-        .get(metric_name)
-        .and_then(Histogram::p95)
-}
-
 fn record_p058_duration_from_payload(metric_name: &str, payload: Option<&serde_json::Value>) {
     if let Some(sample) = payload
         .and_then(|value| value.get("metric_sample_ms"))
@@ -1456,12 +1442,6 @@ pub fn record_p082_recovery_state_age_seconds(
     m.p082_recovery_state_age_seconds.insert(key, age_seconds);
 }
 
-/// Returns the maximum age across all labeled scenario/reason entries, or `None` when empty.
-pub fn get_p082_recovery_state_age_seconds_latest() -> Option<u64> {
-    let m = metrics().lock().unwrap();
-    m.p082_recovery_state_age_seconds.values().copied().max()
-}
-
 /// Returns the age for a specific `{scenario_id,reason_code}` pair, or `None` if not recorded.
 pub fn get_p082_recovery_state_age_seconds_for(
     scenario_id: &str,
@@ -1552,11 +1532,6 @@ pub fn record_p046_query_duration(field: &str, millis: u64) {
         .or_default() += 1;
 }
 
-pub fn get_p046_query_duration_p95(field: &str) -> Option<u64> {
-    let m = metrics().lock().unwrap();
-    m.p046_query_duration_ms.get(field).and_then(|h| h.p95())
-}
-
 /// Record P046 subscription emit lag (session_status_subscription_emit_lag_seconds).
 /// Stored as milliseconds internally.
 pub fn record_p046_emit_lag(millis: u64) {
@@ -1567,18 +1542,6 @@ pub fn record_p046_emit_lag(millis: u64) {
 pub fn get_p046_emit_lag_p95() -> Option<u64> {
     let m = metrics().lock().unwrap();
     m.p046_emit_lag_ms.p95()
-}
-
-pub fn get_p046_emit_lag_p99() -> Option<u64> {
-    let m = metrics().lock().unwrap();
-    // Approximate p99 from the sorted sample.
-    if m.p046_emit_lag_ms.samples.is_empty() {
-        return None;
-    }
-    let mut sorted: Vec<u64> = m.p046_emit_lag_ms.samples.iter().copied().collect();
-    sorted.sort_unstable();
-    let idx = ((sorted.len() - 1) * 99).div_ceil(100);
-    sorted.get(idx).copied()
 }
 
 pub fn record_hot_read_latency(tool: &str, duration: Duration) {

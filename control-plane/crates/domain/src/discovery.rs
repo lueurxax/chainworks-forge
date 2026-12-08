@@ -1020,15 +1020,6 @@ impl FakeDiscoveryFilesystem {
         self
     }
 
-    pub fn with_legacy_broad_discovery(
-        mut self,
-        root: impl Into<String>,
-        discovery: LegacyBroadDiscoverySnapshot,
-    ) -> Self {
-        self.legacy_broad_discoveries.insert(root.into(), discovery);
-        self
-    }
-
     pub fn with_path_metadata(
         mut self,
         path: impl Into<String>,
@@ -1241,24 +1232,6 @@ impl DiscoveryFilesystem for FakeDiscoveryFilesystem {
 }
 
 impl StdDiscoveryFilesystem {
-    pub fn snapshot_files(root: impl AsRef<Path>) -> HashSet<String> {
-        let recorder = NoopDiscoveryOperationRecorder;
-        Self::snapshot_files_with_recorder(root, &recorder)
-    }
-
-    pub fn snapshot_files_with_recorder(
-        root: impl AsRef<Path>,
-        recorder: &dyn DiscoveryOperationRecorder,
-    ) -> HashSet<String> {
-        let mut files = HashSet::new();
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::SnapshotFiles,
-            root.as_ref(),
-        ));
-        collect_files(root.as_ref(), &mut files, recorder);
-        files
-    }
-
     pub fn snapshot_legacy_broad_discovery(root: impl AsRef<Path>) -> LegacyBroadDiscoverySnapshot {
         let recorder = NoopDiscoveryOperationRecorder;
         Self::snapshot_legacy_broad_discovery_with_recorder(root, &recorder)
@@ -1328,27 +1301,6 @@ impl StdDiscoveryFilesystem {
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> Vec<PrePromptExpectedOutputMetadata> {
         capture_bounded_pre_prompt_expected_output_metadata(specs, context, bounds, recorder)
-    }
-
-    pub fn expected_path_has_current_content(baseline: &ExpectedPathBaseline) -> bool {
-        let recorder = NoopDiscoveryOperationRecorder;
-        StdDiscoveryFilesystem.expected_path_has_current_content_with_recorder(baseline, &recorder)
-    }
-
-    pub fn expected_output_has_current_content(
-        spec: &ExpectedOutputSpec,
-        baseline: &PrePromptExpectedOutputMetadata,
-        context: &PrePromptExpectedOutputContext,
-    ) -> bool {
-        if !matches!(
-            baseline.baseline_status,
-            ExpectedPathBaselineStatus::Absent | ExpectedPathBaselineStatus::RegularContentCaptured
-        ) {
-            return false;
-        }
-        let recorder = NoopDiscoveryOperationRecorder;
-        StdDiscoveryFilesystem
-            .expected_output_has_current_content_with_recorder(spec, baseline, context, &recorder)
     }
 
     pub fn should_skip_generated_state_dir(path: impl AsRef<Path>) -> bool {
@@ -2100,47 +2052,6 @@ fn capture_expected_path_baseline(
             status: ExpectedPathBaselineStatus::Unreadable,
             content: None,
         },
-    }
-}
-
-fn collect_files(dir: &Path, out: &mut HashSet<String>, recorder: &dyn DiscoveryOperationRecorder) {
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::ReadDir,
-        dir,
-    ));
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_symlink() {
-            continue;
-        }
-        if path.is_dir() {
-            if StdDiscoveryFilesystem::should_skip_generated_state_dir(&path) {
-                recorder.record(DiscoveryOperation::path(
-                    DiscoveryOperationKind::GeneratedStateDirSkipped,
-                    &path,
-                ));
-                continue;
-            }
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.starts_with('.') {
-                continue;
-            }
-            collect_files(&path, out, recorder);
-        } else if path.is_file() {
-            if StdDiscoveryFilesystem::should_skip_generated_state_file(&path) {
-                recorder.record(DiscoveryOperation::path(
-                    DiscoveryOperationKind::GeneratedStateFileSkipped,
-                    &path,
-                ));
-                continue;
-            }
-            if let Some(s) = path.to_str() {
-                out.insert(s.to_string());
-            }
-        }
     }
 }
 

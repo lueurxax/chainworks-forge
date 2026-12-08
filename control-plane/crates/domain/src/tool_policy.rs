@@ -73,13 +73,6 @@ pub fn preflight_shell_command(command: &str) -> ToolPreflightDecision {
     ToolPreflightDecision::Allow
 }
 
-pub fn default_safe_search_guidance() -> String {
-    format!(
-        "Runtime safe-search policy ({TOOL_POLICY_VERSION}/{TOOL_GUARD_VERSION}): reviewer and auditor discovery must be bounded. Do not run broad `rg` or `find` over repo/worktree roots unless generated/build roots are excluded and output is capped. Default generated-root denylist: {}. Prefer narrow paths, `rg --glob '!target/**' --glob '!**/.build/**' --glob '!**/DerivedData/**' --glob '!**/node_modules/**' --glob '!**/.git/**'`, and commands that cap output lines.",
-        GENERATED_ROOT_DENYLIST.join(", ")
-    )
-}
-
 fn deny(tool: &str, command: &str) -> ToolPreflightDecision {
     ToolPreflightDecision::Deny(ToolPreflightDenial {
         code: "tool_output_budget_preflight_denied",

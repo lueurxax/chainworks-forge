@@ -117,18 +117,6 @@ crate::enum_text::impl_text_codec! {
     parse_error("unknown main_sync_attempt_status: ");
 }
 
-crate::enum_text::impl_text_codec! {
-    /// Resolver terminal result for a conflict-resolution pass.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum ResolverResult {
-        Resolved => "resolved",
-        Retryable => "retryable",
-        Failed => "failed",
-        RecoveryRequired => "recovery_required",
-    }
-}
-
 // ── Knowledge capsule types ────────────────────────────────────────────
 
 crate::enum_text::impl_text_codec! {
@@ -160,18 +148,6 @@ crate::enum_text::impl_text_codec! {
 }
 
 // ── Active consumer readback ───────────────────────────────────────────
-
-/// Projected summary of an active worktree consumer blocking a barrier.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ActiveWorktreeConsumer {
-    pub consumer_kind: String,
-    pub work_item_id: Option<String>,
-    pub system_owner_id: Option<String>,
-    pub access_mode: WorktreeAccessMode,
-    pub barrier_reason: String,
-    pub started_at: DateTime<Utc>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
-}
 
 #[cfg(test)]
 mod tests {

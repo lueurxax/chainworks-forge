@@ -306,11 +306,6 @@ impl RoutingEvidenceProjectionAuthorizer {
             RoutingEvidenceProjection::Redacted => evidence.redacted(),
         }
     }
-
-    /// Project an evidence-ref list through the authorizer.
-    pub fn project_refs(&self, evidence: &[RoutingEvidenceRef]) -> Vec<RoutingEvidenceRef> {
-        evidence.iter().map(|e| self.project_ref(e)).collect()
-    }
 }
 
 impl Default for RoutingEvidenceProjectionAuthorizer {

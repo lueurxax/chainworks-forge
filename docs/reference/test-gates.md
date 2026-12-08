@@ -1475,8 +1475,8 @@ Scope:
 - ApproveStage, RetryStage, and CancelRun p95 command latency below 2 seconds under 20 active fake agents
 - Retry/Startup-repair transaction boundaries, atomic supersession, and requeue through capacity gates
 - Projection freshness, zero-count cleanup, all-blocked scan updates, and stale readback markers for scheduler summaries
-- GraphQL and MCP parity for `schedulerHealthSummary` and queue summaries
-- Sustained-backpressure subscription/MCP notification fire and clear behavior
+- Dedicated scheduler GraphQL queries and `schedulerBackpressureChanged` are not exposed; the gate's GraphQL and MCP `proposal_061` filters currently select no tests
+- Sustained-backpressure domain-event fire/clear behavior; existing GraphQL run/stage-count and MCP notification fixtures are outside those empty filters
 - Simulated host sleep/wake and network migration classification, process cleanup, jittered retry under caps, and quota exemption
 - DB contention instrumentation in runtime health logs and projections
 - Generated-state housekeeping safety for active/blocked run outputs, managed worktree targets, source files, run artifacts, SQLite database files, stale ACP homes, and unmanaged worktrees

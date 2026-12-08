@@ -12,7 +12,7 @@ pub fn load_invoke_agent_capacity_config_from_env() -> InvokeAgentCapacityConfig
     invoke_agent_capacity_config_from_lookup(|key| std::env::var(key).ok())
 }
 
-// boundary-no-op: provider retirement preserves receipt schemas and caller authorization.
+// boundary-no-op: Retiring unused APIs preserves active admission, receipt schemas and caller authorization.
 pub fn invoke_agent_capacity_config_from_lookup(
     lookup: impl Fn(&str) -> Option<String>,
 ) -> InvokeAgentCapacityConfig {

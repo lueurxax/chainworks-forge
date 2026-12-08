@@ -698,18 +698,6 @@ impl ProviderCapabilityCache {
             .expect("provider capability cache poisoned")
             .insert(key, capabilities);
     }
-
-    pub fn get_or_probe<F>(&self, key: ProbeKey, probe: F) -> Result<ProviderCapabilities>
-    where
-        F: FnOnce() -> Result<ProviderCapabilities>,
-    {
-        if let Some(capabilities) = self.get(&key) {
-            return Ok(capabilities);
-        }
-        let capabilities = probe()?;
-        self.insert(key, capabilities.clone());
-        Ok(capabilities)
-    }
 }
 
 fn parse_bool_path(value: &Value, path: &[&str]) -> Option<bool> {

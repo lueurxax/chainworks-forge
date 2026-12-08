@@ -370,41 +370,6 @@ pub async fn begin_repository_transaction_cancellable<'pool>(
     .await
 }
 
-pub async fn execute_repository_unit_operation(
-    pool: &SqlitePool,
-    op: WriteOperation,
-    context: &'static str,
-    work: WriteWork,
-) -> anyhow::Result<()> {
-    if let Err(rejected) = op.validate() {
-        anyhow::bail!(
-            "DbWriter rejected {context} before submit: {}",
-            rejected.as_str()
-        );
-    }
-    let result = if let Some(writer) = shared_writer_for(pool).await {
-        writer.submit_work(op, work).await
-    } else {
-        let Some((_key, file_backed)) = pool_registry_key(pool) else {
-            anyhow::bail!("P075 shared DbWriter registry key unavailable for {context}");
-        };
-        if file_backed {
-            anyhow::bail!("P075 shared DbWriter is not registered for {context}");
-        }
-        let writer = Arc::new(DbWriter::new(pool.clone()));
-        let result = writer.submit_work(op, work).await;
-        writer.shutdown().await;
-        result
-    };
-    match result {
-        WriteResult::Committed | WriteResult::Coalesced | WriteResult::DroppedTelemetry => Ok(()),
-        WriteResult::WriteRejected { reason, .. } => {
-            anyhow::bail!("DbWriter rejected {context}: {reason}")
-        }
-        other => anyhow::bail!("DbWriter {context} did not commit: {}", other.as_str()),
-    }
-}
-
 pub async fn execute_repository_transaction_operation(
     pool: &SqlitePool,
     op: WriteOperation,
@@ -874,17 +839,6 @@ impl DbWriterHeartbeat {
         samples.push_back(duration_ms);
     }
 
-    /// Return elapsed milliseconds since the last drain of the given lane (0 if never drained).
-    pub fn lane_idle_ms(&self, lane: WriteLane) -> u64 {
-        let idx = lane.drain_order_index();
-        let stored = self.last_drain_ns[idx].load(Ordering::Relaxed);
-        if stored == 0 {
-            return 0;
-        }
-        let now = self.now_ns();
-        (now.saturating_sub(stored)) / 1_000_000
-    }
-
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed)
     }
@@ -1118,15 +1072,6 @@ impl DbWriter {
         let _guard = cancel.clone().drop_guard();
         self.submit_work_cancellable(op, make_cancellable_work(work), cancel)
             .await
-    }
-
-    pub async fn submit_work(&self, op: WriteOperation, work: WriteWork) -> WriteResult {
-        let cancel = CANCELLATION_TOKEN
-            .try_with(|c| c.clone())
-            .unwrap_or_else(|_| CancellationToken::new());
-
-        let _guard = cancel.clone().drop_guard();
-        self.submit_work_cancellable(op, work, cancel).await
     }
 
     pub async fn submit_work_cancellable(

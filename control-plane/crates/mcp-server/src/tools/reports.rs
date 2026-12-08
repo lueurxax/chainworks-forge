@@ -1599,41 +1599,6 @@ fn public_artifact_ref(artifact: &Artifact, linkage: &str) -> serde_json::Value 
     })
 }
 
-pub(crate) fn public_artifact_index_row(
-    row: &db::repos::projections::ArtifactIndexRow,
-) -> serde_json::Value {
-    serde_json::json!({
-        "id": row.id,
-        "run_id": row.run_id,
-        "stage_id": row.stage_id,
-        "agent_id": row.agent_id,
-        "name": row.name,
-        "contract_id": row.contract_id,
-        "format": row.format,
-        "artifact_metadata_pointer": artifact_metadata_pointer_value(
-            &row.id,
-            row.checksum_sha256.as_deref(),
-            row.size_bytes,
-        ),
-        "checksum_sha256": row.checksum_sha256,
-        "size_bytes": row.size_bytes,
-        "provider": row.provider,
-        "model": row.model,
-        "created_at": row.created_at,
-        "is_pinned": row.is_pinned,
-        "report_kind": row.report_kind,
-        "report_version": row.report_version,
-        "artifact_generation_id": row.artifact_generation_id,
-        "source_agent_execution_id": row.source_agent_execution_id,
-        "source_stage_execution_id": row.source_stage_execution_id,
-        "source_session_generation_id": row.source_session_generation_id,
-        "source_work_item_id": row.source_work_item_id,
-        "supersedes_artifact_generation_id": row.supersedes_artifact_generation_id,
-        "output_settlement": row.output_settlement,
-        "source_generation_verified": row.source_generation_verified,
-    })
-}
-
 pub(crate) async fn artifact_report_json(
     pool: &SqlitePool,
     artifact: &Artifact,

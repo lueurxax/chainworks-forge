@@ -128,11 +128,6 @@ impl XcodeRunLeaseRegistry {
         let mut locks = self.locks.lock().await;
         locks.remove(&run_id);
     }
-
-    /// Number of active run entries in the registry (for diagnostics/tests).
-    pub async fn active_run_count(&self) -> usize {
-        self.locks.lock().await.len()
-    }
 }
 
 #[cfg(test)]

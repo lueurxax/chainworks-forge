@@ -712,13 +712,6 @@ fn accepted_decision_payload(
     accepted_payloads.get(payload_ref).cloned()
 }
 
-pub fn declared_output_paths(declared_outputs: &[DeclaredOutput]) -> HashMap<String, String> {
-    declared_outputs
-        .iter()
-        .map(|declared| (declared.output_name.clone(), declared.target_path.clone()))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

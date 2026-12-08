@@ -40,17 +40,6 @@ pub struct CommandIdempotencyLease {
     pub failure_code: Option<String>,
 }
 
-/// A row from the command_request_aliases table.
-#[derive(Debug, Clone)]
-pub struct CommandRequestAlias {
-    pub principal_id: String,
-    pub command: String,
-    pub intent_hash: String,
-    pub request_id: String,
-    pub canonical_request_id: String,
-    pub created_at: String,
-}
-
 const LEASE_SELECT: &str = r#"SELECT principal_id, request_id, command, intent_hash,
        lease_generation, lease_state, acquired_at, expires_at,
        committed_at, outcome_json, failure_code

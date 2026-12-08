@@ -411,25 +411,6 @@ pub async fn start_with_extra_routes(
     Ok(())
 }
 
-/// Serve on an already-bound listener (P042 §7.3). The daemon binds the
-/// preferred port (with ephemeral fallback + `daemon.port` write) before
-/// calling into the GraphQL server so the port-allocation decision stays
-/// in the `daemon::packaging` layer and the GraphQL server only has to
-/// wire routes + run `axum::serve`.
-pub async fn serve_with_listener(
-    schema: AppSchema,
-    listener: tokio::net::TcpListener,
-    extra: Router,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-) -> Result<()> {
-    let app = build_router(schema, extra, principal_table, reporter);
-    let local_addr = listener.local_addr().ok();
-    info!(addr = ?local_addr, "Server listening (GraphQL + MCP)");
-    axum::serve(listener, app).await?;
-    Ok(())
-}
-
 /// Serve until the supplied shutdown future resolves (P042 §6.3 graceful
 /// shutdown). Axum finishes in-flight requests before the serve future
 /// returns so clients see a clean close rather than a reset connection.
@@ -445,33 +426,6 @@ where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     let app = build_router(schema, extra, principal_table, reporter);
-    let local_addr = listener.local_addr().ok();
-    info!(addr = ?local_addr, "Server listening (GraphQL + MCP) — graceful shutdown armed");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
-    Ok(())
-}
-
-pub async fn serve_with_listener_until_with_live_principal_source<F>(
-    schema: AppSchema,
-    listener: tokio::net::TcpListener,
-    extra: Router,
-    principal_table: auth::PrincipalTable,
-    live_principal_source: auth::LivePrincipalSource,
-    reporter: LifecycleReporter,
-    shutdown: F,
-) -> Result<()>
-where
-    F: std::future::Future<Output = ()> + Send + 'static,
-{
-    let app = build_router_with_live_principal_source(
-        schema,
-        extra,
-        principal_table,
-        live_principal_source,
-        reporter,
-    );
     let local_addr = listener.local_addr().ok();
     info!(addr = ?local_addr, "Server listening (GraphQL + MCP) — graceful shutdown armed");
     axum::serve(listener, app)

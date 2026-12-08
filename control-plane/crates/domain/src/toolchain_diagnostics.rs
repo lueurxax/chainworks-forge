@@ -462,14 +462,6 @@ impl DiagCleanupState {
             aggregate_outcome_surfaces: CLEANUP_SURFACES.iter().map(|s| s.to_string()).collect(),
         }
     }
-
-    pub fn quarantine_then_recreate() -> Self {
-        Self {
-            owner: DiagCleanupOwner::StartupRecoverySweep,
-            plan: DiagCleanupPlan::QuarantineThenRecreate,
-            aggregate_outcome_surfaces: CLEANUP_SURFACES.iter().map(|s| s.to_string()).collect(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

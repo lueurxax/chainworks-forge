@@ -447,16 +447,6 @@ pub async fn freeze_cursor_after_retry_exhaustion(
     Ok(())
 }
 
-/// P087: Periodic reaper for consumed invalidation log rows.
-/// Retains consumed rows for 24 hours to support historical diagnostics.
-pub async fn reap_consumed_log(pool: &SqlitePool) -> Result<u64> {
-    let mut tx =
-        crate::writer::begin_repository_transaction(pool, "projection.invalidation.reap").await?;
-    let result = reap_consumed_log_tx(&mut tx).await?;
-    tx.commit().await?;
-    Ok(result)
-}
-
 pub async fn reap_consumed_log_tx(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<u64> {
     let now_ms = Utc::now().timestamp_millis();
     let cutoff = now_ms - 24 * 60 * 60 * 1000;

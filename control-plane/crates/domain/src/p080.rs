@@ -79,22 +79,6 @@ crate::enum_text::impl_text_codec! {
 crate::enum_text::impl_text_codec! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
-    pub enum P080Decision {
-        Diagnosed => "diagnosed",
-        Repaired => "repaired",
-        Held => "held",
-        RaceAborted => "race_aborted",
-        Delegated => "delegated",
-        Cleared => "cleared",
-        AlreadyCleared => "already_cleared",
-        Rejected => "rejected",
-    }
-    as_str(&self);
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
     pub enum P080SideEffectStatus {
         NotApplicable => "not_applicable",
         RetrySafe => "retry_safe",
@@ -236,46 +220,6 @@ pub struct P080Readback {
     pub repair_idempotency_key: Option<String>,
 }
 
-impl P080Readback {
-    pub fn rollout_disabled_stub(
-        run_id: String,
-        stage_id: String,
-        work_item_id: String,
-        stale_class: P080StaleClass,
-        now_rfc3339: String,
-    ) -> Self {
-        Self {
-            schema_version: "p080_readback_v1".to_string(),
-            run_id,
-            stage_id,
-            work_item_id,
-            stale_class,
-            running_truth: P080RunningTruth::Unknown,
-            repair_action: P080RepairAction::None,
-            hold_reason: P080HoldReason::RolloutDisabled,
-            hold_age_seconds: None,
-            next_retry_or_backoff_time: None,
-            projection_updated_at: now_rfc3339,
-            projection_integrity: P080ProjectionIntegrity::Stale,
-            executor_reregistration_state: P080ExecutorReregistrationState::Expected,
-            rollout_disablement: P080RolloutDisablement::PhaseNotReached,
-            side_effect_status: P080SideEffectStatus::Unknown,
-            operator_message: String::new(),
-            evidence_marker_hash: None,
-            repair_idempotency_key: None,
-        }
-    }
-}
-
-/// Per-item wrapper returned by p080.diagnostics.get.v1 (p080_item_v1).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct P080Item {
-    pub readback: P080Readback,
-    pub last_repair_event_id: Option<String>,
-    pub last_event_at: Option<String>,
-    pub recurrence_epoch: i64,
-}
-
 /// Pagination info (p080_page_info_v1).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct P080PageInfo {
@@ -295,47 +239,4 @@ pub struct P080DiagnosticsFilter {
     pub stale_class: Option<P080StaleClass>,
     pub hold_reason: Option<P080HoldReason>,
     pub include_recent_repaired: bool,
-}
-
-/// Rollout control row (one per feature class).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct P080RolloutControl {
-    pub class: String,
-    pub enabled: bool,
-    pub phase: String,
-    pub generation: i64,
-    pub updated_at: String,
-}
-
-/// P080 error code vocabulary (closed set).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum P080ErrorCode {
-    RequestTooLarge,
-    JsonDepthExceeded,
-    DuplicateKey,
-    ArrayLengthExceeded,
-    StringTooLarge,
-    OperatorMessageTooLarge,
-    InvalidCursor,
-    InvalidDedupKey,
-    DetailsJsonTooLarge,
-    CanonicalizationBudgetExceeded,
-    Unauthenticated,
-    UnauthorizedMissingCapability,
-    RolloutDisabled,
-    ClassDisabled,
-    LiveDisabled,
-    ActionDisabledInPhase,
-    UnknownField,
-    InvalidField,
-    IdempotencyConflict,
-    EnumerationBudgetExceeded,
-    PermanentHoldActive,
-    PredicateRevalidationFailed,
-    SideEffectUnsafe,
-    DependencyUnavailable,
-    UnsupportedVersion,
-    VersionMismatch,
-    InternalError,
 }

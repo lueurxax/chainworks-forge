@@ -1033,16 +1033,6 @@ impl BoundaryPolicy {
             decision
         }
     }
-
-    /// Check whether a specific row (by row_id) is present and allowed.
-    pub fn row_allowed(&self, row_id: &str) -> bool {
-        self.fixture
-            .rows
-            .iter()
-            .find(|r| r.row_id == row_id)
-            .map(|r| r.allow.enabled)
-            .unwrap_or(false)
-    }
 }
 
 /// Compute a short hex digest of a fixture JSON string for identity tracking.

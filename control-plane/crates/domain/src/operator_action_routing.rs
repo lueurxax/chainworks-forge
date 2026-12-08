@@ -7,14 +7,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Which northbound surfaces can invoke an operator action.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NorthboundSurface {
-    Graphql,
-    Mcp,
-}
-
 /// GraphQL binding for an operator action.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GraphqlBinding {

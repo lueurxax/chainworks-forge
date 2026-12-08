@@ -222,25 +222,6 @@ impl McpServer {
         }
     }
 
-    pub fn new_with_events(
-        pool: SqlitePool,
-        cmd_handler: Arc<CommandHandler>,
-        principal_table: auth::PrincipalTable,
-        events: EventSender,
-    ) -> Self {
-        Self {
-            pool,
-            cmd_handler,
-            acp_runtime: None,
-            live_principal_source: auth::LivePrincipalSource::new(principal_table.clone()),
-            principal_table,
-            events: Some(events),
-            storage_writer_heartbeat: None,
-            boundary_policy: Some(embedded_shadow_boundary_policy()),
-            continuation_service: None,
-        }
-    }
-
     /// P081 Phase 3: attach the shared immutable boundary policy service.
     /// Call this after construction; the daemon chains it on the existing constructor.
     pub fn with_boundary_policy(mut self, policy: Arc<auth::boundary::BoundaryPolicy>) -> Self {

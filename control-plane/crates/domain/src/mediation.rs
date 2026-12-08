@@ -234,21 +234,6 @@ pub struct ApprovalInboxItem {
 
 // ── Resolution mode for readback ───────────────────────────────────────
 
-crate::enum_text::impl_text_codec! {
-    /// Resolution mode exposed in mediation readback. Describes how the
-    /// mediation was or will be resolved.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum MediationResolutionMode {
-        SystemLead => "system_lead",
-        OperatorConfirmation => "operator_confirmation",
-        AutoSettled => "auto_settled",
-        Expired => "expired",
-        Superseded => "superseded",
-        Canceled => "canceled",
-    }
-}
-
 // ── Shared resolution_mode derivation ─────────────────────────────────
 
 /// Derive the resolution_mode string for a mediation record.
@@ -280,16 +265,6 @@ pub fn derive_resolution_mode(record: &LeadConflictMediationRecord) -> Option<St
 }
 
 // ── Cost summary ───────────────────────────────────────────────────────
-
-/// Structured cost summary for mediation readback, aligned to existing
-/// cents-based cost breakdown conventions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MediationCostSummary {
-    pub total_cost_cents: i64,
-    pub input_tokens: Option<i64>,
-    pub output_tokens: Option<i64>,
-    pub cached_input_tokens: Option<i64>,
-}
 
 #[cfg(test)]
 mod tests {
