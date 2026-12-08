@@ -1195,6 +1195,7 @@ async fn test_claude_adapter_executes_subprocess_and_returns_artifacts() {
     };
 
     let result = adapter.execute(req).await.unwrap();
+    assert!(result.runtime_tool_path_preflight_json.is_none());
 
     assert_eq!(
         result.status,

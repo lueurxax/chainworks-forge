@@ -199,8 +199,9 @@ legacy read-only requests use `workspace_root`.
 The domain root selector is shared by engine session policy, provider process
 and `session/new` setup, Claude transcript lookup, and the
 Xcode shim grant. Engine Xcode MCP context uses that effective root and cannot
-retain a stale registry root instead. Explicit internal provider launch-directory
-overrides retain their existing semantics. The headless Xcode route additionally
+retain a stale registry root instead. All provider launches use the shared root
+selector; the retired Junie cwd/cache preflight no longer changes it.
+The headless Xcode route additionally
 pins root/project filesystem identities, prepares before session-policy reuse,
 and commits an invocation-scoped binding before provider startup. It requires
 separate project trust and explicit frozen read/gate capabilities. This is

@@ -138,8 +138,6 @@ pub struct AcpLaunchSpec {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub cleanup_paths: Vec<CleanupPathSpec>,
-    pub current_dir_override: Option<PathBuf>,
-    pub runtime_tool_path_preflight_json: Option<String>,
     pub provider_launch_gate: Option<Arc<dyn AcpProviderLaunchGate>>,
     pub xcode_shim_runtime: Option<XcodeShimLaunchRuntime>,
     pub provider_runtime_home: Option<PathBuf>,
@@ -153,11 +151,6 @@ impl std::fmt::Debug for AcpLaunchSpec {
             .field("args", &self.args)
             .field("env", &self.env)
             .field("cleanup_paths", &self.cleanup_paths)
-            .field("current_dir_override", &self.current_dir_override)
-            .field(
-                "runtime_tool_path_preflight_json",
-                &self.runtime_tool_path_preflight_json,
-            )
             .field(
                 "provider_launch_gate",
                 &self.provider_launch_gate.as_ref().map(|_| "<configured>"),
@@ -227,8 +220,6 @@ impl AcpLaunchSpec {
             args: Vec::new(),
             env: vec![("PATH".to_string(), default_provider_path_value())],
             cleanup_paths: Vec::new(),
-            current_dir_override: None,
-            runtime_tool_path_preflight_json: None,
             provider_launch_gate: None,
             xcode_shim_runtime: None,
             provider_runtime_home: None,
@@ -421,22 +412,14 @@ impl AcpLaunchSpec {
 
 #[async_trait]
 pub trait AcpProviderLaunchGate: Send + Sync {
-    async fn before_provider_launch(
-        &self,
-        req: &ExecutionRequest,
-        runtime_tool_path_preflight_json: Option<&str>,
-    ) -> Result<()>;
+    async fn before_provider_launch(&self, req: &ExecutionRequest) -> Result<()>;
 }
 
 pub struct NoopAcpProviderLaunchGate;
 
 #[async_trait]
 impl AcpProviderLaunchGate for NoopAcpProviderLaunchGate {
-    async fn before_provider_launch(
-        &self,
-        _req: &ExecutionRequest,
-        _runtime_tool_path_preflight_json: Option<&str>,
-    ) -> Result<()> {
+    async fn before_provider_launch(&self, _req: &ExecutionRequest) -> Result<()> {
         Ok(())
     }
 }
@@ -757,7 +740,6 @@ pub struct AcpSessionNewSpec {
     pub config_options: Vec<(String, String)>,
     pub required_config_options: Vec<(String, String)>,
     pub set_mode_after_session_new: bool,
-    pub permission_grant_debounce: Duration,
 }
 
 impl AcpSessionNewSpec {
@@ -770,7 +752,6 @@ impl AcpSessionNewSpec {
             config_options: Vec::new(),
             required_config_options: Vec::new(),
             set_mode_after_session_new: false,
-            permission_grant_debounce: Duration::ZERO,
         }
     }
 
@@ -783,7 +764,6 @@ impl AcpSessionNewSpec {
             config_options: config.config_options,
             required_config_options: config.required_config_options,
             set_mode_after_session_new: config.set_mode_after_session_new,
-            permission_grant_debounce: config.permission_grant_debounce,
         }
     }
 
@@ -796,7 +776,6 @@ impl AcpSessionNewSpec {
             config_options: self.config_options.clone(),
             required_config_options: self.required_config_options.clone(),
             set_mode_after_session_new: self.set_mode_after_session_new,
-            permission_grant_debounce: self.permission_grant_debounce,
         }
     }
 }
@@ -837,13 +816,6 @@ impl Drop for LaunchResourceGuard {
 
 fn cleanup_path(path: &Path) {
     let _ = std::fs::remove_dir_all(path);
-}
-
-/// Opened session plus launch-time diagnostics that need to be copied onto the
-/// prompt result for durable engine readback.
-pub struct OpenedAcpAdapterSession {
-    pub session: AcpSessionHandle,
-    pub runtime_tool_path_preflight_json: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -982,23 +954,13 @@ pub trait AcpAdapter: Send + Sync {
         Ok(())
     }
 
-    /// Provider-specific no-launch checks that must pass before the ACP
-    /// subprocess is spawned.
-    fn preflight_launch(
-        &self,
-        _req: &ExecutionRequest,
-        _launch_spec: &mut AcpLaunchSpec,
-    ) -> Result<()> {
-        Ok(())
-    }
-
     /// Open a session from precomputed launch and session specs.
     async fn open_session_with_specs(
         &self,
         req: &ExecutionRequest,
         launch_spec: AcpLaunchSpec,
         session_new_spec: AcpSessionNewSpec,
-    ) -> Result<OpenedAcpAdapterSession> {
+    ) -> Result<AcpSessionHandle> {
         self.open_session_with_specs_and_launch_observer(req, launch_spec, session_new_spec, None)
             .await
     }
@@ -1011,7 +973,7 @@ pub trait AcpAdapter: Send + Sync {
         mut launch_spec: AcpLaunchSpec,
         session_new_spec: AcpSessionNewSpec,
         launch_observer: Option<Arc<dyn AcpLaunchObserver>>,
-    ) -> Result<OpenedAcpAdapterSession> {
+    ) -> Result<AcpSessionHandle> {
         let effective_req;
         let req = if req.provider_runtime_home.is_none() {
             if let Some(runtime_home) = launch_spec.provider_runtime_home.as_ref() {
@@ -1033,18 +995,10 @@ pub trait AcpAdapter: Send + Sync {
             launch_spec.apply_chainworks_rust_cache_env();
         }
         ensure_chainworks_meta_root_launch_dir(req)?;
-        self.preflight_launch(req, &mut launch_spec)?;
         if let Some(gate) = launch_spec.provider_launch_gate.as_ref() {
-            gate.before_provider_launch(
-                req,
-                launch_spec.runtime_tool_path_preflight_json.as_deref(),
-            )
-            .await?;
+            gate.before_provider_launch(req).await?;
         }
-        let execution_root = match launch_spec.current_dir_override.as_ref() {
-            Some(path) => path.clone(),
-            None => provider_execution_root(req)?,
-        };
+        let execution_root = provider_execution_root(req)?;
         ensure_provider_execution_root(&execution_root)?;
         launch_spec.verify_capability_fingerprint()?;
         command
@@ -1120,14 +1074,11 @@ pub trait AcpAdapter: Send + Sync {
             xcode_shim_grant.into_iter().collect(),
         )
         .await?;
-        Ok(OpenedAcpAdapterSession {
-            session: AcpSessionHandle::new(session),
-            runtime_tool_path_preflight_json: launch_spec.runtime_tool_path_preflight_json,
-        })
+        Ok(AcpSessionHandle::new(session))
     }
 
     /// Open a live transport-backed ACP session.
-    async fn open_session(&self, req: &ExecutionRequest) -> Result<OpenedAcpAdapterSession> {
+    async fn open_session(&self, req: &ExecutionRequest) -> Result<AcpSessionHandle> {
         let capability_cache = ProviderCapabilityCache::default();
         self.open_session_with_capability_cache(req, &capability_cache)
             .await
@@ -1139,7 +1090,7 @@ pub trait AcpAdapter: Send + Sync {
         &self,
         req: &ExecutionRequest,
         capability_cache: &ProviderCapabilityCache,
-    ) -> Result<OpenedAcpAdapterSession> {
+    ) -> Result<AcpSessionHandle> {
         let mut resources = LaunchResourceGuard::default();
         let mut launch_spec = self.prepare_launch_spec(req, &mut resources)?;
         launch_spec.apply_chainworks_meta_root_env(req);
@@ -1156,8 +1107,7 @@ pub trait AcpAdapter: Send + Sync {
 
     /// Execute an agent session and return the result.
     async fn execute(&self, req: ExecutionRequest) -> Result<ExecutionResult> {
-        let opened = self.open_session(&req).await?;
-        let session = opened.session;
+        let session = self.open_session(&req).await?;
         let mut result = match session.prompt(&req).await {
             Ok(result) => result,
             Err(err) => {
@@ -1180,26 +1130,9 @@ pub trait AcpAdapter: Send + Sync {
         result.provider_session_store_capture =
             staged_capture.or(close_outcome.provider_session_store_capture);
         result.session_generation_id = None;
-        result.runtime_tool_path_preflight_json =
-            mark_runtime_tool_path_preflight_provider_launched(
-                opened.runtime_tool_path_preflight_json,
-            );
+        result.runtime_tool_path_preflight_json = None;
         Ok(result)
     }
-}
-
-pub(crate) fn mark_runtime_tool_path_preflight_provider_launched(
-    json: Option<String>,
-) -> Option<String> {
-    json.map(|json| {
-        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&json) else {
-            return json;
-        };
-        if let Some(object) = value.as_object_mut() {
-            object.insert("provider_launched".to_string(), serde_json::json!(true));
-        }
-        serde_json::to_string(&value).unwrap_or(json)
-    })
 }
 
 fn archive_context_for_failed_request(

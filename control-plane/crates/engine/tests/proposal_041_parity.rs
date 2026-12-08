@@ -1625,7 +1625,7 @@ impl acp::adapters::AcpAdapter for FixtureAcpAdapter {
     async fn open_session(
         &self,
         _req: &acp::ExecutionRequest,
-    ) -> Result<acp::adapters::OpenedAcpAdapterSession> {
+    ) -> Result<acp::session::AcpSessionHandle> {
         Err(anyhow!(
             "P041 fixture adapter is execute-only and does not open transport sessions"
         ))

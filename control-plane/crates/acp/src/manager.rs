@@ -421,7 +421,6 @@ impl AcpRuntimeManager {
             }
             Err(err) => return Err(err),
         };
-        let runtime_tool_path_preflight_json = opened.runtime_tool_path_preflight_json.clone();
         let session = opened.session;
         let session_req = opened.session_req;
         let mut lease_cleanup = opened.lease_cleanup;
@@ -516,10 +515,7 @@ impl AcpRuntimeManager {
             })?;
             result.session_generation_id = Some(generation_id);
             result.reused_existing_session = false;
-            result.runtime_tool_path_preflight_json =
-                crate::adapters::mark_runtime_tool_path_preflight_provider_launched(
-                    runtime_tool_path_preflight_json.clone(),
-                );
+            result.runtime_tool_path_preflight_json = None;
             self.record_xcode_prompt_observations(&session_req, &result)
                 .await;
             return Ok(result);
@@ -539,10 +535,7 @@ impl AcpRuntimeManager {
         result.close_diagnostic = close_result?.diagnostic;
         result.session_generation_id = None;
         result.reused_existing_session = false;
-        result.runtime_tool_path_preflight_json =
-            crate::adapters::mark_runtime_tool_path_preflight_provider_launched(
-                runtime_tool_path_preflight_json,
-            );
+        result.runtime_tool_path_preflight_json = None;
         self.record_xcode_prompt_observations(&session_req, &result)
             .await;
         Ok(result)
@@ -769,7 +762,7 @@ impl AcpRuntimeManager {
             }
         }
         launch_spec.cleanup_paths.extend(resources.commit());
-        let opened = match adapter
+        let session = match adapter
             .open_session_with_specs_and_launch_observer(
                 &session_req,
                 launch_spec,
@@ -778,17 +771,16 @@ impl AcpRuntimeManager {
             )
             .await
         {
-            Ok(opened) => opened,
+            Ok(session) => session,
             Err(err) => {
                 self.release_xcode_leases(lease_cleanup).await;
                 return Err(err);
             }
         };
         Ok(OpenedAcpSession {
-            session: opened.session,
+            session,
             session_req,
             lease_cleanup,
-            runtime_tool_path_preflight_json: opened.runtime_tool_path_preflight_json,
         })
     }
 
@@ -1241,7 +1233,6 @@ struct OpenedAcpSession {
     session: AcpSessionHandle,
     session_req: ExecutionRequest,
     lease_cleanup: Option<BrokeredXcodeLeaseCleanup>,
-    runtime_tool_path_preflight_json: Option<String>,
 }
 
 fn xcode_failure_class_from_error(error: &anyhow::Error) -> XcodeRuntimeFailureClass {

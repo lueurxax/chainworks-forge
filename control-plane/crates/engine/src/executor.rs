@@ -539,7 +539,7 @@ mod p039_launch_tests {
         for provider in ["codex", "claude", "gemini", "auggie", "junie"] {
             let req:acp::ExecutionRequest=serde_json::from_value(serde_json::json!({"run_id":run,"stage_id":"s","agent_id":"writer","provider":provider,"workspace_root":"/repo","prompt":"test"})).unwrap();
             let error = gate
-                .before_provider_launch(&req, None)
+                .before_provider_launch(&req)
                 .await
                 .expect_err(provider);
             assert!(
@@ -558,12 +558,9 @@ mod p039_launch_tests {
 }
 
 #[async_trait::async_trait]
+// boundary-no-op: launch admission still checks the source continuation fence before provider spawn.
 impl acp::adapters::AcpProviderLaunchGate for DbAcpProviderLaunchGate {
-    async fn before_provider_launch(
-        &self,
-        req: &acp::ExecutionRequest,
-        _runtime_tool_path_preflight_json: Option<&str>,
-    ) -> Result<()> {
+    async fn before_provider_launch(&self, req: &acp::ExecutionRequest) -> Result<()> {
         db::repos::run_continuations::check_source_guard(&self.pool, &req.run_id.to_string())
             .await?;
         Ok(())
