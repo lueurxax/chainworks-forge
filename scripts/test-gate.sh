@@ -8728,7 +8728,20 @@ PY
     CARGO_TARGET_DIR="$(chainworks_test_gate_cargo_target_dir "${CHAINWORKS_P111_OWNERSHIP_CARGO_TARGET_DIR:-target/p111-r1-ownership}")"
     (
       cd "$ROOT_DIR/control-plane"
-      cargo test --locked --offline -p engine --test integration p111_selected_reviewers_settle_only_their_current_declared_output -- --exact --nocapture
+      p111_test_name=p111_selected_reviewers_settle_only_their_current_declared_output
+      RUST_MIN_STACK="${RUST_MIN_STACK:-8388608}" \
+        cargo test --locked --offline -p engine --test integration "$p111_test_name" -- --exact --nocapture \
+        | awk -v test_name="$p111_test_name" '
+          $0 == "test " test_name " ... ok" { named_passes++ }
+          /^test result:/ {
+            summaries++
+            valid_summary = $0 ~ /^test result: ok[.] 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+[.][0-9]+s$/
+          }
+          { print; fflush() }
+          END {
+            if (named_passes != 1 || summaries != 1 || !valid_summary) exit 1
+          }
+        ' || die "Test gate p111-ownership requires $p111_test_name to pass with zero failures or ignored tests"
     )
     ;;
   p111-ui)
