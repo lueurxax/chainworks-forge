@@ -111,14 +111,25 @@ mcp:
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn xcode_broker_fail_closed_observation_is_persisted_from_acp_sink() {
-    use acp::AcpRuntimeManager;
     use domain::events::DomainEvent;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservation};
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
+    let script = tmp.path().join("stdio_only_provider.py");
+    // boundary-no-op: only the external provider is a fixture; caller authorization
+    // and the production ACP capability-denial/observation path are unchanged.
+    let acp = acp_session::runtime(
+        &script,
+        r#"msg = require("initialize")
+with open(__file__ + ".methods", "w") as marker:
+    marker.write(msg["method"] + "\n")
+reply(msg, {"protocolVersion": 1, "mcpCapabilities": {"http": False}})
+"#,
+    );
     let registry_path = tmp.path().join("mcp-config.yaml");
     std::fs::write(
         &registry_path,
@@ -155,7 +166,7 @@ mcp:
         pool.clone(),
         work_queue.clone(),
         orchestrator,
-        Arc::new(AcpRuntimeManager::new()),
+        acp,
         events.clone(),
     );
     work_queue
@@ -168,7 +179,7 @@ mcp:
                 "stage_id": "xcode_stage",
                 "stage_execution_id": stage_exec_id.to_string(),
                 "agent_id": "xcode-agent",
-                "provider": "auggie",
+                "provider": "claude",
                 "backend_profile_id": "xcode_profile",
                 "session_reuse_scope": "same_agent_family_within_run",
                 "session_family_id": "xcode_profile",
@@ -178,7 +189,7 @@ mcp:
         .await
         .unwrap();
 
-    let result = executor.process_next_item().await;
+    let result = process_due_item(&executor).await;
     if let Some(previous_registry) = previous_registry {
         std::env::set_var("CHAINWORKS_CODEX_CONFIG_PATH", previous_registry);
     } else {
@@ -189,6 +200,11 @@ mcp:
     assert!(
         error.to_string().contains("provider_http_mcp_unsupported"),
         "unexpected error: {error:#}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(script.with_file_name("stdio_only_provider.py.methods")).unwrap(),
+        "initialize\n",
+        "the real ACP initialize probe must reject the stdio-only fixture"
     );
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
