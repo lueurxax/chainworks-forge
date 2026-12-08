@@ -19067,7 +19067,7 @@ impl BackgroundExecutor {
             if result.contract_id.as_deref() != Some("proposal_review_v1") {
                 continue;
             }
-            // A foreign reviewer remains identifiable even if other fields fail validation.
+            // Present review bytes must identify the assigned reviewer even if validation fails.
             let wrong_reviewer = captured
                 .machine_bytes
                 .as_deref()
@@ -19078,7 +19078,7 @@ impl BackgroundExecutor {
                         .and_then(serde_json::Value::as_str)
                         .map(|claimed_agent_id| claimed_agent_id != agent_id)
                 })
-                .unwrap_or(result.status == domain::validation::ValidationStatus::Passed);
+                .unwrap_or(captured.machine_bytes.is_some());
             if wrong_reviewer {
                 result.status = domain::validation::ValidationStatus::Failed;
                 result.validation_error = Some(PROPOSAL_REVIEW_AGENT_MISMATCH.to_string());

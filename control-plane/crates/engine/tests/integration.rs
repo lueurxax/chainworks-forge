@@ -22108,9 +22108,10 @@ payload = {
 if role == "macos" or scenario == "current":
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(payload))
-elif scenario == "incomplete_sibling_at_ux_path":
+elif scenario in ("incomplete_sibling_at_ux_path", "unidentified_sibling_at_ux_path"):
     sibling = json.loads(target.with_name("macos.json").read_bytes())
-    del sibling["summary"]
+    missing_field = "agent_id" if scenario == "unidentified_sibling_at_ux_path" else "summary"
+    del sibling[missing_field]
     target.write_text(json.dumps(sibling))
 elif scenario in ("sibling_only", "sibling_at_ux_path", "sibling_in_ux_envelope"):
     # Submit the selected sibling's exact already-published review bytes in the UX turn.
@@ -22201,6 +22202,10 @@ for line in sys.stdin:
         ),
         (
             "incomplete_sibling_at_ux_path",
+            OutputDiscoveryReason::ContractInvalid,
+        ),
+        (
+            "unidentified_sibling_at_ux_path",
             OutputDiscoveryReason::ContractInvalid,
         ),
         ("stale_ux", OutputDiscoveryReason::StaleExpectedOutput),
@@ -22439,14 +22444,20 @@ for line in sys.stdin:
                 "the rejected review must not be imported by supplemental discovery"
             );
             let sibling_digest = sibling_artifact.checksum_sha256.as_deref().unwrap();
-            let candidate_digest = if scenario == "incomplete_sibling_at_ux_path" {
-                let bytes = std::fs::read(&ux_path)?;
-                let candidate: serde_json::Value = serde_json::from_slice(&bytes)?;
-                assert_eq!(candidate["agent_id"], MACOS);
-                assert!(candidate.get("summary").is_none());
-                format!("{:x}", Sha256::digest(bytes))
-            } else {
-                sibling_digest.to_string()
+            let candidate_digest = match scenario {
+                "incomplete_sibling_at_ux_path" | "unidentified_sibling_at_ux_path" => {
+                    let bytes = std::fs::read(&ux_path)?;
+                    let candidate: serde_json::Value = serde_json::from_slice(&bytes)?;
+                    if scenario == "incomplete_sibling_at_ux_path" {
+                        assert_eq!(candidate["agent_id"], MACOS);
+                        assert!(candidate.get("summary").is_none());
+                    } else {
+                        assert!(candidate.get("agent_id").is_none());
+                        assert_eq!(candidate["summary"], "P111 macos");
+                    }
+                    format!("{:x}", Sha256::digest(bytes))
+                }
+                _ => sibling_digest.to_string(),
             };
             assert_eq!(
                 decision.content_digest.as_deref(),
