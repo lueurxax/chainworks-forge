@@ -158,7 +158,7 @@ For runs that are production-exposed in Phase 1, the system provides a minimal d
 
 ### Per-execution proposal reviews
 
-Captured `proposal_review_v1` bytes must contain a string `agent_id` matching the routed reviewer. A missing, non-string, unparseable or foreign identity yields `contract_invalid` and prevents accepted-output persistence and supplemental import at the declared path, including when another field also fails validation. An absent capture retains its missing or stale discovery disposition. See the [seven-case correction evidence](../evidence/111-gemini-cli-to-antigravity-acp-migration/r2-correction-closure.md).
+Captured `proposal_review_v1` bytes must contain a string `agent_id` matching the routed reviewer. A missing, non-string, unparseable or foreign identity yields `contract_invalid` and prevents accepted-output persistence and supplemental import at the declared path, including when another field also fails validation. An absent capture retains its missing or stale discovery disposition. The [review ownership gate](test-gates.md#p111-ownership-and-p111-ui) verifies attribution and settlement.
 
 Parallel proposal reviews share the same contract ID. They retain individual artifacts and closed source-generation claims per execution. For an accepted ordinary review, discovery readback reconciles valid runtime facts, including `valid_outputs_from_repair`, with the exact artifact path and SHA-256, matching Run, stage, execution and agent, and the closed claim for the baseline session generation. Readback remains pending when this ownership proof is missing or disagrees. Contracts with a run-wide active generation continue to use that generation for reconciliation.
 

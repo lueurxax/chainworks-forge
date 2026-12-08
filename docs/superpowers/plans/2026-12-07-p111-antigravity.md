@@ -1,5 +1,7 @@
 # P111 implementation plan
 
+Historical implementation plan. Execution is complete; current behavior is owned by the [ACP runtime](../../reference/acp-runtime-transport.md), [provider platform](../../reference/provider-platform.md), [provider bindings](../../reference/provider-binding-truth.md) and [artifact settlement](../../reference/artifact-discovery-and-settlement-optimization.md). Readiness and retained proof are indexed by the [closeout record](../../evidence/111-gemini-cli-to-antigravity-acp-migration/closeout.md). The checklists below preserve the original plan.
+
 > For agentic workers: use `superpowers:subagent-driven-development` for execution and task reviews. The parent owns host maintenance and final integration.
 
 **Goal:** Retire Gemini CLI completely, prove removal, then restore every affected Forge assignment with Antigravity.
