@@ -1397,16 +1397,14 @@ mod tests {
         };
         let lease = coord.prepare_and_lease(intent).await.unwrap();
         let expired = Utc::now() - Duration::seconds(120);
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"UPDATE side_effects
                   SET lease_expires_at = ?1, deadline_at = ?1, lease_renewed_at = ?1
                 WHERE id = ?2"#,
-        )
-        .bind(expired.to_rfc3339())
-        .bind(lease.effect_id.as_ref())
-        .execute(&pool)
-        .await
-        .unwrap();
+            expired.to_rfc3339(),
+            lease.effect_id.as_ref(),
+        );
 
         let transitioned = coord.watchdog_pass().await.unwrap();
 
@@ -1522,17 +1520,15 @@ mod tests {
             "manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         })
         .to_string();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"UPDATE side_effects
                SET status = 'settled',
                    observed_evidence_summary_json = ?1
                WHERE id = ?2"#,
-        )
-        .bind(observed)
-        .bind(effect.as_ref())
-        .execute(&pool)
-        .await
-        .unwrap();
+            observed,
+            effect.as_ref(),
+        );
 
         let transitioned = coord.watchdog_pass().await.unwrap();
 

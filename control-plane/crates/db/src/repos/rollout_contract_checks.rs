@@ -1017,62 +1017,6 @@ fn bounded_metric_label(value: &str) -> String {
         .collect()
 }
 
-fn parse_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredRolloutContractCheck> {
-    let id_str: String = row.get("id");
-    let run_id_str: String = row.get("run_id");
-    let status_str: String = row.get("status");
-    let decision_str: String = row.get("decision");
-    let lifecycle_str: String = row.get("lifecycle_state");
-    let enforcement_str: String = row.get("enforcement_mode");
-    let projection_str: String = row.get("projection_integrity");
-    let failure_reasons_json: String = row.get("failure_reasons_json");
-    let diagnostics_json: String = row.get("diagnostics_json");
-    let waiver_json: Option<String> = row.get("waiver_json");
-    let rollback_disposition_json: String = row
-        .try_get("rollback_disposition_json")
-        .unwrap_or_else(|_| default_rollback_disposition_json());
-    let created_at_str: String = row.get("created_at");
-    let updated_at_str: String = row.get("updated_at");
-
-    Ok(StoredRolloutContractCheck {
-        id: id_str.parse().context("parse rollout_contract_check id")?,
-        run_id: run_id_str
-            .parse()
-            .context("parse rollout_contract_check run_id")?,
-        proposal_id: row.get("proposal_id"),
-        proposal_revision_id: row.get("proposal_revision_id"),
-        proposal_content_hash: row.get("proposal_content_hash"),
-        contract_object_hash: row.get("contract_object_hash"),
-        content_snapshot_id: row.get("content_snapshot_id"),
-        checker_version: row.get("checker_version"),
-        status: status_str.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
-        decision: decision_str.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
-        lifecycle_state: lifecycle_str.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
-        enforcement_mode: enforcement_str
-            .parse()
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
-        failure_reasons: serde_json::from_str(&failure_reasons_json)
-            .context("parse failure_reasons_json")?,
-        diagnostics: serde_json::from_str(&diagnostics_json).context("parse diagnostics_json")?,
-        waiver: waiver_json
-            .map(|j| serde_json::from_str::<serde_json::Value>(&j).context("parse waiver_json"))
-            .transpose()?,
-        rollback_disposition: serde_json::from_str(&rollback_disposition_json)
-            .context("parse rollback_disposition_json")?,
-        projection_integrity: projection_str.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
-        cutover_policy_revision: row.get("cutover_policy_revision"),
-        redaction_state: row.get("redaction_state"),
-        retry_count: row.get("retry_count"),
-        preflight_timeout_seconds: row.get("preflight_timeout_seconds"),
-        created_at: DateTime::parse_from_rfc3339(&created_at_str)
-            .context("parse created_at")?
-            .with_timezone(&Utc),
-        updated_at: DateTime::parse_from_rfc3339(&updated_at_str)
-            .context("parse updated_at")?
-            .with_timezone(&Utc),
-    })
-}
-
 fn default_rollback_disposition_json() -> String {
     serde_json::json!({
         "mode": "not_applicable",
@@ -1082,23 +1026,10 @@ fn default_rollback_disposition_json() -> String {
     .to_string()
 }
 
-fn parse_metric_event_row(row: &sqlx::sqlite::SqliteRow) -> Result<RolloutContractMetricEvent> {
-    let labels_raw: String = row.get("labels_json");
-    let occurred_raw: String = row.get("occurred_at");
-    Ok(RolloutContractMetricEvent {
-        event_id: row.get("event_id"),
-        run_id: row.get("run_id"),
-        rollout_contract_check_id: row.get("rollout_contract_check_id"),
-        metric_name: row.get("metric_name"),
-        labels_json: serde_json::from_str(&labels_raw)
-            .context("parse rollout contract metric labels_json")?,
-        value: row.get("value"),
-        unit: row.get("unit"),
-        occurred_at: DateTime::parse_from_rfc3339(&occurred_raw)
-            .context("parse rollout contract metric occurred_at")?
-            .with_timezone(&Utc),
-    })
-}
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/rollout_contract_checks.rs"
+));
 
 #[cfg(test)]
 mod tests {

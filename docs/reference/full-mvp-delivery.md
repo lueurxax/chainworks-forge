@@ -265,7 +265,7 @@ Buttons for `Approve` or `Reject` are replaced with diagnostic banners or techni
 
 ### Deterministic release sequence
 
-After approval, `ReleaseOpsCoordinator` drives:
+After approval, the Rust executor’s deterministic release stages drive:
 
 1. commit and push through `GitReleaseService`,
 2. archive/build/upload through `ConnectPublishService`.

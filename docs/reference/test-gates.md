@@ -6,38 +6,17 @@ This document is operational: it describes which gate to run and why. Structural
 Agent-specific UI execution rules, including remote-host and app-launched proof guidance, live in [agent-ui-test-execution.md](agent-ui-test-execution.md).
 For remote macOS UI/app proof, the canonical SSH target is `test@SMacBook.local`.
 
-The purpose is simple:
-
-- keep the fast inner loop fast
-- isolate expensive UI automation from core runtime validation
-- keep proposal-specific proof slices reproducible
-- reserve the full suite for sign-off, not every edit
-
 ## Entry Point
 
-Use the repository gate runner:
+From the repository root, run `./scripts/test-gate.sh list` to find a gate, then `./scripts/test-gate.sh <gate>`. Either name in a heading such as `proposal-057|p057` selects the same gate. The [runner](../../scripts/test-gate.sh) owns exact selectors and prerequisite order.
 
-```bash
-./scripts/test-gate.sh list
-```
-
-The runner performs these checks before every gate:
-
-- services the throttled build-cache lifecycle before new build artifacts are created
-- refuses to start if build/test tooling is already running
-- for `ui-smoke`, `proposal-006`, and `full`, also refuses to start if `Chainworks Forge.app` is already running on the host
-- prints the latest known `Chainworks Forge-*.ips` crash log path
-- reports a newly created crash log path when a gate fails
-
-The runner is also the canonical proving path for agents. Direct `xcodebuild -testPlan ...` invocations are allowed for diagnostics, but they are not the default evidence path because current Swift Testing toolchains can still yield green `0`-test outcomes for raw plan execution.
-
-For Codex and Claude Code, gate execution should normally happen through:
+Prepare the matching revision on the [approved macOS host](agent-ui-test-execution.md) for a remote-only gate. Substitute the gate name in this command.
 
 ```bash
 ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh <gate>"
 ```
 
-Do not omit the `test@` user when writing prompts, docs, or runbooks for remote UI work.
+The runner services the cache before building, checks for conflicting processes on gates that require an idle host, and reports crash-log paths. A raw Xcode test plan can exit successfully with zero tests. Confirm the selected cases executed.
 
 ## Build Cache Lifecycle
 
@@ -73,79 +52,15 @@ without bound.
 
 ### `guardrails`
 
-Cheapest possible structural gate.
-
-Scope:
-
-- no direct `Run(...)` construction outside `RunRepository`
-- Xcode Rust builds use the shared Cargo cache policy
-- `TestPlans/*.xctestplan` `selectedTests` stay in sync with the `.fast` / `.provider` Swift Testing tags in source
-- proposal numbers stay unique and `docs/ROADMAP.md` links resolve
-- `scripts/check-boundary-coverage.sh`: boundary-surface changes cite a `matrix_row`, carry a `boundary-no-op` label, or touch both `docs/reference/boundary-first-api-auth-contract.md` and its `.json` fixture together
-
-Use when:
-
-- editing persistence, repositories, constructors, or test scaffolding
-- editing test plans, proposal numbering, or the boundary/auth surface
-
-Command:
-
-```bash
-./scripts/test-gate.sh guardrails
-```
+Checks shared build-cache policy, Swift test plan/tag alignment, proposal number and roadmap integrity, and boundary coverage. For a boundary change the checker accepts a `matrix_row`, a justified `boundary-no-op`, or changes to both the boundary contract and its fixture. The SwiftData constructor guard was retired with the model.
 
 ### `build`
 
-Compile-only gate. It defaults to Debug and accepts `./scripts/test-gate.sh build Release` for packaging builds.
-
-Scope:
-
-- source guardrails
-- app build
-
-Use when:
-
-- touching broad cross-cutting code and you want a fast compile sanity pass first
-
-Command:
-
-```bash
-./scripts/test-gate.sh build
-```
+Compile-only gate. It defaults to Debug and accepts `./scripts/test-gate.sh build Release` for packaging builds. It runs structural checks and builds the app.
 
 ### `fast`
 
-Default inner-loop engineering gate.
-
-Scope:
-
-- source guardrails
-- app build
-- high-ROI unit/runtime slices, from the `FAST_TESTS` targeted test IDs in `scripts/test-gate.sh` (that array is what the default path runs):
-  - `ArtifactPathClipboardTests`
-  - `ForgeGlassTests`
-  - `P089TempArtifactInventoryTests`
-  - `ProcessSupportTests`
-  - `Proposal046Tests`
-  - `Proposal079ContractRepairReadbackTests`
-  - `Proposal086ContinuationReadbackTests`
-
-Setting `USE_TEST_PLANS=1` switches the same gate to `TestPlans/FastGate.xctestplan`. The plan and default targeted path contain the same suites, derived from the current Swift Testing `.fast` tags and enforced by the plan/tag guardrail.
-
-Use when:
-
-- changing models, orchestration, provider resolution, resume, or artifact persistence
-
-Command:
-
-```bash
-./scripts/test-gate.sh fast
-```
-
-Important:
-
-- this is the proving path for the fast lane
-- do not substitute it with raw `xcodebuild -testPlan FastGate test` and assume the result is equivalent
+Builds the app and runs the suites in `FAST_TESTS`. Set `USE_TEST_PLANS=1` to use `TestPlans/FastGate.xctestplan`. The plan/tag guard verifies that plan against the Swift tags. For the default path, consult the selector array in the runner.
 
 ### `agent-context-skills`
 
@@ -249,147 +164,19 @@ Command:
 
 ### `ui-smoke`
 
-Focused operator-shell UI smoke gate.
-
-Scope:
-
-- approval inbox reachability
-- approval gate surface
-- diagnostic start run placeholder
-- missing-runtime recovery guidance
-- run progress surface
-
-Use when:
-
-- changing navigation, shell layout, approvals, start-run flow, or progress UI
-
-Host policy:
-
-- remote-only
-- the gate runner refuses to execute this gate outside the approved UI host list
-
-Command:
-
-```bash
-./scripts/test-gate.sh ui-smoke
-```
-
-Canonical remote form:
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh ui-smoke"
-```
+On the approved remote host, checks the approval inbox and gate, diagnostic start-run placeholder, missing-runtime recovery and run progress in the launched app.
 
 ### `proposal-006`
 
-Provider-platform gate for settings/diagnostics/readiness work.
-
-Scope:
-
-- `ProviderPlatformTests`
-- `testProviderSettingsWizardFlowSurface`
-- `testProviderSettingsExportSurface`
-- `testPilotReadinessRefreshSurface`
-
-Use when:
-
-- changing provider-platform implementation or sign-off evidence
-
-Host policy:
-
-- remote-only because this gate includes UI tests
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-006
-```
-
-Canonical remote form:
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-006"
-```
-
-Important:
-
-- the repository supports `ProviderGate.xctestplan` as metadata, but the canonical agent path still runs targeted tests by default
+On the approved remote host, exercises the provider settings wizard, settings export and pilot readiness refresh. The default path uses targeted selectors. `USE_TEST_PLANS=1` selects `ProviderGate.xctestplan` when available.
 
 ### `proposal-012`
 
-UI-quality proof gate for the implemented visual-polish and bounded accessibility slice.
-
-Scope:
-
-- runtime proof for `WorkflowMapView`
-- runtime proof for `ReleaseGateView`
-- explicit `1024×768` minimum-window proof
-- bounded accessibility proof for:
-  - Differentiate Without Color
-  - Increase Contrast
-  - Reduce Transparency
-  - accessibility tree / focus order
-
-Use when:
-
-- reproving the implemented UI quality slice on the current head
-- validating the bounded adopter slice and secondary runtime owner surfaces beyond preview/code evidence
-- collecting same-head screenshot-bearing proof for UI quality audits
-
-Host policy:
-
-- remote-only because this gate is UI automation
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-012
-```
-
-Canonical remote form:
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-012"
-```
+On the approved remote host, collect same-revision proof for the workflow map, release gate and 1024×768 minimum window. Check Differentiate Without Color, Increase Contrast, Reduce Transparency, accessibility tree and focus order.
 
 ### `proposal-014`
 
-Design-system and brand-application proof gate for the implemented Forge visual rollout.
-
-Scope:
-
-- shell brand header visibility
-- foreground attention banner proof
-- approval / progress / recovery continuity on branded surfaces
-- provider/setup owner surfaces included in the bounded visual rollout
-- workflow map / release gate / min-window / adopter accessibility owners carried forward into the branded proof lane
-
-Use when:
-
-- reproving the implemented design-system and brand-application slice on the current head
-- collecting approved-host same-head proof for shell/run/setup/recovery visual adoption
-- validating that the branded rollout still preserves accessibility and recovery owner execution
-
-Host policy:
-
-- remote-only because this gate is UI automation
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-014
-```
-
-Canonical remote form:
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-014"
-```
-
-Important:
-
-- the gate keeps its historical proposal label for reproducibility
-- the documentation source of truth for the slice is now [design-system-and-brand-application.md](design-system-and-brand-application.md), not the old proposal file
+On the approved remote host, check the brand header, foreground attention banner and continuity across approvals, progress, setup and recovery. The screenshot evidence includes the workflow map, release gate, minimum window and accessibility adopters.
 
 ### `proposal-017` Retained Historical Alias
 
@@ -455,113 +242,15 @@ The `proposal-017` retained historical alias verifies the existence and approval
 
 ### `proposal-019`
 
-Context-strategy framework gate for strategy handoff, lazy evidence, telemetry, and recommendation proof.
-
-Scope:
-
-- `Proposal019Tests`
-- `RuntimeSessionBridgeTests`
-- `RuntimeAgentExecutorTests`
-- `OrchestratorTests`
-
-Use when:
-
-- reproving the implemented context-strategy slice on the current head
-- validating lazy-evidence retrieval and tier-escalation behavior
-- verifying canonical strategy telemetry and recommendation proof owners
-
-Host policy:
-
-- local macOS gate
-- this is a named repository-owned proof lane, not just an ad-hoc focused `xcodebuild test`
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-019
-```
-
-Important:
-
-- this gate is the canonical proof path for the implemented strategy slice
-- the stable documentation source of truth for the slice is now [context-strategy-and-experiment-framework.md](context-strategy-and-experiment-framework.md), not the old proposal file
+Local context-strategy gate for handoff, lazy evidence retrieval, tier escalation, telemetry and recommendations. Inspect the tests that actually execute when using historical selectors. See the [context strategy contract](context-strategy-and-experiment-framework.md).
 
 ### `proposal-022`
 
-Proposal-loop fidelity gate for review-corpus persistence, score-lift backlog truth, and targeted rereview proof.
-
-Scope:
-
-- `Proposal022Tests`
-- `Proposal022ScaffoldingTests`
-- remote app-launched Proposal 022 proof export from the built app
-
-Use when:
-
-- reproving the implemented proposal-loop fidelity slice on the current head
-- validating canonical `review_corpus_bundle`, merge provenance, backlog coverage, and targeted rereview truth
-- collecting the app-launched proof artifact required by Proposal 022 without depending on local UI execution
-
-Host policy:
-
-- remote-only because this gate includes an app-launched proof step on the approved UI host
-- do not run this gate locally after the operator has forbidden local UI/app launches
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-022
-```
-
-Canonical remote form:
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-022"
-```
-
-Important:
-
-- the canonical Proposal 022 app-level proof is no longer a local XCUITest assumption
-- the gate builds locally on the remote host, runs the focused non-UI slice, then launches the built app in a deterministic proof-export mode
-- pull back the emitted Proposal 022 result JSON after the run if the audit needs inspectable app-proof evidence
+On the approved remote host, build the app, run the focused tests and launch it in deterministic proof-export mode. Retrieve the result JSON to inspect the review corpus, merge provenance, score-lift backlog and targeted rereview. See [proposal-loop fidelity](proposal-loop-feedback-fidelity-and-rereview.md).
 
 ### `proposal-024`
 
-Run-surface information architecture gate for segmented shells, focused timeline ownership, and hierarchical artifact browsing proof.
-
-Scope:
-
-- `Proposal024RunSurfaceTests`
-- `RunArtifactHierarchyBuilderTests`
-- approved-host UI proof for focused timeline and completed-run export continuity owners
-
-Use when:
-
-- reproving the implemented segmented run-surface slice on the current head
-- validating deterministic pane routing, shared artifact hierarchy, and repo-backed continuity after metadata demotion
-- collecting approved-host UI proof for the subordinate focused-timeline owner path
-
-Host policy:
-
-- remote-only because this gate includes the UI target
-- same-head proof should be treated as canonical only when the approved-host workspace matches the tree under review
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-024
-```
-
-Canonical remote form:
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-024"
-```
-
-Important:
-
-- the gate keeps its historical proposal label for reproducibility
-- the stable documentation source of truth for the slice is now [run-surface-information-architecture-and-artifact-hierarchy.md](run-surface-information-architecture-and-artifact-hierarchy.md), not the old proposal file
+On the approved remote host at the revision under review, verify segmented pane routing, shared artifact hierarchy, focused timeline and completed-run export. See the [run-surface contract](run-surface-information-architecture-and-artifact-hierarchy.md).
 
 ### `proposal-027`
 
@@ -632,31 +321,7 @@ Important:
 
 ### `proposal-027r`
 
-Artifact content rendering gate for the unified read-only Markdown/JSON artifact presentation slice (legacy `proposal-027` renderer gate, retained for reproducibility).
-
-Scope:
-
-- `Proposal027Tests`
-
-Use when:
-
-- reproving the implemented unified renderer on the current head
-- validating payload-rescue intent, image-safety policy, and parse fallback behavior for artifact content
-- confirming JSON tree behavior and markdown document rendering contracts
-
-Host policy:
-
-- local target only; this gate executes unit tests without a UI target
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-027r
-```
-
-Important:
-
-- the stable documentation source of truth for this slice is [artifact-content-rendering.md](../reference/artifact-content-rendering.md)
+Local renderer gate for Markdown, JSON trees, payload rescue, image safety and parse fallback. Use `proposal-027r` for [artifact rendering](artifact-content-rendering.md). `proposal-027` selects the daemon workspace.
 
 ### `proposal-033`
 
@@ -1144,32 +809,7 @@ Command:
 
 ### `proposal-047|p047`
 
-Control-plane Rust workspace verification gate.
-
-Scope:
-
-- `control-plane` Rust workspace (`cargo test --workspace`)
-
-Use when:
-
-- validating the control-plane workspace test suite on the current head
-- reproving the proposal-047 control-plane slice without pulling in unrelated app or UI gates
-
-Host policy:
-
-- local Rust toolchain required; no iOS/macOS simulator needed
-- executes in-process against the `control-plane/` workspace
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-047
-```
-
-Important:
-
-- this is the canonical proof path for the proposal-047 control-plane workspace slice
-- the runner also accepts the `p047` alias for parity with other proposal gates
+Runs `cargo test --workspace` in the control plane using the local Rust toolchain. Use it for the complete Rust workspace, including repository and integration cases.
 
 ### `proposal-029-mcp|p029-mcp`
 
@@ -1243,7 +883,7 @@ Important:
 
 - `p042` is accepted as an alias
 - this is the canonical implementation-ready proof path for [local-daemon-lifecycle-supervision-and-packaging.md](local-daemon-lifecycle-supervision-and-packaging.md)
-- the saved green evidence log is `docs/evidence/042-local-daemon-lifecycle/proposal-042-gate-20260420T063230Z.log`
+- the [recorded 2026-04-20 gate result](../evidence/042-local-daemon-lifecycle/README.md#implementation-evidence) links to the original passing log
 - release packaging readiness is a separate release-host lane, not part of normal implementation readiness
 
 ### `proposal-042-packaging|p042-packaging`
@@ -1614,7 +1254,7 @@ Scope:
 - `exists()` and `artifact.field` transition checks resolve against per-run meta root; post-P050 runs do NOT fall back to shared `artifact_root`
 - `normalize_path_for_worktree` exempts meta-root paths from worktree rewrite
 - `normalize_artifacts` source-side isolation: post-P050 runs search only `artifact_root/{run_id}`
-- ACP adapter env handoff: all five adapters inject `CHAINWORKS_META_ROOT`
+- ACP adapter env handoff: all live adapters inject `CHAINWORKS_META_ROOT`
 - GraphQL and MCP read-only meta-root readback
 - legacy NULL-meta-root backward compatibility
 
@@ -1727,7 +1367,9 @@ Prerequisite posture:
 
 - P037 control-plane evidence bucket: P057 consumes the failed/partial ACP execution settlement prerequisite through its own Rust engine degraded-output tests instead of invoking the broader Xcode-backed `proposal-037` gate.
 - Same-tree composed gates: `proposal-043` and `proposal-050` run before P057-local assertions.
-- P057 prerequisite: the implementation-completeness handoff contract is now stable reference truth in [output-contracts-failure-evidence-and-recovery.md](output-contracts-failure-evidence-and-recovery.md#implementation-self-assessment-and-handoff), and `proposal-054|p054` is retained as the reproducible gate alias for that implemented contract. If P057 changes implementation self-assessment or handoff transition semantics, compose the retained `proposal-054` gate or document the accepted schema delta in this gate reference.
+- P057 prerequisite waiver: P054 no longer applies. The implementation-completeness handoff contract is now stable reference truth in [output-contracts-failure-evidence-and-recovery.md](output-contracts-failure-evidence-and-recovery.md#implementation-self-assessment-and-handoff), and `proposal-054|p054` is retained as the reproducible gate alias for that implemented contract. If P057 changes implementation self-assessment or handoff transition semantics, compose the retained `proposal-054` gate or document the accepted schema delta in this gate reference.
+
+- P057 prerequisite waiver: P056, dated 2026-04-19. No registered `proposal-056` gate exists on this tree. The canonical artifact-contract implementation keeps new artifact contract and override payloads in typed domain/db/engine modules and proves that slice locally; compose `proposal-056` here when it is registered. Rollback/hold rule: if P056 registers a module-boundary gate that changes artifact contract ownership, pause canonical artifact-contract closure until the P056 gate is same-tree green or this waiver names the accepted boundary delta.
 
 Important:
 
@@ -1812,6 +1454,7 @@ Important:
 - stale output from `closed`, `superseded`, or `superseded_pending_retry` claims must never update active artifact truth
 - the gate fails closed if runtime facts, source-generation claims, pending retry supersession, artifact provenance, GraphQL/MCP runtime-facts parity, or escalation schema evidence is missing
 - escalation events must supply a `redaction_version` stamp; insert without one must fail
+
 
 ### `proposal-061|p061`
 
@@ -2001,242 +1644,7 @@ Important:
 
 ### `full`
 
-Expensive repo-wide sign-off gate.
-
-Scope:
-
-- source guardrails
-- app build
-- full `xcodebuild test`
-
-Use when:
-
-- preparing proposal sign-off
-- validating the repository baseline before merge or release work
-
-Important:
-
-- `full` is still a repository-baseline gate, not a substitute for proposal-specific app-launched dogfood proof
-- for repo-backed delivery sign-off, agents may need both `full` and the app-launched evidence flow described in [agent-ui-test-execution.md](agent-ui-test-execution.md)
-- because `full` includes the UI target, the gate runner also treats it as remote-only
-
-Command:
-
-```bash
-./scripts/test-gate.sh full
-```
-
-Canonical remote form:
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh full"
-```
-
-## Recommended Usage
-
-### Normal implementation loop
-
-```bash
-./scripts/test-gate.sh fast
-```
-
-### UI-heavy work
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh ui-smoke"
-```
-
-### Provider-platform work
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-006"
-```
-
-### Proposal-loop fidelity work
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-022"
-```
-
-### Artifact rendering proof
-
-```bash
-./scripts/test-gate.sh proposal-027
-```
-
-### ACP-only runtime proof
-```bash
-./scripts/test-gate.sh proposal-033
-```
-
-### Scheduler and backpressure proof
-```bash
-./scripts/test-gate.sh proposal-061
-```
-
-### Before sign-off
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh full"
-```
-
-### UI quality proof
-
-```bash
-ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-012"
-```
-
-### Context-strategy proof
-
-```bash
-./scripts/test-gate.sh proposal-019
-```
-
-## Why This Exists
-
-The repository has a real mix of:
-
-- cheap domain/runtime tests
-- medium-cost provider/platform slices
-- expensive macOS UI automation
-- broad baseline tests that catch unrelated crashes outside the active proposal
-
-Running them all on every edit burns time and makes failures harder to interpret. These gates make the cost and purpose of each layer explicit.
-
-## Related Docs
-
-- [test-suite-architecture.md](test-suite-architecture.md)
-- [agent-ui-test-execution.md](agent-ui-test-execution.md)
-- [provider-platform.md](provider-platform.md)
-- [operator-experience.md](operator-experience.md)
-
-### `proposal-057|p057`
-
-Historical proposal gate for the implemented canonical artifact contracts and run-state
-projection contract. The proposal document has been retired after implementation; the
-gate name remains stable because tests, scripts, and historical proof records use that
-identifier.
-
-Scope:
-
-- typed artifact contract status normalization for machine-consumed reports
-- active-index SQLite owner and exported `active-index.json` projection semantics
-- generated run-state projection from DB truth plus active contracts
-- degraded output policy default-deny / explicit-allow contract
-- typed operator overrides with capability-gated MCP ownership
-- GraphQL/MCP readback parity for canonical artifact statuses, override truth, and projection warnings
-
-Use when:
-
-- changing transition evaluation for artifact status fields
-- changing artifact import, supersession, active contract pointers, or run-state projection
-- changing canonical artifact override command/readback behavior
-- changing degraded partial-output settlement policy
-
-Host policy:
-
-- local Rust toolchain required
-- control-plane-only Rust evidence; this gate must not invoke Xcode or Swift test plans
-- no simulator, daemon process, UI target, or network required
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-057
-```
-
-Prerequisite posture:
-
-- P037 control-plane evidence bucket: P057 consumes the failed/partial ACP execution settlement prerequisite through its own Rust engine degraded-output tests instead of invoking the broader Xcode-backed `proposal-037` gate.
-- Same-tree composed gates: `proposal-043` and `proposal-050` run before P057-local assertions.
-- P057 prerequisite: the implementation-completeness handoff contract is now stable reference truth in [output-contracts-failure-evidence-and-recovery.md](output-contracts-failure-evidence-and-recovery.md#implementation-self-assessment-and-handoff), and `proposal-054|p054` is retained as the reproducible gate alias for that implemented contract. If P057 changes implementation self-assessment or handoff transition semantics, compose the retained `proposal-054` gate or document the accepted schema delta in this gate reference.
-- P057 prerequisite waiver: P056, dated 2026-04-19. No registered `proposal-056` gate exists on this tree. The canonical artifact-contract implementation keeps new artifact contract and override payloads in typed domain/db/engine modules and proves that slice locally; compose `proposal-056` here when it is registered. Rollback/hold rule: if P056 registers a module-boundary gate that changes artifact contract ownership, pause canonical artifact-contract closure until the P056 gate is same-tree green or this waiver names the accepted boundary delta.
-
-Important:
-
-- `p057` is accepted as an alias
-- the active artifact index is canonical in SQLite; `active-index.json` is only an exported projection and stale/partial exports must never drive transition truth
-- degraded partial-output settlement is denied by default and requires explicit compiled stage policy before `valid_outputs_from_failed_execution` can satisfy transitions
-- typed operator overrides are separate from raw report files, require operator capability, write command journal evidence, expire at `expires_at_stage`, and remain visible in readback after expiry
-- the gate fails closed if canonical status normalization, active-index SQLite ownership, stale export rebuild, raw artifact fallback denial, degraded policy, typed overrides, or GraphQL/MCP readback parity evidence is missing
-
-- the gate fails closed if runtime facts, source-generation claims, pending retry supersession, artifact provenance, GraphQL/MCP runtime-facts parity, or escalation schema evidence is missing
-- escalation events must supply a `redaction_version` stamp; insert without one must fail
-
-### `proposal-061|p061`
-
-SQLite write serialization and executor backpressure gate.
-
-The `proposal-061|p061` names are retained historical aliases for the implemented
-SQLite write-serialization, scheduler-backpressure, host-interruption, and
-generated-state housekeeping contract documented in
-[`rust-control-plane.md`](rust-control-plane.md).
-
-Scope:
-
-- `InvokeAgentCapacityConfig` defaults and provider alias normalization
-- Capacity accounting for global, provider, and per-run caps
-- Capacity-aware claim/start leaves blocked work pending and does not create agent_executions
-- Fair scheduler selection via `scheduler_service_state` durable least-recently-served state
-- Hot-index-backed pending InvokeAgent scans and active-count queries with EXPLAIN/query-plan assertions
-- ApproveStage, RetryStage, and CancelRun p95 command latency below 2 seconds under 20 active fake agents
-- Retry/Startup-repair transaction boundaries, atomic supersession, and requeue through capacity gates
-- Projection freshness, zero-count cleanup, all-blocked scan updates, and stale readback markers for scheduler summaries
-- GraphQL and MCP parity for `schedulerHealthSummary` and queue summaries
-- Sustained-backpressure subscription/MCP notification fire and clear behavior
-- Simulated host sleep/wake and network migration classification, process cleanup, jittered retry under caps, and quota exemption
-- DB contention instrumentation in runtime health logs and projections
-- Generated-state housekeeping safety for active/blocked run outputs, managed worktree targets, source files, run artifacts, SQLite database files, stale ACP homes, and unmanaged worktrees
-
-Use when:
-
-- changing scheduler capacity, fairness, or backpressure logic
-- changing SQLite transaction boundaries or write coordination for operator commands
-- changing host-interruption detection, classification, or recovery
-- changing scheduler-health or queue-summary readback surfaces
-
-Host policy:
-
-- local Rust toolchain required
-- no live provider account, Xcode, simulator, daemon process, UI target, or network required
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-061
-```
-
-Important:
-
-- `p061` is accepted as an alias
-- the gate asserts p95 command latency under load; ensure the local host is not under extreme unrelated CPU pressure
-- query-plan assertions prove that scheduler scans do not regress to full table scans at fixture scale
-- host-interruption retries must be exempt from provider quota retry budget
-- the gate fails closed if capacity gates, fair selection, p95 latency, atomic supersession, projection parity, backpressure notifications, or host-interruption classification evidence is missing
-
-### `proposal-064|p064`
-
-P064 Phase 0 main-sync and cross-run knowledge readback contract gate.
-
-Scope:
-
-- P064 Phase 0 dogfood baseline artifact and kickoff record are present and schema-versioned
-- migration `033_p064_main_sync_and_knowledge_capsules.sql` freezes main-sync, barrier, knowledge-capsule, work-item, and background-lease storage contracts
-- `domain::main_sync` enum/value contracts round-trip
-- MCP main-sync and knowledge-capsule tools remain registered as capability ids but hidden while runtime modes are off
-- GraphQL exposes projection-backed JSON readback for main-sync status, accepted/pending command state, barriers, active consumers, and knowledge-capsule attachments
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-064
-```
-
-Important:
-
-- `p064` is accepted as an alias
-- this is a Phase 0 contract/readback gate, not proof that Git mutation or capsule prompt injection is enabled
-- later P064 phases must extend this gate before shipping repositories, sync execution, dirty preservation, conflict routing, or prompt injection
+On the approved remote host, run the structural checks, app build and complete Xcode suite for sign-off. When a proposal requires repo-backed dogfood evidence, collect the [app-launched proof](agent-ui-test-execution.md) as well.
 
 ### `proposal-085|p085`
 
@@ -2374,62 +1782,16 @@ Both gates run local Swift tests using Xcode. Provider CLIs and accounts are unn
 
 ### `proposal-089|p089`
 
-Retained historical alias for the Junie structured-output capability and ACP
-`code_writer` canary evidence gate. Operational truth lives in
-[acp-runtime-transport.md](acp-runtime-transport.md) and
-[structured-output-envelope-and-contract-validation.md](structured-output-envelope-and-contract-validation.md).
-
-Scope:
-
-- native Junie standard CLI evidence under `docs/evidence/089/junie-structured-output-canary/native/` for strict JSON, strict `CHAINWORKS_OUTPUT`, and repair-style minimal synthesis
-- ACP canary evidence under `docs/evidence/089/junie-structured-output-canary/acp-canary/`
-- production `code_writer` catalog binding readback: `agent_id=code_writer`, `backend_profile=junie_code_editor_acp`, `provider=junie`, `runtime_profile=junie_cli_acp`, `model=junie-default`, and `effort=high`
-- full production output set: `implementation_progress`, `implementation_self_assessment`, `changed_files_manifest`, and `tests_result`
-- ACP completion capture, extraction, no-truncation, and no-repair metadata
-- engine-owned settlement/materialization through `generate_changed_files_manifest_if_declared` and `settle_agent_outputs_from_discovery_decisions`
-- `changed_files_manifest` classification as control-plane-generated evidence that does not contribute to Junie capability
-- `worktree_fingerprint_v1` mutation guard readback, clean-worktree signoff semantics, and diagnostic dirty-work mode
-- one-way hash linkage between `evidence-index.json` and `live-gate-run.json`
-- proof-critical file hash validation for the gate, refresh script, Junie adapter, ACP transport, canary harness, executor, fingerprint classifier, and production agent catalog
-- negative fixtures for broad allowed roots, proof-critical drift, invalid `changed_files_manifest` source attribution, and dirty diagnostic mode
-
-Host policy:
-
-- default mode is local evidence validation; no live provider invocation is required
-- live mode requires the configured Junie toolchain and writes refreshed evidence
-
-Command:
-
-```bash
-./scripts/test-gate.sh proposal-089
-./scripts/test-gate.sh p089
-```
-
-Live evidence refresh:
-
-```bash
-CHAINWORKS_PROPOSAL_089_LIVE=1 ./scripts/test-gate.sh proposal-089
-```
-
-Diagnostic dirty-work mode:
-
-```bash
-CHAINWORKS_PROPOSAL_089_ALLOW_DIRTY=1 ./scripts/test-gate.sh proposal-089
-```
-
-Important:
-
-- the live canary uses a disposable worktree rooted under `.chainworks/tmp/p089-*`
-- diagnostic dirty-work mode writes non-signoff mutation readback and must exit non-zero
-- a default-mode pass requires checked-in evidence from a prior successful live-mode gate
-- the proof is intentionally narrow: it proves Junie structured-output capability plus the small ACP `code_writer` handoff boundary, not full scheduler/projection behavior and not a blanket fix for long-running P036-family failures
+The Junie structured-output canary is retired. Both aliases exit with status 2
+and point to the [Junie canary archive](../evidence/junie-canary-archive.md),
+which preserves the original native CLI and ACP `code_writer` observations.
 
 ### `proposal-089-temp-inventory|p089-temp-inventory`
 
 Focused gate for the read-only, dry-run-only managed temporary artifact inventory smoke and contract validation.
 
 Scope:
-- Verifies that the `proposal-089-temp-inventory` and `p089-temp-inventory` gate aliases are registered and remain distinct from the `proposal-089|p089` Junie canary gate.
+- Verifies that the `proposal-089-temp-inventory` and `p089-temp-inventory` gate aliases are registered and remain distinct from the retired `proposal-089|p089` canary aliases.
 - Runs Rust unit tests for `domain` (`p089_temp_inventory_*`), `mcp-server` (`tools::scanner`, `tools::temp_artifacts`, `tools::reports::tests::p089`), `graphql-server` (`p089_*`), and `db` (`metrics::tests::proposal_089`) — scanner containment and traversal bounds, HMAC path hashing, deadlines, permit constraints, mutation guard, DTO serialization, and metric families. These same invocations also include the daemon-startup redaction-key initialization proof (`p089_temp_inventory_redaction_key_initialized_eagerly_and_stable` in `domain`; `init_p089_redaction_key_at_startup_materializes_key` in `daemon`, run separately since the daemon crate isn't part of this gate's own cargo invocations — see [managed-temporary-artifact-inventory.md §6.1](managed-temporary-artifact-inventory.md#61-redaction-key)) and fixture-vs-shipped-schema conformance tests (`p089_graphql_sdl_fixture_matches_shipped_schema`, `p089_enum_value_projection_matrix_fixture_matches_shipped_projection`, `p089_datetime_nullability_parity_fixture_matches_shipped_graphql_schema`, `p089_mcp_result_schema_fixture_validates_real_*`, `p089_status_by_field_matrix_fixture_*`) that diff the checked-in fixtures against a live introspected GraphQL schema, real emitted MCP payloads, and the shipped domain enums/classifier.
 - Runs the Swift targeted test class `Chainworks ForgeTests/P089TempArtifactInventoryTests` through the unsigned hosted-test path.
 - Verifies every required negative fixture exists with `expected_status: fail` (alias collision, dry-run mutation, readback-parity missing, unknown-enum decoding, unsafe path redaction, invalid/symlink-escaping test-root override, traversal cycle or escape, shutdown persistence, incomplete MCP result schema) and requires nine contract fixture paths under `docs/evidence/089/temp-inventory/contracts/`. All nine are checked in, including `status-by-field-matrix.fixture.json`. This loop itself is still a presence check only; payload conformance for five of the nine fixtures is proven by the Rust tests above, while `run-report-inventory-schema.fixture.json` and `release-receipt-inventory-schema.fixture.json` remain presence-only (see [managed-temporary-artifact-inventory.md §4.4](managed-temporary-artifact-inventory.md#44-graphql-projection-specifics-implemented)).
@@ -2446,35 +1808,28 @@ Promotion evidence is mandatory, not opt-in: every lane in `docs/evidence/rollou
 
 ### `proposal-090|p090`
 
-Retained historical alias gate for Junie `code_writer` runtime-hardening evidence inventory.
-Short label: Junie runtime-hardening evidence inventory.
+Completion-contract fixture and Rust regression gate for historical receipt
+readback and provider-neutral output settlement. It runs offline without a
+live provider.
 
-Scope:
-
-- validates `docs/evidence/090/junie-runtime-hardening/evidence-index.json`
-- verifies every P090 completion-boundary subtype has one historical or synthetic evidence row
-- verifies every fixture path exists, has schema `p090_subtype_fixture_v1`, and matches its SHA-256 in the evidence index
-- verifies the public subtype contract is a provider-neutral wrapper with unknown/raw round-trip behavior
-- verifies required negative fixture classes have concrete files and SHA-256 entries for provider-authored failure spoofing, identity mismatch, unknown envelope schema, malformed repair sibling overwrite, and permission-denied preflight no-launch behavior
-- verifies checked-in long-running Junie refine-like canary evidence produced through `BackgroundExecutor.process_next_item`, with strict final payload, enforced preflight, fresh settled outputs, and Junie ACP receipt readback
-- verifies stable reference docs name the engine-owned failure authority, durable per-output settlement rows, preflight lifecycle, post-preflight provider capacity boundary, rollout flags, and retained gate alias
-- runs focused Rust proof tests for receipt/readback subtype persistence, settlement-row idempotency, provider-authored failure-envelope spoof rejection, Junie no-launch preflight classification, staged repair materialization, and GraphQL/MCP readback parity
-
-Command:
+- Validates the [P090 fixture index](../evidence/090/junie-runtime-hardening/evidence-index.json)
+  and the schema and SHA-256 of every retained fixture. The fixtures cover
+  historical Junie subtypes, unknown/raw subtype readback, both engine-owned
+  failure envelope schemas, spoofing, identity mismatch, unknown schema,
+  malformed repair siblings and historical permission-denied receipts.
+- Runs focused Rust checks for assistant-text completion extraction, failure
+  envelope spoof rejection, receipt persistence, staged per-output repair
+  settlement, idempotency, and GraphQL/MCP readback.
+- The [Junie canary archive](../evidence/junie-canary-archive.md) preserves the
+  original live capture. Requests to refresh it exit with status 2.
 
 ```bash
-CHAINWORKS_JUNIE_ACP_BINARY=/Users/user/.local/bin/junie CHAINWORKS_PROPOSAL_090_LIVE=1 ./scripts/test-gate.sh proposal-090
 ./scripts/test-gate.sh proposal-090
 ./scripts/test-gate.sh p090
 ```
 
-Important:
-
-- this gate now combines evidence inventory validation with focused implementation checks; it is not a substitute for full workspace `cargo test` or the broader app gates
-- `proposal-090|p090` is retained as a historical gate alias; operational truth lives in [output-contracts-failure-evidence-and-recovery.md](output-contracts-failure-evidence-and-recovery.md#junie-code-writer-completion-boundary), [acp-runtime-transport.md](acp-runtime-transport.md), and [rust-control-plane.md](rust-control-plane.md)
-- live mode refreshes `docs/evidence/090/junie-runtime-hardening/refine-like-canary/`; default mode requires that checked-in evidence and fails closed if it is missing or stale
-- the Rust checks are intentionally scoped to P090 contract behavior and the P088 readback surfaces that expose it
-- P090 keeps `completion_boundary_subtype` as a provider-neutral public wrapper; the initial known values are Junie-prefixed because the first covered failure family is Junie ACP
+See the [code-writer completion boundary](output-contracts-failure-evidence-and-recovery.md#code-writer-completion-boundary)
+for the receipt and settlement contract.
 
 ### `proposal-091|p091`
 
@@ -2512,7 +1867,7 @@ Short label: retry payload target invariants runtime proof.
 Scope:
 
 - verifies the stable Rust control-plane reference owns the current-target/provenance split, targeted retry sanitizer, post-invoke fail-closed behavior, startup/live recovery, and retained gate naming
-- verifies the retained alias does not reuse the Junie runtime-hardening `proposal-090|p090` identity
+- verifies the retained alias does not reuse the completion-contract `proposal-090|p090` identity
 - verifies the implementation covers all targeted retry producers, including auto-contract retry and `CommandHandler::RetryAgentExecution`
 - verifies bounded startup and live recovery entry points are owned directly by the recovery service and daemon watchdog
 - verifies durable `retry_payload_recovery_events` storage is the backing source for GraphQL, MCP, and report readback
@@ -2532,7 +1887,7 @@ Important:
 
 - this gate proves the retry payload recovery runtime contract with focused Rust tests; it is not a full workspace regression substitute
 - `proposal-092|p092` is a retained historical alias; the retired proposal document is not the source of operational truth
-- the alias does not replace P091 targeted retry authority or the retained Junie runtime-hardening `proposal-090|p090` gate
+- the alias does not replace P091 targeted retry authority or the retained completion-contract `proposal-090|p090` gate
 - live recovery is intentionally bounded to active runs with running `invoke_agent` work items and active retry authority, and defaults to diagnostic mode
 
 ### `proposal-075|p075`
@@ -2816,6 +2171,7 @@ Scope:
 - `cargo build -p db -p mcp-server` succeeds
 - the DB unit tests under `cargo test -p db` cover the rollout-control seed (all classes inserted, idempotent reseed, includes the detection-only class), the read-side classifier and readback page (empty-DB shape, single-row readback), the dedup-entry roundtrip, the reconciliation event insert, the live-loop diagnose-only path (`stale_suspected` remains `stale_suspected` with `repair_action=diagnose_only`), promoted-class live-loop auto-repair for `acp_startup_stale` and `scheduler_ownership_drift`, and the secret-like redaction matrix for embedded secrets in diagnostic strings
 - the MCP unit tests under `cargo test -p mcp-server` cover `p080.diagnostics.get.v1` (rollout-disabled while `detection_only` is off, empty when enabled, read-only, opaque cursor forward-pagination, malformed-cursor rejection with `cursor_reason: malformed`, nested-filter-field validation), schema-version-required errors, `p080.reconcile.request.v1` with `diagnose_only` happy-path (returns `diagnosed`), diagnose-only predicate-hash readback for stale rows, and dedup-key rejection, `repair_if_safe` while class rollout is disabled (`class_disabled` or `rollout_disabled`), `repair_if_safe` while the class row is enabled but active repair is still phase-gated (`rollout_disabled`), Phase 2 `repair_if_safe` requeue for `acp_startup_stale`, Phase 3 `repair_if_safe` requeue for `scheduler_ownership_drift`, Phase 2 scheduler repair rejection before mutation, ownership-witness predicate mismatch before dedup/mutation, durable replay of the same operator-request dedup key, `idempotency_conflict` before mutation when the same dedup key is reused for a different target, `p080.clear_permanent_hold.v1` (`action_disabled_in_phase` and the P080-specific dedup precheck), ReadOnlyOperator handler admission (can call `diagnose_only`; rejected for `repair_if_safe`), HTTP duplicate-key scanning (before JSON-RPC parse, before auth, with escaped method and Unicode-escaped key canonicalization), and fail-closed `tools/list` filtering that omits Codex aliases when the rollout-control row is unreadable
+- both aliases materialize the 24 negative JSON contracts at their original paths before validating the inventory. To export them independently, run `python3 scripts/materialize-p080-negative-fixtures.py` from the repository root. Each file is verified against the checked-in SHA-256 manifest
 - the rollout-contract inventory must contain the P080 operator-readback fixture, at least twenty P080 negative fixtures bound to both `proposal-080` and `p080`, and concrete rollout evidence JSON under `docs/evidence/rollout/p080`; the gate rejects placeholder evidence markers before running Rust tests
 - the canonical test list lives in `PROPOSAL_080_RUST_TESTS` in `scripts/test-gate.sh`; renamed or missing tests must update both the array and the gate-run grep guard
 
@@ -2951,3 +2307,10 @@ Stage readable version-1 provider settings in a private directory under the GUI 
 # On test@SMacBook.local, with the isolated fixture prepared:
 ./scripts/test-gate.sh p111-ui
 ```
+
+## Related Docs
+
+- [test-suite-architecture.md](test-suite-architecture.md)
+- [agent-ui-test-execution.md](agent-ui-test-execution.md)
+- [provider-platform.md](provider-platform.md)
+- [operator-experience.md](operator-experience.md)

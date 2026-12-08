@@ -817,19 +817,17 @@ mod tests {
 
     async fn insert_maintenance_operation(pool: &SqlitePool, id: &str, status: &str) {
         let now_ms = Utc::now().timestamp_millis();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO maintenance_operations \
              (id, operation_kind, status, idempotency_key, slot_generation, created_at_ms, updated_at_ms) \
              VALUES (?, 'projection_rebuild', ?, ?, 3, ?, ?)",
-        )
-        .bind(id)
-        .bind(status)
-        .bind(format!("{id}-idem"))
-        .bind(now_ms)
-        .bind(now_ms)
-        .execute(pool)
-        .await
-        .unwrap();
+            id,
+            status,
+            format!("{id}-idem"),
+            now_ms,
+            now_ms,
+        );
     }
 
     async fn latest_repair_journal(
@@ -974,23 +972,19 @@ mod tests {
             assert_eq!(op.status, expected_status);
 
             // Verify generation was incremented
-            let new_gen: i64 = sqlx::query_scalar(
+            let new_gen: i64 = sqlite_fixture::scalar!(
+                &pool,
                 "SELECT slot_generation FROM maintenance_operations WHERE id = ?",
-            )
-            .bind(op_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+                op_id,
+            );
             assert_eq!(new_gen, 4);
         }
 
         // Verify repair_slot records were created (one per successful repair)
-        let repair_rows: i64 = sqlx::query_scalar(
+        let repair_rows: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM maintenance_operations WHERE operation_kind = 'repair_slot'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(repair_rows, 3);
     }
 
@@ -1140,23 +1134,21 @@ mod tests {
         let _lock = test_lock();
         let pool = proposal_087_pool().await;
         let now_ms = Utc::now().timestamp_millis();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO maintenance_operations \
              (id, operation_kind, status, idempotency_key, slot_generation, created_at_ms, updated_at_ms) \
              VALUES \
              ('old-running', 'projection_rebuild', 'running', 'old-running-idem', 2, ?, ?), \
              ('fresh-running', 'projection_rebuild', 'running', 'fresh-running-idem', 2, ?, ?), \
              ('pending-slot', 'projection_rebuild', 'pending', 'pending-slot-idem', 2, ?, ?)",
-        )
-        .bind(now_ms - 20 * 60 * 1000)
-        .bind(now_ms - 20 * 60 * 1000)
-        .bind(now_ms)
-        .bind(now_ms)
-        .bind(now_ms - 20 * 60 * 1000)
-        .bind(now_ms - 20 * 60 * 1000)
-        .execute(&pool)
-        .await
-        .unwrap();
+            now_ms - 20 * 60 * 1000,
+            now_ms - 20 * 60 * 1000,
+            now_ms,
+            now_ms,
+            now_ms - 20 * 60 * 1000,
+            now_ms - 20 * 60 * 1000,
+        );
 
         run_reaper(&pool).await.unwrap();
 

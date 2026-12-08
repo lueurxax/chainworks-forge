@@ -2381,50 +2381,6 @@ fn atomic_write_json(path: &Path, value: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-fn parse_active_generation_row(
-    row: sqlx::sqlite::SqliteRow,
-) -> Result<ActiveArtifactContractGenerationRow> {
-    let created_at: String = row.get("created_at");
-    Ok(ActiveArtifactContractGenerationRow {
-        generation_id: row.get("generation_id"),
-        contract_id: row.get("contract_id"),
-        canonical_path: row.get("canonical_path"),
-        raw_path: row.get("raw_path"),
-        raw_status: row.get("raw_status"),
-        canonical_status: row.get("canonical_status"),
-        output_settlement: row.get("output_settlement"),
-        source_generation_verified: row.get::<i64, _>("source_generation_verified") != 0,
-        canonical_dimensions_json: serde_json::from_str(
-            &row.get::<String, _>("canonical_dimensions_json"),
-        )?,
-        created_at: DateTime::parse_from_rfc3339(&created_at)?.with_timezone(&Utc),
-    })
-}
-
-fn parse_override(row: sqlx::sqlite::SqliteRow) -> Result<ArtifactContractOverride> {
-    let run_id: String = row.get("run_id");
-    let created_at: String = row.get("created_at");
-    let expired_at: Option<String> = row.get("expired_at");
-    Ok(ArtifactContractOverride {
-        override_id: row.get("override_id"),
-        run_id: run_id.parse::<uuid::Uuid>()?.into(),
-        contract_id: row.get("contract_id"),
-        override_type: row.get("override_type"),
-        from_status: row.get("from_status"),
-        to_status: row.get("to_status"),
-        reason: row.get("reason"),
-        owner: row.get("owner"),
-        source_artifacts: serde_json::from_str(&row.get::<String, _>("source_artifacts_json"))?,
-        expires_at_stage: row.get("expires_at_stage"),
-        journal_id: row.get("journal_id"),
-        created_at: DateTime::parse_from_rfc3339(&created_at)?.with_timezone(&Utc),
-        expired_at: expired_at
-            .map(|value| DateTime::parse_from_rfc3339(&value).map(|dt| dt.with_timezone(&Utc)))
-            .transpose()?,
-        active: row.get::<i64, _>("active") != 0,
-    })
-}
-
 fn parse_source_generation_claim_row(
     row: &sqlx::sqlite::SqliteRow,
 ) -> Result<ArtifactSourceGenerationClaim> {
@@ -2489,3 +2445,8 @@ pub fn contract_id_for_alias(alias: &str) -> Option<&'static str> {
 }
 
 include!("implementation_self_assessment_contract.rs");
+
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/artifact_contracts.rs"
+));

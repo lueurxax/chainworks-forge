@@ -9,6 +9,26 @@ use domain::side_effect::{
 
 // ── Parse helpers ─────────────────────────────────────────────────────────────
 
+macro_rules! select_side_effects {
+    ($clause:literal) => {
+        concat!(
+            "SELECT id, run_id, stage_execution_id, agent_execution_id,
+                 effect_kind, target_key,
+                 idempotency_key, idempotency_key_version,
+                 request_fingerprint, request_fingerprint_version,
+                 status, owner_instance_id,
+                 lease_acquired_at, lease_renewed_at, lease_expires_at,
+                 deadline_at, external_write_started_at, external_write_attempted,
+                 attempt_budget_remaining, expected_evidence_json,
+                 observed_evidence_summary_json, evidence_root,
+                 last_error_kind, last_error, settlement_txn_id,
+                 created_at, updated_at
+                 FROM side_effects ",
+            $clause
+        )
+    };
+}
+
 fn parse_dt(s: &str) -> Result<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(s)
         .with_context(|| format!("parse datetime: {s}"))?
@@ -128,49 +148,21 @@ pub async fn insert(pool: &SqlitePool, effect: &SideEffect) -> Result<()> {
 // ── Find ──────────────────────────────────────────────────────────────────────
 
 pub async fn find_by_id(pool: &SqlitePool, id: &SideEffectId) -> Result<Option<SideEffect>> {
-    let row = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects
-           WHERE id = ?1"#,
-    )
-    .bind(id.as_ref())
-    .fetch_optional(pool)
-    .await
-    .context("find side_effect by id")?;
+    let row = sqlx::query(select_side_effects!("WHERE id = ?1"))
+        .bind(id.as_ref())
+        .fetch_optional(pool)
+        .await
+        .context("find side_effect by id")?;
 
     row.map(parse_side_effect).transpose()
 }
 
 pub async fn find_by_idempotency_key(pool: &SqlitePool, key: &str) -> Result<Option<SideEffect>> {
-    let row = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects
-           WHERE idempotency_key = ?1"#,
-    )
-    .bind(key)
-    .fetch_optional(pool)
-    .await
-    .context("find side_effect by idempotency_key")?;
+    let row = sqlx::query(select_side_effects!("WHERE idempotency_key = ?1"))
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .context("find side_effect by idempotency_key")?;
 
     row.map(parse_side_effect).transpose()
 }
@@ -178,64 +170,14 @@ pub async fn find_by_idempotency_key(pool: &SqlitePool, key: &str) -> Result<Opt
 // ── List unresolved ───────────────────────────────────────────────────────────
 
 pub async fn list_unresolved_for_run(pool: &SqlitePool, run_id: &str) -> Result<Vec<SideEffect>> {
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects
-           WHERE run_id = ?1
-             AND status IN (
-               'prepared','executing','externally_observed',
-               'needs_reconciliation','conflict','unrecoverable'
-             )
-           ORDER BY created_at ASC"#,
-    )
-    .bind(run_id)
-    .fetch_all(pool)
-    .await
-    .context("list unresolved side_effects for run")?;
-
-    rows.into_iter().map(parse_side_effect).collect()
+    query_unresolved_for_run(pool, run_id, "list unresolved side_effects for run").await
 }
 
 pub async fn list_unresolved_for_stage(
     pool: &SqlitePool,
     stage_execution_id: &str,
 ) -> Result<Vec<SideEffect>> {
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects
-           WHERE stage_execution_id = ?1
-             AND status IN (
-               'prepared','executing','externally_observed',
-               'needs_reconciliation','conflict','unrecoverable'
-             )
-           ORDER BY created_at ASC"#,
-    )
-    .bind(stage_execution_id)
-    .fetch_all(pool)
-    .await
-    .context("list unresolved side_effects for stage")?;
-
-    rows.into_iter().map(parse_side_effect).collect()
+    query_unresolved_for_stage(pool, stage_execution_id).await
 }
 
 /// Transaction-scoped variant of `list_unresolved_for_run`. Callers that already
@@ -245,30 +187,31 @@ pub async fn list_unresolved_for_run_tx(
     tx: &mut Transaction<'_, Sqlite>,
     run_id: &str,
 ) -> Result<Vec<SideEffect>> {
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects
-           WHERE run_id = ?1
+    query_unresolved_for_run(
+        &mut **tx,
+        run_id,
+        "list unresolved side_effects for run (tx)",
+    )
+    .await
+}
+
+async fn query_unresolved_for_run<'e>(
+    reader: impl sqlx::Executor<'e, Database = Sqlite>,
+    run_id: &str,
+    context: &'static str,
+) -> Result<Vec<SideEffect>> {
+    let rows = sqlx::query(select_side_effects!(
+        r#"WHERE run_id = ?1
              AND status IN (
                'prepared','executing','externally_observed',
                'needs_reconciliation','conflict','unrecoverable'
              )
-           ORDER BY created_at ASC"#,
-    )
+           ORDER BY created_at ASC"#
+    ))
     .bind(run_id)
-    .fetch_all(&mut **tx)
+    .fetch_all(reader)
     .await
-    .context("list unresolved side_effects for run (tx)")?;
+    .context(context)?;
 
     rows.into_iter().map(parse_side_effect).collect()
 }
@@ -280,28 +223,23 @@ pub async fn list_unresolved_for_stage_tx(
     tx: &mut Transaction<'_, Sqlite>,
     stage_execution_id: &str,
 ) -> Result<Vec<SideEffect>> {
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects
-           WHERE stage_execution_id = ?1
+    query_unresolved_for_stage(&mut **tx, stage_execution_id).await
+}
+
+async fn query_unresolved_for_stage<'e>(
+    reader: impl sqlx::Executor<'e, Database = Sqlite>,
+    stage_execution_id: &str,
+) -> Result<Vec<SideEffect>> {
+    let rows = sqlx::query(select_side_effects!(
+        r#"WHERE stage_execution_id = ?1
              AND status IN (
                'prepared','executing','externally_observed',
                'needs_reconciliation','conflict','unrecoverable'
              )
-           ORDER BY created_at ASC"#,
-    )
+           ORDER BY created_at ASC"#
+    ))
     .bind(stage_execution_id)
-    .fetch_all(&mut **tx)
+    .fetch_all(reader)
     .await
     .context("list unresolved side_effects for stage")?;
 
@@ -315,27 +253,15 @@ pub async fn list_unresolved_by_run_and_target_key(
     run_id: &str,
     target_key: &str,
 ) -> Result<Vec<SideEffect>> {
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects
-           WHERE run_id = ?1
+    let rows = sqlx::query(select_side_effects!(
+        r#"WHERE run_id = ?1
              AND target_key = ?2
              AND status IN (
                'prepared','executing','externally_observed',
                'needs_reconciliation','conflict','unrecoverable'
              )
-           ORDER BY created_at ASC"#,
-    )
+           ORDER BY created_at ASC"#
+    ))
     .bind(run_id)
     .bind(target_key)
     .fetch_all(pool)
@@ -348,26 +274,14 @@ pub async fn list_unresolved_by_run_and_target_key(
 /// List up to `limit` unresolved effects across all runs (for GraphQL projection).
 pub async fn list_unresolved(pool: &SqlitePool, limit: u32) -> Result<Vec<SideEffect>> {
     let limit = limit.min(100).max(1) as i64;
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects
-           WHERE status IN (
+    let rows = sqlx::query(select_side_effects!(
+        r#"WHERE status IN (
                'prepared','executing','externally_observed',
                'needs_reconciliation','conflict','unrecoverable'
              )
            ORDER BY created_at ASC
-           LIMIT ?1"#,
-    )
+           LIMIT ?1"#
+    ))
     .bind(limit)
     .fetch_all(pool)
     .await
@@ -1084,22 +998,6 @@ pub async fn list_attempts(
 
 // ── Count helpers ─────────────────────────────────────────────────────────────
 
-/// Returns true if there are any external-write attempts for this effect.
-pub async fn has_external_write_attempt(
-    pool: &SqlitePool,
-    effect_id: &SideEffectId,
-) -> Result<bool> {
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM side_effects
-           WHERE id = ?1 AND external_write_attempted = 1"#,
-    )
-    .bind(effect_id.as_ref())
-    .fetch_one(pool)
-    .await
-    .context("check external_write_attempted")?;
-    Ok(count > 0)
-}
-
 /// Mark the effect as having started an external write.
 /// Requires: status='executing', matching owner_instance_id, external_write_attempted=0,
 /// and no existing settlement. Returns Ok(false) on CAS miss (caller must abort).
@@ -1144,20 +1042,8 @@ pub async fn list_watchdog_recovery_candidates(
     now: DateTime<Utc>,
     limit: i64,
 ) -> Result<Vec<SideEffect>> {
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects
-           WHERE (
+    let rows = sqlx::query(select_side_effects!(
+        r#"WHERE (
                status = 'executing'
                AND (lease_expires_at < ?1 OR deadline_at < ?1)
              )
@@ -1171,8 +1057,8 @@ pub async fn list_watchdog_recovery_candidates(
                AND observed_evidence_summary_json IS NOT NULL
              )
            ORDER BY updated_at ASC
-           LIMIT ?2"#,
-    )
+           LIMIT ?2"#
+    ))
     .bind(now.to_rfc3339())
     .bind(limit)
     .fetch_all(pool)

@@ -1,12 +1,11 @@
 use chrono::Utc;
-use db::repos::{artifact_contracts, ideas, rollout_contract_checks, runs};
-use domain::artifact_contracts::{ActiveArtifactGenerationInput, ArtifactContractOverrideInput};
-use domain::idea::{Idea, IdeaStatus};
-use domain::ids::{ArtifactId, IdeaId, RunId};
+use db::repos::{artifact_contracts, rollout_contract_checks};
+use domain::artifact_contracts::ActiveArtifactGenerationInput;
+use domain::ids::{ArtifactId, RunId};
 
 #[path = "../../../test-support/northbound/contracts.rs"]
 mod fixtures;
-use fixtures::{make_run, test_pool};
+use fixtures::test_pool;
 
 async fn seed_p094_boundary_status(pool: &sqlx::SqlitePool, run_id: RunId) {
     fixtures::seed_p094_boundary_status(pool, run_id, "p094-mcp").await;
@@ -60,65 +59,9 @@ async fn seed_p094_release_rollout_contract(pool: &sqlx::SqlitePool, run_id: Run
 #[tokio::test]
 async fn proposal_057_reports_get_exposes_canonical_statuses_and_overrides() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "Idea".into(),
-            body: "Body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    artifact_contracts::upsert_generation_and_rebuild(
-        &pool,
-        ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
-            raw_path: "review/prepush.json".into(),
-            raw_status: "PASS_WITH_NOTES".into(),
-            generation_id: "gen-1".into(),
-            source_agent_execution_id: None,
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
-            output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
-        },
-    )
-    .await
-    .unwrap();
-    artifact_contracts::create_override_and_rebuild(
-        &pool,
-        ArtifactContractOverrideInput {
-            run_id,
-            contract_id: "audit_report_v1".into(),
-            override_type: "implementation_status".into(),
-            from_status: "needs_code_fixes".into(),
-            to_status: "implemented".into(),
-            reason: "operator verified".into(),
-            owner: "operator".into(),
-            source_artifacts: vec![],
-            expires_at_stage: "state_11_manual_release".into(),
-            journal_id: "journal-1".into(),
-        },
-    )
-    .await
-    .unwrap();
+    let run_id = fixtures::seed_run(&pool, None).await;
+    fixtures::seed_prepush_generation(&pool, run_id).await;
+    fixtures::seed_audit_override(&pool, run_id, "journal-1").await;
 
     let payload = mcp_server::tools::reports::execute(
         "reports.get",
@@ -153,28 +96,7 @@ async fn proposal_057_reports_get_exposes_canonical_statuses_and_overrides() {
 #[tokio::test]
 async fn proposal_057_runs_get_exposes_canonical_artifact_contract_parity() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "Idea".into(),
-            body: "Body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
-    )
-    .await
-    .unwrap();
-    let boundary_root = std::env::temp_dir().join(format!("p094-mcp-{run_id}"));
-    let mut run = make_run(run_id, idea_id);
-    run.chainworks_meta_root = Some(boundary_root.to_string_lossy().into_owned());
-    run.artifact_root = boundary_root.to_string_lossy().into_owned();
-    runs::insert(&pool, &run).await.unwrap();
+    let run_id = fixtures::seed_run(&pool, Some("p094-mcp")).await;
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
@@ -185,36 +107,16 @@ async fn proposal_057_runs_get_exposes_canonical_artifact_contract_parity() {
             raw_path: "review/prepush.json".into(),
             raw_status: "PASS_WITH_NOTES".into(),
             generation_id: "gen-runs-get".into(),
-            source_agent_execution_id: None,
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement:
                 domain::agent::AgentOutputSettlement::ValidOutputsFromFailedExecution,
             partial: true,
             warnings: vec!["accepted by degraded-output policy".into()],
+            ..crate::test_records::artifact_generation()
         },
     )
     .await
     .unwrap();
-    artifact_contracts::create_override_and_rebuild(
-        &pool,
-        ArtifactContractOverrideInput {
-            run_id,
-            contract_id: "audit_report_v1".into(),
-            override_type: "implementation_status".into(),
-            from_status: "needs_code_fixes".into(),
-            to_status: "implemented".into(),
-            reason: "operator verified".into(),
-            owner: "operator".into(),
-            source_artifacts: vec![],
-            expires_at_stage: "state_11_manual_release".into(),
-            journal_id: "journal-runs-get".into(),
-        },
-    )
-    .await
-    .unwrap();
+    fixtures::seed_audit_override(&pool, run_id, "journal-runs-get").await;
 
     let payload = mcp_server::tools::runs::execute(
         "runs.get",
@@ -248,28 +150,7 @@ async fn proposal_057_runs_get_exposes_canonical_artifact_contract_parity() {
 #[tokio::test]
 async fn proposal_094_mcp_surfaces_expose_boundary_readback_to_operator() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "Idea".into(),
-            body: "Body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
-    )
-    .await
-    .unwrap();
-    let boundary_root = std::env::temp_dir().join(format!("p094-mcp-{run_id}"));
-    let mut run = make_run(run_id, idea_id);
-    run.chainworks_meta_root = Some(boundary_root.to_string_lossy().into_owned());
-    run.artifact_root = boundary_root.to_string_lossy().into_owned();
-    runs::insert(&pool, &run).await.unwrap();
+    let run_id = fixtures::seed_run(&pool, Some("p094-mcp")).await;
     seed_p094_boundary_status(&pool, run_id).await;
     seed_p094_release_rollout_contract(&pool, run_id).await;
 
@@ -467,26 +348,7 @@ async fn artifacts_override_contract_attaches_ambient_mcp_request_id_to_journal(
     use mcp_server::request_context::scope_request_id;
 
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(
-        &pool,
-        &Idea {
-            id: idea_id,
-            title: "Idea".into(),
-            body: "Body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
+    let run_id = fixtures::seed_run(&pool, None).await;
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
@@ -497,14 +359,8 @@ async fn artifacts_override_contract_attaches_ambient_mcp_request_id_to_journal(
             raw_path: "review/audit.json".into(),
             raw_status: "needs_code_fixes".into(),
             generation_id: "gen-1".into(),
-            source_agent_execution_id: None,
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
+            ..crate::test_records::artifact_generation()
         },
     )
     .await
@@ -553,3 +409,6 @@ async fn artifacts_override_contract_attaches_ambient_mcp_request_id_to_journal(
          into command_journal.request_id via mcp_caller"
     );
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

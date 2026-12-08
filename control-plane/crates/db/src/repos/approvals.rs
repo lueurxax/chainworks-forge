@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use domain::approval::{Approval, ApprovalDecision};
 use domain::ids::{ApprovalId, RunId};
@@ -42,19 +42,7 @@ pub async fn find_by_id(pool: &SqlitePool, id: ApprovalId) -> Result<Option<Appr
     .await
     .context("find approval by id")?;
 
-    row.map(|r| {
-        parse_approval_row(
-            r.get("id"),
-            r.get("run_id"),
-            r.get("stage_id"),
-            r.get("decision"),
-            r.get("requested_at"),
-            r.get("decided_at"),
-            r.get("comment"),
-            r.get("expires_at"),
-        )
-    })
-    .transpose()
+    row.map(parse_approval_row).transpose()
 }
 
 /// P072: Transaction-scoped lookup by approval_id for ResolveApproval.
@@ -72,19 +60,7 @@ pub async fn find_by_id_tx(
     .await
     .context("find approval by id (tx)")?;
 
-    row.map(|r| {
-        parse_approval_row(
-            r.get("id"),
-            r.get("run_id"),
-            r.get("stage_id"),
-            r.get("decision"),
-            r.get("requested_at"),
-            r.get("decided_at"),
-            r.get("comment"),
-            r.get("expires_at"),
-        )
-    })
-    .transpose()
+    row.map(parse_approval_row).transpose()
 }
 
 /// Find the pending approval for a given run_id and stage_id.
@@ -108,19 +84,7 @@ pub async fn find_pending_by_run_stage(
     .await
     .context("find pending approval by run and stage")?;
 
-    row.map(|r| {
-        parse_approval_row(
-            r.get("id"),
-            r.get("run_id"),
-            r.get("stage_id"),
-            r.get("decision"),
-            r.get("requested_at"),
-            r.get("decided_at"),
-            r.get("comment"),
-            r.get("expires_at"),
-        )
-    })
-    .transpose()
+    row.map(parse_approval_row).transpose()
 }
 
 pub async fn list_pending(pool: &SqlitePool) -> Result<Vec<Approval>> {
@@ -139,20 +103,7 @@ pub async fn list_pending(pool: &SqlitePool) -> Result<Vec<Approval>> {
     .await
     .context("list pending approvals")?;
 
-    rows.into_iter()
-        .map(|r| {
-            parse_approval_row(
-                r.get("id"),
-                r.get("run_id"),
-                r.get("stage_id"),
-                r.get("decision"),
-                r.get("requested_at"),
-                r.get("decided_at"),
-                r.get("comment"),
-                r.get("expires_at"),
-            )
-        })
-        .collect()
+    rows.into_iter().map(parse_approval_row).collect()
 }
 
 pub async fn list_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<Approval>> {
@@ -166,20 +117,7 @@ pub async fn list_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<Approva
     .await
     .context("list approvals by run")?;
 
-    rows.into_iter()
-        .map(|r| {
-            parse_approval_row(
-                r.get("id"),
-                r.get("run_id"),
-                r.get("stage_id"),
-                r.get("decision"),
-                r.get("requested_at"),
-                r.get("decided_at"),
-                r.get("comment"),
-                r.get("expires_at"),
-            )
-        })
-        .collect()
+    rows.into_iter().map(parse_approval_row).collect()
 }
 
 pub async fn list_by_run_tx(
@@ -196,20 +134,7 @@ pub async fn list_by_run_tx(
     .await
     .context("list approvals by run")?;
 
-    rows.into_iter()
-        .map(|r| {
-            parse_approval_row(
-                r.get("id"),
-                r.get("run_id"),
-                r.get("stage_id"),
-                r.get("decision"),
-                r.get("requested_at"),
-                r.get("decided_at"),
-                r.get("comment"),
-                r.get("expires_at"),
-            )
-        })
-        .collect()
+    rows.into_iter().map(parse_approval_row).collect()
 }
 
 pub async fn resolve(
@@ -283,52 +208,4 @@ pub async fn expire_pending_by_run_tx(
     Ok(result.rows_affected())
 }
 
-fn parse_approval_row(
-    id: String,
-    run_id: String,
-    stage_id: String,
-    decision: String,
-    requested_at: String,
-    decided_at: Option<String>,
-    comment: Option<String>,
-    expires_at: Option<String>,
-) -> Result<Approval> {
-    let approval_id: ApprovalId = id
-        .parse::<uuid::Uuid>()
-        .context("parse approval id")?
-        .into();
-    let run_id_val: RunId = run_id
-        .parse::<uuid::Uuid>()
-        .context("parse approval run_id")?
-        .into();
-    let decision_val: ApprovalDecision =
-        decision.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-    let requested_at_dt: DateTime<Utc> = DateTime::parse_from_rfc3339(&requested_at)
-        .context("parse approval requested_at")?
-        .with_timezone(&Utc);
-    let decided_at_dt = decided_at
-        .map(|s| {
-            DateTime::parse_from_rfc3339(&s)
-                .context("parse approval decided_at")
-                .map(|dt| dt.with_timezone(&Utc))
-        })
-        .transpose()?;
-    let expires_at_dt = expires_at
-        .map(|s| {
-            DateTime::parse_from_rfc3339(&s)
-                .context("parse approval expires_at")
-                .map(|dt| dt.with_timezone(&Utc))
-        })
-        .transpose()?;
-
-    Ok(Approval {
-        id: approval_id,
-        run_id: run_id_val,
-        stage_id,
-        decision: decision_val,
-        requested_at: requested_at_dt,
-        decided_at: decided_at_dt,
-        comment,
-        expires_at: expires_at_dt,
-    })
-}
+include!(concat!(env!("OUT_DIR"), "/record-adapters/approvals.rs"));

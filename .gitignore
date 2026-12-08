@@ -75,3 +75,29 @@ scripts/packaging.env
 /CHAINWORKS_OUTPUT
 /chainworks_output.json
 /tmp_chainworks_output.json
+
+# Materialized by the P082 gate and its Rust fixture test.
+/docs/evidence/rollout-contract/operator-readback/p082-full-surface.fixture.json
+
+# Reconstructed by scripts/materialize-xcode-historical-capture.py.
+/docs/evidence/xcode-headless-contract-2026-09-19/mcp-2024-11-05.json
+
+# Complete historical JSON restored by the frozen-fixtures test dependency or CLI.
+/docs/evidence/xcode-headless-contract-2026-09-19/mcp-2025-06-18.json
+/control-plane/crates/workflow/tests/fixtures/agent_context/security_prepush_catalog_v2.json
+
+# Byte-exact historical migrations materialized by Cargo build scripts.
+/control-plane/crates/db/migrations/030_p017_workflow_conflict_metric_events.sql
+/control-plane/crates/db/migrations/031_p017_metric_inventory_and_attempt_attribution.sql
+/control-plane/crates/db/migrations/046_p075_evidence_spool_refs.sql
+/control-plane/crates/db/migrations/048_p075_evidence_path_constraints.sql
+/control-plane/crates/db/migrations/065_p086_agent_work_continuations.sql
+/control-plane/crates/db/migrations/068_p081_audit_log.sql
+/control-plane/crates/db/migrations/072_p081_fix_payload_length_check.sql
+/control-plane/crates/db/migrations/079_p086_resurrection_state_and_idempotency.sql
+/control-plane/crates/db/migrations/081_p086_resurrection_phase_cancelling.sql
+/control-plane/crates/db/migrations/083_p086_deadline_invariant.sql
+/control-plane/crates/db/migrations/089_p083_003_shutdown_receipts_and_signals.sql
+/control-plane/crates/db/migrations/094_p083_008_signal_dispatching_state.sql
+/control-plane/crates/db/migrations/101_p039_run_carry_forward_v1.sql
+/control-plane/crates/db/migrations/.migration-*

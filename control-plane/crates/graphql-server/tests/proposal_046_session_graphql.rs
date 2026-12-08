@@ -1,8 +1,22 @@
+#[path = "support/operator.rs"]
+mod operator_fixture;
+use operator_fixture::operator_request;
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
+#[path = "../../../test-support/northbound/pool.rs"]
+mod pool_fixture;
+#[path = "support/schema.rs"]
+mod schema_fixture;
+
+use pool_fixture::test_pool;
+use schema_fixture::make_schema;
+
 use std::sync::Arc;
 
 use async_graphql::{futures_util::StreamExt, Request};
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use db::pool::create_pool;
 use db::repos::{ideas, runs};
 use domain::events::DomainEvent;
 use domain::idea::{Idea, IdeaStatus};
@@ -16,34 +30,10 @@ use engine::event_bus;
 use engine::lifecycle_reporter::LifecycleReporter;
 use engine::work_queue::WorkQueue;
 use graphql_server::schema::{
-    build_schema, build_schema_with_p046_config, build_schema_with_session_observability,
+    build_schema_with_p046_config, build_schema_with_session_observability,
     build_schema_with_session_observability_and_live_handle, AppSchema,
 };
 use graphql_server::types::session::{derive_scoped_ref_with_salt, P046Config, P046LiveCredential};
-
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
-
-fn make_schema(pool: sqlx::SqlitePool) -> AppSchema {
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events),
-    )
-}
 
 fn make_schema_with_p046(pool: sqlx::SqlitePool) -> AppSchema {
     let events = event_bus::new_bus(16);
@@ -125,6 +115,12 @@ fn fixed_time(offset_seconds: i64) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).single().unwrap() + Duration::seconds(offset_seconds)
 }
 
+async fn session_pool(run_id: &str) -> sqlx::SqlitePool {
+    let pool = test_pool().await;
+    seed_run(&pool, run_id).await;
+    pool
+}
+
 async fn seed_run(pool: &sqlx::SqlitePool, run_id: &str) {
     let idea_id = IdeaId::new();
     ideas::insert(
@@ -154,36 +150,29 @@ async fn seed_run(pool: &sqlx::SqlitePool, run_id: &str) {
             workspace_root: "/tmp/ws".to_string(),
             artifact_root: "/tmp/artifacts".to_string(),
             started_at: fixed_time(0),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..test_records::run()
         },
     )
     .await
     .unwrap();
+}
+
+async fn insert_lineage(pool: &sqlx::SqlitePool, record: &SessionLineage) {
+    db::repos::sessions::insert_lineage(pool, record)
+        .await
+        .unwrap();
+}
+
+async fn insert_generation(pool: &sqlx::SqlitePool, record: &SessionGeneration) {
+    db::repos::sessions::insert_generation(pool, record)
+        .await
+        .unwrap();
+}
+
+async fn insert_event(pool: &sqlx::SqlitePool, record: &SessionEvent) {
+    db::repos::sessions::insert_event(pool, record)
+        .await
+        .unwrap();
 }
 
 fn lineage_fixture(
@@ -286,13 +275,9 @@ async fn root_field_names(schema: &AppSchema, root_field: &str) -> Vec<String> {
 
 // ── Authorization tests ────────────────────────────────────────────────────────
 
-#[tokio::test]
-async fn proposal_046_session_lineages_requires_operator_read() {
+async fn assert_operator_read_required(query: &str) {
     let pool = test_pool().await;
     let schema = make_schema_with_p046(pool);
-
-    let query =
-        r#"{ sessionLineages(runId: "00000000-0000-0000-0000-000000000001") { nodes { id } } }"#;
 
     // Observer must be forbidden
     let resp = schema
@@ -314,126 +299,45 @@ async fn proposal_046_session_lineages_requires_operator_read() {
 }
 
 #[tokio::test]
+async fn proposal_046_session_lineages_requires_operator_read() {
+    assert_operator_read_required(
+        r#"{ sessionLineages(runId: "00000000-0000-0000-0000-000000000001") { nodes { id } } }"#,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn proposal_046_session_lineage_requires_operator_read() {
-    let pool = test_pool().await;
-    let schema = make_schema_with_p046(pool);
-
-    let query = r#"{ sessionLineage(id: "00000000-0000-0000-0000-000000000001") { id } }"#;
-
-    let resp = schema
-        .execute(Request::new(query).data(observer_principal()))
-        .await;
-    assert!(
-        resp.errors.iter().any(|e| e.message == "forbidden"),
-        "expected forbidden for observer, got {:?}",
-        resp.errors
-    );
-
-    let resp = schema.execute(Request::new(query)).await;
-    assert!(
-        resp.errors.iter().any(|e| e.message == "unauthorized"),
-        "expected unauthorized for missing principal, got {:?}",
-        resp.errors
-    );
+    assert_operator_read_required(
+        r#"{ sessionLineage(id: "00000000-0000-0000-0000-000000000001") { id } }"#,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn proposal_046_session_generations_requires_operator_read() {
-    let pool = test_pool().await;
-    let schema = make_schema_with_p046(pool);
-
-    let query = r#"{ sessionGenerations(lineageId: "00000000-0000-0000-0000-000000000001") { nodes { id } } }"#;
-
-    let resp = schema
-        .execute(Request::new(query).data(observer_principal()))
-        .await;
-    assert!(
-        resp.errors.iter().any(|e| e.message == "forbidden"),
-        "expected forbidden for observer, got {:?}",
-        resp.errors
-    );
-
-    let resp = schema.execute(Request::new(query)).await;
-    assert!(
-        resp.errors.iter().any(|e| e.message == "unauthorized"),
-        "expected unauthorized for missing principal, got {:?}",
-        resp.errors
-    );
+    assert_operator_read_required(r#"{ sessionGenerations(lineageId: "00000000-0000-0000-0000-000000000001") { nodes { id } } }"#).await;
 }
 
 #[tokio::test]
 async fn proposal_046_session_events_requires_operator_read() {
-    let pool = test_pool().await;
-    let schema = make_schema_with_p046(pool);
-
-    let query =
-        r#"{ sessionEvents(lineageId: "00000000-0000-0000-0000-000000000001") { nodes { id } } }"#;
-
-    let resp = schema
-        .execute(Request::new(query).data(observer_principal()))
-        .await;
-    assert!(
-        resp.errors.iter().any(|e| e.message == "forbidden"),
-        "expected forbidden for observer, got {:?}",
-        resp.errors
-    );
-
-    let resp = schema.execute(Request::new(query)).await;
-    assert!(
-        resp.errors.iter().any(|e| e.message == "unauthorized"),
-        "expected unauthorized for missing principal, got {:?}",
-        resp.errors
-    );
+    assert_operator_read_required(
+        r#"{ sessionEvents(lineageId: "00000000-0000-0000-0000-000000000001") { nodes { id } } }"#,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn proposal_046_session_kpi_summary_requires_operator_read() {
-    let pool = test_pool().await;
-    let schema = make_schema_with_p046(pool);
-
-    let query =
-        r#"{ sessionKpiSummary(runId: "00000000-0000-0000-0000-000000000001") { lineageCount } }"#;
-
-    let resp = schema
-        .execute(Request::new(query).data(observer_principal()))
-        .await;
-    assert!(
-        resp.errors.iter().any(|e| e.message == "forbidden"),
-        "expected forbidden for observer, got {:?}",
-        resp.errors
-    );
-
-    let resp = schema.execute(Request::new(query)).await;
-    assert!(
-        resp.errors.iter().any(|e| e.message == "unauthorized"),
-        "expected unauthorized for missing principal, got {:?}",
-        resp.errors
-    );
+    assert_operator_read_required(
+        r#"{ sessionKpiSummary(runId: "00000000-0000-0000-0000-000000000001") { lineageCount } }"#,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn proposal_046_session_health_requires_operator_read() {
-    let pool = test_pool().await;
-    let schema = make_schema_with_p046(pool);
-
-    let _query = r#"{ sessionHealth(runId: "00000000-0000-0000-0000-000000000001") { state reasonCode: thresholds_version } }"#;
-    let query_valid = r#"{ sessionHealth(runId: "00000000-0000-0000-0000-000000000001") { state thresholdsVersion } }"#;
-
-    let resp = schema
-        .execute(Request::new(query_valid).data(observer_principal()))
-        .await;
-    assert!(
-        resp.errors.iter().any(|e| e.message == "forbidden"),
-        "expected forbidden for observer, got {:?}",
-        resp.errors
-    );
-
-    let resp = schema.execute(Request::new(query_valid)).await;
-    assert!(
-        resp.errors.iter().any(|e| e.message == "unauthorized"),
-        "expected unauthorized for missing principal, got {:?}",
-        resp.errors
-    );
+    assert_operator_read_required(r#"{ sessionHealth(runId: "00000000-0000-0000-0000-000000000001") { state thresholdsVersion } }"#).await;
 }
 
 #[tokio::test]
@@ -499,9 +403,7 @@ async fn proposal_046_schema_fields_present_by_default() {
     );
 
     let capability_query = r#"{ sessionObservabilityAvailable }"#;
-    let resp = schema
-        .execute(Request::new(capability_query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, capability_query).await;
     assert!(
         resp.errors.is_empty(),
         "default P046 capability probe must execute without schema errors; errors={:?}",
@@ -523,9 +425,7 @@ async fn proposal_046_schema_fields_absent_when_explicitly_disabled() {
 
     let lineages_query =
         r#"{ sessionLineages(runId: "00000000-0000-0000-0000-000000000001") { nodes { id } } }"#;
-    let resp = schema
-        .execute(Request::new(lineages_query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, lineages_query).await;
     let field_absent = !fields.iter().any(|name| name == "sessionLineages");
     let disabled_or_validation_error = resp
         .errors
@@ -571,9 +471,7 @@ async fn proposal_046_pagination_rejects_above_max_first() {
 
     // sessionLineages max is 500; 501 must fail before DB access
     let query = r#"{ sessionLineages(runId: "00000000-0000-0000-0000-000000000001", first: 501) { nodes { id } } }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors
             .iter()
@@ -584,9 +482,7 @@ async fn proposal_046_pagination_rejects_above_max_first() {
 
     // sessionEvents max is 1000; 1001 must fail
     let query = r#"{ sessionEvents(lineageId: "00000000-0000-0000-0000-000000000001", first: 1001) { nodes { id } } }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors
             .iter()
@@ -614,9 +510,7 @@ async fn proposal_046_session_health_empty_run_returns_unknown() {
       }
     }"#;
 
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "session_health must not error for empty run: {:?}",
@@ -667,9 +561,7 @@ async fn proposal_046_session_kpi_summary_empty_run_returns_zeros() {
       }
     }"#;
 
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "kpi summary must not error for empty run: {:?}",
@@ -685,27 +577,23 @@ async fn proposal_046_session_kpi_summary_empty_run_returns_zeros() {
 
 #[tokio::test]
 async fn proposal_046_session_lineages_use_stable_order_and_cursor() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000461";
-    seed_run(&pool, run_id).await;
-    db::repos::sessions::insert_lineage(
+    let pool = session_pool(run_id).await;
+    insert_lineage(
         &pool,
         &lineage_fixture("lineage-c", run_id, "agent-b", "lineage-a", 1),
     )
-    .await
-    .unwrap();
-    db::repos::sessions::insert_lineage(
+    .await;
+    insert_lineage(
         &pool,
         &lineage_fixture("lineage-b", run_id, "agent-a", "lineage-b", 2),
     )
-    .await
-    .unwrap();
-    db::repos::sessions::insert_lineage(
+    .await;
+    insert_lineage(
         &pool,
         &lineage_fixture("lineage-a", run_id, "agent-a", "lineage-a", 3),
     )
-    .await
-    .unwrap();
+    .await;
 
     let schema = make_schema_with_p046(pool);
     let query = format!(
@@ -716,9 +604,7 @@ async fn proposal_046_session_lineages_use_stable_order_and_cursor() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "lineage page failed: {:?}",
@@ -749,9 +635,7 @@ async fn proposal_046_session_lineages_use_stable_order_and_cursor() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "lineage next page failed: {:?}",
@@ -770,19 +654,15 @@ async fn proposal_046_session_lineages_use_stable_order_and_cursor() {
 
 #[tokio::test]
 async fn proposal_046_session_generation_replaces_sensitive_fields() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000462";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
     let lineage = lineage_fixture("sensitive-lineage", run_id, "agent-a", "lineage-a", 1);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
-    db::repos::sessions::insert_generation(
+    insert_lineage(&pool, &lineage).await;
+    insert_generation(
         &pool,
         &generation_fixture("sensitive-generation", &lineage.id, 1, 2),
     )
-    .await
-    .unwrap();
+    .await;
 
     let schema = make_schema_with_p046(pool);
     let query = r#"{
@@ -797,9 +677,7 @@ async fn proposal_046_session_generation_replaces_sensitive_fields() {
         }
       }
     }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "generation query failed: {:?}",
@@ -842,20 +720,16 @@ async fn proposal_046_session_generation_replaces_sensitive_fields() {
 
 #[tokio::test]
 async fn proposal_046_session_event_details_are_default_deny_redacted() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000463";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
     let lineage = lineage_fixture("redaction-lineage", run_id, "agent-a", "lineage-a", 1);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
-    db::repos::sessions::insert_generation(
+    insert_lineage(&pool, &lineage).await;
+    insert_generation(
         &pool,
         &generation_fixture("redaction-generation", &lineage.id, 1, 2),
     )
-    .await
-    .unwrap();
-    db::repos::sessions::insert_event(
+    .await;
+    insert_event(
         &pool,
         &event_fixture(
             "safe-event",
@@ -872,9 +746,8 @@ async fn proposal_046_session_event_details_are_default_deny_redacted() {
             ),
         ),
     )
-    .await
-    .unwrap();
-    db::repos::sessions::insert_event(
+    .await;
+    insert_event(
         &pool,
         &event_fixture(
             "unsafe-event",
@@ -890,9 +763,8 @@ async fn proposal_046_session_event_details_are_default_deny_redacted() {
             ),
         ),
     )
-    .await
-    .unwrap();
-    db::repos::sessions::insert_event(
+    .await;
+    insert_event(
         &pool,
         &event_fixture(
             "unknown-schema-event",
@@ -908,9 +780,8 @@ async fn proposal_046_session_event_details_are_default_deny_redacted() {
             ),
         ),
     )
-    .await
-    .unwrap();
-    db::repos::sessions::insert_event(
+    .await;
+    insert_event(
         &pool,
         &event_fixture(
             "missing-schema-event",
@@ -926,8 +797,7 @@ async fn proposal_046_session_event_details_are_default_deny_redacted() {
             ),
         ),
     )
-    .await
-    .unwrap();
+    .await;
 
     let schema = make_schema_with_p046(pool);
     // detailsJsonRedacted is a typed object (GqlSessionEventDetailsRedacted), not a scalar.
@@ -941,9 +811,7 @@ async fn proposal_046_session_event_details_are_default_deny_redacted() {
         }
       }
     }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "events query failed: {:?}",
@@ -1028,9 +896,7 @@ async fn proposal_046_invalid_cursor_returns_sanitized_error() {
     ];
 
     for query in cases {
-        let resp = schema
-            .execute(Request::new(query).data(operator_principal()))
-            .await;
+        let resp = operator_request(&schema, query).await;
         assert!(
             resp.errors.iter().any(|e| e.message == "invalid cursor"),
             "malformed cursor must return 'invalid cursor' error for query {query}; got: {:?}",
@@ -1045,9 +911,7 @@ async fn proposal_046_invalid_cursor_returns_sanitized_error() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.iter().any(|e| e.message == "invalid cursor"),
         "structurally valid cursor with malformed timestamp must return sanitized invalid cursor; got: {:?}",
@@ -1064,9 +928,7 @@ async fn proposal_046_invalid_cursor_returns_sanitized_error() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.iter().any(|e| e.message == "invalid cursor"),
         "wrong-type cursor must return sanitized invalid cursor; got: {:?}",
@@ -1093,21 +955,16 @@ async fn proposal_046_subscription_field_present_when_enabled() {
 
 #[tokio::test]
 async fn proposal_046_health_stale_active_generation() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000470";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("health-stale-lineage", run_id, "agent-a", "lineage-a", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
 
     // Generation with last_activity_at over 15 minutes ago (stale)
     let mut gen = generation_fixture("health-stale-gen", &lineage.id, 1, 0);
     gen.last_activity_at = Some(fixed_time(-1800)); // 30 minutes ago
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen).await;
     db::repos::sessions::set_active_generation(&pool, &lineage.id, Some(&gen.id))
         .await
         .unwrap();
@@ -1121,9 +978,7 @@ async fn proposal_046_health_stale_active_generation() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "health query failed: {:?}",
@@ -1149,9 +1004,8 @@ async fn proposal_046_health_stale_active_generation() {
 
 #[tokio::test]
 async fn proposal_046_health_evaluates_beyond_legacy_lineage_cap() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000477";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     for idx in 0..257 {
         let lineage_id = format!("health-cap-lineage-{idx:03}");
@@ -1167,12 +1021,8 @@ async fn proposal_046_health_evaluates_beyond_legacy_lineage_cap() {
         if idx == 256 {
             generation.last_activity_at = Some(fixed_time(-1800));
         }
-        db::repos::sessions::insert_lineage(&pool, &lineage)
-            .await
-            .unwrap();
-        db::repos::sessions::insert_generation(&pool, &generation)
-            .await
-            .unwrap();
+        insert_lineage(&pool, &lineage).await;
+        insert_generation(&pool, &generation).await;
         db::repos::sessions::set_active_generation(&pool, &lineage.id, Some(&generation.id))
             .await
             .unwrap();
@@ -1187,9 +1037,7 @@ async fn proposal_046_health_evaluates_beyond_legacy_lineage_cap() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "health query failed: {:?}",
@@ -1211,14 +1059,11 @@ async fn proposal_046_health_evaluates_beyond_legacy_lineage_cap() {
 
 #[tokio::test]
 async fn proposal_046_health_context_window_pressure() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000471";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("health-ctx-lineage", run_id, "agent-a", "lineage-a", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
 
     // Generation at 90% context window pressure
     let mut gen = generation_fixture("health-ctx-gen", &lineage.id, 1, 0);
@@ -1226,9 +1071,7 @@ async fn proposal_046_health_context_window_pressure() {
     gen.latest_cached_input_tokens = Some(500);
     gen.latest_output_tokens = Some(400); // 500+400 = 900/1000 = 90%
     gen.last_activity_at = Some(fixed_time(-10)); // recent, not stale
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen).await;
     db::repos::sessions::set_active_generation(&pool, &lineage.id, Some(&gen.id))
         .await
         .unwrap();
@@ -1241,9 +1084,7 @@ async fn proposal_046_health_context_window_pressure() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "health query failed: {:?}",
@@ -1266,23 +1107,18 @@ async fn proposal_046_health_context_window_pressure() {
 
 #[tokio::test]
 async fn proposal_046_health_repeated_operator_reset() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000472";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("health-reset-lineage", run_id, "agent-a", "lineage-a", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
     let gen = generation_fixture("health-reset-gen", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen).await;
 
     // Two operator reset events within 30 minutes (use current time so they're in the window)
     let now = Utc::now();
     for i in 0..2u32 {
-        db::repos::sessions::insert_event(
+        insert_event(
             &pool,
             &SessionEvent {
                 id: format!("reset-ev-{i}"),
@@ -1293,8 +1129,7 @@ async fn proposal_046_health_repeated_operator_reset() {
                 details_json: None,
             },
         )
-        .await
-        .unwrap();
+        .await;
     }
 
     let schema = make_schema_with_p046(pool);
@@ -1305,9 +1140,7 @@ async fn proposal_046_health_repeated_operator_reset() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "health query failed: {:?}",
@@ -1330,23 +1163,18 @@ async fn proposal_046_health_repeated_operator_reset() {
 
 #[tokio::test]
 async fn proposal_046_health_repair_failure_recent() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000473";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("health-repair-lineage", run_id, "agent-a", "lineage-a", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
     let gen = generation_fixture("health-repair-gen", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen).await;
 
     // Two repair failure events within 30 minutes (use current time so they're in the window)
     let now = Utc::now();
     for i in 0..2u32 {
-        db::repos::sessions::insert_event(
+        insert_event(
             &pool,
             &SessionEvent {
                 id: format!("repair-fail-ev-{i}"),
@@ -1357,8 +1185,7 @@ async fn proposal_046_health_repair_failure_recent() {
                 details_json: None,
             },
         )
-        .await
-        .unwrap();
+        .await;
     }
 
     let schema = make_schema_with_p046(pool);
@@ -1369,9 +1196,7 @@ async fn proposal_046_health_repair_failure_recent() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "health query failed: {:?}",
@@ -1394,21 +1219,16 @@ async fn proposal_046_health_repair_failure_recent() {
 
 #[tokio::test]
 async fn proposal_046_health_invalidated_active_generation() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000474";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("health-inv-lineage", run_id, "agent-a", "lineage-a", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
 
     // Insert an INVALIDATED generation and set it as the active_generation_id.
     let mut gen = generation_fixture("health-inv-gen", &lineage.id, 1, 0);
     gen.status = SessionGenerationStatus::Invalidated;
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen).await;
     db::repos::sessions::set_active_generation(&pool, &lineage.id, Some(&gen.id))
         .await
         .unwrap();
@@ -1421,9 +1241,7 @@ async fn proposal_046_health_invalidated_active_generation() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "health query failed: {:?}",
@@ -1446,35 +1264,25 @@ async fn proposal_046_health_invalidated_active_generation() {
 
 #[tokio::test]
 async fn proposal_046_session_events_cross_lineage_generation_returns_empty() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000475";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage_a = lineage_fixture("cross-lineage-a", run_id, "agent-a", "lineage-a", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage_a)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage_a).await;
     let lineage_b = lineage_fixture("cross-lineage-b", run_id, "agent-b", "lineage-b", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage_b)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage_b).await;
 
     let gen_a = generation_fixture("cross-gen-a", &lineage_a.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen_a)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen_a).await;
     let gen_b = generation_fixture("cross-gen-b", &lineage_b.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen_b)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen_b).await;
 
     // Insert event for lineage_a / gen_a
-    db::repos::sessions::insert_event(
+    insert_event(
         &pool,
         &event_fixture("cross-event-a", &lineage_a.id, &gen_a.id, 1, None),
     )
-    .await
-    .unwrap();
+    .await;
 
     let schema = make_schema_with_p046(pool);
     // Query sessionEvents with lineage_a but generation from lineage_b — must return empty
@@ -1487,9 +1295,7 @@ async fn proposal_046_session_events_cross_lineage_generation_returns_empty() {
         }}"#,
         lineage_a.id, gen_b.id
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "cross-lineage query must not error: {:?}",
@@ -1509,22 +1315,17 @@ async fn proposal_046_session_events_cross_lineage_generation_returns_empty() {
 
 #[tokio::test]
 async fn proposal_046_kpi_summary_event_counts() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000476";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("kpi-event-lineage", run_id, "agent-a", "lineage-a", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
     let gen = generation_fixture("kpi-event-gen", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen).await;
 
     // Insert 2 reuse events and 1 operator reset event
     for i in 0..2u32 {
-        db::repos::sessions::insert_event(
+        insert_event(
             &pool,
             &SessionEvent {
                 id: format!("kpi-reuse-{i}"),
@@ -1535,10 +1336,9 @@ async fn proposal_046_kpi_summary_event_counts() {
                 details_json: None,
             },
         )
-        .await
-        .unwrap();
+        .await;
     }
-    db::repos::sessions::insert_event(
+    insert_event(
         &pool,
         &SessionEvent {
             id: "kpi-reset-1".to_string(),
@@ -1549,8 +1349,7 @@ async fn proposal_046_kpi_summary_event_counts() {
             details_json: None,
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let schema = make_schema_with_p046(pool);
     let query = format!(
@@ -1561,9 +1360,7 @@ async fn proposal_046_kpi_summary_event_counts() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "kpi query failed: {:?}",
@@ -1624,19 +1421,14 @@ async fn proposal_046_subscription_run_id_filter_emits_only_matching_run() {
 
     // Seed session data for run_a so the subscription can fetch the event.
     let lineage = lineage_fixture("filter-lineage", run_id_a, "agent-a", "lineage-key-a", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
     let gen = generation_fixture("filter-gen", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
-    db::repos::sessions::insert_event(
+    insert_generation(&pool, &gen).await;
+    insert_event(
         &pool,
         &event_fixture("filter-ev-1", &lineage.id, &gen.id, 0, None),
     )
-    .await
-    .unwrap();
+    .await;
 
     let (schema, events) = make_schema_with_p046_and_events(pool.clone());
 
@@ -1689,9 +1481,8 @@ async fn proposal_046_subscription_run_id_filter_emits_only_matching_run() {
 
 #[tokio::test]
 async fn proposal_046_subscription_stops_on_authorization_recheck_failure() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000503";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let (schema, events) = make_schema_with_p046_and_events(pool.clone());
 
@@ -1762,25 +1553,19 @@ fn make_schema_with_p046_small_bus(
 
 #[tokio::test]
 async fn proposal_046_subscription_resync_on_broadcast_lag() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000511";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("lag-lineage", run_id, "agent-a", "lineage-lag", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
     let gen = generation_fixture("lag-gen", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen).await;
     // Seed one event so the subscription has something to resolve on normal payloads.
-    db::repos::sessions::insert_event(
+    insert_event(
         &pool,
         &event_fixture("lag-ev-1", &lineage.id, &gen.id, 0, None),
     )
-    .await
-    .unwrap();
+    .await;
 
     let (schema, events) = make_schema_with_p046_small_bus(pool.clone());
 
@@ -1845,25 +1630,19 @@ async fn proposal_046_subscription_resync_on_broadcast_lag() {
 
 #[tokio::test]
 async fn proposal_046_subscription_eventid_dedup_skips_repeated_event() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000512";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("dedup-lineage", run_id, "agent-a", "lineage-dedup", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
     let gen = generation_fixture("dedup-gen", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen).await;
     // Seed first event.
-    db::repos::sessions::insert_event(
+    insert_event(
         &pool,
         &event_fixture("dedup-ev-1", &lineage.id, &gen.id, 0, None),
     )
-    .await
-    .unwrap();
+    .await;
 
     let (schema, events) = make_schema_with_p046_and_events(pool.clone());
 
@@ -1913,12 +1692,11 @@ async fn proposal_046_subscription_eventid_dedup_skips_repeated_event() {
     );
 
     // Insert a new event; now the next notification must resume with the new eventId.
-    db::repos::sessions::insert_event(
+    insert_event(
         &pool,
         &event_fixture("dedup-ev-2", &lineage.id, &gen.id, 10, None),
     )
-    .await
-    .unwrap();
+    .await;
     let _ = events.send(DomainEvent::SessionEventRecorded {
         run_id: run_id_parsed,
     });
@@ -2037,18 +1815,13 @@ fn make_schema_with_tiny_channel(
 
 #[tokio::test]
 async fn proposal_046_subscription_slow_consumer_disconnect_on_3_consecutive_failures() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000601";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("slow-consumer-lineage", run_id, "agent-a", "lineage-sl", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
     let gen = generation_fixture("slow-consumer-gen", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen).await;
 
     let events_bus = event_bus::new_bus(128);
     let schema = make_schema_with_tiny_channel(pool.clone(), events_bus.clone());
@@ -2077,9 +1850,7 @@ async fn proposal_046_subscription_slow_consumer_disconnect_on_3_consecutive_fai
                 i as i64,
                 None,
             );
-            db::repos::sessions::insert_event(&pool_clone, &ev)
-                .await
-                .unwrap();
+            insert_event(&pool_clone, &ev).await;
             let _ = events_clone.send(DomainEvent::SessionEventRecorded {
                 run_id: run_id_parsed,
             });
@@ -2152,9 +1923,7 @@ async fn proposal_046_connection_types_have_required_fields() {
         fields { name type { kind name ofType { kind name } } }
       }
     }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "introspection failed: {:?}",
@@ -2193,9 +1962,7 @@ async fn proposal_046_connection_types_have_required_fields() {
         }
       }
     }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "PageInfo introspection failed: {:?}",
@@ -2260,9 +2027,7 @@ async fn proposal_046_connection_types_have_required_fields() {
         }
       }
     }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "SessionLineageEdge introspection failed: {:?}",
@@ -2303,9 +2068,8 @@ async fn proposal_046_session_health_returns_unknown_for_run_without_session_dat
     // Re-use the existing no_session_data fixture but verify the transient error path
     // is distinct — health returns UNKNOWN with no_session_data for empty runs,
     // not an error. This confirms the run-scoped path is correct.
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000602";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
     let schema = make_schema_with_p046(pool);
 
     let query = format!(
@@ -2316,9 +2080,7 @@ async fn proposal_046_session_health_returns_unknown_for_run_without_session_dat
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "sessionHealth must not error: {:?}",
@@ -2348,9 +2110,8 @@ async fn proposal_046_session_health_returns_unknown_for_run_without_session_dat
 
 #[tokio::test]
 async fn proposal_046_metrics_bounded_labels_incremented_on_query() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000701";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
     let schema = make_schema_with_p046(pool);
 
     // Record baseline so earlier tests' increments don't interfere.
@@ -2366,9 +2127,7 @@ async fn proposal_046_metrics_bounded_labels_incremented_on_query() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "queries must succeed: {:?}",
@@ -2405,9 +2164,8 @@ async fn proposal_046_metrics_reset_mutation_guard_incremented_on_schema_build()
 
 #[tokio::test]
 async fn proposal_046_metrics_health_warning_total_incremented() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000702";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
     // Empty run → no_session_data warning → health_warning_total must increment.
     let schema = make_schema_with_p046(pool);
 
@@ -2415,9 +2173,7 @@ async fn proposal_046_metrics_health_warning_total_incremented() {
 
     let query =
         format!(r#"{{ sessionHealth(runId: "{run_id}") {{ state warnings {{ reasonCode }} }} }}"#);
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "sessionHealth must succeed: {:?}",
@@ -2471,9 +2227,7 @@ async fn proposal_046_generation_and_event_connection_types_have_required_fields
         fields { name type { kind name ofType { kind name } } }
       }
     }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "SessionGenerationConnection introspection failed: {:?}",
@@ -2508,9 +2262,7 @@ async fn proposal_046_generation_and_event_connection_types_have_required_fields
         fields { name type { kind name ofType { kind name } } }
       }
     }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "SessionGenerationEdge introspection failed: {:?}",
@@ -2545,9 +2297,7 @@ async fn proposal_046_generation_and_event_connection_types_have_required_fields
         fields { name type { kind name ofType { kind name } } }
       }
     }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "SessionEventConnection introspection failed: {:?}",
@@ -2582,9 +2332,7 @@ async fn proposal_046_generation_and_event_connection_types_have_required_fields
         fields { name type { kind name ofType { kind name } } }
       }
     }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "SessionEventEdge introspection failed: {:?}",
@@ -2616,19 +2364,16 @@ async fn proposal_046_redaction_unknown_event_type_is_fail_closed() {
     let run_id = "00000000-0000-0000-0000-000000000703";
     let lineage_id = "lin-redact-unk-001";
     seed_run(&pool, run_id).await;
-    db::repos::sessions::insert_lineage(
+    insert_lineage(
         &pool,
         &lineage_fixture(lineage_id, run_id, "agent-a", "lineage-unk", 0),
     )
-    .await
-    .unwrap();
+    .await;
 
     // Seed a "Compacted" event type which maps to UNKNOWN_EVENT_SHAPE
     let gen_id = "gen-redact-unk-001";
-    db::repos::sessions::insert_generation(&pool, &generation_fixture(gen_id, lineage_id, 1, 0))
-        .await
-        .unwrap();
-    db::repos::sessions::insert_event(
+    insert_generation(&pool, &generation_fixture(gen_id, lineage_id, 1, 0)).await;
+    insert_event(
         &pool,
         &SessionEvent {
             id: "evt-unk-001".to_string(),
@@ -2645,8 +2390,7 @@ async fn proposal_046_redaction_unknown_event_type_is_fail_closed() {
             ),
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let schema = make_schema_with_p046(pool);
     let query = format!(
@@ -2661,9 +2405,7 @@ async fn proposal_046_redaction_unknown_event_type_is_fail_closed() {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "sessionEvents must not error: {:?}",
@@ -2692,9 +2434,8 @@ async fn proposal_046_redaction_unknown_event_type_is_fail_closed() {
 
 #[tokio::test]
 async fn proposal_046_subscription_graceful_shutdown_emits_resync() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000801";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
     let (schema, _events) = make_schema_with_p046_and_events(pool);
 
     // Shutdown signal: dropping shutdown_tx triggers rx.changed() in the subscription task,
@@ -2755,15 +2496,12 @@ async fn proposal_046_emit_lag_metric_is_recorded_on_subscription_delivery() {
     let lineage_id = "lin-lag-test-001";
     let gen_id = "gen-lag-test-001";
     seed_run(&pool, run_id).await;
-    db::repos::sessions::insert_lineage(
+    insert_lineage(
         &pool,
         &lineage_fixture(lineage_id, run_id, "agent-a", "lineage-lag-metric", 0),
     )
-    .await
-    .unwrap();
-    db::repos::sessions::insert_generation(&pool, &generation_fixture(gen_id, lineage_id, 1, 0))
-        .await
-        .unwrap();
+    .await;
+    insert_generation(&pool, &generation_fixture(gen_id, lineage_id, 1, 0)).await;
 
     let (schema, events) = make_schema_with_p046_and_events(pool.clone());
 
@@ -2775,16 +2513,14 @@ async fn proposal_046_emit_lag_metric_is_recorded_on_subscription_delivery() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     // Seed an actual event row so the DB lookup finds something.
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO session_events (id, lineage_id, generation_id, event_type, recorded_at) \
          VALUES (?1, ?2, ?3, 'created', datetime('now'))",
-    )
-    .bind("evt-lag-001")
-    .bind(lineage_id)
-    .bind(gen_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+        "evt-lag-001",
+        lineage_id,
+        gen_id,
+    );
 
     // Emit a session event to trigger a subscription delivery.
     let run_id_parsed: RunId = run_id.parse().unwrap();
@@ -2830,9 +2566,7 @@ async fn proposal_046_session_end_reason_is_graphql_enum() {
         enumValues { name }
       }
     }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "SessionEndReason introspection failed: {:?}",
@@ -3113,25 +2847,19 @@ async fn proposal_046_typed_details_credential_value_omitted_silently() {
 
 #[tokio::test]
 async fn proposal_046_subscription_lag_resync_stops_on_auth_revocation() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000601";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     // Seed data so the subscription has a valid run to subscribe to.
     let lineage = lineage_fixture("lag-rev-lineage", run_id, "agent-a", "lineage-lag-rev", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
     let gen = generation_fixture("lag-rev-gen", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
-    db::repos::sessions::insert_event(
+    insert_generation(&pool, &gen).await;
+    insert_event(
         &pool,
         &event_fixture("lag-rev-ev-1", &lineage.id, &gen.id, 0, None),
     )
-    .await
-    .unwrap();
+    .await;
 
     // Small bus: capacity=2 ensures the subscriber falls Lagged after 3 publishes.
     let (schema, events) = make_schema_with_p046_small_bus(pool.clone());
@@ -3189,9 +2917,8 @@ async fn proposal_046_subscription_lag_resync_stops_on_auth_revocation() {
 
 #[tokio::test]
 async fn proposal_046_subscription_closed_resync_stops_on_auth_revocation() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000602";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let schema = make_schema_with_p046(pool.clone());
 
@@ -3297,9 +3024,7 @@ async fn proposal_046_session_lineages_returns_not_found_for_absent_run() {
 
     let query =
         r#"{ sessionLineages(runId: "00000000-0000-0000-0000-999999999999") { nodes { id } } }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.iter().any(|e| e.message == "not found"),
         "operator accessing absent run must get not found, got {:?}",
@@ -3314,9 +3039,7 @@ async fn proposal_046_session_kpi_returns_not_found_for_absent_run() {
 
     let query =
         r#"{ sessionKpiSummary(runId: "00000000-0000-0000-0000-999999999999") { lineageCount } }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.iter().any(|e| e.message == "not found"),
         "operator accessing absent run must get not found, got {:?}",
@@ -3330,9 +3053,7 @@ async fn proposal_046_session_health_returns_not_found_for_absent_run() {
     let schema = make_schema_with_p046(pool);
 
     let query = r#"{ sessionHealth(runId: "00000000-0000-0000-0000-999999999999") { state } }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.iter().any(|e| e.message == "not found"),
         "operator accessing absent run must get not found, got {:?}",
@@ -3353,27 +3074,21 @@ async fn proposal_046_session_health_orphan_probe_is_run_scoped() {
     seed_run(&pool, run_id_b).await;
 
     let lineage_a = lineage_fixture("orphan-lineage-a", run_id_a, "agent-a", "lineage-key-a", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage_a)
-        .await
-        .unwrap();
-    db::repos::sessions::insert_generation(
+    insert_lineage(&pool, &lineage_a).await;
+    insert_generation(
         &pool,
         &generation_fixture("orphan-gen-a", &lineage_a.id, 1, 0),
     )
-    .await
-    .unwrap();
+    .await;
 
     // Seed run_b's lineage and generation — both exist, no global orphans.
     let lineage_b = lineage_fixture("orphan-lineage-b", run_id_b, "agent-b", "lineage-key-b", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage_b)
-        .await
-        .unwrap();
-    db::repos::sessions::insert_generation(
+    insert_lineage(&pool, &lineage_b).await;
+    insert_generation(
         &pool,
         &generation_fixture("orphan-gen-b", &lineage_b.id, 1, 0),
     )
-    .await
-    .unwrap();
+    .await;
 
     let schema = make_schema_with_p046(pool);
 
@@ -3382,9 +3097,7 @@ async fn proposal_046_session_health_orphan_probe_is_run_scoped() {
     let query_a = format!(
         r#"{{ sessionHealth(runId: "{run_id_a}") {{ state warnings {{ reasonCode }} }} }}"#
     );
-    let resp = schema
-        .execute(Request::new(query_a).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query_a).await;
     assert!(
         resp.errors.is_empty(),
         "sessionHealth must not error: {:?}",
@@ -3484,25 +3197,19 @@ async fn proposal_046_redaction_accepts_safe_code_values() {
 
 #[tokio::test]
 async fn proposal_046_subscription_live_revocation_stops_emissions() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000700";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     // Seed session data so latest_session_event_for_run returns Some (required for emission).
     let lineage = lineage_fixture("rev-live-lineage", run_id, "agent-a", "rev-live-family", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
     let gen = generation_fixture("rev-live-gen", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
-    db::repos::sessions::insert_event(
+    insert_generation(&pool, &gen).await;
+    insert_event(
         &pool,
         &event_fixture("rev-live-ev-1", &lineage.id, &gen.id, 0, None),
     )
-    .await
-    .unwrap();
+    .await;
 
     let events = event_bus::new_bus(128);
     let handler = Arc::new(CommandHandler::new(
@@ -3576,24 +3283,18 @@ async fn proposal_046_subscription_live_revocation_stops_emissions() {
 
 #[tokio::test]
 async fn proposal_046_subscription_same_principal_token_rotation_stops_emissions() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000705";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("rotation-lineage", run_id, "agent-a", "rotation-family", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
     let gen = generation_fixture("rotation-gen", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
-    db::repos::sessions::insert_event(
+    insert_generation(&pool, &gen).await;
+    insert_event(
         &pool,
         &event_fixture("rotation-ev-1", &lineage.id, &gen.id, 0, None),
     )
-    .await
-    .unwrap();
+    .await;
 
     let events = event_bus::new_bus(128);
     let handler = Arc::new(CommandHandler::new(
@@ -3800,48 +3501,41 @@ async fn proposal_046_file_backed_principal_revocation_observed_by_live_handle()
 
 #[tokio::test]
 async fn proposal_046_health_generation_without_lineage_detected() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000701";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     // 1. Insert a stage_execution for this run.
     let stage_exec_id = "stage-exec-orphan-test";
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO stage_executions (id, run_id, stage_id, label, status, iteration,
            attempt_number, settlement_kind, started_at, completed_at)
            VALUES (?1, ?2, 'stage-1', 'stage-1', 'running', 0, 1, NULL, '2026-01-01T00:00:00Z', NULL)"#,
-    )
-    .bind(stage_exec_id)
-    .bind(run_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+        stage_exec_id,
+        run_id,
+    );
 
     // 2. Insert an agent_execution referencing the stage and an orphan lineage_id.
     let orphan_lineage_id = "orphan-lineage-id-health-test";
     let agent_exec_id = "agent-exec-orphan-test";
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO agent_executions
            (id, stage_execution_id, agent_id, provider, model, status, started_at,
             session_lineage_id, invocation_owner_key, session_reuse_scope)
            VALUES (?1, ?2, 'agent-a', 'codex', 'gpt-5', 'completed', '2026-01-01T00:00:00Z',
                    ?3, 'stage:test-key', 'run')"#,
-    )
-    .bind(agent_exec_id)
-    .bind(stage_exec_id)
-    .bind(orphan_lineage_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+        agent_exec_id,
+        stage_exec_id,
+        orphan_lineage_id,
+    );
 
     // 3. Insert a session_generation referencing the orphan lineage_id.
     //    There is NO session_lineage row for orphan_lineage_id — disable FK enforcement
     //    for this insert to simulate the integrity anomaly the health check must detect.
-    sqlx::query("PRAGMA foreign_keys = OFF")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
+    sqlite_fixture::execute!(&pool, "PRAGMA foreign_keys = OFF");
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO session_generations
            (id, lineage_id, generation, invocation_owner_key, provider_session_id,
             binding_fingerprint, working_directory, workspace_mode, runtime_provider, runtime_model,
@@ -3849,16 +3543,10 @@ async fn proposal_046_health_generation_without_lineage_detected() {
             created_at)
            VALUES (?1, ?2, 1, 'stage:test-key', NULL, 'bp-fingerprint', '/ws', 'worktree',
                    'codex', 'gpt-5', 'active', 0, 0, 0, 0, '2026-01-01T00:00:00Z')"#,
-    )
-    .bind("orphan-generation-id")
-    .bind(orphan_lineage_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .unwrap();
+        "orphan-generation-id",
+        orphan_lineage_id,
+    );
+    sqlite_fixture::execute!(&pool, "PRAGMA foreign_keys = ON");
 
     let schema = make_schema_with_p046(pool);
     let query = format!(
@@ -3895,25 +3583,19 @@ async fn proposal_046_health_generation_without_lineage_detected() {
 
 #[tokio::test]
 async fn proposal_046_subscription_fails_closed_on_auth_source_unavailable() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000801";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     // Seed session data so latest_session_event_for_run returns Some (allowing payload emission).
     let lineage = lineage_fixture("unavail-lineage", run_id, "agent-a", "unavail-key", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
     let gen = generation_fixture("unavail-gen", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
-    db::repos::sessions::insert_event(
+    insert_generation(&pool, &gen).await;
+    insert_event(
         &pool,
         &event_fixture("unavail-ev-1", &lineage.id, &gen.id, 1, None),
     )
-    .await
-    .unwrap();
+    .await;
 
     let events = event_bus::new_bus(128);
     let handler = Arc::new(CommandHandler::new(
@@ -4093,9 +3775,7 @@ async fn proposal_046_session_lineages_malformed_run_id_returns_invalid_argument
 
     // Deliberately non-UUID run_id should return invalid_argument, not not_found.
     let query = r#"{ sessionLineages(runId: "not-a-valid-uuid") { nodes { id } } }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.iter().any(|e| e.message == "invalid_argument"),
         "malformed run ID must return invalid_argument; got {:?}",
@@ -4113,21 +3793,16 @@ async fn proposal_046_session_lineages_malformed_run_id_returns_invalid_argument
 
 #[tokio::test]
 async fn proposal_046_lineage_health_state_is_warning_for_invalidated_active_gen() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000901";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("lineage-inv-active", run_id, "agent-a", "inv-active-key", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
 
     // Insert an INVALIDATED generation.
     let mut gen = generation_fixture("gen-inv", &lineage.id, 1, 0);
     gen.status = SessionGenerationStatus::Invalidated;
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen).await;
 
     // Point lineage to the invalidated generation as active.
     db::repos::sessions::set_active_generation(&pool, &lineage.id, Some(&gen.id))
@@ -4137,9 +3812,7 @@ async fn proposal_046_lineage_health_state_is_warning_for_invalidated_active_gen
     let schema = make_schema_with_p046(pool);
     let query =
         format!(r#"{{ sessionLineages(runId: "{run_id}") {{ nodes {{ id healthState }} }} }}"#);
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(resp.errors.is_empty(), "query failed: {:?}", resp.errors);
     let data = resp.data.into_json().unwrap();
     let nodes = data["sessionLineages"]["nodes"].as_array().unwrap();
@@ -4153,19 +3826,14 @@ async fn proposal_046_lineage_health_state_is_warning_for_invalidated_active_gen
 
 #[tokio::test]
 async fn proposal_046_lineage_health_state_is_healthy_for_active_gen() {
-    let pool = test_pool().await;
     let run_id = "00000000-0000-0000-0000-000000000902";
-    seed_run(&pool, run_id).await;
+    let pool = session_pool(run_id).await;
 
     let lineage = lineage_fixture("lineage-active-ok", run_id, "agent-a", "active-ok-key", 0);
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
+    insert_lineage(&pool, &lineage).await;
 
     let gen = generation_fixture("gen-active-ok", &lineage.id, 1, 0);
-    db::repos::sessions::insert_generation(&pool, &gen)
-        .await
-        .unwrap();
+    insert_generation(&pool, &gen).await;
 
     // Point lineage to the ACTIVE generation.
     db::repos::sessions::set_active_generation(&pool, &lineage.id, Some(&gen.id))
@@ -4175,9 +3843,7 @@ async fn proposal_046_lineage_health_state_is_healthy_for_active_gen() {
     let schema = make_schema_with_p046(pool);
     let query =
         format!(r#"{{ sessionLineages(runId: "{run_id}") {{ nodes {{ id healthState }} }} }}"#);
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(resp.errors.is_empty(), "query failed: {:?}", resp.errors);
     let data = resp.data.into_json().unwrap();
     let nodes = data["sessionLineages"]["nodes"].as_array().unwrap();
@@ -4210,9 +3876,7 @@ async fn proposal_046_sdl_first_argument_has_default_value_in_schema() {
             }
         }
     }"#;
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "introspection failed: {:?}",
@@ -4264,9 +3928,7 @@ async fn type_field_names(schema: &AppSchema, type_name: &str) -> Vec<String> {
           }}
         }}"#
     );
-    let resp = schema
-        .execute(Request::new(query).data(operator_principal()))
-        .await;
+    let resp = operator_request(&schema, query).await;
     assert!(
         resp.errors.is_empty(),
         "introspection failed: {:?}",

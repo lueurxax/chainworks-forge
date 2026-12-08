@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use sqlx::{Row, SqlitePool};
 
-use domain::ids::{ArtifactId, RunId, StageExecutionId};
+use domain::ids::{ArtifactId, RunId};
 use domain::validation::{ValidationFailureClass, ValidationFailureRecord};
 
 pub async fn insert(pool: &SqlitePool, record: &ValidationFailureRecord) -> Result<()> {
@@ -66,29 +66,6 @@ pub async fn list_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<Validat
     .fetch_all(pool)
     .await
     .context("list validation_failure_records by run")?;
-
-    rows.into_iter()
-        .map(|r| {
-            let raw: String = r.get("record_json");
-            serde_json::from_str(&raw).context("decode ValidationFailureRecord")
-        })
-        .collect()
-}
-
-pub async fn list_by_stage_execution(
-    pool: &SqlitePool,
-    stage_execution_id: StageExecutionId,
-) -> Result<Vec<ValidationFailureRecord>> {
-    let rows = sqlx::query(
-        r#"SELECT record_json
-           FROM validation_failure_records
-           WHERE stage_execution_id = ?1
-           ORDER BY timestamp ASC"#,
-    )
-    .bind(stage_execution_id.to_string())
-    .fetch_all(pool)
-    .await
-    .context("list validation_failure_records by stage_execution_id")?;
 
     rows.into_iter()
         .map(|r| {

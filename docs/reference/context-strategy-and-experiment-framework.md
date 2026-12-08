@@ -85,7 +85,7 @@ It extends the existing run/session KPI and lineage-report lane with normalized 
 
 ### Recommendation output remains shell-owned and reproducible
 
-`StrategyBadge`, comparison output, and recommendation surfaces extend the current run/report/comparison/recovery shell spine.
+Comparison output and recommendation surfaces extend the current run/report/comparison/recovery shell spine.
 
 Recommendation output is trustworthy only when emitted by that shell-owned lane and when it cites:
 
@@ -152,7 +152,6 @@ Important normalized signals include:
 The canonical operator-owned surfaces for this slice are:
 
 - run start / idea launch strategy selection,
-- `StrategyBadge` on run, report, comparison, and recovery surfaces,
 - report and comparison recommendation output,
 - and operator-promoted handoff artifacts inside current report/recovery ownership.
 

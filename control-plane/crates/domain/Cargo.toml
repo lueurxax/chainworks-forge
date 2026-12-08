@@ -11,3 +11,6 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde_json_canonicalizer = "=0.3.2"
 sha2 = "0.10"
 thiserror = { workspace = true }
+
+[dev-dependencies]
+frozen-fixtures = { path = "../../test-support/frozen-fixtures" }

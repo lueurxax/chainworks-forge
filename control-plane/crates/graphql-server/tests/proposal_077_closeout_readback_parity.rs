@@ -1,11 +1,8 @@
-use std::sync::Arc;
+#[path = "support/schema.rs"]
+mod schema_fixture;
+use schema_fixture::make_schema;
 
 use async_graphql::Request;
-use engine::command_handler::CommandHandler;
-use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
-use engine::work_queue::WorkQueue;
-use graphql_server::schema::build_schema;
 
 #[path = "../../../test-support/northbound/closeout.rs"]
 mod fixtures;
@@ -14,19 +11,7 @@ use fixtures::seed_run_with_closeout_summary;
 #[tokio::test]
 async fn graphql_run_detail_exposes_p077_documented_and_legacy_closeout_summary_names() {
     let (pool, run_id, fingerprint_hash) = seed_run_with_closeout_summary().await;
-    let events = event_bus::new_bus(16);
-    let handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        WorkQueue::new(pool.clone()),
-    ));
-    let schema = build_schema(
-        pool,
-        handler,
-        events.clone(),
-        auth::PrincipalTable::test_fixture(),
-        LifecycleReporter::new(15, "test-build", events.clone()),
-    );
+    let schema = make_schema(pool);
 
     let response = schema
         .execute(

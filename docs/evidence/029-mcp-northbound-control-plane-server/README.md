@@ -18,7 +18,7 @@ Current implementation and proof status for MCP + GraphQL bearer auth, caller-sc
 ./scripts/test-gate.sh proposal-029-mcp
 ```
 
-The gate enumerates a fixed inventory of 63 focused tests covering principal-table bootstrap, transport auth (MCP HTTP + stdio, GraphQL HTTP + WebSocket), capability filtering (tool list / call, resource list / read, including the Steward trio), command-journal caller metadata, the §8.1 redaction matrix (one test per decision), `journal_id` surfacing on MCP command tools and GraphQL mutation payload wrappers, the typed `DeliveryPreflight` object on blocked `startRun`, cross-surface parity, and dogfood `.mcp.json` / `CLAUDE.md` consistency. For each test the runner grep-checks for a `test <name>` line so that a rename, typo, or deletion fails the gate independently of the test body. A full `cargo test --workspace` regression runs as the final step.
+The gate uses its checked-in inventory of focused tests covering principal-table bootstrap, transport auth (MCP HTTP + stdio, GraphQL HTTP + WebSocket), capability filtering (tool list / call, resource list / read, including the Steward trio), command-journal caller metadata, the §8.1 redaction matrix (one test per decision), `journal_id` surfacing on MCP command tools and GraphQL mutation payload wrappers, the typed `DeliveryPreflight` object on blocked `startRun`, cross-surface parity, and dogfood `.mcp.json` / `CLAUDE.md` consistency. For each test the runner grep-checks for a `test <name>` line so that a rename, typo, or deletion fails the gate independently of the test body. A full `cargo test --workspace` regression runs as the final step.
 
 Gate ownership and inventory source of truth: [../../reference/test-gates.md](../../reference/test-gates.md).
 
@@ -27,9 +27,16 @@ Gate ownership and inventory source of truth: [../../reference/test-gates.md](..
 | Field | Value |
 |---|---|
 | Command | `./scripts/test-gate.sh proposal-029-mcp` |
-| Git HEAD | `3add7179d820a943745070a74e3f368a06fdf9ca` |
+| Recorded Git HEAD | `3add7179d820a943745070a74e3f368a06fdf9ca` |
 | Result | `==> Proposal 029-MCP control-plane gate passed` |
-| Log | [`gate-proposal-029-mcp.2026-04-18.clean.log`](gate-proposal-029-mcp.2026-04-18.clean.log) |
+| Log | [Archived 2026-04-18 gate log](https://github.com/lueurxax/chainworks-forge/blob/a17b1cd04ac38f46f61111c647911f03844b4a33/docs/evidence/029-mcp-northbound-control-plane-server/gate-proposal-029-mcp.2026-04-18.clean.log) |
+
+SHA-256 `0a6e32c9b092238492c3ed265fe515ce8ff8474319cafdd14cb54824447de338`. To read the original offline, run this from
+a repository checkout with the archive commit.
+
+```sh
+git show 'a17b1cd04ac38f46f61111c647911f03844b4a33:docs/evidence/029-mcp-northbound-control-plane-server/gate-proposal-029-mcp.2026-04-18.clean.log'
+```
 
 The final three lines of the log are:
 

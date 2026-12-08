@@ -5,47 +5,13 @@
 //! side-effect posture.
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{command_journal, side_effects, startup_repairs, work_items};
 use domain::ids::RunId;
 use domain::recovery_matrix;
 
-async fn setup_db() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
-        .await
-        .expect("in-memory pool failed");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
-
-/// Inserts a minimal idea + run row so stage_executions FKs are satisfied.
-async fn insert_test_run(pool: &sqlx::SqlitePool, run_id: &str, ts: &str) {
-    let idea_id = format!("idea-for-{run_id}");
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO ideas (id, title, body, status, created_at)
-           VALUES (?1, 'test', 'test', 'active', ?2)"#,
-    )
-    .bind(&idea_id)
-    .bind(ts)
-    .execute(pool)
-    .await
-    .expect("insert idea for test run");
-
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO runs
-           (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
-           VALUES (?1, ?2, 'running', 'wf-test', 'Test Run', '/', '/', ?3)"#,
-    )
-    .bind(run_id)
-    .bind(&idea_id)
-    .bind(ts)
-    .execute(pool)
-    .await
-    .expect("insert test run");
-}
+#[path = "fixtures/p082_recovery.rs"]
+mod fixtures;
+use fixtures::*;
 
 // ── P082-R01: Startup requeue reason codes and constants ───────────────────
 
@@ -69,21 +35,13 @@ async fn p082_r02_rejected_command_writes_typed_envelope_to_error_column() {
     let now = Utc::now();
     let journal_id = "p082-r02-journal-1";
 
-    command_journal::record(
+    record_recovery_journal(
         &pool,
         journal_id,
-        "RetryStage",
-        r#"{"run_id":"run-1","stage_id":"implement"}"#,
-        Some("run-1"),
+        "run-1",
         now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.retry"),
-        None,
-        None,
-        None,
-        None,
+        r#"{"run_id":"run-1","stage_id":"implement"}"#,
+        RecoveryJournalOrigin::McpRetry,
     )
     .await
     .expect("record command journal entry");
@@ -130,14 +88,10 @@ async fn p082_r02_rejected_command_writes_typed_envelope_to_error_column() {
         "P082-R02: command_journal.error must parse as p082_rejected_command_error_v1"
     );
     let v = parsed.unwrap();
-    assert_eq!(
-        v["reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY,
-        "P082-R02: reason_code must be invalid_stage_for_retry"
-    );
-    assert_eq!(
-        v["schema_version"].as_str().unwrap(),
-        recovery_matrix::SCHEMA_REJECTED_COMMAND_ERROR_V1
+    assert_text_fields!(
+        v,
+        "reason_code" => recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY,
+        "schema_version" => recovery_matrix::SCHEMA_REJECTED_COMMAND_ERROR_V1,
     );
 
     // payload_json must remain the original inserted value (not mutated)
@@ -162,21 +116,13 @@ async fn p082_legacy_plain_text_command_journal_error_is_safe() {
     let now = Utc::now();
     let journal_id = "p082-legacy-journal-1";
 
-    command_journal::record(
+    record_recovery_journal(
         &pool,
         journal_id,
-        "RetryStage",
-        r#"{"run_id":"run-2"}"#,
-        Some("run-2"),
+        "run-2",
         now,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        r#"{"run_id":"run-2"}"#,
+        RecoveryJournalOrigin::LegacyRetry,
     )
     .await
     .expect("record command journal entry");
@@ -204,20 +150,17 @@ async fn p082_legacy_plain_text_command_journal_error_is_safe() {
 
 #[tokio::test]
 async fn p082_generic_failed_command_journal_error_does_not_create_r02_readback() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("generic-failed-command-{run_id_str}");
 
     command_journal::record(
-        &pool,
+        &case.pool,
         &journal_id,
         "RunsGet",
         &format!(r#"{{"run_id":"{run_id_str}"}}"#),
         Some(&run_id_str),
-        now,
+        case.now,
         Some("mcp"),
         Some("operator-1"),
         Some("operator"),
@@ -230,17 +173,17 @@ async fn p082_generic_failed_command_journal_error_does_not_create_r02_readback(
     .await
     .expect("record generic command journal entry");
     command_journal::fail_entry(
-        &pool,
+        &case.pool,
         &journal_id,
-        now,
+        case.now,
         "generic readback failure unrelated to retry recovery",
     )
     .await
     .expect("fail generic command journal entry");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run should ignore generic failed commands");
+    let readbacks = case
+        .readbacks_expecting("readbacks_for_run should ignore generic failed commands")
+        .await;
     assert!(
         readbacks.is_empty(),
         "generic command_journal failures must not be over-classified as P082-R02 readbacks"
@@ -377,18 +320,10 @@ async fn p082_startup_repairs_notes_stores_readback_json() {
     let run_id = "run-p082-notes-test";
 
     // Build a valid P082 readback and embed it in startup_repair notes.
-    let readback = recovery_matrix::build_readback_v1(
-        "P082-R01",
-        "repaired",
-        "retry",
-        recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-        "Startup requeue scheduled; startup_repairs row created with requeue_generation=1.",
-        "startup_repairs",
-        "startup_repairs, work_items",
+    let readback = startup_repair_notes(
         "p082-requeue:cj-notes-test:wi-notes-test:1",
-        Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-        "valid",
         &now.to_rfc3339(),
+        "Startup requeue scheduled; startup_repairs row created with requeue_generation=1.",
     );
 
     let notes = serde_json::json!({
@@ -423,30 +358,13 @@ async fn p082_startup_repairs_notes_stores_readback_json() {
         .get("p082_recovery_matrix_readback")
         .expect("notes must contain p082_recovery_matrix_readback key");
 
-    assert_eq!(
-        rb.get("schema_version").and_then(|v| v.as_str()),
-        Some(recovery_matrix::SCHEMA_READBACK_V1),
-        "P082: nested readback schema_version must be p082_recovery_matrix_readback_v1"
-    );
-    assert_eq!(
-        rb.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R01"),
-        "P082: nested readback scenario_id must be P082-R01"
-    );
-    assert_eq!(
-        rb.get("scenario_status").and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082: nested readback scenario_status must use approved vocabulary (repaired)"
-    );
-    assert_eq!(
-        rb.get("recovery_decision").and_then(|v| v.as_str()),
-        Some("retry"),
-        "P082: nested readback recovery_decision must use approved vocabulary (retry)"
-    );
-    assert_eq!(
-        rb.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some("startup_requeue_once"),
-        "P082: nested readback reason_code must match"
+    assert_text_fields!(
+        rb,
+        "schema_version" => recovery_matrix::SCHEMA_READBACK_V1,
+        "scenario_id" => "P082-R01",
+        "scenario_status" => "repaired",
+        "recovery_decision" => "retry",
+        "recovery_reason_code" => "startup_requeue_once",
     );
     // recovery_next_action must be a non-empty string for non-not_applicable status.
     let next_action = rb
@@ -458,65 +376,42 @@ async fn p082_startup_repairs_notes_stores_readback_json() {
         "P082: recovery_next_action must be non-empty for repaired status"
     );
     // recovery_projection_integrity must be valid.
-    assert_eq!(
-        rb.get("recovery_projection_integrity")
-            .and_then(|v| v.as_str()),
-        Some("valid"),
-        "P082: recovery_projection_integrity must be valid"
-    );
+    assert_text_fields!(rb, "recovery_projection_integrity" => "valid");
 }
 
 // ── P082: Enum vocabulary validation — approved values only ───────────────────
 
 #[test]
 fn p082_approved_scenario_status_vocabulary() {
-    let approved = [
-        "repaired",
-        "rejected",
-        "held",
-        "pending",
-        "cancelled",
-        "not_applicable",
-    ];
-    for status in &approved {
-        assert!(
-            recovery_matrix::VALID_SCENARIO_STATUSES.contains(status),
-            "P082: VALID_SCENARIO_STATUSES must include '{status}'"
-        );
-    }
-    // Legacy values must NOT be present.
-    for legacy in &["resolved", "active", "repair_converged"] {
-        assert!(
-            !recovery_matrix::VALID_SCENARIO_STATUSES.contains(legacy),
-            "P082: VALID_SCENARIO_STATUSES must not contain legacy value '{legacy}'"
-        );
-    }
+    assert_vocabulary(
+        recovery_matrix::VALID_SCENARIO_STATUSES,
+        &[
+            "repaired",
+            "rejected",
+            "held",
+            "pending",
+            "cancelled",
+            "not_applicable",
+        ],
+        &["resolved", "active", "repair_converged"],
+    );
 }
 
 #[test]
 fn p082_approved_recovery_decision_vocabulary() {
-    let approved = [
-        "retry",
-        "wait",
-        "reconcile_side_effects",
-        "operator_approval_required",
-        "inspect_duplicate_owner",
-        "cancel",
-        "no_mutation",
-    ];
-    for decision in &approved {
-        assert!(
-            recovery_matrix::VALID_RECOVERY_DECISIONS.contains(decision),
-            "P082: VALID_RECOVERY_DECISIONS must include '{decision}'"
-        );
-    }
-    // Legacy values must NOT be present.
-    for legacy in &["held", "cancelled", "repair_converged"] {
-        assert!(
-            !recovery_matrix::VALID_RECOVERY_DECISIONS.contains(legacy),
-            "P082: VALID_RECOVERY_DECISIONS must not contain legacy value '{legacy}'"
-        );
-    }
+    assert_vocabulary(
+        recovery_matrix::VALID_RECOVERY_DECISIONS,
+        &[
+            "retry",
+            "wait",
+            "reconcile_side_effects",
+            "operator_approval_required",
+            "inspect_duplicate_owner",
+            "cancel",
+            "no_mutation",
+        ],
+        &["held", "cancelled", "repair_converged"],
+    );
 }
 
 #[test]
@@ -603,46 +498,36 @@ fn p082_late_output_settlement_v1_shape_assertion() {
 
 #[tokio::test]
 async fn p082_legacy_plain_text_error_produces_unavailable_fallback_row() {
-    let pool = setup_db().await;
-    let now = Utc::now();
+    let case = RecoveryRun::unpersisted().await;
     // Use a real UUID so RunId parses correctly for the accessor.
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let run_id_str = case.id.to_string();
     let journal_id = format!("p082-legacy-fallback-{run_id_str}");
 
-    command_journal::record(
-        &pool,
+    record_recovery_journal(
+        &case.pool,
         &journal_id,
-        "RetryStage",
+        &run_id_str,
+        case.now,
         &format!(r#"{{"run_id":"{run_id_str}","stage_id":"deploy"}}"#),
-        Some(&run_id_str),
-        now,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        RecoveryJournalOrigin::LegacyRetry,
     )
     .await
     .expect("record command journal");
 
     // Write a legacy plain-text error (pre-P082 format)
     command_journal::fail_entry(
-        &pool,
+        &case.pool,
         &journal_id,
-        now,
+        case.now,
         "Stage not retryable: status=completed",
     )
     .await
     .expect("fail with plain text error");
 
     // The accessor must surface a fallback row, not silently drop it
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail for legacy plain-text error");
+    let readbacks = case
+        .readbacks_expecting("readbacks_for_run must not fail for legacy plain-text error")
+        .await;
 
     assert_eq!(
         readbacks.len(),
@@ -651,85 +536,29 @@ async fn p082_legacy_plain_text_error_produces_unavailable_fallback_row() {
     );
 
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("schema_version").and_then(|v| v.as_str()),
-        Some(recovery_matrix::SCHEMA_READBACK_V1),
-        "P082: fallback row schema_version must be p082_recovery_matrix_readback_v1"
-    );
-    assert_eq!(
-        row.get("recovery_projection_integrity")
-            .and_then(|v| v.as_str()),
-        Some("unavailable"),
-        "P082: fallback row recovery_projection_integrity must be unavailable"
-    );
-    assert_eq!(
-        row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("held"),
-        "P082: fallback row scenario_status must be held"
-    );
-    assert_eq!(
-        row.get("recovery_decision").and_then(|v| v.as_str()),
-        Some("wait"),
-        "P082: fallback row recovery_decision must be wait"
-    );
-    assert_eq!(
-        row.get("source_table").and_then(|v| v.as_str()),
-        Some("command_journal"),
-        "P082: fallback row source_table must be command_journal"
+    assert_text_fields!(
+        row,
+        "schema_version" => recovery_matrix::SCHEMA_READBACK_V1,
+        "recovery_projection_integrity" => "unavailable",
+        "scenario_status" => "held",
+        "recovery_decision" => "wait",
+        "source_table" => "command_journal",
     );
     // Raw error text must NOT appear in the row (SEC-P082-001 / backward-compat)
     let row_str = row.to_string();
-    assert!(
-        !row_str.contains("not retryable"),
-        "P082: fallback row must not expose raw plain-text error content"
-    );
-    assert!(
-        !row_str.contains("status=completed"),
-        "P082: fallback row must not expose raw error detail"
-    );
+    assert_redacted(&row_str, &["not retryable", "status=completed"]);
 }
 
 // ── P082: Allowlist projection strips unknown/injected keys ──────────────────
 
 #[tokio::test]
 async fn p082_allowlist_strips_injected_keys_from_startup_repair_notes() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let repair_key = format!("p082-requeue:cj-sec:{run_id_str}:1");
 
     // Build a valid readback but inject sensitive keys into the readback object.
-    let summary = recovery_matrix::build_startup_repair_summary(
-        &repair_key,
-        "wi-sec",
-        "cj-sec",
-        1,
-        1,
-        false,
-        60_000,
-        &now.to_rfc3339(),
-        false,
-        None,
-        "startup",
-    );
-    let readback = recovery_matrix::set_readback_startup_repair(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue scheduled.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &repair_key,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
-        ),
-        summary,
-        None,
-    );
+    let readback = case.scheduled_repair_readback(&repair_key, "wi-sec", "cj-sec", "startup");
 
     let mut readback_obj = readback.as_object().cloned().unwrap();
     readback_obj.insert(
@@ -746,99 +575,44 @@ async fn p082_allowlist_strips_injected_keys_from_startup_repair_notes() {
     );
     let injected_readback = serde_json::Value::Object(readback_obj);
 
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": injected_readback,
-    })
-    .to_string();
-
-    startup_repairs::record(
-        &pool,
-        &repair_key,
-        &run_id_str,
-        "requeue_once",
-        now,
-        Some(&notes),
-    )
-    .await
-    .expect("record startup repair with injected readback");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.record_projection_notes(&repair_key, RepairNotes::FirstGeneration(injected_readback))
         .await
-        .expect("readbacks_for_run must not fail");
+        .expect("record startup repair with injected readback");
+
+    let readbacks = case.readbacks().await;
 
     assert_eq!(readbacks.len(), 1, "P082: must return exactly one row");
     let row = &readbacks[0];
     let row_str = row.to_string();
 
     // Injected keys must be stripped by allowlist projection (SEC-P082-001)
-    assert!(
-        !row_str.contains("access_token"),
-        "P082 SEC-P082-001: access_token must be stripped by allowlist projection"
+    assert_redacted(
+        &row_str,
+        &[
+            "access_token",
+            "secret-bearer-token",
+            "raw_stderr",
+            "absolute_path",
+        ],
     );
-    assert!(
-        !row_str.contains("secret-bearer-token"),
-        "P082 SEC-P082-001: bearer token value must be stripped"
-    );
-    assert!(
-        !row_str.contains("raw_stderr"),
-        "P082 SEC-P082-001: raw_stderr must be stripped by allowlist projection"
-    );
-    assert!(
-        !row_str.contains("absolute_path"),
-        "P082 SEC-P082-001: absolute_path must be stripped by allowlist projection"
-    );
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R01"),
-        "P082: scenario_id must survive allowlist projection"
-    );
-    assert_eq!(
-        row.get("diagnostic_redaction").and_then(|v| v.as_str()),
-        Some("partial"),
-        "SEC-P082-LOW-001: stripping injected top-level keys must mark diagnostic_redaction partial"
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R01",
+        "diagnostic_redaction" => "partial",
     );
 }
 
 #[tokio::test]
 async fn p082_omitted_optional_subcontract_keys_do_not_reach_readback_lanes() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let repair_key = format!("p082-requeue:cj-missing-subcontracts:{run_id_str}:1");
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
 
-    let summary = recovery_matrix::build_startup_repair_summary(
+    let mut readback = case.scheduled_repair_readback(
         &repair_key,
         "wi-missing-subcontracts",
         "cj-missing-subcontracts",
-        1,
-        1,
-        false,
-        60_000,
-        &now.to_rfc3339(),
-        false,
-        None,
         "startup",
-    );
-    let mut readback = recovery_matrix::set_readback_startup_repair(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue scheduled.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &repair_key,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
-        ),
-        summary,
-        None,
     );
     readback
         .as_object_mut()
@@ -849,25 +623,11 @@ async fn p082_omitted_optional_subcontract_keys_do_not_reach_readback_lanes() {
         "test setup must omit a required top-level optional-subcontract field"
     );
 
-    let notes = serde_json::json!({
-        "p082_recovery_matrix_readback": readback
-    })
-    .to_string();
-
-    startup_repairs::record(
-        &pool,
-        &repair_key,
-        &run_id_str,
-        "requeue_once",
-        now,
-        Some(&notes),
-    )
-    .await
-    .expect("record startup repair with malformed readback");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.record_projection_notes(&repair_key, RepairNotes::Readback(readback))
         .await
-        .expect("readbacks_for_run must not fail");
+        .expect("record startup repair with malformed readback");
+
+    let readbacks = case.readbacks().await;
     assert_eq!(
         readbacks.len(),
         1,
@@ -898,25 +658,18 @@ async fn p082_omitted_optional_subcontract_keys_do_not_reach_readback_lanes() {
 
 #[tokio::test]
 async fn p082_sec_p082_001_oversized_string_field_is_capped() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let repair_key = format!("p082-requeue:cj-sec-cap:{run_id_str}:1");
 
     // Build a readback with an oversized recovery_operator_message (>2048 bytes).
     let oversized_message = "X".repeat(3000);
-    let summary = recovery_matrix::build_startup_repair_summary(
+    let summary = startup_summary(
         &repair_key,
         "wi-sec-cap",
         "cj-sec-cap",
-        1,
-        1,
         false,
-        60_000,
-        &now.to_rfc3339(),
-        false,
-        None,
+        &case.now.to_rfc3339(),
         "startup",
     );
     let readback = recovery_matrix::set_readback_startup_repair(
@@ -931,33 +684,17 @@ async fn p082_sec_p082_001_oversized_string_field_is_capped() {
             &repair_key,
             Some("work_items.payload_json.p061_startup_recovery"),
             "valid",
-            &now.to_rfc3339(),
+            &case.now.to_rfc3339(),
         ),
         summary,
         Some(&oversized_message),
     );
 
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": readback,
-    })
-    .to_string();
-
-    startup_repairs::record(
-        &pool,
-        &repair_key,
-        &run_id_str,
-        "requeue_once",
-        now,
-        Some(&notes),
-    )
-    .await
-    .expect("record startup repair with oversized message");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.record_projection_notes(&repair_key, RepairNotes::FirstGeneration(readback))
         .await
-        .expect("readbacks_for_run must not fail");
+        .expect("record startup repair with oversized message");
+
+    let readbacks = case.readbacks().await;
 
     assert_eq!(readbacks.len(), 1, "P082: must return exactly one row");
     let row = &readbacks[0];
@@ -976,38 +713,24 @@ async fn p082_sec_p082_001_oversized_string_field_is_capped() {
         "P082 SEC-P082-001: oversized field must be replaced with [redacted: N bytes] marker"
     );
     // Legitimate identifier fields must survive.
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R05"),
-        "P082: scenario_id must survive length capping"
-    );
+    assert_text_fields!(row, "scenario_id" => "P082-R05");
 }
 
 // ── P082-R07: Held-state readback must carry non-null blocking-status field ───
 
 #[tokio::test]
 async fn p082_r07_db_held_state_readback_has_non_null_blocking_status() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("p082-r07-db-journal-{run_id_str}");
 
-    command_journal::record(
-        &pool,
+    record_recovery_journal(
+        &case.pool,
         &journal_id,
-        "RetryStage",
+        &run_id_str,
+        case.now,
         &serde_json::json!({"run_id": &run_id_str, "stage_id": "release"}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.retry"),
-        None,
-        None,
-        None,
-        None,
+        RecoveryJournalOrigin::McpRetry,
     )
     .await
     .expect("record command journal entry");
@@ -1025,7 +748,7 @@ async fn p082_r07_db_held_state_readback_has_non_null_blocking_status() {
             &journal_id,
             Some("command_journal.error.p082_recovery_matrix_readback"),
             "valid",
-            &now.to_rfc3339(),
+            &case.now.to_rfc3339(),
         ),
         "unresolved_side_effect_entries",
         "Retry blocked: unresolved side-effect ledger entries exist. Reconcile side effects before retrying.",
@@ -1036,26 +759,19 @@ async fn p082_r07_db_held_state_readback_has_non_null_blocking_status() {
         "Retry blocked: unresolved side-effect ledger entries exist. No mutation was performed.",
         readback,
     );
-    command_journal::fail_entry(&pool, &journal_id, now, &envelope)
+    command_journal::fail_entry(&case.pool, &journal_id, case.now, &envelope)
         .await
         .expect("fail command journal entry with R07 P082 envelope");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail");
+    let readbacks = case.readbacks().await;
 
     assert_eq!(readbacks.len(), 1, "P082-R07: must return exactly one row");
     let row = &readbacks[0];
 
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R07"),
-        "P082-R07: scenario_id must be P082-R07"
-    );
-    assert_eq!(
-        row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("held"),
-        "P082-R07: scenario_status must be held"
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R07",
+        "scenario_status" => "held",
     );
     assert!(
         !row.get("recovery_side_effect_blocking_status")
@@ -1063,12 +779,7 @@ async fn p082_r07_db_held_state_readback_has_non_null_blocking_status() {
             .unwrap_or(true),
         "P082-R07: recovery_side_effect_blocking_status must be non-null in DB round-trip"
     );
-    assert_eq!(
-        row.get("recovery_side_effect_blocking_status")
-            .and_then(|v| v.as_str()),
-        Some("unresolved_side_effect_entries"),
-        "P082-R07: recovery_side_effect_blocking_status must be 'unresolved_side_effect_entries'"
-    );
+    assert_text_fields!(row, "recovery_side_effect_blocking_status" => "unresolved_side_effect_entries");
     assert!(
         !row.get("recovery_operator_message")
             .map(|v| v.is_null())
@@ -1083,25 +794,15 @@ async fn p082_r07_db_held_state_readback_has_non_null_blocking_status() {
 async fn p082_sec_high1_nested_subcontract_injection_is_stripped() {
     // Verify that injected keys inside recovery_retry_identifier_guidance
     // (a nested subcontract) are stripped by allowlist_project's recursive sanitizer.
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let repair_key = format!("p082-requeue:cj-nested-sec:{run_id_str}:1");
 
     // Build a valid readback.
-    let mut readback = recovery_matrix::build_readback_v1(
-        "P082-R08",
-        "rejected",
-        "no_mutation",
-        recovery_matrix::REASON_VALID_IDENTIFIER_GUIDANCE,
-        "Wrong identifier kind; use stage_execution_uuid.",
-        "command_journal",
-        "command_journal",
+    let mut readback = retry_identifier_readback(
         &repair_key,
-        Some("command_journal.error.p082_recovery_matrix_readback"),
-        "valid",
-        &now.to_rfc3339(),
+        &case.now.to_rfc3339(),
+        "Wrong identifier kind; use stage_execution_uuid.",
     );
 
     // Inject a fake nested subcontract with sensitive keys.
@@ -1123,27 +824,11 @@ async fn p082_sec_high1_nested_subcontract_injection_is_stripped() {
         );
     }
 
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": readback,
-    })
-    .to_string();
-
-    startup_repairs::record(
-        &pool,
-        &repair_key,
-        &run_id_str,
-        "requeue_once",
-        now,
-        Some(&notes),
-    )
-    .await
-    .expect("record startup repair with injected nested subcontract");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.record_projection_notes(&repair_key, RepairNotes::FirstGeneration(readback))
         .await
-        .expect("readbacks_for_run must not fail");
+        .expect("record startup repair with injected nested subcontract");
+
+    let readbacks = case.readbacks().await;
 
     assert_eq!(
         readbacks.len(),
@@ -1157,21 +842,14 @@ async fn p082_sec_high1_nested_subcontract_injection_is_stripped() {
     let guidance_str = guidance.to_string();
 
     // Injected keys must be stripped from the nested subcontract.
-    assert!(
-        !guidance_str.contains("access_token"),
-        "P082 SEC-HIGH-1: access_token must be stripped from nested subcontract"
-    );
-    assert!(
-        !guidance_str.contains("injected-secret-token"),
-        "P082 SEC-HIGH-1: injected token value must be stripped from nested subcontract"
-    );
-    assert!(
-        !guidance_str.contains("raw_stderr"),
-        "P082 SEC-HIGH-1: raw_stderr must be stripped from nested subcontract"
-    );
-    assert!(
-        !guidance_str.contains("absolute_path"),
-        "P082 SEC-HIGH-1: absolute_path must be stripped from nested subcontract"
+    assert_redacted(
+        &guidance_str,
+        &[
+            "access_token",
+            "injected-secret-token",
+            "raw_stderr",
+            "absolute_path",
+        ],
     );
 
     // Legitimate subcontract fields must survive.
@@ -1183,92 +861,39 @@ async fn p082_sec_high1_nested_subcontract_injection_is_stripped() {
         guidance_str.contains("stage_execution_uuid"),
         "P082 SEC-HIGH-1: expected_identifier_kind must survive nested sanitization"
     );
-    assert_eq!(
-        row.get("diagnostic_redaction").and_then(|v| v.as_str()),
-        Some("partial"),
-        "SEC-P082-LOW-001: stripping injected nested subcontract keys must mark diagnostic_redaction partial"
-    );
+    assert_text_fields!(row, "diagnostic_redaction" => "partial");
 }
 
 #[tokio::test]
 async fn p082_sec_medium1_nested_allowed_strings_redact_token_query_params() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let repair_key = format!("p082-requeue:cj-nested-query-redact:{run_id_str}:1");
 
-    let summary = recovery_matrix::build_startup_repair_summary(
+    let readback = case.scheduled_repair_readback(
         &repair_key,
         "wi-query-redact",
         "cj-query-redact",
-        1,
-        1,
-        false,
-        60_000,
-        &now.to_rfc3339(),
-        false,
-        None,
         "scope=https://example.test/retry?token=secret-token&ok=1 password=hunter2",
     );
-    let readback = recovery_matrix::set_readback_startup_repair(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue scheduled.",
-            "startup_repairs",
-            "startup_repairs, work_items",
-            &repair_key,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
-        ),
-        summary,
-        None,
-    );
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": readback,
-    })
-    .to_string();
-
-    startup_repairs::record(
-        &pool,
-        &repair_key,
-        &run_id_str,
-        "requeue_once",
-        now,
-        Some(&notes),
-    )
-    .await
-    .expect("record startup repair with nested token query");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.record_projection_notes(&repair_key, RepairNotes::FirstGeneration(readback))
         .await
-        .expect("readbacks_for_run must not fail");
+        .expect("record startup repair with nested token query");
+
+    let readbacks = case.readbacks().await;
 
     let row = readbacks.first().expect("readback row");
     let row_str = row.to_string();
-    assert!(!row_str.contains("secret-token"));
-    assert!(!row_str.contains("hunter2"));
+    assert_redacted(&row_str, &["secret-token", "hunter2"]);
     assert!(row_str.contains("token=[redacted]"));
     assert!(row_str.contains("password=[redacted]"));
-    assert_eq!(
-        row.get("diagnostic_redaction").and_then(|v| v.as_str()),
-        Some("partial"),
-        "SEC-MEDIUM-001: nested token query redaction must mark diagnostic_redaction partial"
-    );
+    assert_text_fields!(row, "diagnostic_redaction" => "partial");
 }
 
 #[tokio::test]
 async fn p082_sec_001_allowed_string_arrays_are_recursively_redacted() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let repair_key = format!("p082-requeue:cj-array-redact:{run_id_str}:1");
 
     let guidance = recovery_matrix::build_retry_identifier_guidance(
@@ -1283,18 +908,10 @@ async fn p082_sec_001_allowed_string_arrays_are_recursively_redacted() {
         ],
     );
     let mut readback = recovery_matrix::set_readback_identifier_guidance(
-        recovery_matrix::build_readback_v1(
-            "P082-R08",
-            "rejected",
-            "no_mutation",
-            recovery_matrix::REASON_VALID_IDENTIFIER_GUIDANCE,
-            "Wrong identifier kind; use stage_execution_uuid.",
-            "command_journal",
-            "command_journal",
+        retry_identifier_readback(
             &repair_key,
-            Some("command_journal.error.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
+            &case.now.to_rfc3339(),
+            "Wrong identifier kind; use stage_execution_uuid.",
         ),
         guidance,
     );
@@ -1305,21 +922,11 @@ async fn p082_sec_001_allowed_string_arrays_are_recursively_redacted() {
         );
     }
 
-    let notes = serde_json::json!({ "p082_recovery_matrix_readback": readback }).to_string();
-    startup_repairs::record(
-        &pool,
-        &repair_key,
-        &run_id_str,
-        "requeue_once",
-        now,
-        Some(&notes),
-    )
-    .await
-    .expect("record startup repair with allowed string-array secrets");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.record_projection_notes(&repair_key, RepairNotes::Readback(readback))
         .await
-        .expect("readbacks_for_run must not fail");
+        .expect("record startup repair with allowed string-array secrets");
+
+    let readbacks = case.readbacks().await;
     let row = readbacks.first().expect("P082 SEC-001 row");
     let row_str = row.to_string();
     assert!(
@@ -1334,23 +941,13 @@ async fn p082_sec_001_allowed_string_arrays_are_recursively_redacted() {
 
 #[tokio::test]
 async fn p082_sec_001_objects_inside_allowed_arrays_fail_closed() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let repair_key = format!("p082-requeue:cj-array-object:{run_id_str}:1");
-    let mut readback = recovery_matrix::build_readback_v1(
-        "P082-R01",
-        "repaired",
-        "retry",
-        recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-        "Startup requeue scheduled.",
-        "startup_repairs",
-        "startup_repairs, work_items",
+    let mut readback = startup_repair_notes(
         &repair_key,
-        Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-        "valid",
-        &now.to_rfc3339(),
+        &case.now.to_rfc3339(),
+        "Startup requeue scheduled.",
     );
     if let Some(obj) = readback.as_object_mut() {
         obj.insert(
@@ -1359,21 +956,11 @@ async fn p082_sec_001_objects_inside_allowed_arrays_fail_closed() {
         );
     }
 
-    let notes = serde_json::json!({ "p082_recovery_matrix_readback": readback }).to_string();
-    startup_repairs::record(
-        &pool,
-        &repair_key,
-        &run_id_str,
-        "requeue_once",
-        now,
-        Some(&notes),
-    )
-    .await
-    .expect("record startup repair with object inside allowed array");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.record_projection_notes(&repair_key, RepairNotes::Readback(readback))
         .await
-        .expect("readbacks_for_run must not fail");
+        .expect("record startup repair with object inside allowed array");
+
+    let readbacks = case.readbacks().await;
     let row = readbacks.first().expect("P082 SEC-001 fallback row");
     assert_eq!(
         row.get("recovery_projection_integrity")
@@ -1394,10 +981,8 @@ async fn p082_sec_medium1_tampered_startup_repair_readback_produces_tamper_detec
     // When startup_repairs.notes contains a p082_recovery_matrix_readback with a
     // non-canonical scenario_id (e.g. tampered), the accessor must emit a
     // tamper_detected fallback row rather than exposing the malformed data.
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let repair_key = format!("p082-requeue:cj-tampered:{run_id_str}:1");
 
     // Build a readback but set an invalid (non-canonical) scenario_id.
@@ -1412,34 +997,20 @@ async fn p082_sec_medium1_tampered_startup_repair_readback_produces_tamper_detec
         &repair_key,
         Some("startup_repairs.notes.p082_recovery_matrix_readback"),
         "valid",
-        &now.to_rfc3339(),
+        &case.now.to_rfc3339(),
     );
     // Tamper the scenario_id to a non-canonical value.
     if let Some(obj) = readback.as_object_mut() {
         obj.insert("scenario_id".into(), serde_json::json!("P082-TAMPERED-ID"));
     }
 
-    let notes = serde_json::json!({
-        "requeue_generation": 1,
-        "max_requeue_generation": 1,
-        "p082_recovery_matrix_readback": readback,
-    })
-    .to_string();
-
-    startup_repairs::record(
-        &pool,
-        &repair_key,
-        &run_id_str,
-        "requeue_once",
-        now,
-        Some(&notes),
-    )
-    .await
-    .expect("record startup repair with tampered readback");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.record_projection_notes(&repair_key, RepairNotes::FirstGeneration(readback))
         .await
-        .expect("readbacks_for_run must not fail for tampered row");
+        .expect("record startup repair with tampered readback");
+
+    let readbacks = case
+        .readbacks_expecting("readbacks_for_run must not fail for tampered row")
+        .await;
 
     assert_eq!(
         readbacks.len(),
@@ -1447,11 +1018,7 @@ async fn p082_sec_medium1_tampered_startup_repair_readback_produces_tamper_detec
         "P082 SEC-MEDIUM-1: tampered row must produce exactly one tamper_detected fallback"
     );
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("recovery_projection_integrity").and_then(|v| v.as_str()),
-        Some("tamper_detected"),
-        "P082 SEC-MEDIUM-1: tampered startup_repair row must produce recovery_projection_integrity=tamper_detected"
-    );
+    assert_text_fields!(row, "recovery_projection_integrity" => "tamper_detected");
     assert!(
         recovery_matrix::validate_readback_v1_shape(row),
         "P082 SEC-MEDIUM-1: tampered startup_repair fallback must validate against p082_recovery_matrix_readback_v1: {row}"
@@ -1471,11 +1038,8 @@ async fn p082_sec_medium1_tampered_startup_repair_readback_produces_tamper_detec
 
 #[tokio::test]
 async fn p082_r09_pending_approval_accessor_derives_operator_action_readback() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
 
     sqlx::query(
         r#"INSERT INTO approvals (id, run_id, stage_id, decision, requested_at, decided_at, comment, expires_at)
@@ -1483,18 +1047,13 @@ async fn p082_r09_pending_approval_accessor_derives_operator_action_readback() {
     )
     .bind("p082-r09-approval")
     .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .execute(&pool)
+    .bind(case.now.to_rfc3339())
+    .execute(&case.pool)
     .await
     .expect("insert pending approval");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("read P082 readbacks");
-    let row = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|value| value.as_str()) == Some("P082-R09"))
-        .expect("P082-R09 readback");
+    let readbacks = case.readbacks_expecting("read P082 readbacks").await;
+    let row = find_scenario(&readbacks, "P082-R09").expect("P082-R09 readback");
     assert_eq!(
         row.get("recovery_decision")
             .and_then(|value| value.as_str()),
@@ -1516,11 +1075,8 @@ async fn p082_r09_pending_approval_accessor_derives_operator_action_readback() {
 
 #[tokio::test]
 async fn p082_r10_duplicate_mediation_accessor_derives_rejected_owner_readback() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
 
     for (id, status) in [
         ("p082-r10-mediation-active", "pending"),
@@ -1535,19 +1091,14 @@ async fn p082_r10_duplicate_mediation_accessor_derives_rejected_owner_readback()
         .bind(id)
         .bind(&run_id_str)
         .bind(status)
-        .bind(now.to_rfc3339())
-        .execute(&pool)
+        .bind(case.now.to_rfc3339())
+        .execute(&case.pool)
         .await
         .expect("insert mediation row");
     }
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("read P082 readbacks");
-    let row = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|value| value.as_str()) == Some("P082-R10"))
-        .expect("P082-R10 readback");
+    let readbacks = case.readbacks_expecting("read P082 readbacks").await;
+    let row = find_scenario(&readbacks, "P082-R10").expect("P082-R10 readback");
     assert_eq!(
         row.get("recovery_decision")
             .and_then(|value| value.as_str()),
@@ -1569,11 +1120,8 @@ async fn p082_r10_duplicate_mediation_accessor_derives_rejected_owner_readback()
 
 #[tokio::test]
 async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
 
     for index in 1..=2 {
         let lineage_id = format!("p082-r04-lineage-{index}");
@@ -1587,8 +1135,8 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
         .bind(&lineage_id)
         .bind(&run_id_str)
         .bind(&generation_id)
-        .bind(now.to_rfc3339())
-        .execute(&pool)
+        .bind(case.now.to_rfc3339())
+        .execute(&case.pool)
         .await
         .expect("insert session lineage");
         sqlx::query(
@@ -1602,8 +1150,8 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
         .bind(&generation_id)
         .bind(&lineage_id)
         .bind(index)
-        .bind(now.to_rfc3339())
-        .execute(&pool)
+        .bind(case.now.to_rfc3339())
+        .execute(&case.pool)
         .await
         .expect("insert session generation");
     }
@@ -1613,8 +1161,8 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
            SET status = 'invalidated', ended_at = ?1, end_reason = 'p082_duplicate_owner_repaired'
            WHERE id = 'p082-r04-generation-1'"#,
     )
-    .bind(now.to_rfc3339())
-    .execute(&pool)
+    .bind(case.now.to_rfc3339())
+    .execute(&case.pool)
     .await
     .expect("invalidate duplicate generation");
     sqlx::query(
@@ -1622,7 +1170,7 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
            SET active_generation_id = NULL
            WHERE id = 'p082-r04-lineage-1'"#,
     )
-    .execute(&pool)
+    .execute(&case.pool)
     .await
     .expect("clear duplicate active lineage");
 
@@ -1637,7 +1185,7 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
         "p082-r04-duplicate-owner-repair:p082-r04-generation-1",
         Some("session_events.details_json.p082_recovery_matrix_readback"),
         "valid",
-        &now.to_rfc3339(),
+        &case.now.to_rfc3339(),
     );
     let details = serde_json::json!({
         "schema_version": "p082_duplicate_session_owner_repair_v1",
@@ -1657,9 +1205,9 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
                    ?1,
                    ?2)"#,
     )
-    .bind(now.to_rfc3339())
+    .bind(case.now.to_rfc3339())
     .bind(details.to_string())
-    .execute(&pool)
+    .execute(&case.pool)
     .await
     .expect("insert repaired duplicate owner event");
 
@@ -1669,7 +1217,7 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
            WHERE invocation_owner_key = 'duplicate-owner-r04'
              AND status = 'active'"#,
     )
-    .fetch_one(&pool)
+    .fetch_one(&case.pool)
     .await
     .expect("count active session owners");
     assert_eq!(
@@ -1683,7 +1231,7 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
              AND status = 'invalidated'
              AND end_reason = 'p082_duplicate_owner_repaired'"#,
     )
-    .fetch_one(&pool)
+    .fetch_one(&case.pool)
     .await
     .expect("count invalidated duplicate owners");
     assert_eq!(
@@ -1691,13 +1239,8 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
         "P082-R04: duplicate evidence must be terminalized"
     );
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("read P082 readbacks");
-    let row = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|value| value.as_str()) == Some("P082-R04"))
-        .expect("P082-R04 readback");
+    let readbacks = case.readbacks_expecting("read P082 readbacks").await;
+    let row = find_scenario(&readbacks, "P082-R04").expect("P082-R04 readback");
     assert_eq!(
         row.get("scenario_status").and_then(|value| value.as_str()),
         Some("repaired"),
@@ -1718,49 +1261,22 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
 
 #[tokio::test]
 async fn p082_r05_stale_xcode_startup_accessor_derives_operator_message() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let stale_at = now - chrono::Duration::minutes(13);
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let stale_at = case.now - chrono::Duration::minutes(13);
+    let run_id_str = case.id.to_string();
 
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES ('p082-r05-lineage', ?1, 'agent-r05', 'p082-r05-lineage', 'run', NULL,
-                   'p082-r05-generation', ?2, NULL)"#,
-    )
-    .bind(&run_id_str)
-    .bind(stale_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert stale lineage");
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at)
-           VALUES ('p082-r05-generation', 'p082-r05-lineage', 1, 'invocation-owner-r05', NULL,
-                   'binding-r05', NULL, '/', 'read_write', 'xcode', 'xcode-test', 'active', ?1)"#,
-    )
-    .bind(stale_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert stale generation");
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES ('p082-r05-ae', 'agent-r05', 'xcode', 'running', ?1,
-                   'p082-r05-generation', 'p082-r05-lineage', 'lead_conflict_mediation', 'p082-r05-ae')"#,
-    )
-    .bind(stale_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert running agent execution");
+    RunningSession {
+        agent: "agent-r05",
+        execution: "p082-r05-ae",
+        lineage: "p082-r05-lineage",
+        generation: "p082-r05-generation",
+        invocation_owner: "invocation-owner-r05",
+        binding: "binding-r05",
+        provider: "xcode",
+        model: "xcode-test",
+    }
+    .insert(&case.pool, &run_id_str, &stale_at.to_rfc3339())
+    .await;
     sqlx::query(
         r#"INSERT INTO work_items
            (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
@@ -1777,17 +1293,12 @@ async fn p082_r05_stale_xcode_startup_accessor_derives_operator_message() {
         .to_string(),
     )
     .bind(stale_at.to_rfc3339())
-    .execute(&pool)
+    .execute(&case.pool)
     .await
     .expect("insert running work item owner");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("read P082 readbacks");
-    let row = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|value| value.as_str()) == Some("P082-R05"))
-        .expect("P082-R05 readback");
+    let readbacks = case.readbacks_expecting("read P082 readbacks").await;
+    let row = find_scenario(&readbacks, "P082-R05").expect("P082-R05 readback");
     assert_eq!(
         row.get("recovery_reason_code")
             .and_then(|value| value.as_str()),
@@ -1837,12 +1348,9 @@ async fn p082_r05_stale_xcode_startup_accessor_derives_operator_message() {
 
 #[tokio::test]
 async fn p082_r06_stale_scheduler_without_side_effect_evidence_does_not_infer_hold() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let stale_at = now - chrono::Duration::minutes(4);
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let stale_at = case.now - chrono::Duration::minutes(4);
+    let run_id_str = case.id.to_string();
 
     sqlx::query(
         r#"INSERT INTO work_items
@@ -1853,13 +1361,11 @@ async fn p082_r06_stale_scheduler_without_side_effect_evidence_does_not_infer_ho
     )
     .bind(&run_id_str)
     .bind(stale_at.to_rfc3339())
-    .execute(&pool)
+    .execute(&case.pool)
     .await
     .expect("insert stale running work item");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("read P082 readbacks");
+    let readbacks = case.readbacks_expecting("read P082 readbacks").await;
     assert!(
         !readbacks
             .iter()
@@ -1871,11 +1377,8 @@ async fn p082_r06_stale_scheduler_without_side_effect_evidence_does_not_infer_ho
 
 #[tokio::test]
 async fn p082_r06_stale_scheduler_owner_accessor_derives_repaired_readback_from_work_item_owner() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
 
     let readback = recovery_matrix::build_readback_v1(
         "P082-R06",
@@ -1888,7 +1391,7 @@ async fn p082_r06_stale_scheduler_owner_accessor_derives_repaired_readback_from_
         "p082-r06-repaired-work",
         Some("work_items.payload_json.p061_startup_recovery"),
         "valid",
-        &now.to_rfc3339(),
+        &case.now.to_rfc3339(),
     );
     sqlx::query(
         r#"INSERT INTO work_items
@@ -1907,18 +1410,13 @@ async fn p082_r06_stale_scheduler_owner_accessor_derives_repaired_readback_from_
         .to_string(),
     )
     .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .execute(&pool)
+    .bind(case.now.to_rfc3339())
+    .execute(&case.pool)
     .await
     .expect("insert repaired stale scheduler work item");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("read P082 readbacks");
-    let row = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|value| value.as_str()) == Some("P082-R06"))
-        .expect("P082-R06 repaired readback");
+    let readbacks = case.readbacks_expecting("read P082 readbacks").await;
+    let row = find_scenario(&readbacks, "P082-R06").expect("P082-R06 repaired readback");
     assert_eq!(
         row.get("recovery_reason_code")
             .and_then(|value| value.as_str()),
@@ -1939,14 +1437,11 @@ async fn p082_r06_stale_scheduler_owner_accessor_derives_repaired_readback_from_
 
 #[tokio::test]
 async fn p082_r06_stale_scheduler_owner_held_requires_unresolved_side_effect_evidence() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let stale_at = now - chrono::Duration::minutes(4);
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let stale_at = case.now - chrono::Duration::minutes(4);
+    let run_id_str = case.id.to_string();
     let effect_id = format!("se-r06-hold-{run_id_str}");
     let stage_execution_id = uuid::Uuid::new_v4().to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
 
     sqlx::query(
         r#"INSERT INTO work_items
@@ -1957,7 +1452,7 @@ async fn p082_r06_stale_scheduler_owner_held_requires_unresolved_side_effect_evi
     )
     .bind(&run_id_str)
     .bind(stale_at.to_rfc3339())
-    .execute(&pool)
+    .execute(&case.pool)
     .await
     .expect("insert stale running work item");
     sqlx::query(
@@ -1973,18 +1468,13 @@ async fn p082_r06_stale_scheduler_owner_held_requires_unresolved_side_effect_evi
     .bind(&run_id_str)
     .bind(&stage_execution_id)
     .bind(format!("idem-key-r06-hold-{run_id_str}"))
-    .bind(now.to_rfc3339())
-    .execute(&pool)
+    .bind(case.now.to_rfc3339())
+    .execute(&case.pool)
     .await
     .expect("insert side effect evidence");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("read P082 readbacks");
-    let row = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|value| value.as_str()) == Some("P082-R06"))
-        .expect("P082-R06 held readback");
+    let readbacks = case.readbacks_expecting("read P082 readbacks").await;
+    let row = find_scenario(&readbacks, "P082-R06").expect("P082-R06 held readback");
     assert_eq!(
         row.get("recovery_reason_code")
             .and_then(|value| value.as_str()),
@@ -2011,61 +1501,40 @@ async fn p082_r06_stale_scheduler_owner_held_requires_unresolved_side_effect_evi
 
 #[tokio::test]
 async fn p082_r15_replayed_startup_repair_accessor_derives_crash_resume_readback() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let repair_id = format!("p082-requeue:cj-r15:{run_id_str}:1");
 
-    let summary = recovery_matrix::build_startup_repair_summary(
+    let summary = startup_summary(
         &repair_id,
         "work-r15",
         "cj-r15",
-        1,
-        1,
         true,
-        60_000,
-        &now.to_rfc3339(),
-        false,
-        None,
+        &case.now.to_rfc3339(),
         "startup",
     );
     let readback = recovery_matrix::set_readback_startup_repair(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup requeue replayed after crash.",
-            "startup_repairs",
-            "startup_repairs, work_items",
+        startup_repair_notes(
             &repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
+            &case.now.to_rfc3339(),
+            "Startup requeue replayed after crash.",
         ),
         summary,
         None,
     );
-    let notes = serde_json::json!({ "p082_recovery_matrix_readback": readback }).to_string();
-    startup_repairs::record(
-        &pool,
+    record_readback_notes(
+        &case.pool,
         &repair_id,
         &run_id_str,
         "p082_requeue_once",
-        now,
-        Some(&notes),
+        case.now,
+        RepairNotes::Readback(readback),
     )
     .await
     .expect("insert replayed startup repair");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("read P082 readbacks");
-    let row = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|value| value.as_str()) == Some("P082-R15"))
-        .expect("P082-R15 readback");
+    let readbacks = case.readbacks_expecting("read P082 readbacks").await;
+    let row = find_scenario(&readbacks, "P082-R15").expect("P082-R15 readback");
     assert_eq!(
         row.get("recovery_reason_code")
             .and_then(|value| value.as_str()),
@@ -2088,41 +1557,20 @@ async fn p082_r15_replayed_startup_repair_accessor_derives_crash_resume_readback
 /// idempotent replay without creating duplicate work.
 #[tokio::test]
 async fn p082_r15_crash_after_idempotency_row_insert_replays_idempotently() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r15-crash-{run_id_str}");
     let work_item_id = format!("wi-r15-crash-{run_id_str}");
     let repair_id = format!("p082-requeue:{journal_id}:{work_item_id}:1");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "RetryStage",
-        &serde_json::json!({"run_id": run_id_str}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.retry"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("record command journal entry");
+    case.journal_command(&journal_id, RecoveryJournalOrigin::McpRetry, None)
+        .await
+        .expect("record command journal entry");
 
-    sqlx::query(
-        r#"INSERT INTO work_items
-           (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, 'invoke_agent', ?2, 'running', ?3, 'implement', ?4, ?4, ?4, 1)"#,
-    )
-    .bind(&work_item_id)
-    .bind(
+    insert_running_invoke(
+        &case.pool,
+        &work_item_id,
+        &run_id_str,
         serde_json::json!({
             "run_id": run_id_str,
             "stage_id": "implement",
@@ -2131,65 +1579,31 @@ async fn p082_r15_crash_after_idempotency_row_insert_replays_idempotently() {
             "source_command_journal_id": journal_id,
         })
         .to_string(),
+        &case.now.to_rfc3339(),
+        RunningInvokeRow::StartedImplementation,
     )
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .execute(&pool)
     .await
     .expect("insert running work item");
 
     // Simulate crash boundary: insert the idempotency row but do NOT update work_item.
     // This simulates a crash between step 1 (idempotency key write) and step 2 (work_item update).
-    let r01_summary = recovery_matrix::build_startup_repair_summary(
-        &repair_id,
-        &work_item_id,
-        &journal_id,
-        1,
-        1,
-        false,
-        60_000,
-        &now.to_rfc3339(),
-        false,
-        None,
-        "global",
-    );
-    let r01_readback = recovery_matrix::set_readback_startup_repair(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup recovery requeued abandoned InvokeAgent work item.",
-            "startup_repairs, work_items, command_journal",
-            "startup_repairs, work_items",
-            &repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
-        ),
-        r01_summary,
-        None,
-    );
-    let notes = serde_json::json!({ "p082_recovery_matrix_readback": r01_readback }).to_string();
+    let r01_readback = case.first_invoke_readback(&repair_id, &work_item_id, &journal_id);
     // Simulate: idempotency row was written but crash happened before work_item update.
-    startup_repairs::record(
-        &pool,
+    record_readback_notes(
+        &case.pool,
         &repair_id,
         &run_id_str,
         "p082_requeue_once",
-        now,
-        Some(&notes),
+        case.now,
+        RepairNotes::Readback(r01_readback),
     )
     .await
     .expect("insert startup_repairs idempotency row (simulates pre-crash write)");
 
     // The work_item is still 'running' — the crash happened before status update.
-    let pre_crash_status: String =
-        sqlx::query_scalar("SELECT status FROM work_items WHERE id = ?1")
-            .bind(&work_item_id)
-            .fetch_one(&pool)
-            .await
-            .expect("fetch work item status before restart");
+    let pre_crash_status: String = work_status(&case.pool, &work_item_id)
+        .await
+        .expect("fetch work item status before restart");
     assert_eq!(
         pre_crash_status, "running",
         "Pre-crash: work_item must still be running (crash happened before status update)"
@@ -2198,22 +1612,17 @@ async fn p082_r15_crash_after_idempotency_row_insert_replays_idempotently() {
     // Daemon restart: re-run the startup requeue. The idempotency key already
     // exists, but the existing startup_repairs.notes row proves R01 was written
     // before the work_item mutation. This is an unapplied R01 replay, not R16.
-    let requeued = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now + chrono::Duration::seconds(5),
-        "startup_repair_abandoned_invoke_agent",
-    )
-    .await
-    .expect("restart: requeue_running_invoke_agent_on_startup");
+    let requeued = case
+        .restart_after_seconds(5)
+        .await
+        .expect("restart: requeue_running_invoke_agent_on_startup");
 
     assert_eq!(
         requeued, 1,
         "P082-R15: restart must requeue the unapplied R01 generation when the idempotency row exists but the source work item is still running and unstamped"
     );
 
-    let replay_status: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id = ?1")
-        .bind(&work_item_id)
-        .fetch_one(&pool)
+    let replay_status: String = work_status(&case.pool, &work_item_id)
         .await
         .expect("fetch replayed work item status");
     assert_eq!(
@@ -2221,12 +1630,9 @@ async fn p082_r15_crash_after_idempotency_row_insert_replays_idempotently() {
         "P082-R15: unapplied R01 replay must return the source work item to pending"
     );
 
-    let replay_payload_raw: String =
-        sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id = ?1")
-            .bind(&work_item_id)
-            .fetch_one(&pool)
-            .await
-            .expect("fetch replayed work item payload");
+    let replay_payload_raw: String = work_payload(&case.pool, &work_item_id)
+        .await
+        .expect("fetch replayed work item payload");
     let replay_payload: serde_json::Value =
         serde_json::from_str(&replay_payload_raw).expect("payload json");
     assert_eq!(
@@ -2245,20 +1651,17 @@ async fn p082_r15_crash_after_idempotency_row_insert_replays_idempotently() {
     );
 
     // startup_repairs must have exactly one row for this key.
-    let repair_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs WHERE id = ?1")
-            .bind(&repair_id)
-            .fetch_one(&pool)
-            .await
-            .expect("count startup_repairs rows");
+    let repair_count: i64 = count_repairs_for_key(&case.pool, &repair_id)
+        .await
+        .expect("count startup_repairs rows");
     assert_eq!(
         repair_count, 1,
         "P082-R15: exactly one startup_repairs row must exist (no duplicate idempotency keys)"
     );
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run after restart");
+    let readbacks = case
+        .readbacks_expecting("readbacks_for_run after restart")
+        .await;
     let r01_row = readbacks
         .iter()
         .find(|rb| rb.get("source_identifier").and_then(|v| v.as_str()) == Some(&repair_id))
@@ -2286,54 +1689,33 @@ async fn p082_r15_crash_after_idempotency_row_insert_replays_idempotently() {
 /// - Not create additional pending work items
 #[tokio::test]
 async fn p082_r15_crash_loop_replay_repeated_restarts_converge_on_single_owner() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r15-loop-{run_id_str}");
     let work_item_id = format!("wi-r15-loop-{run_id_str}");
     let repair_id = format!("p082-requeue:{journal_id}:{work_item_id}:1");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "RetryStage",
-        &serde_json::json!({"run_id": run_id_str}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.retry"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("record command journal entry");
+    case.journal_command(&journal_id, RecoveryJournalOrigin::McpRetry, None)
+        .await
+        .expect("record command journal entry");
 
     // Seed the idempotency row (generation 1 already consumed from an earlier successful repair).
     startup_repairs::record(
-        &pool,
+        &case.pool,
         &repair_id,
         &run_id_str,
         "p082_requeue_once",
-        now,
+        case.now,
         Some(r#"{"requeue_generation":1,"max_requeue_generation":1}"#),
     )
     .await
     .expect("seed startup_repairs idempotency row (generation 1 consumed)");
 
     // Insert the original work item in running state (simulating a crash before completion).
-    sqlx::query(
-        r#"INSERT INTO work_items
-           (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, 'invoke_agent', ?2, 'running', ?3, 'implement', ?4, ?4, ?4, 1)"#,
-    )
-    .bind(&work_item_id)
-    .bind(
+    insert_running_invoke(
+        &case.pool,
+        &work_item_id,
+        &run_id_str,
         serde_json::json!({
             "run_id": run_id_str,
             "stage_id": "implement",
@@ -2342,33 +1724,26 @@ async fn p082_r15_crash_loop_replay_repeated_restarts_converge_on_single_owner()
             "source_command_journal_id": journal_id,
         })
         .to_string(),
+        &case.now.to_rfc3339(),
+        RunningInvokeRow::StartedImplementation,
     )
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .execute(&pool)
     .await
     .expect("insert running work item (crash-loop)");
 
     // First crash-loop restart: detects R16 (key exhausted), fails the work item.
-    let requeued_1 = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now + chrono::Duration::seconds(5),
-        "startup_repair_abandoned_invoke_agent",
-    )
-    .await
-    .expect("crash-loop restart 1");
+    let requeued_1 = case
+        .restart_after_seconds(5)
+        .await
+        .expect("crash-loop restart 1");
     assert_eq!(
         requeued_1, 0,
         "P082-R15 crash-loop restart 1: must not enqueue new work (R16 exhausted)"
     );
 
     // startup_repairs must have exactly one row (no duplicate insert).
-    let repair_count_1: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs WHERE id = ?1")
-            .bind(&repair_id)
-            .fetch_one(&pool)
-            .await
-            .expect("count startup_repairs rows after restart 1");
+    let repair_count_1: i64 = count_repairs_for_key(&case.pool, &repair_id)
+        .await
+        .expect("count startup_repairs rows after restart 1");
     assert_eq!(
         repair_count_1, 1,
         "P082-R15 crash-loop: exactly one startup_repairs row after first exhausted restart"
@@ -2378,7 +1753,7 @@ async fn p082_r15_crash_loop_replay_repeated_restarts_converge_on_single_owner()
     let notes_1: Option<String> =
         sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = ?1")
             .bind(&repair_id)
-            .fetch_one(&pool)
+            .fetch_one(&case.pool)
             .await
             .expect("fetch startup_repairs notes after restart 1");
     let notes_json_1: serde_json::Value =
@@ -2391,25 +1766,19 @@ async fn p082_r15_crash_loop_replay_repeated_restarts_converge_on_single_owner()
     );
 
     // Second crash-loop restart: work item is now failed, no running items remain.
-    let requeued_2 = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now + chrono::Duration::seconds(10),
-        "startup_repair_abandoned_invoke_agent",
-    )
-    .await
-    .expect("crash-loop restart 2");
+    let requeued_2 = case
+        .restart_after_seconds(10)
+        .await
+        .expect("crash-loop restart 2");
     assert_eq!(
         requeued_2, 0,
         "P082-R15 crash-loop restart 2: no running items remain, requeue=0"
     );
 
     // Final convergence: exactly one startup_repairs row, no duplicate work items.
-    let repair_count_final: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs WHERE id = ?1")
-            .bind(&repair_id)
-            .fetch_one(&pool)
-            .await
-            .expect("count startup_repairs rows after convergence");
+    let repair_count_final: i64 = count_repairs_for_key(&case.pool, &repair_id)
+        .await
+        .expect("count startup_repairs rows after convergence");
     assert_eq!(
         repair_count_final, 1,
         "P082-R15: crash-loop must converge on exactly one startup_repairs row"
@@ -2419,7 +1788,7 @@ async fn p082_r15_crash_loop_replay_repeated_restarts_converge_on_single_owner()
         "SELECT COUNT(*) FROM work_items WHERE run_id = ?1 AND status = 'failed'",
     )
     .bind(&run_id_str)
-    .fetch_one(&pool)
+    .fetch_one(&case.pool)
     .await
     .expect("count failed work items");
     assert_eq!(
@@ -2431,7 +1800,7 @@ async fn p082_r15_crash_loop_replay_repeated_restarts_converge_on_single_owner()
         "SELECT COUNT(*) FROM work_items WHERE run_id = ?1 AND status = 'pending'",
     )
     .bind(&run_id_str)
-    .fetch_one(&pool)
+    .fetch_one(&case.pool)
     .await
     .expect("count pending work items");
     assert_eq!(
@@ -2525,27 +1894,17 @@ fn p082_null_nested_rejected_command_readback_is_rejected() {
 
 #[tokio::test]
 async fn p082_malformed_typed_command_error_produces_tamper_fallback_row() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("p082-malformed-typed-{run_id_str}");
 
-    command_journal::record(
-        &pool,
+    record_recovery_journal(
+        &case.pool,
         &journal_id,
-        "RetryStage",
+        &run_id_str,
+        case.now,
         &format!(r#"{{"run_id":"{run_id_str}","stage_id":"deploy"}}"#),
-        Some(&run_id_str),
-        now,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        RecoveryJournalOrigin::LegacyRetry,
     )
     .await
     .expect("record command journal");
@@ -2559,13 +1918,13 @@ async fn p082_malformed_typed_command_error_produces_tamper_fallback_row() {
         "p082_recovery_matrix_readback": null,
     })
     .to_string();
-    command_journal::fail_entry(&pool, &journal_id, now, &malformed)
+    command_journal::fail_entry(&case.pool, &journal_id, case.now, &malformed)
         .await
         .expect("fail with malformed typed envelope");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must fail closed for malformed typed envelopes");
+    let readbacks = case
+        .readbacks_expecting("readbacks_for_run must fail closed for malformed typed envelopes")
+        .await;
 
     assert_eq!(readbacks.len(), 1);
     assert_eq!(
@@ -2597,28 +1956,12 @@ async fn p082_malformed_typed_command_error_produces_tamper_fallback_row() {
 
 #[tokio::test]
 async fn p082_tampered_stage_snapshot_fallback_row_validates_readback_shape() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let stage_exec_id = format!("se-r03-tampered-{run_id_str}");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-
     let mut readback = recovery_matrix::set_readback_late_output_settlement(
-        recovery_matrix::build_readback_v1(
-            "P082-R03",
-            "repaired",
-            "no_mutation",
-            recovery_matrix::REASON_IGNORED_LATE_OUTPUTS,
-            "Late output from superseded source ignored; active projection unchanged.",
-            "agent_execution_runtime_facts, artifact_source_generation_claims, work_items",
-            "agent_execution_runtime_facts, artifact_contracts, work_items",
-            &stage_exec_id,
-            Some("stage_executions.recovery_snapshot_json.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
-        ),
+        late_output_readback(&stage_exec_id, &case.now.to_rfc3339()),
         recovery_matrix::build_late_output_settlement(
             "ae-r03-test",
             "wi-r03-test",
@@ -2638,26 +1981,20 @@ async fn p082_tampered_stage_snapshot_fallback_row_validates_readback_shape() {
         "p082_recovery_matrix_readback": readback,
     });
 
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO stage_executions
-           (id, run_id, stage_id, label, status, iteration, attempt_number,
-            started_at, owner_agent, provider, model, stage_type,
-            recovery_snapshot_json)
-           VALUES (?1, ?2, 'implement', 'impl', 'completed', 1, 1,
-                   ?3, 'agent-1', 'provider-1', 'model-1', 'standard',
-                   ?4)"#,
+    insert_stage_snapshot(
+        &case.pool,
+        &stage_exec_id,
+        &run_id_str,
+        "completed",
+        &case.now.to_rfc3339(),
+        snapshot.to_string(),
     )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
     .await
     .expect("insert stage_execution with tampered recovery_snapshot_json");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail for tampered stage snapshot");
+    let readbacks = case
+        .readbacks_expecting("readbacks_for_run must not fail for tampered stage snapshot")
+        .await;
 
     assert_eq!(readbacks.len(), 1);
     let row = &readbacks[0];
@@ -2680,59 +2017,24 @@ async fn p082_tampered_stage_snapshot_fallback_row_validates_readback_shape() {
 
 #[tokio::test]
 async fn p082_readback_accessor_tolerates_malformed_mutable_json_columns() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let stale_started_at = now - chrono::Duration::minutes(4);
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let stale_started_at = case.now - chrono::Duration::minutes(4);
+    let run_id_str = case.id.to_string();
     let lineage_id = format!("p082-json-valid-lineage-{run_id_str}");
     let generation_id = format!("p082-json-valid-generation-{run_id_str}");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-json-valid', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at, last_activity_at)
-	           VALUES (?1, ?2, 1, 'p082-json-valid-owner-work', NULL, 'binding-json-valid', NULL, '/',
-	                   'read_write', 'codex', 'gpt-5.6', 'active', ?3, NULL)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert generation");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES ('p082-json-valid-ae', 'agent-json-valid', 'codex', 'running', ?1,
-                   ?2, ?3, 'lead_conflict_mediation', 'p082-json-valid-ae')"#,
-    )
-    .bind(stale_started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert valid agent execution for stale startup evidence");
+    RunningSession {
+        agent: "agent-json-valid",
+        execution: "p082-json-valid-ae",
+        lineage: &lineage_id,
+        generation: &generation_id,
+        invocation_owner: "p082-json-valid-owner-work",
+        binding: "binding-json-valid",
+        provider: "codex",
+        model: "gpt-5.6",
+    }
+    .insert(&case.pool, &run_id_str, &stale_started_at.to_rfc3339())
+    .await;
 
     sqlx::query(
         r#"INSERT INTO work_items
@@ -2749,7 +2051,7 @@ async fn p082_readback_accessor_tolerates_malformed_mutable_json_columns() {
         .to_string(),
     )
     .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
+    .execute(&case.pool)
     .await
     .expect("insert valid work item for stale startup evidence");
 
@@ -2760,8 +2062,8 @@ async fn p082_readback_accessor_tolerates_malformed_mutable_json_columns() {
     )
     .bind(&lineage_id)
     .bind(&generation_id)
-    .bind(now.to_rfc3339())
-    .execute(&pool)
+    .bind(case.now.to_rfc3339())
+    .execute(&case.pool)
     .await
     .expect("insert malformed session event details");
 
@@ -2772,13 +2074,13 @@ async fn p082_readback_accessor_tolerates_malformed_mutable_json_columns() {
     )
     .bind(&run_id_str)
     .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
+    .execute(&case.pool)
     .await
     .expect("insert malformed work item payload");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not abort on malformed mutable JSON");
+    let readbacks = case
+        .readbacks_expecting("readbacks_for_run must not abort on malformed mutable JSON")
+        .await;
 
     assert!(
         !readbacks.is_empty(),
@@ -2794,62 +2096,26 @@ async fn p082_readback_accessor_tolerates_malformed_mutable_json_columns() {
 
 #[tokio::test]
 async fn p082_readback_accessor_ignores_oversized_work_item_payload_json_claims() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let stale_started_at = now - chrono::Duration::minutes(4);
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let stale_started_at = case.now - chrono::Duration::minutes(4);
+    let run_id_str = case.id.to_string();
     let lineage_id = format!("p082-json-size-lineage-{run_id_str}");
     let generation_id = format!("p082-json-size-generation-{run_id_str}");
     let ae_id = format!("p082-json-size-ae-{run_id_str}");
     let wi_id = format!("p082-json-size-work-{run_id_str}");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-json-size', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at, last_activity_at)
-           VALUES (?1, ?2, 1, 'p082-json-size-owner', NULL, 'binding-json-size',
-                   NULL, '/', 'read_write', 'codex', 'gpt-5.6', 'active', ?3, NULL)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert generation");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES (?1, 'agent-json-size', 'codex', 'running', ?2,
-                   ?3, ?4, 'lead_conflict_mediation', ?1)"#,
-    )
-    .bind(&ae_id)
-    .bind(stale_started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert agent execution");
+    RunningSession {
+        agent: "agent-json-size",
+        execution: &ae_id,
+        lineage: &lineage_id,
+        generation: &generation_id,
+        invocation_owner: "p082-json-size-owner",
+        binding: "binding-json-size",
+        provider: "codex",
+        model: "gpt-5.6",
+    }
+    .insert(&case.pool, &run_id_str, &stale_started_at.to_rfc3339())
+    .await;
 
     let oversized_payload = serde_json::json!({
         "run_id": run_id_str,
@@ -2862,22 +2128,20 @@ async fn p082_readback_accessor_ignores_oversized_work_item_payload_json_claims(
         "test payload must exceed the P082 readback row guard"
     );
 
-    sqlx::query(
-        r#"INSERT INTO work_items
-           (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, ?4, 1)"#,
+    insert_running_invoke(
+        &case.pool,
+        &wi_id,
+        &run_id_str,
+        &oversized_payload,
+        &stale_started_at.to_rfc3339(),
+        RunningInvokeRow::Started,
     )
-    .bind(&wi_id)
-    .bind(&run_id_str)
-    .bind(&oversized_payload)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
     .await
     .expect("insert oversized work item payload");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail on oversized work_items payload_json");
+    let readbacks = case
+        .readbacks_expecting("readbacks_for_run must not fail on oversized work_items payload_json")
+        .await;
 
     assert!(
         readbacks.iter().all(|row| {
@@ -2890,60 +2154,25 @@ async fn p082_readback_accessor_ignores_oversized_work_item_payload_json_claims(
 
 #[tokio::test]
 async fn p082_stale_startup_requeue_ignores_malformed_work_item_payload_json() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let stale_started_at = now - chrono::Duration::minutes(13);
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let stale_started_at = case.now - chrono::Duration::minutes(13);
+    let run_id_str = case.id.to_string();
     let lineage_id = format!("p082-json-valid-requeue-lineage-{run_id_str}");
     let generation_id = format!("p082-json-valid-requeue-generation-{run_id_str}");
     let ae_id = format!("p082-json-valid-requeue-ae-{run_id_str}");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-json-valid-requeue', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at, last_activity_at)
-           VALUES (?1, ?2, 1, 'json-valid-requeue-owner', NULL, 'binding-json-valid-requeue',
-                   NULL, '/', 'read_write', 'codex', 'gpt-5.6', 'active', ?3, NULL)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert generation");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id, owner_kind, owner_id)
-           VALUES (?1, 'agent-json-valid-requeue', 'codex', 'running', ?2,
-                   ?3, ?4, 'lead_conflict_mediation', ?1)"#,
-    )
-    .bind(&ae_id)
-    .bind(stale_started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert agent execution");
+    RunningSession {
+        agent: "agent-json-valid-requeue",
+        execution: &ae_id,
+        lineage: &lineage_id,
+        generation: &generation_id,
+        invocation_owner: "json-valid-requeue-owner",
+        binding: "binding-json-valid-requeue",
+        provider: "codex",
+        model: "gpt-5.6",
+    }
+    .insert(&case.pool, &run_id_str, &stale_started_at.to_rfc3339())
+    .await;
 
     sqlx::query(
         r#"INSERT INTO work_items
@@ -2952,15 +2181,15 @@ async fn p082_stale_startup_requeue_ignores_malformed_work_item_payload_json() {
     )
     .bind(&run_id_str)
     .bind(stale_started_at.to_rfc3339())
-    .execute(&pool)
+    .execute(&case.pool)
     .await
     .expect("insert malformed work item payload");
 
     let requeued = work_items::requeue_stale_starting_invoke_agent_sessions(
-        &pool,
-        now,
-        now - chrono::Duration::minutes(3),
-        now - chrono::Duration::minutes(12),
+        &case.pool,
+        case.now,
+        case.now - chrono::Duration::minutes(3),
+        case.now - chrono::Duration::minutes(12),
         "p082_json_valid_requeue_test",
     )
     .await
@@ -3054,23 +2283,16 @@ fn p082_r08_identifier_guidance_has_required_fields() {
             "P082-R08: p082_retry_identifier_guidance_v1 must include '{field}'"
         );
     }
-    assert_eq!(
-        guidance["schema_version"].as_str().unwrap(),
-        recovery_matrix::SCHEMA_RETRY_IDENTIFIER_GUIDANCE_V1,
-        "P082-R08: schema_version must be p082_retry_identifier_guidance_v1"
-    );
+    assert_text_fields!(guidance, "schema_version" => recovery_matrix::SCHEMA_RETRY_IDENTIFIER_GUIDANCE_V1);
     assert_eq!(
         guidance["no_mutation"].as_bool(),
         Some(true),
         "P082-R08: no_mutation must be true"
     );
-    assert_eq!(
-        guidance["provided_identifier"].as_str().unwrap(),
-        "some-stale-uuid"
-    );
-    assert_eq!(
-        guidance["expected_identifier_kind"].as_str().unwrap(),
-        "stage_execution_uuid"
+    assert_text_fields!(
+        guidance,
+        "provided_identifier" => "some-stale-uuid",
+        "expected_identifier_kind" => "stage_execution_uuid",
     );
 }
 
@@ -3084,18 +2306,10 @@ fn p082_r08_identifier_guidance_rejects_unapproved_agent_execution_id_kind() {
         &["latest-agent-exec-uuid"],
     );
     let readback = recovery_matrix::set_readback_identifier_guidance(
-        recovery_matrix::build_readback_v1(
-            "P082-R08",
-            "rejected",
-            "no_mutation",
-            recovery_matrix::REASON_VALID_IDENTIFIER_GUIDANCE,
-            "Provide an approved retry identifier.",
-            "command_journal",
-            "command_journal",
+        retry_identifier_readback(
             "cmd-r08-agent-kind",
-            Some("command_journal.error.p082_recovery_matrix_readback"),
-            "valid",
             "2026-05-21T00:00:00Z",
+            "Provide an approved retry identifier.",
         ),
         guidance,
     );
@@ -3140,19 +2354,17 @@ fn p082_r08_identifier_guidance_rejects_empty_examples() {
 
 #[tokio::test]
 async fn p082_r08_identifier_guidance_stored_in_command_journal_error() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let journal_id = format!("p082-r08-{}", run_id);
+    let case = RecoveryRun::unpersisted().await;
+    let journal_id = format!("p082-r08-{}", case.id);
 
     command_journal::record(
-        &pool,
+        &case.pool,
         &journal_id,
         "RetryAgentExecution",
-        &serde_json::json!({"run_id": run_id.to_string(), "agent_execution_id": "stale-ae-uuid"})
+        &serde_json::json!({"run_id": case.id.to_string(), "agent_execution_id": "stale-ae-uuid"})
             .to_string(),
-        Some(&run_id.to_string()),
-        now,
+        Some(&case.id.to_string()),
+        case.now,
         Some("mcp"),
         None,
         Some("operator"),
@@ -3184,7 +2396,7 @@ async fn p082_r08_identifier_guidance_stored_in_command_journal_error() {
             &journal_id,
             Some("command_journal.error.p082_recovery_matrix_readback"),
             "valid",
-            &now.to_rfc3339(),
+            &case.now.to_rfc3339(),
         ),
         guidance,
     );
@@ -3194,35 +2406,20 @@ async fn p082_r08_identifier_guidance_stored_in_command_journal_error() {
         "Identifier mismatch: provided agent_execution_id references a stale stage execution.",
         readback,
     );
-    command_journal::fail_entry(&pool, &journal_id, now, &envelope)
+    command_journal::fail_entry(&case.pool, &journal_id, case.now, &envelope)
         .await
         .expect("fail command journal with R08 envelope");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail");
+    let readbacks = case.readbacks().await;
 
     assert_eq!(readbacks.len(), 1, "P082-R08: must return exactly one row");
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R08"),
-        "P082-R08: scenario_id must be P082-R08"
-    );
-    assert_eq!(
-        row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("rejected"),
-        "P082-R08: scenario_status must be rejected"
-    );
-    assert_eq!(
-        row.get("recovery_decision").and_then(|v| v.as_str()),
-        Some("no_mutation"),
-        "P082-R08: recovery_decision must be no_mutation (rejected before any mutation)"
-    );
-    assert_eq!(
-        row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_VALID_IDENTIFIER_GUIDANCE),
-        "P082-R08: reason_code must be valid_identifier_guidance"
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R08",
+        "scenario_status" => "rejected",
+        "recovery_decision" => "no_mutation",
+        "recovery_reason_code" => recovery_matrix::REASON_VALID_IDENTIFIER_GUIDANCE,
     );
     // The nested guidance must be present and contain no_mutation=true.
     let guidance_field = row.get("recovery_retry_identifier_guidance");
@@ -3236,13 +2433,7 @@ async fn p082_r08_identifier_guidance_stored_in_command_journal_error() {
         Some(true),
         "P082-R08: no_mutation must be true in guidance"
     );
-    assert_eq!(
-        guidance_obj
-            .get("expected_identifier_kind")
-            .and_then(|v| v.as_str()),
-        Some("stage_execution_uuid"),
-        "P082-R08: expected_identifier_kind must stay within the approved vocabulary"
-    );
+    assert_text_fields!(guidance_obj, "expected_identifier_kind" => "stage_execution_uuid");
 }
 
 // ── P082-R11: Cancellation settlement readback structure ─────────────────────
@@ -3264,24 +2455,12 @@ fn p082_r11_cancellation_readback_shape_built_correctly() {
         "valid",
         &now.to_rfc3339(),
     );
-    assert_eq!(
-        readback["scenario_id"].as_str().unwrap(),
-        "P082-R11",
-        "P082-R11: scenario_id must be P082-R11"
-    );
-    assert_eq!(
-        readback["scenario_status"].as_str().unwrap(),
-        "cancelled",
-        "P082-R11: scenario_status must be cancelled"
-    );
-    assert_eq!(
-        readback["recovery_decision"].as_str().unwrap(),
-        "cancel",
-        "P082-R11: recovery_decision must be cancel"
-    );
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R11",
+        "scenario_status" => "cancelled",
+        "recovery_decision" => "cancel",
+        "recovery_reason_code" => recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED,
     );
     // Validate the shape passes the validator.
     assert!(
@@ -3294,54 +2473,30 @@ fn p082_r11_cancellation_readback_shape_built_correctly() {
 
 #[tokio::test]
 async fn p082_r11_cancellation_settlement_log_accessor_reads_readback() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
 
     // Insert idea + run rows (accessor queries runs table; FK enforcement is on).
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
 
-    let action_id = format!("cancellation_settlement:{run_id_str}:{}", now.to_rfc3339());
-    let readback = recovery_matrix::build_readback_v1(
-        "P082-R11",
-        "cancelled",
-        "cancel",
-        recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED,
-        "Active stage execution settled by cancellation.",
-        "runs, work_items, session_generations, session_events",
-        "runs, work_items, sessions",
-        &action_id,
-        Some("runs.cancellation_settlement_log.p082_recovery_matrix_readback"),
-        "valid",
-        &now.to_rfc3339(),
+    let action_id = format!(
+        "cancellation_settlement:{run_id_str}:{}",
+        case.now.to_rfc3339()
     );
-    let entry = serde_json::json!({
-        "action_id": action_id,
-        "agent_execution_id": "ae-r11-test",
-        "agent_id": "agent-1",
-        "prior_status": "running",
-        "terminal_status": "cancelled",
-        "session_close_attempted": false,
-        "session_close_succeeded": null,
-        "settled_at": now.to_rfc3339(),
-        "p082_recovery_matrix_readback": readback,
-    });
+    let readback = cancelled_stage_readback(&action_id, &case.now.to_rfc3339());
+    let entry = cancelled_agent_entry(
+        Some(&action_id),
+        "ae-r11-test",
+        "agent-1",
+        case.now,
+        readback,
+    );
     let log = serde_json::json!([entry]).to_string();
 
-    sqlx::query(
-        r#"UPDATE runs SET cancellation_settlement_log = ?1, cancellation_requested_at = ?2 WHERE id = ?3"#,
-    )
-    .bind(&log)
-    .bind(now.to_rfc3339())
-    .bind(&run_id_str)
-    .execute(&pool)
-    .await
-    .expect("update cancellation settlement log");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    set_cancellation_log(&case.pool, &run_id_str, &log, &case.now.to_rfc3339())
         .await
-        .expect("readbacks_for_run must not fail");
+        .expect("update cancellation settlement log");
+
+    let readbacks = case.readbacks().await;
 
     assert_eq!(
         readbacks.len(),
@@ -3349,62 +2504,36 @@ async fn p082_r11_cancellation_settlement_log_accessor_reads_readback() {
         "P082-R11: accessor must return one row from cancellation_settlement_log"
     );
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R11"),
-        "P082-R11: scenario_id from cancellation log must be P082-R11"
-    );
-    assert_eq!(
-        row.get("source_identifier").and_then(|v| v.as_str()),
-        Some(action_id.as_str()),
-        "P082-R11: source_identifier must be the cancellation settlement action_id"
-    );
-    assert_eq!(
-        row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("cancelled"),
-        "P082-R11: scenario_status must be cancelled"
-    );
-    assert_eq!(
-        row.get("source_table").and_then(|v| v.as_str()),
-        Some("runs, work_items, session_generations, session_events"),
-        "P082-R11: source_table must be preserved by allowlist projection"
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R11",
+        "source_identifier" => action_id.as_str(),
+        "scenario_status" => "cancelled",
+        "source_table" => "runs, work_items, session_generations, session_events",
     );
 }
 
 #[tokio::test]
 async fn p082_r11_cancellation_settlement_log_allows_parallel_entries_with_shared_action_id() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
 
-    let action_id = format!("cancellation_settlement:{run_id_str}:{}", now.to_rfc3339());
+    let action_id = format!(
+        "cancellation_settlement:{run_id_str}:{}",
+        case.now.to_rfc3339()
+    );
     let make_entry = |agent_execution_id: &str| {
-        let readback = recovery_matrix::build_readback_v1(
-            "P082-R11",
-            "cancelled",
-            "cancel",
-            recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED,
-            "Active stage execution settled by cancellation.",
-            "runs, work_items, session_generations, session_events",
-            "runs, work_items, sessions",
+        let readback = cancelled_stage_readback(
             &format!("{action_id}:agent_execution:{agent_execution_id}"),
-            Some("runs.cancellation_settlement_log.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
+            &case.now.to_rfc3339(),
         );
-        serde_json::json!({
-            "action_id": action_id,
-            "agent_execution_id": agent_execution_id,
-            "agent_id": "agent-1",
-            "prior_status": "running",
-            "terminal_status": "cancelled",
-            "session_close_attempted": false,
-            "session_close_succeeded": null,
-            "settled_at": now.to_rfc3339(),
-            "p082_recovery_matrix_readback": readback,
-        })
+        cancelled_agent_entry(
+            Some(&action_id),
+            agent_execution_id,
+            "agent-1",
+            case.now,
+            readback,
+        )
     };
     let log = serde_json::json!([
         make_entry("ae-r11-parallel-1"),
@@ -3412,19 +2541,11 @@ async fn p082_r11_cancellation_settlement_log_allows_parallel_entries_with_share
     ])
     .to_string();
 
-    sqlx::query(
-        r#"UPDATE runs SET cancellation_settlement_log = ?1, cancellation_requested_at = ?2 WHERE id = ?3"#,
-    )
-    .bind(&log)
-    .bind(now.to_rfc3339())
-    .bind(&run_id_str)
-    .execute(&pool)
-    .await
-    .expect("update cancellation settlement log");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    set_cancellation_log(&case.pool, &run_id_str, &log, &case.now.to_rfc3339())
         .await
-        .expect("readbacks_for_run must not fail");
+        .expect("update cancellation settlement log");
+
+    let readbacks = case.readbacks().await;
     let r11_rows: Vec<_> = readbacks
         .iter()
         .filter(|row| row.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R11"))
@@ -3455,74 +2576,43 @@ async fn p082_r11_cancellation_settlement_log_allows_parallel_entries_with_share
 
 #[tokio::test]
 async fn p082_r11_cancellation_settlement_log_missing_or_duplicate_action_id_tampers() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
 
-    let action_id = format!("cancellation_settlement:{run_id_str}:{}", now.to_rfc3339());
-    let readback = recovery_matrix::build_readback_v1(
-        "P082-R11",
-        "cancelled",
-        "cancel",
-        recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED,
-        "Active stage execution settled by cancellation.",
-        "runs, work_items, session_generations, session_events",
-        "runs, work_items, sessions",
-        &action_id,
-        Some("runs.cancellation_settlement_log.p082_recovery_matrix_readback"),
-        "valid",
-        &now.to_rfc3339(),
+    let action_id = format!(
+        "cancellation_settlement:{run_id_str}:{}",
+        case.now.to_rfc3339()
     );
-    let missing_action_entry = serde_json::json!({
-        "agent_execution_id": "ae-r11-missing-action",
-        "agent_id": "agent-1",
-        "prior_status": "running",
-        "terminal_status": "cancelled",
-        "session_close_attempted": false,
-        "session_close_succeeded": null,
-        "settled_at": now.to_rfc3339(),
-        "p082_recovery_matrix_readback": readback.clone(),
-    });
-    let duplicate_entry_1 = serde_json::json!({
-        "action_id": action_id,
-        "agent_execution_id": "ae-r11-dup-1",
-        "agent_id": "agent-1",
-        "prior_status": "running",
-        "terminal_status": "cancelled",
-        "session_close_attempted": false,
-        "session_close_succeeded": null,
-        "settled_at": now.to_rfc3339(),
-        "p082_recovery_matrix_readback": readback,
-    });
-    let duplicate_entry_2 = serde_json::json!({
-        "action_id": action_id,
-        "agent_execution_id": "ae-r11-dup-2",
-        "agent_id": "agent-2",
-        "prior_status": "running",
-        "terminal_status": "cancelled",
-        "session_close_attempted": false,
-        "session_close_succeeded": null,
-        "settled_at": now.to_rfc3339(),
-        "p082_recovery_matrix_readback": duplicate_entry_1["p082_recovery_matrix_readback"].clone(),
-    });
+    let readback = cancelled_stage_readback(&action_id, &case.now.to_rfc3339());
+    let missing_action_entry = cancelled_agent_entry(
+        None,
+        "ae-r11-missing-action",
+        "agent-1",
+        case.now,
+        readback.clone(),
+    );
+    let duplicate_entry_1 = cancelled_agent_entry(
+        Some(&action_id),
+        "ae-r11-dup-1",
+        "agent-1",
+        case.now,
+        readback,
+    );
+    let duplicate_entry_2 = cancelled_agent_entry(
+        Some(&action_id),
+        "ae-r11-dup-2",
+        "agent-2",
+        case.now,
+        duplicate_entry_1["p082_recovery_matrix_readback"].clone(),
+    );
     let log =
         serde_json::json!([missing_action_entry, duplicate_entry_1, duplicate_entry_2]).to_string();
 
-    sqlx::query(
-        r#"UPDATE runs SET cancellation_settlement_log = ?1, cancellation_requested_at = ?2 WHERE id = ?3"#,
-    )
-    .bind(&log)
-    .bind(now.to_rfc3339())
-    .bind(&run_id_str)
-    .execute(&pool)
-    .await
-    .expect("update cancellation settlement log");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    set_cancellation_log(&case.pool, &run_id_str, &log, &case.now.to_rfc3339())
         .await
-        .expect("readbacks_for_run must not fail");
+        .expect("update cancellation settlement log");
+
+    let readbacks = case.readbacks().await;
 
     assert!(
         readbacks.iter().any(|row| {
@@ -3548,19 +2638,7 @@ async fn p082_r11_cancellation_settlement_log_missing_or_duplicate_action_id_tam
 fn p082_r11_cancellation_action_id_shape_is_required() {
     let now = Utc::now();
     let action_id = format!("cancellation_settlement:run-r11:{}", now.to_rfc3339());
-    let readback = recovery_matrix::build_readback_v1(
-        "P082-R11",
-        "cancelled",
-        "cancel",
-        recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED,
-        "Active stage execution settled by cancellation.",
-        "runs, work_items, session_generations, session_events",
-        "runs, work_items, sessions",
-        &action_id,
-        Some("runs.cancellation_settlement_log.p082_recovery_matrix_readback"),
-        "valid",
-        &now.to_rfc3339(),
-    );
+    let readback = cancelled_stage_readback(&action_id, &now.to_rfc3339());
     assert_eq!(
         readback["source_identifier"].as_str(),
         Some(action_id.as_str()),
@@ -3572,29 +2650,14 @@ fn p082_r11_cancellation_action_id_shape_is_required() {
 
 #[tokio::test]
 async fn p082_r03_stage_recovery_snapshot_json_accessor_reads_readback() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let stage_exec_id = format!("se-r03-{run_id_str}");
 
     // Insert idea + run first (stage_executions FK requires a valid run).
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
 
     // Insert a minimal stage_executions row with a P082 recovery snapshot.
-    let readback = recovery_matrix::build_readback_v1(
-        "P082-R03",
-        "repaired",
-        "no_mutation",
-        recovery_matrix::REASON_IGNORED_LATE_OUTPUTS,
-        "Late output from superseded source ignored; active projection unchanged.",
-        "agent_execution_runtime_facts, artifact_source_generation_claims, work_items",
-        "agent_execution_runtime_facts, artifact_contracts, work_items",
-        &stage_exec_id,
-        Some("stage_executions.recovery_snapshot_json.p082_recovery_matrix_readback"),
-        "valid",
-        &now.to_rfc3339(),
-    );
+    let readback = late_output_readback(&stage_exec_id, &case.now.to_rfc3339());
     let settlement = recovery_matrix::build_late_output_settlement(
         "ae-r03-test",
         "wi-r03-test",
@@ -3612,26 +2675,18 @@ async fn p082_r03_stage_recovery_snapshot_json_accessor_reads_readback() {
         "p082_recovery_matrix_readback": readback_with_settlement,
     });
 
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO stage_executions
-           (id, run_id, stage_id, label, status, iteration, attempt_number,
-            started_at, owner_agent, provider, model, stage_type,
-            recovery_snapshot_json)
-           VALUES (?1, ?2, 'implement', 'impl', 'completed', 1, 1,
-                   ?3, 'agent-1', 'provider-1', 'model-1', 'standard',
-                   ?4)"#,
+    insert_stage_snapshot(
+        &case.pool,
+        &stage_exec_id,
+        &run_id_str,
+        "completed",
+        &case.now.to_rfc3339(),
+        snapshot.to_string(),
     )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
     .await
     .expect("insert stage_execution with recovery_snapshot_json");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail");
+    let readbacks = case.readbacks().await;
 
     assert_eq!(
         readbacks.len(),
@@ -3639,15 +2694,10 @@ async fn p082_r03_stage_recovery_snapshot_json_accessor_reads_readback() {
         "P082-R03: accessor must return one row from stage_executions.recovery_snapshot_json"
     );
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R03"),
-        "P082-R03: scenario_id must be P082-R03"
-    );
-    assert_eq!(
-        row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082-R03: scenario_status must be repaired"
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R03",
+        "scenario_status" => "repaired",
     );
     // The nested late_output_settlement subcontract must be present.
     let settlement_field = row.get("recovery_late_output_settlement");
@@ -3674,27 +2724,11 @@ async fn p082_r03_stage_recovery_snapshot_json_accessor_reads_readback() {
 
 #[tokio::test]
 async fn p082_r03_tampered_stage_recovery_snapshot_produces_valid_tamper_fallback() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let stage_exec_id = format!("se-r03-tampered-{run_id_str}");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-
-    let tampered_readback = recovery_matrix::build_readback_v1(
-        "P082-R03",
-        "repaired",
-        "no_mutation",
-        recovery_matrix::REASON_IGNORED_LATE_OUTPUTS,
-        "Late output from superseded source ignored; active projection unchanged.",
-        "agent_execution_runtime_facts, artifact_source_generation_claims, work_items",
-        "agent_execution_runtime_facts, artifact_contracts, work_items",
-        &stage_exec_id,
-        Some("stage_executions.recovery_snapshot_json.p082_recovery_matrix_readback"),
-        "valid",
-        &now.to_rfc3339(),
-    );
+    let tampered_readback = late_output_readback(&stage_exec_id, &case.now.to_rfc3339());
     assert!(
         !recovery_matrix::validate_readback_v1_shape(&tampered_readback),
         "P082-R03 test setup must omit required late-output settlement"
@@ -3703,26 +2737,20 @@ async fn p082_r03_tampered_stage_recovery_snapshot_produces_valid_tamper_fallbac
         "p082_recovery_matrix_readback": tampered_readback,
     });
 
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO stage_executions
-           (id, run_id, stage_id, label, status, iteration, attempt_number,
-            started_at, owner_agent, provider, model, stage_type,
-            recovery_snapshot_json)
-           VALUES (?1, ?2, 'implement', 'impl', 'completed', 1, 1,
-                   ?3, 'agent-1', 'provider-1', 'model-1', 'standard',
-                   ?4)"#,
+    insert_stage_snapshot(
+        &case.pool,
+        &stage_exec_id,
+        &run_id_str,
+        "completed",
+        &case.now.to_rfc3339(),
+        snapshot.to_string(),
     )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
     .await
     .expect("insert stage_execution with tampered recovery_snapshot_json");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail for tampered stage snapshot");
+    let readbacks = case
+        .readbacks_expecting("readbacks_for_run must not fail for tampered stage snapshot")
+        .await;
 
     assert_eq!(
         readbacks.len(),
@@ -3784,10 +2812,7 @@ fn p082_r01_startup_repair_summary_helper_produces_required_fields() {
             "P082-R01: p082_startup_repair_summary_v1 must include '{field}'"
         );
     }
-    assert_eq!(
-        summary["schema_version"].as_str().unwrap(),
-        recovery_matrix::SCHEMA_STARTUP_REPAIR_SUMMARY_V1
-    );
+    assert_text_fields!(summary, "schema_version" => recovery_matrix::SCHEMA_STARTUP_REPAIR_SUMMARY_V1);
     assert_eq!(
         summary["max_requeue_generation"].as_i64().unwrap(),
         1,
@@ -3807,73 +2832,35 @@ fn p082_r01_startup_repair_summary_helper_produces_required_fields() {
 
 #[tokio::test]
 async fn p082_r01_production_startup_repair_with_summary_stores_p082_readback() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let work_item_id = format!("wi-r01-{run_id_str}");
     let source_command_journal_id = format!("cj-r01-{run_id_str}");
     let repair_id = format!("p082-requeue:{source_command_journal_id}:{work_item_id}:1");
 
     // Simulate what the production path does: build summary+readback, store in notes.
-    let summary = recovery_matrix::build_startup_repair_summary(
-        &repair_id,
-        &work_item_id,
-        &source_command_journal_id,
-        1,
-        1,
-        false,
-        60_000,
-        &now.to_rfc3339(),
-        false,
-        None,
-        "global",
-    );
-    let readback = recovery_matrix::set_readback_startup_repair(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup recovery requeued abandoned InvokeAgent work item.",
-            "startup_repairs, work_items, command_journal",
-            "startup_repairs, work_items",
-            &repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
-        ),
-        summary,
-        None,
-    );
-    let notes = serde_json::json!({ "p082_recovery_matrix_readback": readback }).to_string();
-
-    startup_repairs::record(
-        &pool,
+    let readback =
+        case.first_invoke_readback(&repair_id, &work_item_id, &source_command_journal_id);
+    record_readback_notes(
+        &case.pool,
         &repair_id,
         &run_id_str,
         "p082_requeue_once",
-        now,
-        Some(&notes),
+        case.now,
+        RepairNotes::Readback(readback),
     )
     .await
     .expect("record startup repair");
 
     // The accessor must surface this as a P082-R01 row.
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run");
+    let readbacks = case.readbacks_expecting("readbacks_for_run").await;
 
     assert_eq!(readbacks.len(), 1, "P082-R01: must surface exactly one row");
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R01"),
-        "P082-R01: scenario_id must be P082-R01"
-    );
-    assert_eq!(
-        row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_STARTUP_REQUEUE_ONCE)
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R01",
+        "recovery_reason_code" => recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
     );
     // startup_repair_summary must be non-null and carry max_requeue_generation=1.
     let summary_field = row.get("recovery_startup_repair_summary");
@@ -3891,41 +2878,24 @@ async fn p082_r01_production_startup_repair_with_summary_stores_p082_readback() 
 
 #[tokio::test]
 async fn p082_r01_production_startup_requeue_uses_command_journal_key() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r01-prod-{run_id_str}");
     let work_item_id = format!("wi-r01-prod-{run_id_str}");
     let expected_repair_id = format!("p082-requeue:{journal_id}:{work_item_id}:1");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-    command_journal::record(
-        &pool,
+    case.journal_command(
         &journal_id,
-        "RetryStage",
-        &serde_json::json!({"run_id": run_id_str, "stage_id": "implement"}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.retry"),
-        None,
-        None,
-        None,
-        None,
+        RecoveryJournalOrigin::McpRetry,
+        Some("implement"),
     )
     .await
     .expect("record source command journal entry");
 
-    sqlx::query(
-        r#"INSERT INTO work_items
-           (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, 'invoke_agent', ?2, 'running', ?3, 'implement', ?4, ?4, ?4, 1)"#,
-    )
-    .bind(&work_item_id)
-    .bind(
+    insert_running_invoke(
+        &case.pool,
+        &work_item_id,
+        &run_id_str,
         serde_json::json!({
             "run_id": run_id_str,
             "stage_id": "implement",
@@ -3933,26 +2903,22 @@ async fn p082_r01_production_startup_requeue_uses_command_journal_key() {
             "p058_claimed": { "agent_execution_id": "ae-r01-prod" }
         })
         .to_string(),
+        &case.now.to_rfc3339(),
+        RunningInvokeRow::StartedImplementation,
     )
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .execute(&pool)
     .await
     .expect("insert running work item");
 
-    let requeued = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now + chrono::Duration::seconds(5),
-        "startup_repair_abandoned_invoke_agent",
-    )
-    .await
-    .expect("production startup requeue");
+    let requeued = case
+        .restart_after_seconds(5)
+        .await
+        .expect("production startup requeue");
     assert_eq!(requeued, 1, "P082-R01: first generation must requeue once");
 
     let repair_row: Option<String> =
         sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = ?1")
             .bind(&expected_repair_id)
-            .fetch_optional(&pool)
+            .fetch_optional(&case.pool)
             .await
             .expect("fetch expected startup repair");
     let notes = repair_row.expect("P082-R01: approved key format must be present");
@@ -3968,12 +2934,9 @@ async fn p082_r01_production_startup_requeue_uses_command_journal_key() {
         "P082-R01: source_command_journal_id must be populated"
     );
 
-    let payload_raw: String =
-        sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id = ?1")
-            .bind(&work_item_id)
-            .fetch_one(&pool)
-            .await
-            .expect("fetch work item payload");
+    let payload_raw: String = work_payload(&case.pool, &work_item_id)
+        .await
+        .expect("fetch work item payload");
     let payload: serde_json::Value = serde_json::from_str(&payload_raw).expect("payload json");
     assert_eq!(
         payload
@@ -4038,12 +3001,12 @@ fn p082_r12_cancellation_approval_expired_readback_shape() {
         "valid",
         &now.to_rfc3339(),
     );
-    assert_eq!(readback["scenario_id"].as_str().unwrap(), "P082-R12");
-    assert_eq!(readback["scenario_status"].as_str().unwrap(), "cancelled");
-    assert_eq!(readback["recovery_decision"].as_str().unwrap(), "cancel");
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_CANCEL_PENDING_APPROVAL_EXPIRED
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R12",
+        "scenario_status" => "cancelled",
+        "recovery_decision" => "cancel",
+        "recovery_reason_code" => recovery_matrix::REASON_CANCEL_PENDING_APPROVAL_EXPIRED,
     );
     // Cancelled-run approvals must not remain actionable.
     assert!(
@@ -4080,15 +3043,12 @@ fn p082_r13_cancellation_side_effect_reconciliation_readback_shape() {
         "unresolved_side_effect_entries",
         "Cancellation held: unresolved side-effect ledger entries exist. Reconcile side effects before final settlement.",
     );
-    assert_eq!(readback["scenario_id"].as_str().unwrap(), "P082-R13");
-    assert_eq!(readback["scenario_status"].as_str().unwrap(), "held");
-    assert_eq!(
-        readback["recovery_decision"].as_str().unwrap(),
-        "reconcile_side_effects"
-    );
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_CANCEL_SIDE_EFFECT_RECONCILIATION_REQUIRED
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R13",
+        "scenario_status" => "held",
+        "recovery_decision" => "reconcile_side_effects",
+        "recovery_reason_code" => recovery_matrix::REASON_CANCEL_SIDE_EFFECT_RECONCILIATION_REQUIRED,
     );
     // operator_message should be populated (held state for side-effect reconciliation).
     // The proposal requires recovery_operator_message to be non-null for held states.
@@ -4103,17 +3063,12 @@ fn p082_r13_cancellation_side_effect_reconciliation_readback_shape() {
 fn p082_r14_cancellation_startup_repair_converged_readback_shape() {
     let now = Utc::now();
     let run_id = "run-cancel-r14-test";
-    let summary = recovery_matrix::build_startup_repair_summary(
+    let summary = startup_summary(
         "p082-requeue:cj-r14:wi-r14:1",
         "wi-r14",
         "cj-r14",
-        1,
-        1,
         true,
-        60_000,
         &now.to_rfc3339(),
-        false,
-        None,
         "run",
     );
     let readback = recovery_matrix::set_readback_startup_repair(
@@ -4135,12 +3090,12 @@ fn p082_r14_cancellation_startup_repair_converged_readback_shape() {
             "Cancellation converged with an existing startup repair idempotency key; no duplicate repair work was created.",
         ),
     );
-    assert_eq!(readback["scenario_id"].as_str().unwrap(), "P082-R14");
-    assert_eq!(readback["scenario_status"].as_str().unwrap(), "cancelled");
-    assert_eq!(readback["recovery_decision"].as_str().unwrap(), "cancel");
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_CANCEL_STARTUP_REPAIR_CONVERGED
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R14",
+        "scenario_status" => "cancelled",
+        "recovery_decision" => "cancel",
+        "recovery_reason_code" => recovery_matrix::REASON_CANCEL_STARTUP_REPAIR_CONVERGED,
     );
     assert!(
         recovery_matrix::validate_readback_v1_shape(&readback),
@@ -4152,53 +3107,36 @@ fn p082_r14_cancellation_startup_repair_converged_readback_shape() {
 
 #[tokio::test]
 async fn p082_r16_startup_requeue_exhausted_held_state_readback_in_notes() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r16-{run_id_str}");
     let work_item_id = format!("wi-r16-{run_id_str}");
     let exhausted_key = format!("p082-requeue:{journal_id}:{work_item_id}:1");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-    command_journal::record(
-        &pool,
+    case.journal_command(
         &journal_id,
-        "RetryStage",
-        &serde_json::json!({"run_id": run_id_str, "stage_id": "implement"}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.retry"),
-        None,
-        None,
-        None,
-        None,
+        RecoveryJournalOrigin::McpRetry,
+        Some("implement"),
     )
     .await
     .expect("record source command journal entry");
 
     // First: record that generation 1 was already consumed.
     startup_repairs::record(
-        &pool,
+        &case.pool,
         &exhausted_key,
         &run_id_str,
         "requeue_once",
-        now,
+        case.now,
         Some(r#"{"requeue_generation":1,"max_requeue_generation":1}"#),
     )
     .await
     .expect("record first startup repair (generation 1 consumed)");
 
-    sqlx::query(
-        r#"INSERT INTO work_items
-           (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, 'invoke_agent', ?2, 'running', ?3, 'implement', ?4, ?4, ?4, 1)"#,
-    )
-    .bind(&work_item_id)
-    .bind(
+    insert_running_invoke(
+        &case.pool,
+        &work_item_id,
+        &run_id_str,
         serde_json::json!({
             "run_id": run_id_str,
             "stage_id": "implement",
@@ -4206,47 +3144,30 @@ async fn p082_r16_startup_requeue_exhausted_held_state_readback_in_notes() {
             "p058_claimed": { "agent_execution_id": "ae-r16-prod" }
         })
         .to_string(),
+        &case.now.to_rfc3339(),
+        RunningInvokeRow::StartedImplementation,
     )
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .execute(&pool)
     .await
     .expect("insert running work item");
 
-    let requeued = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now + chrono::Duration::seconds(5),
-        "startup_repair_abandoned_invoke_agent",
-    )
-    .await
-    .expect("production startup requeue");
+    let requeued = case
+        .restart_after_seconds(5)
+        .await
+        .expect("production startup requeue");
     assert_eq!(
         requeued, 0,
         "P082-R16: duplicate generation must not be requeued as pending work"
     );
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail");
-    let r16_row = readbacks
-        .iter()
-        .find(|r| r.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R16"))
+    let readbacks = case.readbacks().await;
+    let r16_row = find_scenario(&readbacks, "P082-R16")
         .expect("P082-R16: held-state row must be surfaced by accessor");
 
-    assert_eq!(
-        r16_row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("held"),
-        "P082-R16: scenario_status must be held"
-    );
-    assert_eq!(
-        r16_row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_STARTUP_REQUEUE_EXHAUSTED),
-        "P082-R16: recovery_reason_code must be startup_requeue_exhausted"
-    );
-    assert_eq!(
-        r16_row.get("recovery_decision").and_then(|v| v.as_str()),
-        Some("wait"),
-        "P082-R16: recovery_decision must be wait (no new mutation)"
+    assert_text_fields!(
+        r16_row,
+        "scenario_status" => "held",
+        "recovery_reason_code" => recovery_matrix::REASON_STARTUP_REQUEUE_EXHAUSTED,
+        "recovery_decision" => "wait",
     );
     // Non-null operator message is required for held states (P082-R16 contract).
     let operator_msg = r16_row.get("recovery_operator_message");
@@ -4272,9 +3193,7 @@ async fn p082_r16_startup_requeue_exhausted_held_state_readback_in_notes() {
         "P082-R16: max_requeue_generation must be 1"
     );
 
-    let status: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id = ?1")
-        .bind(&work_item_id)
-        .fetch_one(&pool)
+    let status: String = work_status(&case.pool, &work_item_id)
         .await
         .expect("fetch duplicate work item status");
     assert_eq!(
@@ -4287,7 +3206,7 @@ async fn p082_r16_startup_requeue_exhausted_held_state_readback_in_notes() {
     let notes_raw: Option<String> =
         sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = ?1")
             .bind(&exhausted_key)
-            .fetch_one(&pool)
+            .fetch_one(&case.pool)
             .await
             .expect("fetch startup_repairs notes");
     let notes_str =
@@ -4297,18 +3216,11 @@ async fn p082_r16_startup_requeue_exhausted_held_state_readback_in_notes() {
     let stored_rb = notes_json
         .get("p082_recovery_matrix_readback")
         .expect("P082-R16: startup_repairs.notes must contain p082_recovery_matrix_readback");
-    assert_eq!(
-        stored_rb.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R16"),
-        "P082-R16: stored readback in startup_repairs.notes must have scenario_id=P082-R16"
-    );
+    assert_text_fields!(stored_rb, "scenario_id" => "P082-R16");
 
-    let work_payload_raw: String =
-        sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id = ?1")
-            .bind(&work_item_id)
-            .fetch_one(&pool)
-            .await
-            .expect("fetch work item payload");
+    let work_payload_raw: String = work_payload(&case.pool, &work_item_id)
+        .await
+        .expect("fetch work item payload");
     let work_payload: serde_json::Value =
         serde_json::from_str(&work_payload_raw).unwrap_or_default();
     assert!(
@@ -4336,15 +3248,12 @@ fn p082_r09_approval_pending_readback_shape() {
         "valid",
         &now.to_rfc3339(),
     );
-    assert_eq!(readback["scenario_id"].as_str().unwrap(), "P082-R09");
-    assert_eq!(readback["scenario_status"].as_str().unwrap(), "pending");
-    assert_eq!(
-        readback["recovery_decision"].as_str().unwrap(),
-        "operator_approval_required"
-    );
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_APPROVAL_PENDING_OPERATOR_ACTION_REQUIRED
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R09",
+        "scenario_status" => "pending",
+        "recovery_decision" => "operator_approval_required",
+        "recovery_reason_code" => recovery_matrix::REASON_APPROVAL_PENDING_OPERATOR_ACTION_REQUIRED,
     );
     // R09: next action must point to existing approval path, not auto-resolution.
     assert!(
@@ -4366,17 +3275,12 @@ fn p082_r09_approval_pending_readback_shape() {
 fn p082_r15_crash_resume_idempotent_readback_shape() {
     let now = Utc::now();
     let repair_id = "p082-requeue:crash-r15:wi-r15-test:1";
-    let summary = recovery_matrix::build_startup_repair_summary(
+    let summary = startup_summary(
         repair_id,
         "wi-r15-test",
         "cj-r15-test",
-        1,
-        1,
-        true, // replayed=true after crash recovery
-        60_000,
+        true,
         &now.to_rfc3339(),
-        false,
-        None,
         "global",
     );
     let readback = recovery_matrix::set_readback_startup_repair(
@@ -4396,12 +3300,12 @@ fn p082_r15_crash_resume_idempotent_readback_shape() {
         summary,
         None,
     );
-    assert_eq!(readback["scenario_id"].as_str().unwrap(), "P082-R15");
-    assert_eq!(readback["scenario_status"].as_str().unwrap(), "repaired");
-    assert_eq!(readback["recovery_decision"].as_str().unwrap(), "retry");
-    assert_eq!(
-        readback["recovery_reason_code"].as_str().unwrap(),
-        recovery_matrix::REASON_REPAIR_CRASH_RESUME_IDEMPOTENT
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R15",
+        "scenario_status" => "repaired",
+        "recovery_decision" => "retry",
+        "recovery_reason_code" => recovery_matrix::REASON_REPAIR_CRASH_RESUME_IDEMPOTENT,
     );
     // R15: replayed=true confirms the crash-resume path converged on an existing key.
     let summary_field = readback.get("recovery_startup_repair_summary").unwrap();
@@ -4427,13 +3331,9 @@ fn p082_r15_crash_resume_idempotent_readback_shape() {
 
 #[tokio::test]
 async fn p082_r17_cancelled_provider_late_output_accessor_reads_readback() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let stage_exec_id = format!("se-r17-{run_id_str}");
-
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
 
     // R17: cancelled provider session sent late output after cancellation.
     let settlement = recovery_matrix::build_late_output_settlement(
@@ -4459,31 +3359,24 @@ async fn p082_r17_cancelled_provider_late_output_accessor_reads_readback() {
             &stage_exec_id,
             Some("stage_executions.recovery_snapshot_json.p082_recovery_matrix_readback"),
             "valid",
-            &now.to_rfc3339(),
+            &case.now.to_rfc3339(),
         ),
         settlement,
     );
     let snapshot = serde_json::json!({ "p082_recovery_matrix_readback": readback });
 
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO stage_executions
-           (id, run_id, stage_id, label, status, iteration, attempt_number,
-            started_at, owner_agent, provider, model, stage_type,
-            recovery_snapshot_json)
-           VALUES (?1, ?2, 'implement', 'impl', 'cancelled', 1, 1,
-                   ?3, 'agent-1', 'provider-1', 'model-1', 'standard', ?4)"#,
+    insert_stage_snapshot(
+        &case.pool,
+        &stage_exec_id,
+        &run_id_str,
+        "cancelled",
+        &case.now.to_rfc3339(),
+        snapshot.to_string(),
     )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
     .await
     .expect("insert stage_execution with R17 recovery_snapshot_json");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail");
+    let readbacks = case.readbacks().await;
 
     assert_eq!(
         readbacks.len(),
@@ -4491,13 +3384,10 @@ async fn p082_r17_cancelled_provider_late_output_accessor_reads_readback() {
         "P082-R17: accessor must return one row from stage_executions.recovery_snapshot_json"
     );
     let row = &readbacks[0];
-    assert_eq!(
-        row.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R17")
-    );
-    assert_eq!(
-        row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_CANCELLED_PROVIDER_LATE_OUTPUT_IGNORED)
+    assert_text_fields!(
+        row,
+        "scenario_id" => "P082-R17",
+        "recovery_reason_code" => recovery_matrix::REASON_CANCELLED_PROVIDER_LATE_OUTPUT_IGNORED,
     );
     // P082-R17 contract: active_projection_changed must be false.
     let settlement = row.get("recovery_late_output_settlement").unwrap();
@@ -4536,51 +3426,24 @@ async fn p082_r17_cancelled_provider_late_output_accessor_reads_readback() {
 /// - The accessor surfaces a P082-R01 row for the run
 #[tokio::test]
 async fn p082_r01_startup_requeue_integration_creates_idempotency_row() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r01-integ-{run_id_str}");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": run_id_str}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("engine"),
-        None,
-        Some("operator"),
-        Some("engine.invoke"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("record command journal");
+    case.journal_command(&journal_id, RecoveryJournalOrigin::EngineInvoke, None)
+        .await
+        .expect("record command journal");
 
     // Insert a running InvokeAgent work item with a journal reference so the
     // startup repair can derive the canonical idempotency key.
     let work_item_id = format!("wi-r01-integ-{run_id_str}");
-    sqlx::query(
-        r#"INSERT INTO work_items (id, run_id, kind, payload_json, status, created_at, scheduled_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, 1)"#,
-    )
-    .bind(&work_item_id)
-    .bind(&run_id_str)
-    .bind(serde_json::json!({"run_id": run_id_str, "journal_id": journal_id}).to_string())
-    .bind(now.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert running InvokeAgent work item");
+    case.scheduled_invoke(&work_item_id, &journal_id)
+        .await
+        .expect("insert running InvokeAgent work item");
 
     let requeued = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now,
+        &case.pool,
+        case.now,
         "startup_requeue_integration_test",
     )
     .await
@@ -4596,7 +3459,7 @@ async fn p082_r01_startup_requeue_integration_creates_idempotency_row() {
     let notes_raw: Option<String> =
         sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = ?1")
             .bind(&expected_repair_id)
-            .fetch_optional(&pool)
+            .fetch_optional(&case.pool)
             .await
             .expect("query startup_repairs");
 
@@ -4607,22 +3470,11 @@ async fn p082_r01_startup_requeue_integration_creates_idempotency_row() {
     let readback = notes_json
         .get("p082_recovery_matrix_readback")
         .expect("P082-R01: startup_repairs.notes must contain p082_recovery_matrix_readback");
-    assert_eq!(
-        readback.get("scenario_id").and_then(|v| v.as_str()),
-        Some("P082-R01"),
-        "P082-R01: scenario_id must be P082-R01"
-    );
-    assert_eq!(
-        readback
-            .get("recovery_reason_code")
-            .and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_STARTUP_REQUEUE_ONCE),
-        "P082-R01: reason code must be startup_requeue_once"
-    );
-    assert_eq!(
-        readback.get("scenario_status").and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082-R01: scenario_status must be repaired"
+    assert_text_fields!(
+        readback,
+        "scenario_id" => "P082-R01",
+        "recovery_reason_code" => recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
+        "scenario_status" => "repaired",
     );
 
     // The startup repair summary must be populated with requeue_generation=1.
@@ -4643,20 +3495,10 @@ async fn p082_r01_startup_requeue_integration_creates_idempotency_row() {
     );
 
     // The accessor must surface the P082-R01 row for the run.
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail");
-    let r01_row = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R01"))
+    let readbacks = case.readbacks().await;
+    let r01_row = find_scenario(&readbacks, "P082-R01")
         .expect("P082-R01: accessor must return a P082-R01 row after startup requeue");
-    assert_eq!(
-        r01_row
-            .get("recovery_projection_integrity")
-            .and_then(|v| v.as_str()),
-        Some("valid"),
-        "P082-R01: recovery_projection_integrity must be valid"
-    );
+    assert_text_fields!(r01_row, "recovery_projection_integrity" => "valid");
 }
 
 #[tokio::test]
@@ -4672,53 +3514,36 @@ async fn p082_startup_requeue_uses_work_item_run_id_when_payload_run_id_is_tampe
 
     insert_test_run(&pool, &owner_run_id_str, &now.to_rfc3339()).await;
     insert_test_run(&pool, &payload_run_id_str, &now.to_rfc3339()).await;
-    command_journal::record(
+    record_recovery_journal(
         &pool,
         &owner_journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": owner_run_id_str}).to_string(),
-        Some(&owner_run_id_str),
+        &owner_run_id_str,
         now,
-        Some("engine"),
-        None,
-        Some("operator"),
-        Some("engine.invoke"),
-        None,
-        None,
-        None,
-        None,
+        &serde_json::json!({"run_id": owner_run_id_str}).to_string(),
+        RecoveryJournalOrigin::EngineInvoke,
     )
     .await
     .expect("record owner command journal");
-    command_journal::record(
+    record_recovery_journal(
         &pool,
         &payload_journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": payload_run_id_str}).to_string(),
-        Some(&payload_run_id_str),
+        &payload_run_id_str,
         now,
-        Some("engine"),
-        None,
-        Some("operator"),
-        Some("engine.invoke"),
-        None,
-        None,
-        None,
-        None,
+        &serde_json::json!({"run_id": payload_run_id_str}).to_string(),
+        RecoveryJournalOrigin::EngineInvoke,
     )
     .await
     .expect("record payload command journal");
 
     let work_item_id = format!("wi-owner-{owner_run_id_str}");
-    sqlx::query(
-        r#"INSERT INTO work_items (id, run_id, kind, payload_json, status, created_at, scheduled_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, 1)"#,
+    insert_running_invoke(
+        &pool,
+        &work_item_id,
+        &owner_run_id_str,
+        serde_json::json!({"run_id": payload_run_id_str}).to_string(),
+        &now.to_rfc3339(),
+        RunningInvokeRow::Scheduled,
     )
-    .bind(&work_item_id)
-    .bind(&owner_run_id_str)
-    .bind(serde_json::json!({"run_id": payload_run_id_str}).to_string())
-    .bind(now.to_rfc3339())
-    .execute(&pool)
     .await
     .expect("insert tampered running InvokeAgent work item");
 
@@ -4731,18 +3556,12 @@ async fn p082_startup_requeue_uses_work_item_run_id_when_payload_run_id_is_tampe
     .expect("startup requeue must not fail");
     assert_eq!(requeued, 1);
 
-    let owner_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs WHERE run_id = ?1")
-            .bind(&owner_run_id_str)
-            .fetch_one(&pool)
-            .await
-            .expect("count owner startup repairs");
-    let payload_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs WHERE run_id = ?1")
-            .bind(&payload_run_id_str)
-            .fetch_one(&pool)
-            .await
-            .expect("count payload startup repairs");
+    let owner_count: i64 = count_repairs_for_run(&pool, &owner_run_id_str)
+        .await
+        .expect("count owner startup repairs");
+    let payload_count: i64 = count_repairs_for_run(&pool, &payload_run_id_str)
+        .await
+        .expect("count payload startup repairs");
     assert_eq!(
         owner_count, 1,
         "SEC-P082-MEDIUM-001: startup repair must be owned by work_items.run_id"
@@ -4755,16 +3574,8 @@ async fn p082_startup_requeue_uses_work_item_run_id_when_payload_run_id_is_tampe
     let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, owner_run_id)
         .await
         .expect("readbacks_for_run");
-    let r01 = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R01"))
-        .expect("P082-R01 readback for owner run");
-    assert_eq!(
-        r01.get("recovery_projection_integrity")
-            .and_then(|v| v.as_str()),
-        Some("tamper_detected"),
-        "SEC-P082-MEDIUM-001: mismatched payload run_id must mark readback tamper_detected"
-    );
+    let r01 = find_scenario(&readbacks, "P082-R01").expect("P082-R01 readback for owner run");
+    assert_text_fields!(r01, "recovery_projection_integrity" => "tamper_detected");
     assert_eq!(
         r01.pointer("/recovery_startup_repair_summary/source_command_journal_id")
             .and_then(|v| v.as_str()),
@@ -4782,50 +3593,23 @@ async fn p082_startup_requeue_uses_work_item_run_id_when_payload_run_id_is_tampe
 /// startup_requeue_exhausted.
 #[tokio::test]
 async fn p082_r01_startup_requeue_crash_replay_requeues_same_generation() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r16-integ-{run_id_str}");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": run_id_str}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("engine"),
-        None,
-        Some("operator"),
-        Some("engine.invoke"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("record command journal");
+    case.journal_command(&journal_id, RecoveryJournalOrigin::EngineInvoke, None)
+        .await
+        .expect("record command journal");
 
     let work_item_id = format!("wi-r16-integ-{run_id_str}");
-    sqlx::query(
-        r#"INSERT INTO work_items (id, run_id, kind, payload_json, status, created_at, scheduled_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, 1)"#,
-    )
-    .bind(&work_item_id)
-    .bind(&run_id_str)
-    .bind(serde_json::json!({"run_id": run_id_str, "journal_id": journal_id}).to_string())
-    .bind(now.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert running InvokeAgent work item");
+    case.scheduled_invoke(&work_item_id, &journal_id)
+        .await
+        .expect("insert running InvokeAgent work item");
 
     // First requeue: should succeed and create the idempotency row.
     let first_requeued = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now,
+        &case.pool,
+        case.now,
         "startup_requeue_first_pass",
     )
     .await
@@ -4841,17 +3625,17 @@ async fn p082_r01_startup_requeue_crash_replay_requeues_same_generation() {
     sqlx::query(
         "UPDATE work_items SET status = 'running', started_at = ?1, completed_at = NULL, failed_at = NULL WHERE id = ?2",
     )
-    .bind(now.to_rfc3339())
+    .bind(case.now.to_rfc3339())
     .bind(&work_item_id)
-    .execute(&pool)
+    .execute(&case.pool)
     .await
     .expect("reset work item to running for second requeue attempt");
 
     // Second requeue is a crash replay of the same generation. It must requeue
     // idempotently instead of overwriting R01 with R16.
     let second_requeued = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now,
+        &case.pool,
+        case.now,
         "startup_requeue_second_pass",
     )
     .await
@@ -4861,9 +3645,7 @@ async fn p082_r01_startup_requeue_crash_replay_requeues_same_generation() {
         "P082-R01/R15: crash replay of the same stamped generation must requeue idempotently"
     );
 
-    let work_status: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id = ?1")
-        .bind(&work_item_id)
-        .fetch_one(&pool)
+    let work_status: String = work_status(&case.pool, &work_item_id)
         .await
         .expect("fetch work item status");
     assert_eq!(
@@ -4872,21 +3654,16 @@ async fn p082_r01_startup_requeue_crash_replay_requeues_same_generation() {
     );
 
     // Verify only one startup_repairs row exists (idempotency invariant).
-    let repair_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs WHERE run_id = ?1")
-            .bind(&run_id_str)
-            .fetch_one(&pool)
-            .await
-            .expect("count startup_repairs");
+    let repair_count: i64 = count_repairs_for_run(&case.pool, &run_id_str)
+        .await
+        .expect("count startup_repairs");
     assert_eq!(
         repair_count, 1,
         "P082-R01/R15: exactly one startup_repairs row must exist (no duplicate)"
     );
 
     // Verify the readback accessor still surfaces the R01 repaired row, not R16.
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail");
+    let readbacks = case.readbacks().await;
     let r01_row = readbacks
         .iter()
         .find(|row| {
@@ -4894,11 +3671,7 @@ async fn p082_r01_startup_requeue_crash_replay_requeues_same_generation() {
                 == Some(recovery_matrix::REASON_STARTUP_REQUEUE_ONCE)
         })
         .expect("P082-R01/R15: accessor must keep returning startup_requeue_once for replay");
-    assert_eq!(
-        r01_row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082-R01/R15: scenario_status must remain repaired for replay"
-    );
+    assert_text_fields!(r01_row, "scenario_status" => "repaired");
     assert!(
         !readbacks.iter().any(
             |row| row.get("recovery_reason_code").and_then(|v| v.as_str())
@@ -4913,60 +3686,34 @@ async fn p082_r01_startup_requeue_crash_replay_requeues_same_generation() {
 /// case and must hold without enqueuing duplicate work.
 #[tokio::test]
 async fn p082_r16_startup_requeue_exhausted_non_replay_holds_without_duplicating_work() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r16-non-replay-{run_id_str}");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": run_id_str}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("engine"),
-        None,
-        Some("operator"),
-        Some("engine.invoke"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("record command journal");
+    case.journal_command(&journal_id, RecoveryJournalOrigin::EngineInvoke, None)
+        .await
+        .expect("record command journal");
 
     let work_item_id = format!("wi-r16-non-replay-{run_id_str}");
     let repair_id = format!("p082-requeue:{journal_id}:{work_item_id}:1");
     startup_repairs::record(
-        &pool,
+        &case.pool,
         &repair_id,
         &run_id_str,
         "p082_requeue_once",
-        now,
+        case.now,
         Some(r#"{"preexisting":true}"#),
     )
     .await
     .expect("seed preexisting startup repair");
 
-    sqlx::query(
-        r#"INSERT INTO work_items (id, run_id, kind, payload_json, status, created_at, scheduled_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, 1)"#,
-    )
-    .bind(&work_item_id)
-    .bind(&run_id_str)
-    .bind(serde_json::json!({"run_id": run_id_str, "journal_id": journal_id}).to_string())
-    .bind(now.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert non-replay running InvokeAgent work item");
+    case.scheduled_invoke(&work_item_id, &journal_id)
+        .await
+        .expect("insert non-replay running InvokeAgent work item");
 
     let requeued = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now,
+        &case.pool,
+        case.now,
         "startup_requeue_non_replay_duplicate",
     )
     .await
@@ -4976,9 +3723,7 @@ async fn p082_r16_startup_requeue_exhausted_non_replay_holds_without_duplicating
         "P082-R16: duplicate key without stamped replay payload must not create new work"
     );
 
-    let work_status: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id = ?1")
-        .bind(&work_item_id)
-        .fetch_one(&pool)
+    let work_status: String = work_status(&case.pool, &work_item_id)
         .await
         .expect("fetch exhausted work item status");
     assert_eq!(
@@ -4986,9 +3731,7 @@ async fn p082_r16_startup_requeue_exhausted_non_replay_holds_without_duplicating
         "P082-R16: exhausted non-replay work item must be terminalized"
     );
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail");
+    let readbacks = case.readbacks().await;
     let r16_row = readbacks
         .iter()
         .find(|row| {
@@ -4998,11 +3741,7 @@ async fn p082_r16_startup_requeue_exhausted_non_replay_holds_without_duplicating
         .expect(
             "P082-R16: accessor must return startup_requeue_exhausted for non-replay duplicate",
         );
-    assert_eq!(
-        r16_row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("held"),
-        "P082-R16: scenario_status must be held"
-    );
+    assert_text_fields!(r16_row, "scenario_status" => "held");
 }
 
 // ── P082: Metric emission verification ─────────────────────────────────────
@@ -5011,52 +3750,25 @@ async fn p082_r16_startup_requeue_exhausted_non_replay_holds_without_duplicating
 /// when startup requeue detects an existing idempotency key (R16).
 #[tokio::test]
 async fn p082_r16_metric_emitted_on_startup_requeue_exhausted() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r16-metric-{run_id_str}");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": run_id_str}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("engine"),
-        None,
-        Some("operator"),
-        Some("engine.invoke"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("record command journal");
+    case.journal_command(&journal_id, RecoveryJournalOrigin::EngineInvoke, None)
+        .await
+        .expect("record command journal");
 
     let work_item_id = format!("wi-r16-metric-{run_id_str}");
-    sqlx::query(
-        r#"INSERT INTO work_items (id, run_id, kind, payload_json, status, created_at, scheduled_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, 1)"#,
-    )
-    .bind(&work_item_id)
-    .bind(&run_id_str)
-    .bind(serde_json::json!({"run_id": run_id_str, "journal_id": journal_id}).to_string())
-    .bind(now.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert running InvokeAgent work item");
+    case.scheduled_invoke(&work_item_id, &journal_id)
+        .await
+        .expect("insert running InvokeAgent work item");
 
     let before_r01 = db::metrics::get_counter_with_label(
         "p082_recovery_idempotency_replay_total",
         "P082-R01:startup_requeue_once",
     );
 
-    work_items::requeue_running_invoke_agent_on_startup(&pool, now, "metric_test")
+    work_items::requeue_running_invoke_agent_on_startup(&case.pool, case.now, "metric_test")
         .await
         .expect("first requeue");
 
@@ -5076,14 +3788,14 @@ async fn p082_r16_metric_emitted_on_startup_requeue_exhausted() {
     sqlx::query("UPDATE work_items SET status = 'running', payload_json = ?1 WHERE id = ?2")
         .bind(serde_json::json!({"run_id": run_id_str, "journal_id": journal_id}).to_string())
         .bind(&work_item_id)
-        .execute(&pool)
+        .execute(&case.pool)
         .await
         .expect("reset work item");
     let repair_id = format!("p082-requeue:{journal_id}:{work_item_id}:1");
     sqlx::query("UPDATE startup_repairs SET notes = ?1 WHERE id = ?2")
         .bind(r#"{"requeue_generation":1,"max_requeue_generation":1}"#)
         .bind(&repair_id)
-        .execute(&pool)
+        .execute(&case.pool)
         .await
         .expect("replace startup repair notes with consumed-generation marker");
 
@@ -5092,7 +3804,7 @@ async fn p082_r16_metric_emitted_on_startup_requeue_exhausted() {
         "P082-R16:startup_requeue_exhausted",
     );
 
-    work_items::requeue_running_invoke_agent_on_startup(&pool, now, "metric_test_second")
+    work_items::requeue_running_invoke_agent_on_startup(&case.pool, case.now, "metric_test_second")
         .await
         .expect("second requeue");
 
@@ -5108,11 +3820,8 @@ async fn p082_r16_metric_emitted_on_startup_requeue_exhausted() {
 
 #[tokio::test]
 async fn p082_required_matrix_metrics_are_emitted_from_readback_accessor() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
 
     let readback = recovery_matrix::build_readback_v1(
         "P082-R02",
@@ -5125,7 +3834,7 @@ async fn p082_required_matrix_metrics_are_emitted_from_readback_accessor() {
         "p082-metric-journal",
         Some("command_journal.error.p082_recovery_matrix_readback"),
         "valid",
-        &now.to_rfc3339(),
+        &case.now.to_rfc3339(),
     );
     let envelope = recovery_matrix::build_rejected_command_error_envelope(
         recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY,
@@ -5134,12 +3843,12 @@ async fn p082_required_matrix_metrics_are_emitted_from_readback_accessor() {
         readback,
     );
     command_journal::record(
-        &pool,
+        &case.pool,
         "p082-metric-journal",
         "RetryStage",
         r#"{"run_id":"metric-run"}"#,
         Some(&run_id_str),
-        now,
+        case.now,
         Some("mcp"),
         Some("operator"),
         Some("operator"),
@@ -5151,7 +3860,7 @@ async fn p082_required_matrix_metrics_are_emitted_from_readback_accessor() {
     )
     .await
     .expect("record metric journal");
-    command_journal::fail_entry(&pool, "p082-metric-journal", now, &envelope)
+    command_journal::fail_entry(&case.pool, "p082-metric-journal", case.now, &envelope)
         .await
         .expect("fail metric journal");
 
@@ -5161,9 +3870,7 @@ async fn p082_required_matrix_metrics_are_emitted_from_readback_accessor() {
         "p082_recovery_matrix_gate_result_total",
         "P082-R02:rejected",
     );
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run");
+    let readbacks = case.readbacks_expecting("readbacks_for_run").await;
     assert_eq!(readbacks.len(), 1);
     assert!(
         db::metrics::get_gauge(
@@ -5242,92 +3949,16 @@ fn p082_gate_harness_emits_gate_result_per_scenario_assertion() {
 /// This validates the payload-based xcode detection fix in Source 8.
 #[tokio::test]
 async fn p082_r05_xcode_payload_claude_default_not_standard_stale_within_grace() {
-    let pool = setup_db().await;
-    let now = Utc::now();
+    let case = RecoveryRun::persisted().await;
     // 4 minutes ago: past the standard 3-min grace but within the 12-min Xcode grace.
-    let started_at = now - chrono::Duration::minutes(4);
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-
-    let lineage_id = format!("p082-r05-xc-lineage-{run_id_str}");
-    let generation_id = format!("p082-r05-xc-generation-{run_id_str}");
-    let ae_id = format!("p082-r05-xc-ae-{run_id_str}");
-    let wi_id = format!("p082-r05-xc-wi-{run_id_str}");
-
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-r05-xc', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
-    // runtime_provider/model are 'claude'/'default' — NOT xcode in runtime fields.
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at)
-           VALUES (?1, ?2, 1, ?3, NULL, 'binding-r05-xc', NULL, '/', 'read_write',
-                   'claude', 'default', 'active', ?4)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(&wi_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert session generation with claude/default runtime");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES (?1, 'agent-r05-xc', 'claude', 'running', ?2,
-                   ?3, ?4, 'lead_conflict_mediation', ?1)"#,
-    )
-    .bind(&ae_id)
-    .bind(started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert agent execution");
-
-    // Payload has xcode_broker_required=true — this is the payload-based Xcode signal.
-    let payload = serde_json::json!({
-        "run_id": run_id_str,
-        "xcode_broker_required": true,
-        "p058_claimed": {"agent_execution_id": ae_id},
-    });
-    sqlx::query(
-        r#"INSERT INTO work_items
-           (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, ?4, 1)"#,
-    )
-    .bind(&wi_id)
-    .bind(&run_id_str)
-    .bind(payload.to_string())
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert running work item with xcode payload");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    let started_at = case.now - chrono::Duration::minutes(4);
+    case.xcode_payload_session("r05-xc", started_at)
         .await
-        .expect("readbacks_for_run must not fail");
+        .expect("insert running work item with xcode payload");
 
-    let r05 = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R05"));
+    let readbacks = case.readbacks().await;
+
+    let r05 = find_scenario(&readbacks, "P082-R05");
 
     assert!(
         r05.is_none(),
@@ -5343,89 +3974,20 @@ async fn p082_r05_xcode_payload_claude_default_not_standard_stale_within_grace()
 /// even though the live session_generation is no longer 'active'.
 #[tokio::test]
 async fn p082_r05_durable_readback_persists_after_stale_startup_repair() {
-    let pool = setup_db().await;
-    let now = Utc::now();
+    let case = RecoveryRun::persisted().await;
     // 13 minutes ago: past the 12-minute Xcode grace.
-    let started_at = now - chrono::Duration::minutes(13);
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-
-    let lineage_id = format!("p082-r05-dur-lineage-{run_id_str}");
-    let generation_id = format!("p082-r05-dur-generation-{run_id_str}");
-    let ae_id = format!("p082-r05-dur-ae-{run_id_str}");
-    let wi_id = format!("p082-r05-dur-wi-{run_id_str}");
-
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-r05-dur', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at)
-           VALUES (?1, ?2, 1, ?3, NULL, 'binding-r05-dur', NULL, '/', 'read_write',
-                   'claude', 'default', 'active', ?4)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(&wi_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert session generation");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES (?1, 'agent-r05-dur', 'claude', 'running', ?2,
-                   ?3, ?4, 'lead_conflict_mediation', ?1)"#,
-    )
-    .bind(&ae_id)
-    .bind(started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert agent execution");
-
-    let payload = serde_json::json!({
-        "run_id": run_id_str,
-        "xcode_broker_required": true,
-        "p058_claimed": {"agent_execution_id": ae_id},
-    });
-    sqlx::query(
-        r#"INSERT INTO work_items
-           (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, ?4, 1)"#,
-    )
-    .bind(&wi_id)
-    .bind(&run_id_str)
-    .bind(payload.to_string())
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert running work item");
+    let started_at = case.now - chrono::Duration::minutes(13);
+    let wi_id = case
+        .xcode_payload_session("r05-dur", started_at)
+        .await
+        .expect("insert running work item");
 
     // Repair: now=now, standard cutoff=now-3min, xcode cutoff=now-12min.
-    let standard_cutoff = now - chrono::Duration::minutes(3);
-    let xcode_cutoff = now - chrono::Duration::minutes(12);
+    let standard_cutoff = case.now - chrono::Duration::minutes(3);
+    let xcode_cutoff = case.now - chrono::Duration::minutes(12);
     let requeued = work_items::requeue_stale_starting_invoke_agent_sessions(
-        &pool,
-        now,
+        &case.pool,
+        case.now,
         standard_cutoff,
         xcode_cutoff,
         "p082_r05_durable_test",
@@ -5438,37 +4000,19 @@ async fn p082_r05_durable_readback_persists_after_stale_startup_repair() {
     );
 
     // Verify the approved work_items.payload_json.p061_startup_recovery owner carries R05.
-    let payload_raw: String =
-        sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id = ?1")
-            .bind(&wi_id)
-            .fetch_one(&pool)
-            .await
-            .expect("query repaired work item payload");
+    let payload_raw: String = work_payload(&case.pool, &wi_id)
+        .await
+        .expect("query repaired work item payload");
     let payload_json: serde_json::Value =
         serde_json::from_str(&payload_raw).expect("work_items.payload_json must be valid JSON");
     let readback_in_payload = payload_json
         .pointer("/p061_startup_recovery/p082_recovery_matrix_readback")
         .expect("P082-R05: payload startup recovery must contain p082_recovery_matrix_readback");
-    assert_eq!(
-        readback_in_payload
-            .get("scenario_id")
-            .and_then(|v| v.as_str()),
-        Some("P082-R05"),
-        "P082-R05: payload readback must have scenario_id=P082-R05"
-    );
-    assert_eq!(
-        readback_in_payload
-            .get("scenario_status")
-            .and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082-R05: payload readback must have scenario_status=repaired"
-    );
-    assert_eq!(
-        readback_in_payload
-            .get("source_json_key")
-            .and_then(|v| v.as_str()),
-        Some("work_items.payload_json.p061_startup_recovery"),
-        "P082-R05: readback must use the approved work_items payload source key"
+    assert_text_fields!(
+        readback_in_payload,
+        "scenario_id" => "P082-R05",
+        "scenario_status" => "repaired",
+        "source_json_key" => "work_items.payload_json.p061_startup_recovery",
     );
     assert!(
         recovery_matrix::validate_readback_v1_shape(readback_in_payload),
@@ -5476,22 +4020,13 @@ async fn p082_r05_durable_readback_persists_after_stale_startup_repair() {
     );
 
     // The accessor must surface the P082-R05 row from work_items payload after repair.
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail");
-    let r05_row = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R05"))
+    let readbacks = case.readbacks().await;
+    let r05_row = find_scenario(&readbacks, "P082-R05")
         .expect("P082-R05: accessor must return R05 row after stale startup repair");
-    assert_eq!(
-        r05_row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("repaired"),
-        "P082-R05: accessor R05 row must have scenario_status=repaired"
-    );
-    assert_eq!(
-        r05_row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_STARTUP_STALLED),
-        "P082-R05: accessor R05 row must have reason_code=startup_stalled"
+    assert_text_fields!(
+        r05_row,
+        "scenario_status" => "repaired",
+        "recovery_reason_code" => recovery_matrix::REASON_STARTUP_STALLED,
     );
     // The xcode operator message must be present and complete (xcode_broker_required was true).
     let msg = r05_row
@@ -5514,32 +4049,14 @@ async fn p082_r05_durable_readback_persists_after_stale_startup_repair() {
 
 #[tokio::test]
 async fn p082_r05_pre_session_repair_uses_work_item_payload_owner() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let started_at = now - chrono::Duration::minutes(5);
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let started_at = case.now - chrono::Duration::minutes(5);
+    let run_id_str = case.id.to_string();
 
     let journal_id = format!("cj-r05-pre-session-{run_id_str}");
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": run_id_str}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.start"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("record command journal entry");
+    case.journal_command(&journal_id, RecoveryJournalOrigin::McpStart, None)
+        .await
+        .expect("record command journal entry");
 
     let ae_id = format!("ae-r05-pre-session-{run_id_str}");
     let wi_id = format!("wi-r05-pre-session-{run_id_str}");
@@ -5553,7 +4070,7 @@ async fn p082_r05_pre_session_repair_uses_work_item_payload_owner() {
     )
     .bind(&ae_id)
     .bind(started_at.to_rfc3339())
-    .execute(&pool)
+    .execute(&case.pool)
     .await
     .expect("insert pre-session agent execution");
 
@@ -5563,24 +4080,22 @@ async fn p082_r05_pre_session_repair_uses_work_item_payload_owner() {
         "journal_id": journal_id,
         "p058_claimed": { "agent_execution_id": ae_id },
     });
-    sqlx::query(
-        r#"INSERT INTO work_items
-           (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, ?4, 1)"#,
+    insert_running_invoke(
+        &case.pool,
+        &wi_id,
+        &run_id_str,
+        payload.to_string(),
+        &started_at.to_rfc3339(),
+        RunningInvokeRow::Started,
     )
-    .bind(&wi_id)
-    .bind(&run_id_str)
-    .bind(payload.to_string())
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
     .await
     .expect("insert running pre-session work item");
 
     let requeued = work_items::requeue_stale_pre_session_invoke_agents(
-        &pool,
-        now,
-        now - chrono::Duration::minutes(3),
-        now - chrono::Duration::minutes(12),
+        &case.pool,
+        case.now,
+        case.now - chrono::Duration::minutes(3),
+        case.now - chrono::Duration::minutes(12),
         "startup_repair_stale_acp_pre_session_startup",
     )
     .await
@@ -5590,12 +4105,9 @@ async fn p082_r05_pre_session_repair_uses_work_item_payload_owner() {
         "P082-R05: pre-session stale startup must requeue exactly one item"
     );
 
-    let payload_raw: String =
-        sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id = ?1")
-            .bind(&wi_id)
-            .fetch_one(&pool)
-            .await
-            .expect("query repaired pre-session work item payload");
+    let payload_raw: String = work_payload(&case.pool, &wi_id)
+        .await
+        .expect("query repaired pre-session work item payload");
     let payload_json: serde_json::Value =
         serde_json::from_str(&payload_raw).expect("payload must be valid JSON");
     assert_eq!(
@@ -5618,9 +4130,7 @@ async fn p082_r05_pre_session_repair_uses_work_item_payload_owner() {
         "P082-R05: pre-session readback must validate"
     );
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail");
+    let readbacks = case.readbacks().await;
     assert!(
         readbacks.iter().any(|row| {
             row.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R05")
@@ -5644,39 +4154,23 @@ async fn p082_stale_pre_session_requeue_uses_work_item_run_id_when_payload_run_i
 
     insert_test_run(&pool, &owner_run_id_str, &now.to_rfc3339()).await;
     insert_test_run(&pool, &payload_run_id_str, &now.to_rfc3339()).await;
-    command_journal::record(
+    record_recovery_journal(
         &pool,
         &owner_journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": owner_run_id_str}).to_string(),
-        Some(&owner_run_id_str),
+        &owner_run_id_str,
         now,
-        Some("engine"),
-        None,
-        Some("operator"),
-        Some("engine.invoke"),
-        None,
-        None,
-        None,
-        None,
+        &serde_json::json!({"run_id": owner_run_id_str}).to_string(),
+        RecoveryJournalOrigin::EngineInvoke,
     )
     .await
     .expect("record owner command journal");
-    command_journal::record(
+    record_recovery_journal(
         &pool,
         &payload_journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": payload_run_id_str}).to_string(),
-        Some(&payload_run_id_str),
+        &payload_run_id_str,
         now,
-        Some("engine"),
-        None,
-        Some("operator"),
-        Some("engine.invoke"),
-        None,
-        None,
-        None,
-        None,
+        &serde_json::json!({"run_id": payload_run_id_str}).to_string(),
+        RecoveryJournalOrigin::EngineInvoke,
     )
     .await
     .expect("record payload command journal");
@@ -5697,22 +4191,18 @@ async fn p082_stale_pre_session_requeue_uses_work_item_run_id_when_payload_run_i
     .await
     .expect("insert pre-session agent execution");
 
-    sqlx::query(
-        r#"INSERT INTO work_items
-           (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, ?4, 1)"#,
-    )
-    .bind(&wi_id)
-    .bind(&owner_run_id_str)
-    .bind(
+    insert_running_invoke(
+        &pool,
+        &wi_id,
+        &owner_run_id_str,
         serde_json::json!({
             "run_id": payload_run_id_str,
             "p058_claimed": { "agent_execution_id": ae_id },
         })
         .to_string(),
+        &started_at.to_rfc3339(),
+        RunningInvokeRow::Started,
     )
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
     .await
     .expect("insert tampered pre-session work item");
 
@@ -5727,24 +4217,15 @@ async fn p082_stale_pre_session_requeue_uses_work_item_run_id_when_payload_run_i
     .expect("pre-session repair must succeed");
     assert_eq!(requeued, 1);
 
-    let payload_raw: String =
-        sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id = ?1")
-            .bind(&wi_id)
-            .fetch_one(&pool)
-            .await
-            .expect("query repaired pre-session work item payload");
+    let payload_raw: String = work_payload(&pool, &wi_id)
+        .await
+        .expect("query repaired pre-session work item payload");
     let payload_json: serde_json::Value =
         serde_json::from_str(&payload_raw).expect("payload must be valid JSON");
     let readback = payload_json
         .pointer("/p061_startup_recovery/p082_recovery_matrix_readback")
         .expect("P082-R05 readback");
-    assert_eq!(
-        readback
-            .get("recovery_projection_integrity")
-            .and_then(|v| v.as_str()),
-        Some("tamper_detected"),
-        "SEC-P082-MEDIUM-001: mismatched payload run_id must mark pre-session readback tamper_detected"
-    );
+    assert_text_fields!(readback, "recovery_projection_integrity" => "tamper_detected");
     assert_eq!(
         readback
             .pointer("/recovery_startup_repair_summary/source_command_journal_id")
@@ -5772,41 +4253,20 @@ async fn p082_stale_pre_session_requeue_uses_work_item_run_id_when_payload_run_i
 /// Recovery on restart must create the startup_repairs row and requeue exactly once.
 #[tokio::test]
 async fn p082_r15_crash_after_session_invalidation_before_idempotency_row_recovers() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r15-si-{run_id_str}");
     let work_item_id = format!("wi-r15-si-{run_id_str}");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": run_id_str}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.start"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("record command journal entry for session-invalidation crash test");
+    case.journal_command(&journal_id, RecoveryJournalOrigin::McpStart, None)
+        .await
+        .expect("record command journal entry for session-invalidation crash test");
 
     // Work item is 'running' — session was invalidated but no startup_repairs row yet.
-    sqlx::query(
-        r#"INSERT INTO work_items
-           (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, 'invoke_agent', ?2, 'running', ?3, 'implement', ?4, ?4, ?4, 1)"#,
-    )
-    .bind(&work_item_id)
-    .bind(
+    insert_running_invoke(
+        &case.pool,
+        &work_item_id,
+        &run_id_str,
         serde_json::json!({
             "run_id": run_id_str,
             "stage_id": "implement",
@@ -5814,57 +4274,44 @@ async fn p082_r15_crash_after_session_invalidation_before_idempotency_row_recove
             "source_command_journal_id": journal_id,
         })
         .to_string(),
+        &case.now.to_rfc3339(),
+        RunningInvokeRow::StartedImplementation,
     )
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .execute(&pool)
     .await
     .expect("insert running work item for session-invalidation crash test");
 
     // Verify: no startup_repairs row before restart.
-    let pre_repair_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs WHERE run_id = ?1")
-            .bind(&run_id_str)
-            .fetch_one(&pool)
-            .await
-            .expect("count startup_repairs before restart");
+    let pre_repair_count: i64 = count_repairs_for_run(&case.pool, &run_id_str)
+        .await
+        .expect("count startup_repairs before restart");
     assert_eq!(
         pre_repair_count, 0,
         "P082-R15 session_invalidation: no startup_repairs row before restart"
     );
 
     // Daemon restart: recovery creates idempotency row and requeues the work item.
-    let requeued = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now + chrono::Duration::seconds(5),
-        "startup_repair_abandoned_invoke_agent",
-    )
-    .await
-    .expect("restart: requeue_running_invoke_agent_on_startup");
+    let requeued = case
+        .restart_after_seconds(5)
+        .await
+        .expect("restart: requeue_running_invoke_agent_on_startup");
 
     assert_eq!(
         requeued, 1,
         "P082-R15 session_invalidation: exactly one work item must be requeued on restart"
     );
-    let post_repair_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs WHERE run_id = ?1")
-            .bind(&run_id_str)
-            .fetch_one(&pool)
-            .await
-            .expect("count startup_repairs after restart");
+    let post_repair_count: i64 = count_repairs_for_run(&case.pool, &run_id_str)
+        .await
+        .expect("count startup_repairs after restart");
     assert_eq!(
         post_repair_count, 1,
         "P082-R15 session_invalidation: exactly one startup_repairs row after restart"
     );
 
     // Second restart: idempotent — no new requeue.
-    let requeued2 = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now + chrono::Duration::seconds(10),
-        "startup_repair_abandoned_invoke_agent",
-    )
-    .await
-    .expect("second restart: idempotency check");
+    let requeued2 = case
+        .restart_after_seconds(10)
+        .await
+        .expect("second restart: idempotency check");
     assert_eq!(
         requeued2, 0,
         "P082-R15 session_invalidation: second restart must not requeue again (idempotent)"
@@ -5877,33 +4324,15 @@ async fn p082_r15_crash_after_session_invalidation_before_idempotency_row_recove
 /// Recovery on restart must be idempotent — no duplicate work items.
 #[tokio::test]
 async fn p082_r15_crash_after_work_item_status_mutation_is_idempotent() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r15-wim-{run_id_str}");
     let work_item_id = format!("wi-r15-wim-{run_id_str}");
     let repair_id = format!("p082-requeue:{journal_id}:{work_item_id}:1");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": run_id_str}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.start"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("record command journal entry");
+    case.journal_command(&journal_id, RecoveryJournalOrigin::McpStart, None)
+        .await
+        .expect("record command journal entry");
 
     // Post-crash state: work item 'pending' (status mutation done), startup_repairs has empty notes.
     sqlx::query(
@@ -5922,42 +4351,36 @@ async fn p082_r15_crash_after_work_item_status_mutation_is_idempotent() {
         .to_string(),
     )
     .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .execute(&pool)
+    .bind(case.now.to_rfc3339())
+    .execute(&case.pool)
     .await
     .expect("insert pending work item");
 
     startup_repairs::record(
-        &pool,
+        &case.pool,
         &repair_id,
         &run_id_str,
         "p082_requeue_once",
-        now + chrono::Duration::seconds(5),
+        case.now + chrono::Duration::seconds(5),
         None, // notes not yet written — crash before this step
     )
     .await
     .expect("insert startup_repairs row without notes (pre-crash state)");
 
     // Restart: work item is 'pending' (not 'running') so recovery skips it.
-    let requeued = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now + chrono::Duration::seconds(10),
-        "startup_repair_abandoned_invoke_agent",
-    )
-    .await
-    .expect("restart after work-item-status-mutation crash");
+    let requeued = case
+        .restart_after_seconds(10)
+        .await
+        .expect("restart after work-item-status-mutation crash");
 
     assert_eq!(
         requeued, 0,
         "P082-R15 work_item_mutation: restart must not create duplicate work (already pending)"
     );
 
-    let repair_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM startup_repairs WHERE id = ?1")
-            .bind(&repair_id)
-            .fetch_one(&pool)
-            .await
-            .expect("count startup_repairs rows");
+    let repair_count: i64 = count_repairs_for_key(&case.pool, &repair_id)
+        .await
+        .expect("count startup_repairs rows");
     assert_eq!(
         repair_count, 1,
         "P082-R15 work_item_mutation: exactly one startup_repairs row (no duplicate)"
@@ -5965,7 +4388,7 @@ async fn p082_r15_crash_after_work_item_status_mutation_is_idempotent() {
 
     let wi_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE run_id = ?1")
         .bind(&run_id_str)
-        .fetch_one(&pool)
+        .fetch_one(&case.pool)
         .await
         .expect("count work_items");
     assert_eq!(
@@ -5981,13 +4404,9 @@ async fn p082_r15_crash_after_work_item_status_mutation_is_idempotent() {
 /// directly from command_journal.error.
 #[tokio::test]
 async fn p082_r15_crash_after_command_journal_error_settlement_readback_derives_correctly() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r15-cje-{run_id_str}");
-
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
 
     // Build a valid rejected-command P082 readback and envelope.
     let readback = recovery_matrix::build_readback_v1(
@@ -6001,7 +4420,7 @@ async fn p082_r15_crash_after_command_journal_error_settlement_readback_derives_
         &journal_id,
         Some("command_journal.error.p082_recovery_matrix_readback"),
         "valid",
-        &now.to_rfc3339(),
+        &case.now.to_rfc3339(),
     );
     let envelope = recovery_matrix::build_rejected_command_error_envelope(
         recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY,
@@ -6010,21 +4429,10 @@ async fn p082_r15_crash_after_command_journal_error_settlement_readback_derives_
         readback,
     );
 
-    command_journal::record(
-        &pool,
+    case.journal_command(
         &journal_id,
-        "RetryStage",
-        &serde_json::json!({"run_id": run_id_str, "stage_id": "implement"}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.retry"),
-        None,
-        None,
-        None,
-        None,
+        RecoveryJournalOrigin::McpRetry,
+        Some("implement"),
     )
     .await
     .expect("record command journal entry");
@@ -6034,42 +4442,34 @@ async fn p082_r15_crash_after_command_journal_error_settlement_readback_derives_
         r#"UPDATE command_journal SET result_status = 'rejected', error = ?1, completed_at = ?2 WHERE id = ?3"#,
     )
     .bind(&envelope)
-    .bind(now.to_rfc3339())
+    .bind(case.now.to_rfc3339())
     .bind(&journal_id)
-    .execute(&pool)
+    .execute(&case.pool)
     .await
     .expect("set command_journal.error to typed P082 envelope");
 
     // Recovery: readbacks_for_run derives P082-R02 from command_journal.error.
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run after command_journal_error crash");
+    let readbacks = case
+        .readbacks_expecting("readbacks_for_run after command_journal_error crash")
+        .await;
 
     assert!(
         !readbacks.is_empty(),
         "P082-R15 cmd_journal_error: at least one readback row must be returned"
     );
-    let r02 = readbacks
-        .iter()
-        .find(|rb| rb.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R02"))
-        .expect(
-            "P082-R15 cmd_journal_error: R02 readback must be derived from command_journal.error",
-        );
-    assert_eq!(
-        r02.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY),
-        "P082-R15 cmd_journal_error: reason code must be invalid_stage_for_retry"
+    let r02 = find_scenario(&readbacks, "P082-R02").expect(
+        "P082-R15 cmd_journal_error: R02 readback must be derived from command_journal.error",
     );
-    assert_eq!(
-        r02.get("schema_version").and_then(|v| v.as_str()),
-        Some(recovery_matrix::SCHEMA_READBACK_V1),
-        "P082-R15 cmd_journal_error: schema_version must be p082_recovery_matrix_readback_v1"
+    assert_text_fields!(
+        r02,
+        "recovery_reason_code" => recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY,
+        "schema_version" => recovery_matrix::SCHEMA_READBACK_V1,
     );
 
     // Second read: idempotent.
-    let readbacks2 = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("second readbacks_for_run must succeed");
+    let readbacks2 = case
+        .readbacks_expecting("second readbacks_for_run must succeed")
+        .await;
     assert_eq!(
         readbacks.len(),
         readbacks2.len(),
@@ -6083,12 +4483,8 @@ async fn p082_r15_crash_after_command_journal_error_settlement_readback_derives_
 /// must surface the P082-R11 readback from the cancellation log.
 #[tokio::test]
 async fn p082_r15_crash_after_cancellation_settlement_log_update_readback_accessible() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
 
     let r11_readback = recovery_matrix::build_readback_v1(
         "P082-R11",
@@ -6101,47 +4497,39 @@ async fn p082_r15_crash_after_cancellation_settlement_log_update_readback_access
         &run_id_str,
         Some("runs.cancellation_settlement_log.p082_recovery_matrix_readback"),
         "valid",
-        &now.to_rfc3339(),
+        &case.now.to_rfc3339(),
     );
     let settlement_log = serde_json::json!([{
         "action_id": format!("cancel-action-{run_id_str}"),
-        "settled_at": now.to_rfc3339(),
+        "settled_at": case.now.to_rfc3339(),
         "p082_recovery_matrix_readback": r11_readback,
     }])
     .to_string();
 
     // Write the cancellation settlement log (simulates log update completed before crash).
-    sqlx::query(
-        r#"UPDATE runs SET cancellation_settlement_log = ?1, cancellation_requested_at = ?2 WHERE id = ?3"#,
+    set_cancellation_log(
+        &case.pool,
+        &run_id_str,
+        &settlement_log,
+        &case.now.to_rfc3339(),
     )
-    .bind(&settlement_log)
-    .bind(now.to_rfc3339())
-    .bind(&run_id_str)
-    .execute(&pool)
     .await
     .expect("set cancellation_settlement_log on run");
 
     // Recovery: readbacks_for_run must surface the P082-R11 readback.
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run after cancellation_settlement_log crash");
+    let readbacks = case
+        .readbacks_expecting("readbacks_for_run after cancellation_settlement_log crash")
+        .await;
 
-    let r11 = readbacks
-        .iter()
-        .find(|rb| rb.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R11"))
-        .expect(
-            "P082-R15 cancel_log: R11 readback must be derived from cancellation_settlement_log",
-        );
-    assert_eq!(
-        r11.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED),
-        "P082-R15 cancel_log: reason code must be cancel_active_stage_requested"
+    let r11 = find_scenario(&readbacks, "P082-R11").expect(
+        "P082-R15 cancel_log: R11 readback must be derived from cancellation_settlement_log",
     );
+    assert_text_fields!(r11, "recovery_reason_code" => recovery_matrix::REASON_CANCEL_ACTIVE_STAGE_REQUESTED);
 
     // Second read: idempotent.
-    let readbacks2 = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("second readbacks_for_run must succeed");
+    let readbacks2 = case
+        .readbacks_expecting("second readbacks_for_run must succeed")
+        .await;
     assert_eq!(
         readbacks.len(),
         readbacks2.len(),
@@ -6155,15 +4543,11 @@ async fn p082_r15_crash_after_cancellation_settlement_log_update_readback_access
 /// surface the unresolved side effect so the retry-block posture is correctly reinstated.
 #[tokio::test]
 async fn p082_r15_crash_after_side_effect_hold_recording_blocks_retry() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let effect_id = format!("se-r15-hold-{run_id_str}");
     // stage_execution_id must be a valid UUID for StageExecutionId parsing.
     let stage_execution_id = uuid::Uuid::new_v4().to_string();
-
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
 
     // Insert side_effects row in 'prepared' state (hold recording completed before crash).
     sqlx::query(
@@ -6179,13 +4563,13 @@ async fn p082_r15_crash_after_side_effect_hold_recording_blocks_retry() {
     .bind(&run_id_str)
     .bind(&stage_execution_id)
     .bind(format!("idem-key-r15-hold-{run_id_str}"))
-    .bind(now.to_rfc3339())
-    .execute(&pool)
+    .bind(case.now.to_rfc3339())
+    .execute(&case.pool)
     .await
     .expect("insert side_effects row for hold-recording crash test");
 
     // Recovery: list_unresolved_for_run must find the blocking effect.
-    let unresolved = side_effects::list_unresolved_for_run(&pool, &run_id_str)
+    let unresolved = side_effects::list_unresolved_for_run(&case.pool, &run_id_str)
         .await
         .expect("list_unresolved_for_run after side_effect_hold crash");
 
@@ -6201,7 +4585,7 @@ async fn p082_r15_crash_after_side_effect_hold_recording_blocks_retry() {
     );
 
     // Second read: idempotent.
-    let unresolved2 = side_effects::list_unresolved_for_run(&pool, &run_id_str)
+    let unresolved2 = side_effects::list_unresolved_for_run(&case.pool, &run_id_str)
         .await
         .expect("second list_unresolved_for_run must succeed");
     assert_eq!(
@@ -6217,73 +4601,25 @@ async fn p082_r15_crash_after_side_effect_hold_recording_blocks_retry() {
 /// duplicate readback rows or re-enqueue the work item.
 #[tokio::test]
 async fn p082_r15_crash_after_readback_projection_write_no_duplicate_rows() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::persisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r15-rpw-{run_id_str}");
     let work_item_id = format!("wi-r15-rpw-{run_id_str}");
     let repair_id = format!("p082-requeue:{journal_id}:{work_item_id}:1");
 
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": run_id_str}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.start"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("record command journal entry for readback-projection crash test");
+    case.journal_command(&journal_id, RecoveryJournalOrigin::McpStart, None)
+        .await
+        .expect("record command journal entry for readback-projection crash test");
 
     // Full repair cycle completed — startup_repairs has readback notes.
-    let r01_summary = recovery_matrix::build_startup_repair_summary(
-        &repair_id,
-        &work_item_id,
-        &journal_id,
-        1,
-        1,
-        false,
-        60_000,
-        &now.to_rfc3339(),
-        false,
-        None,
-        "global",
-    );
-    let r01_readback = recovery_matrix::set_readback_startup_repair(
-        recovery_matrix::build_readback_v1(
-            "P082-R01",
-            "repaired",
-            "retry",
-            recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-            "Startup recovery requeued abandoned InvokeAgent work item.",
-            "startup_repairs, work_items, command_journal",
-            "startup_repairs, work_items",
-            &repair_id,
-            Some("startup_repairs.notes.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
-        ),
-        r01_summary,
-        None,
-    );
-    let notes = serde_json::json!({ "p082_recovery_matrix_readback": r01_readback }).to_string();
-    startup_repairs::record(
-        &pool,
+    let r01_readback = case.first_invoke_readback(&repair_id, &work_item_id, &journal_id);
+    record_readback_notes(
+        &case.pool,
         &repair_id,
         &run_id_str,
         "p082_requeue_once",
-        now + chrono::Duration::seconds(5),
-        Some(&notes),
+        case.now + chrono::Duration::seconds(5),
+        RepairNotes::Readback(r01_readback),
     )
     .await
     .expect("insert startup_repairs with complete readback");
@@ -6310,16 +4646,16 @@ async fn p082_r15_crash_after_readback_projection_write_no_duplicate_rows() {
         .to_string(),
     )
     .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind((now + chrono::Duration::seconds(5)).to_rfc3339())
-    .execute(&pool)
+    .bind(case.now.to_rfc3339())
+    .bind((case.now + chrono::Duration::seconds(5)).to_rfc3339())
+    .execute(&case.pool)
     .await
     .expect("insert pending work item");
 
     // First read: exactly one P082-R01 row.
-    let readbacks1 = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run (first read)");
+    let readbacks1 = case
+        .readbacks_expecting("readbacks_for_run (first read)")
+        .await;
     assert_eq!(
         readbacks1.len(),
         1,
@@ -6332,22 +4668,19 @@ async fn p082_r15_crash_after_readback_projection_write_no_duplicate_rows() {
     );
 
     // Restart: work item is 'pending', no new requeue.
-    let requeued = work_items::requeue_running_invoke_agent_on_startup(
-        &pool,
-        now + chrono::Duration::seconds(10),
-        "startup_repair_abandoned_invoke_agent",
-    )
-    .await
-    .expect("restart after readback-projection-write crash");
+    let requeued = case
+        .restart_after_seconds(10)
+        .await
+        .expect("restart after readback-projection-write crash");
     assert_eq!(
         requeued, 0,
         "P082-R15 readback_projection: restart must not create duplicate work"
     );
 
     // Second read: same result, no additional rows.
-    let readbacks2 = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run (second read after restart)");
+    let readbacks2 = case
+        .readbacks_expecting("readbacks_for_run (second read after restart)")
+        .await;
     assert_eq!(
         readbacks1.len(),
         readbacks2.len(),
@@ -6362,50 +4695,24 @@ async fn p082_r15_crash_after_readback_projection_write_no_duplicate_rows() {
 /// and `requeue_generation=1` in its p082_startup_repair_summary_v1.
 #[tokio::test]
 async fn p082_r05_repair_writes_real_source_command_journal_id_and_requeue_generation_1() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let started_at = now - chrono::Duration::minutes(5); // past standard 3-min grace
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
-    insert_test_run(&pool, &run_id_str, &now.to_rfc3339()).await;
+    let case = RecoveryRun::persisted().await;
+    let started_at = case.now - chrono::Duration::minutes(5); // past standard 3-min grace
+    let run_id_str = case.id.to_string();
     let foreign_run_id = RunId::new().to_string();
-    insert_test_run(&pool, &foreign_run_id, &now.to_rfc3339()).await;
+    insert_test_run(&case.pool, &foreign_run_id, &case.now.to_rfc3339()).await;
 
     let journal_id = format!("cj-r05-real-{run_id_str}");
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "InvokeAgent",
-        &serde_json::json!({"run_id": run_id_str}).to_string(),
-        Some(&run_id_str),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.start"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("record command journal entry");
+    case.journal_command(&journal_id, RecoveryJournalOrigin::McpStart, None)
+        .await
+        .expect("record command journal entry");
     let foreign_journal_id = format!("cj-r05-foreign-{foreign_run_id}");
-    command_journal::record(
-        &pool,
+    record_recovery_journal(
+        &case.pool,
         &foreign_journal_id,
-        "InvokeAgent",
+        &foreign_run_id,
+        case.now,
         &serde_json::json!({"run_id": foreign_run_id.clone()}).to_string(),
-        Some(&foreign_run_id),
-        now,
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("runs.start"),
-        None,
-        None,
-        None,
-        None,
+        RecoveryJournalOrigin::McpStart,
     )
     .await
     .expect("record foreign command journal entry");
@@ -6415,51 +4722,18 @@ async fn p082_r05_repair_writes_real_source_command_journal_id_and_requeue_gener
     let ae_id = format!("ae-r05-real-{run_id_str}");
     let wi_id = format!("wi-r05-real-{run_id_str}");
 
-    sqlx::query(
-        r#"INSERT INTO session_lineages
-           (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-            active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-r05', ?1, 'run', NULL, ?3, ?4, NULL)"#,
-    )
-    .bind(&lineage_id)
-    .bind(&run_id_str)
-    .bind(&generation_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert lineage");
-
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-            workspace_mode, runtime_provider, runtime_model, status, created_at)
-           VALUES (?1, ?2, 1, ?3, NULL, 'binding-r05-real', NULL, '/', 'read_write',
-                   'claude', 'default', 'active', ?4)"#,
-    )
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .bind(&wi_id)
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
-    .await
-    .expect("insert session generation");
-
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, agent_id, provider, status, started_at,
-            session_generation_id, session_lineage_id,
-            owner_kind, owner_id)
-           VALUES (?1, 'agent-r05', 'claude', 'running', ?2,
-                   ?3, ?4, 'lead_conflict_mediation', ?1)"#,
-    )
-    .bind(&ae_id)
-    .bind(started_at.to_rfc3339())
-    .bind(&generation_id)
-    .bind(&lineage_id)
-    .execute(&pool)
-    .await
-    .expect("insert agent execution");
+    RunningSession {
+        agent: "agent-r05",
+        execution: &ae_id,
+        lineage: &lineage_id,
+        generation: &generation_id,
+        invocation_owner: &wi_id,
+        binding: "binding-r05-real",
+        provider: "claude",
+        model: "default",
+    }
+    .insert(&case.pool, &run_id_str, &started_at.to_rfc3339())
+    .await;
 
     let payload = serde_json::json!({
         "run_id": run_id_str,
@@ -6467,24 +4741,22 @@ async fn p082_r05_repair_writes_real_source_command_journal_id_and_requeue_gener
         "stage_id": "implement",
         "p058_claimed": { "agent_execution_id": ae_id },
     });
-    sqlx::query(
-        r#"INSERT INTO work_items
-           (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, ?4, 1)"#,
+    insert_running_invoke(
+        &case.pool,
+        &wi_id,
+        &run_id_str,
+        payload.to_string(),
+        &started_at.to_rfc3339(),
+        RunningInvokeRow::Started,
     )
-    .bind(&wi_id)
-    .bind(&run_id_str)
-    .bind(payload.to_string())
-    .bind(started_at.to_rfc3339())
-    .execute(&pool)
     .await
     .expect("insert running work item");
 
-    let standard_cutoff = now - chrono::Duration::minutes(3);
-    let xcode_cutoff = now - chrono::Duration::minutes(12);
+    let standard_cutoff = case.now - chrono::Duration::minutes(3);
+    let xcode_cutoff = case.now - chrono::Duration::minutes(12);
     let requeued = work_items::requeue_stale_starting_invoke_agent_sessions(
-        &pool,
-        now,
+        &case.pool,
+        case.now,
         standard_cutoff,
         xcode_cutoff,
         "p082_r05_real_cj_test",
@@ -6496,12 +4768,9 @@ async fn p082_r05_repair_writes_real_source_command_journal_id_and_requeue_gener
         "P082-R05: exactly one work item must be requeued"
     );
 
-    let payload_raw: String =
-        sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id = ?1")
-            .bind(&wi_id)
-            .fetch_one(&pool)
-            .await
-            .expect("query repaired work item payload");
+    let payload_raw: String = work_payload(&case.pool, &wi_id)
+        .await
+        .expect("query repaired work item payload");
     let payload_json: serde_json::Value =
         serde_json::from_str(&payload_raw).expect("work_items.payload_json must be valid JSON");
 
@@ -6552,10 +4821,8 @@ async fn p082_r05_repair_writes_real_source_command_journal_id_and_requeue_gener
 /// so R16 rows are excluded by reason code, not by replayed=false.
 #[tokio::test]
 async fn p082_r16_exhausted_hold_not_classified_as_r15_crash_resume() {
-    let pool = setup_db().await;
-    let now = Utc::now();
-    let run_id = RunId::new();
-    let run_id_str = run_id.to_string();
+    let case = RecoveryRun::unpersisted().await;
+    let run_id_str = case.id.to_string();
     let journal_id = format!("cj-r16-notr15-{run_id_str}");
     let work_item_id = format!("wi-r16-notr15-{run_id_str}");
     let repair_id = format!("p082-requeue:{journal_id}:{work_item_id}:1");
@@ -6563,17 +4830,12 @@ async fn p082_r16_exhausted_hold_not_classified_as_r15_crash_resume() {
     // Build an R16 summary with replayed=true (real production behavior: same exhausted key re-observed).
     // The guard against R15 misclassification is the reason_code check in Source 10,
     // not the replayed flag.
-    let held_summary = recovery_matrix::build_startup_repair_summary(
+    let held_summary = startup_summary(
         &repair_id,
         &work_item_id,
         &journal_id,
-        1,
-        1,
-        true, // replayed=true: same exhausted key was re-observed (correct semantic)
-        60_000,
-        &now.to_rfc3339(),
-        false,
-        None,
+        true,
+        &case.now.to_rfc3339(),
         "global",
     );
     let held_readback = recovery_matrix::set_readback_startup_repair(
@@ -6588,54 +4850,38 @@ async fn p082_r16_exhausted_hold_not_classified_as_r15_crash_resume() {
             &repair_id,
             Some("startup_repairs.notes.p082_recovery_matrix_readback"),
             "valid",
-            &now.to_rfc3339(),
+            &case.now.to_rfc3339(),
         ),
         held_summary,
         Some("Startup requeue exhausted. Use existing recovery inspection or cancellation paths."),
     );
-    let notes = serde_json::json!({
-        "p082_recovery_matrix_readback": held_readback,
-    })
-    .to_string();
-
-    startup_repairs::record(
-        &pool,
+    record_readback_notes(
+        &case.pool,
         &repair_id,
         &run_id_str,
         "p082_requeue_once",
-        now,
-        Some(&notes),
+        case.now,
+        RepairNotes::Readback(held_readback),
     )
     .await
     .expect("insert R16 startup_repairs row");
 
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
-        .await
-        .expect("readbacks_for_run must not fail");
+    let readbacks = case.readbacks().await;
 
     // Must NOT return R15 (crash-resume) for an R16 exhausted hold.
-    let r15_row = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R15"));
+    let r15_row = find_scenario(&readbacks, "P082-R15");
     assert!(
         r15_row.is_none(),
         "P082-R16 regression: an R16 exhausted hold must NOT produce a P082-R15 crash-resume row (reason_code guard in Source 10)"
     );
 
     // Must return R16 (the actual held scenario).
-    let r16_row = readbacks
-        .iter()
-        .find(|row| row.get("scenario_id").and_then(|v| v.as_str()) == Some("P082-R16"))
+    let r16_row = find_scenario(&readbacks, "P082-R16")
         .expect("P082-R16 regression: readbacks_for_run must return R16 for an exhausted hold");
-    assert_eq!(
-        r16_row.get("scenario_status").and_then(|v| v.as_str()),
-        Some("held"),
-        "P082-R16 regression: R16 row must have scenario_status=held"
-    );
-    assert_eq!(
-        r16_row.get("recovery_reason_code").and_then(|v| v.as_str()),
-        Some(recovery_matrix::REASON_STARTUP_REQUEUE_EXHAUSTED),
-        "P082-R16 regression: R16 row must have reason_code=startup_requeue_exhausted"
+    assert_text_fields!(
+        r16_row,
+        "scenario_status" => "held",
+        "recovery_reason_code" => recovery_matrix::REASON_STARTUP_REQUEUE_EXHAUSTED,
     );
     // Verify the summary has replayed=true (correct semantic: same exhausted key re-observed).
     // The protection against R15 misclassification comes from the reason_code guard in

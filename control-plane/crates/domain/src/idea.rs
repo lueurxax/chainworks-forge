@@ -3,19 +3,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::IdeaId;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IdeaStatus {
-    Draft,
-    Active,
-    Archived,
-}
-
 crate::enum_text::impl_text_codec! {
-    IdeaStatus, "Unknown IdeaStatus: ";
-    Draft => "draft",
-    Active => "active",
-    Archived => "archived",
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum IdeaStatus {
+        Draft => "draft",
+        Active => "active",
+        Archived => "archived",
+    }
+    parse_error("Unknown IdeaStatus: ");
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

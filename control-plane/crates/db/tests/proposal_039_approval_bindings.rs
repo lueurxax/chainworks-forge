@@ -1,3 +1,9 @@
+#[path = "../../../test-support/carry-forward/storage.rs"]
+#[allow(dead_code)]
+mod continuation_fixture;
+#[path = "fixtures/registered_pool.rs"]
+mod registered_pool;
+
 use chrono::Utc;
 use db::repos::run_continuations as c;
 use domain::{
@@ -9,13 +15,7 @@ use domain::{
 use sqlx::SqlitePool;
 
 async fn successor() -> (SqlitePool, Run, ApprovalEvidenceV1) {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+    let pool = registered_pool::registered_pool().await;
     let source = RunId::new();
     let idea = uuid::Uuid::new_v4();
     sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20T00:00:00Z')").bind(idea.to_string()).execute(&pool).await.unwrap();
@@ -23,49 +23,19 @@ async fn successor() -> (SqlitePool, Run, ApprovalEvidenceV1) {
         .bind(source.to_string()).bind(idea.to_string()).execute(&pool).await.unwrap();
     let op = c::reserve(
         &pool,
-        &c::Reservation {
-            source_run_id: source.to_string(),
-            caller_fingerprint: "operator".into(),
-            caller_request_id: uuid::Uuid::new_v4().to_string(),
-            intent_sha256: "a".repeat(64),
-            plan_ref: "plan.json".into(),
-            plan_sha256: "b".repeat(64),
-            target_ref: "target.json".into(),
-            source_witness_sha256: "c".repeat(64),
-            reason: "fixture".into(),
-        },
+        &continuation_fixture::reservation(source.to_string(), "fixture"),
     )
     .await
     .unwrap();
     let claim = c::claim_preparation(&pool).await.unwrap().unwrap();
-    c::begin_step(
+    let prepared = continuation_fixture::finish_preparation(
         &pool,
         &op.operation_id,
         claim.generation,
         "materialize",
-        "{}",
-        "owned",
-    )
-    .await
-    .unwrap();
-    c::finish_step(
-        &pool,
-        &op.operation_id,
-        claim.generation,
-        "materialize",
-        &"d".repeat(64),
-    )
-    .await
-    .unwrap();
-    let prepared = c::mark_prepared(
-        &pool,
-        &op.operation_id,
-        claim.generation,
         "manifest.json",
-        &"d".repeat(64),
     )
-    .await
-    .unwrap();
+    .await;
     let run:Run=serde_json::from_value(serde_json::json!({
         "id":op.reserved_successor_run_id,"idea_id":idea,"status":"pending","workflow_id":"proposal_to_release",
         "workflow_title":"Current","workspace_root":"/repo","artifact_root":"/new/meta","chainworks_meta_root":"/new/meta","worktree_root":"/new/checkout",
@@ -222,12 +192,11 @@ async fn later_gate_supersedes_binding_without_rewriting_historical_decision() {
     );
     tx.rollback().await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM run_continuation_approval_bindings WHERE status='current'"
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &pool,
+            "SELECT COUNT(*) FROM run_continuation_approval_bindings WHERE status='current'",
+        ),
         1
     );
 }
@@ -422,11 +391,7 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
         .is_err(),
         "PromptSent requires exact prior admission"
     );
-    sqlx::query("UPDATE artifacts SET is_pinned=0 WHERE id=?")
-        .bind(&snapshot)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&pool, "UPDATE artifacts SET is_pinned=0 WHERE id=?", &snapshot);
     assert!(
         b::admit_execution(
             &pool,
@@ -441,11 +406,7 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
         .is_err(),
         "snapshot metadata changed after preflight must fail at admission commit"
     );
-    sqlx::query("UPDATE artifacts SET is_pinned=1 WHERE id=?")
-        .bind(&snapshot)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&pool, "UPDATE artifacts SET is_pinned=1 WHERE id=?", &snapshot);
     b::admit_execution(
         &pool,
         approval.id,

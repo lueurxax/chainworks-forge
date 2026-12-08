@@ -126,6 +126,24 @@ impl Fixture {
         )
     }
 
+    async fn pause_preparation(
+        &self,
+        op: &Continuation,
+        checkpoint: &'static str,
+    ) -> (
+        PreparationLane,
+        Arc<Pause>,
+        engine::run_carry_forward::PreparationTicket,
+    ) {
+        let lane = PreparationLane::new(self.pool.clone());
+        let pause = Pause::at(checkpoint);
+        let ticket = lane
+            .try_submit(self.job(op).with_observer(pause.clone()))
+            .unwrap();
+        pause.reached().await;
+        (lane, pause, ticket)
+    }
+
     async fn read(&self, op: &Continuation) -> Continuation {
         continuations::find(&self.pool, &op.operation_id)
             .await
@@ -138,13 +156,11 @@ impl Fixture {
         let idea = Uuid::new_v4().to_string();
         let source = Uuid::new_v4().to_string();
         let id = Uuid::new_v4().to_string();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &self.pool,
             "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Expired','Body','2020-01-01')",
-        )
-        .bind(&idea)
-        .execute(&self.pool)
-        .await
-        .unwrap();
+            &idea,
+        );
         sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow','/fixture','/meta','2020-01-01')").bind(&source).bind(&idea).execute(&self.pool).await.unwrap();
         sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2020-01-01')").bind(&id).execute(&self.pool).await.unwrap();
         sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,'fixture',?,?,'implementation_restart_v1','plan',?,'target',?,?,'2020-01-01T00:00:00Z','2020-01-01T00:00:00Z','2020-01-01T00:15:00Z')")
@@ -399,14 +415,13 @@ async fn every_git_copy_and_manifest_boundary_retains_evidence_and_never_replays
             pin
         );
         assert_eq!(
-            sqlx::query_scalar::<_, String>(
-                "SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key=?"
-            )
-            .bind(&op.operation_id)
-            .bind(step)
-            .fetch_one(&reopened)
-            .await
-            .unwrap(),
+            sqlite_fixture::scalar!(
+                String;
+                &reopened,
+                "SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key=?",
+                &op.operation_id,
+                step,
+            ),
             "unknown"
         );
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?").bind(&op.operation_id).fetch_one(&reopened).await.unwrap(), 1);
@@ -526,12 +541,9 @@ async fn workspace_only_receipt_cannot_be_promoted_by_finalizer() {
 async fn abort_after_finalizer_wait_cannot_publish_manifest_or_prepared() {
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("publish_ready:complete-manifest.json");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f
+        .pause_preparation(&op, "publish_ready:complete-manifest.json")
+        .await;
     continuations::begin_abort(&f.pool, &op.operation_id, f.read(&op).await.version)
         .await
         .unwrap();
@@ -557,12 +569,7 @@ async fn abort_after_finalizer_wait_cannot_publish_manifest_or_prepared() {
 async fn crash_after_real_git_effect_retains_pin_and_unknown_without_replay() {
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("git:worktree_added");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "git:worktree_added").await;
     let branch = format!("carry-forward-{}", op.operation_id);
     assert!(!git(f.preview.source(), &["branch", "--list", &branch]).is_empty());
     continuations::recover_preparations(&f.pool).await.unwrap();
@@ -587,12 +594,7 @@ async fn crash_after_real_git_effect_retains_pin_and_unknown_without_replay() {
 async fn cooperative_cancellation_does_not_release_source_or_allow_next_effect() {
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("copy:archive:code.txt");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "copy:archive:code.txt").await;
     ticket.cancel();
     pause.resume();
     assert!(ticket
@@ -808,13 +810,12 @@ async fn queued_jobs_after_unknown_owner_are_durably_held_without_effects() {
             .bind(&op.operation_id).fetch_one(&f.pool).await.unwrap();
         assert_eq!(queue, ("cancelled".into(), 0));
         assert_eq!(
-            sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=?"
-            )
-            .bind(&op.operation_id)
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+            sqlite_fixture::scalar!(
+                i64;
+                &f.pool,
+                "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=?",
+                &op.operation_id,
+            ),
             0
         );
     }
@@ -852,13 +853,12 @@ async fn dropped_lane_durably_holds_queued_job_without_claiming_or_copying() {
         .bind(&queued.operation_id).fetch_one(&f.pool).await.unwrap();
     assert_eq!(queue, ("cancelled".into(), 0));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=?"
-        )
-        .bind(&queued.operation_id)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=?",
+            &queued.operation_id,
+        ),
         0
     );
 }
@@ -886,17 +886,11 @@ async fn new_reservation_is_rejected_while_global_unknown_worker_retains_claim()
         .to_string()
         .contains("effect_outcome_unknown"));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuations")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations"),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_execution_fences")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_execution_fences"),
         1
     );
 }
@@ -905,12 +899,7 @@ async fn new_reservation_is_rejected_while_global_unknown_worker_retains_claim()
 async fn manifest_change_during_prepared_publication_wait_is_rejected() {
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("prepared:publish");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "prepared:publish").await;
     fs::write(
         f.root
             .path()
@@ -957,19 +946,15 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
         .to_string()
         .contains("continuation_capacity"));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_execution_fences")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_execution_fences"),
         4
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM run_continuations WHERE worker_claimed=1"
-        )
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT COUNT(*) FROM run_continuations WHERE worker_claimed=1",
+        ),
         1
     );
     let idea = Uuid::new_v4().to_string();
@@ -1048,10 +1033,7 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND status='pending'")
         .bind(run.to_string()).fetch_one(&f.pool).await.unwrap(), 1);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM provider_sessions")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM provider_sessions"),
         0
     );
     assert!(
@@ -1090,12 +1072,7 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
 async fn abort_during_copy_revokes_next_effect_and_cannot_publish() {
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("copy:archive:code.txt");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "copy:archive:code.txt").await;
     continuations::begin_abort(&f.pool, &op.operation_id, f.read(&op).await.version)
         .await
         .unwrap();
@@ -1140,12 +1117,7 @@ async fn abort_between_verified_git_steps_prevents_next_git_effect_and_keeps_evi
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
     let index = fs::read(f.preview.source().join(".git/index")).unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("git:read_tree");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "git:read_tree").await;
     let completed: String = sqlx::query_scalar("SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key='git_worktree'")
         .bind(&op.operation_id).fetch_one(&f.pool).await.unwrap();
     assert_eq!(completed, "verified");
@@ -1205,12 +1177,7 @@ async fn intent_is_durable_before_git_and_restart_never_repeats_unknown_effects(
     let f = Fixture::new().await;
     let op = f.reserve().await.unwrap();
     let queued = f.reserve().await.unwrap();
-    let lane = PreparationLane::new(f.pool.clone());
-    let pause = Pause::at("git:worktree_add");
-    let ticket = lane
-        .try_submit(f.job(&op).with_observer(pause.clone()))
-        .unwrap();
-    pause.reached().await;
+    let (lane, pause, ticket) = f.pause_preparation(&op, "git:worktree_add").await;
     let queued_ticket = lane.try_submit(f.job(&queued)).unwrap();
     let step: (String, String) = sqlx::query_as("SELECT status,intent_json FROM run_continuation_steps WHERE operation_id=? AND step_key='git_worktree'")
         .bind(&op.operation_id).fetch_one(&f.pool).await.unwrap();

@@ -1,7 +1,11 @@
-use std::sync::Arc;
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
+#[path = "../../../test-support/northbound/pool.rs"]
+mod pool_fixture;
+use pool_fixture::test_pool;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{
     ideas, retry_payload_recovery_events, retry_stage_execution_authorities, runs, stages,
 };
@@ -18,14 +22,6 @@ use engine::event_bus;
 use engine::work_queue::WorkQueue;
 use mcp_server::tools::{reports, runs as mcp_runs};
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
-
 fn command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
     let events = event_bus::new_bus(64);
     CommandHandler::new(pool.clone(), events, WorkQueue::new(pool))
@@ -41,32 +37,8 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
         workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/artifacts".into(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("implement".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     }
 }
 
@@ -79,11 +51,9 @@ async fn seed_retry_authority(pool: &sqlx::SqlitePool) -> (RunId, String) {
             id: idea_id,
             title: "P091 idea".into(),
             body: "Retry authority readback".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         },
     )
     .await
@@ -104,17 +74,11 @@ async fn seed_retry_authority(pool: &sqlx::SqlitePool) -> (RunId, String) {
             status: StageStatus::Running,
             iteration: 0,
             attempt_number: 2,
-            settlement_kind: None,
             started_at: now,
-            completed_at: None,
             owner_agent: Some("code_writer".into()),
             provider: Some("junie".into()),
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
             retry_reason: Some("operator retry".into()),
+            ..test_records::stage_execution()
         },
     )
     .await
@@ -199,29 +163,25 @@ async fn seed_retry_authority(pool: &sqlx::SqlitePool) -> (RunId, String) {
     .await
     .unwrap();
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         r#"INSERT INTO p091_orphan_repair_passes
            (id, mode, disabled, run_id, candidates_total, excluded_total,
             would_repair_total, repaired_total, disabled_total,
             bounded_samples_json, created_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
-    )
-    .bind("p091-readback-pass")
-    .bind("diagnostic")
-    .bind(0_i64)
-    .bind(run_id.to_string())
-    .bind(2_i64)
-    .bind(1_i64)
-    .bind(1_i64)
-    .bind(0_i64)
-    .bind(0_i64)
-    .bind(
+        "p091-readback-pass",
+        "diagnostic",
+        0_i64,
+        run_id.to_string(),
+        2_i64,
+        1_i64,
+        1_i64,
+        0_i64,
+        0_i64,
         r#"[{"stage_execution_id":"sample","reason":"settled_sibling_without_live_retry_driver"}]"#,
-    )
-    .bind(now.to_rfc3339())
-    .execute(pool)
-    .await
-    .unwrap();
+        now.to_rfc3339(),
+    );
 
     (run_id, "p091-active-authority".into())
 }

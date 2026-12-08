@@ -12,33 +12,24 @@ use serde::{Deserialize, Serialize};
 pub const PROPOSAL_GATE_RESULT_V1_CONTRACT_ID: &str = "proposal_gate_result_v1";
 pub const PROPOSAL_GATE_RESULT_ARTIFACT_PATH: &str = "review/proposal-gate-result.json";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProposalGateStatus {
-    Passed,
-    Failed,
-    Waived,
-    MissingDefinition,
-    Stale,
-    Invalid,
-    Unauthorized,
-    Superseded,
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ProposalGateStatus {
+        Passed => "passed",
+        Failed => "failed",
+        Waived => "waived",
+        MissingDefinition => "missing_definition",
+        Stale => "stale",
+        Invalid => "invalid",
+        Unauthorized => "unauthorized",
+        Superseded => "superseded",
+    }
+    as_str(&self);
+    parse_error("unknown ProposalGateStatus: ");
 }
 
 impl ProposalGateStatus {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ProposalGateStatus::Passed => "passed",
-            ProposalGateStatus::Failed => "failed",
-            ProposalGateStatus::Waived => "waived",
-            ProposalGateStatus::MissingDefinition => "missing_definition",
-            ProposalGateStatus::Stale => "stale",
-            ProposalGateStatus::Invalid => "invalid",
-            ProposalGateStatus::Unauthorized => "unauthorized",
-            ProposalGateStatus::Superseded => "superseded",
-        }
-    }
-
     /// True for statuses that are well-formed but indicate a fail-closed
     /// domain condition (not a parse/schema error). Per R14 §architecture:
     /// these ARE valid active generations.
@@ -59,29 +50,6 @@ impl ProposalGateStatus {
             self,
             ProposalGateStatus::Passed | ProposalGateStatus::Waived
         )
-    }
-}
-
-impl std::fmt::Display for ProposalGateStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.as_str())
-    }
-}
-
-impl std::str::FromStr for ProposalGateStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "passed" => Ok(ProposalGateStatus::Passed),
-            "failed" => Ok(ProposalGateStatus::Failed),
-            "waived" => Ok(ProposalGateStatus::Waived),
-            "missing_definition" => Ok(ProposalGateStatus::MissingDefinition),
-            "stale" => Ok(ProposalGateStatus::Stale),
-            "invalid" => Ok(ProposalGateStatus::Invalid),
-            "unauthorized" => Ok(ProposalGateStatus::Unauthorized),
-            "superseded" => Ok(ProposalGateStatus::Superseded),
-            other => Err(format!("unknown ProposalGateStatus: {other}")),
-        }
     }
 }
 

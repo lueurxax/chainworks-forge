@@ -2807,45 +2807,20 @@ async fn attach_escalation_readback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::artifact_readback::{
+        persist_blocked_implementation_summary, persist_rollout_contract_readback, RolloutFixture,
+    };
+    use crate::test_fixtures::pool::test_pool;
+    use crate::test_fixtures::run::make_idea;
 
     use chrono::Utc;
-    use db::pool::create_pool;
-    use db::repos::{artifact_contracts, artifacts, ideas, rollout_contract_checks, runs};
-    use domain::artifact::{Artifact, ArtifactFormat};
-    use domain::artifact_contracts::{
-        parse_implementation_self_assessment_v2, ContractParseContext,
-        IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
-        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-    };
-    use domain::idea::{Idea, IdeaStatus};
-    use domain::ids::{ArtifactId, IdeaId, RunId};
+
+    use db::repos::{ideas, runs};
+
+    use domain::ids::{IdeaId, RunId};
     use domain::run::{Run, RunStatus};
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
-    fn make_idea(id: IdeaId) -> Idea {
-        Idea {
-            id,
-            title: "Test idea".into(),
-            body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        }
-    }
-
-    async fn test_pool() -> sqlx::SqlitePool {
-        let pool = create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool failed");
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
-    }
-
     fn make_run(id: RunId, idea_id: IdeaId) -> Run {
         Run {
             id,
@@ -2856,35 +2831,12 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
             delivery_preflight_json: Some(r#"{"passed":true,"checks":[{"id":"repo_root_exists","passed":true}]}"#.into()),
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 
@@ -3003,105 +2955,6 @@ mod tests {
             serde_json::json!("additional_properties_rejected")
         );
         assert_eq!(command_journal_count(&pool).await, 0);
-    }
-
-    async fn persist_blocked_implementation_summary(pool: &SqlitePool, run_id: RunId) {
-        let artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
-            stage_id: "state_8_implementation_continued".into(),
-            agent_id: "code_writer".into(),
-            name: "implementation_self_assessment".into(),
-            contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
-            format: ArtifactFormat::Json,
-            file_path: "/tmp/implementation/self-assessment.json".into(),
-            checksum_sha256: None,
-            size_bytes: None,
-            provider: "test".into(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
-        artifacts::insert(pool, &artifact).await.unwrap();
-        let raw = serde_json::json!({
-            "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-            "implementation_complete": true,
-            "verification_green": false,
-            "remaining_code_tasks": [],
-            "handoff_tasks": [],
-            "known_risks": ["verification blocked by environment"],
-            "tests_run": ["cargo test: blocked"],
-            "docs_impacted": []
-        });
-        let summary = parse_implementation_self_assessment_v2(
-            &raw,
-            ContractParseContext {
-                run_id: run_id.to_string(),
-                run_age: None,
-                declared_contract_id: Some(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into()),
-                canonical_artifact_path: IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.into(),
-                raw_artifact_path: Some(artifact.file_path.clone()),
-                source_generation_id: None,
-                artifact_created_at: Some(artifact.created_at),
-                v2_generation_seen_for_run: true,
-                legacy_v1_generation_available: false,
-            },
-        );
-        artifact_contracts::persist_implementation_self_assessment_summary(
-            pool,
-            run_id,
-            artifact.id,
-            &artifact.contract_id,
-            &summary,
-            artifact.created_at,
-        )
-        .await
-        .unwrap();
-    }
-
-    async fn persist_rollout_contract_readback(pool: &SqlitePool, run_id: RunId) {
-        use rollout_contract_checks::{
-            ProjectionIntegrity, RolloutContractDecision, RolloutContractEnforcementMode,
-            RolloutContractLifecycleState, RolloutContractStatus, UpsertRolloutContractCheck,
-        };
-
-        let now = Utc::now();
-        rollout_contract_checks::upsert_rollout_contract_check(
-            pool,
-            &UpsertRolloutContractCheck {
-                id: uuid::Uuid::new_v4(),
-                run_id: run_id.inner(),
-                proposal_id: "proposal-084".into(),
-                proposal_revision_id: "p084-r5".into(),
-                proposal_content_hash: "sha256:proposal".into(),
-                contract_object_hash: "sha256:contract".into(),
-                content_snapshot_id: "snapshot-1".into(),
-                checker_version: "p084-lint-1".into(),
-                status: RolloutContractStatus::Pass,
-                decision: RolloutContractDecision::Release,
-                lifecycle_state: RolloutContractLifecycleState::Terminal,
-                enforcement_mode: RolloutContractEnforcementMode::Enforce,
-                failure_reasons: vec![],
-                diagnostics: vec![],
-                waiver: None,
-                rollback_disposition: serde_json::json!({
-                    "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-                    "data_loss_risk": "none",
-                    "steps": ["Move enforcement mode through an audited mutation."]
-                }),
-                projection_integrity: ProjectionIntegrity::Valid,
-                cutover_policy_revision: Some("p084-cutover-v1".into()),
-                redaction_state: "partial".into(),
-                retry_count: 0,
-                preflight_timeout_seconds: 45,
-            },
-            now,
-        )
-        .await
-        .unwrap();
     }
 
     #[test]
@@ -3383,8 +3236,14 @@ mod tests {
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
         let run = make_run(RunId::new(), idea_id);
         runs::insert(&pool, &run).await.unwrap();
-        persist_blocked_implementation_summary(&pool, run.id).await;
-        persist_rollout_contract_readback(&pool, run.id).await;
+        persist_blocked_implementation_summary(
+            &pool,
+            run.id,
+            "verification blocked by environment",
+            "cargo test: blocked",
+        )
+        .await;
+        persist_rollout_contract_readback(&pool, run.id, RolloutFixture::Released).await;
 
         let handler = make_command_handler(pool.clone());
         let result = execute(
@@ -3500,7 +3359,13 @@ mod tests {
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
         let run = make_run(RunId::new(), idea_id);
         runs::insert(&pool, &run).await.unwrap();
-        persist_blocked_implementation_summary(&pool, run.id).await;
+        persist_blocked_implementation_summary(
+            &pool,
+            run.id,
+            "verification blocked by environment",
+            "cargo test: blocked",
+        )
+        .await;
         db::repos::projections::rebuild_all_for_run(&pool, run.id)
             .await
             .unwrap();
@@ -3568,20 +3433,18 @@ mod tests {
         for index in 0..120 {
             let run = make_run(RunId::new(), idea_id);
             runs::insert(&pool, &run).await.unwrap();
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 r#"INSERT INTO run_summaries
                    (run_id, idea_id, workflow_title, status, total_stages, completed_stages,
                     failed_stages, pending_approvals, started_at, updated_at)
                    VALUES (?1, ?2, ?3, 'ready', ?4, 0, 0, 0, ?5, ?5)"#,
-            )
-            .bind(run.id.to_string())
-            .bind(idea_id.to_string())
-            .bind(format!("Workflow {index}"))
-            .bind((index % 4) as i64)
-            .bind(&now)
-            .execute(&pool)
-            .await
-            .unwrap();
+                run.id.to_string(),
+                idea_id.to_string(),
+                format!("Workflow {index}"),
+                (index % 4) as i64,
+                &now,
+            );
         }
 
         let handler = make_command_handler(pool.clone());
@@ -3686,7 +3549,6 @@ mod tests {
             id: uuid::Uuid::new_v4().to_string(),
             run_id: run.id,
             stage_id: "state_10_implementation".to_string(),
-            stage_execution_id: None,
             agent_id: "code_writer".to_string(),
             policy_id: "code_writer_default_escalation".to_string(),
             policy_hash: "sha256:abc123".to_string(),
@@ -3695,11 +3557,9 @@ mod tests {
             current_tier_kind_raw: Some("same_backend_retry".to_string()),
             chain_attempt_index: 0,
             trigger_raw: None, // no trigger yet — first attempt underway
-            pause_reason_raw: None,
-            operator_action_hint: None,
-            runbook_anchor: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            ..crate::test_records::escalation_ledger()
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
@@ -3812,7 +3672,6 @@ mod tests {
             id: uuid::Uuid::new_v4().to_string(),
             run_id: run.id,
             stage_id: "state_10_implementation".to_string(),
-            stage_execution_id: None,
             agent_id: "code_writer".to_string(),
             policy_id: "policy_escalation_v1".to_string(),
             policy_hash: "sha256:deadbeef".to_string(),
@@ -3821,11 +3680,9 @@ mod tests {
             current_tier_kind_raw: Some("same_backend_retry".to_string()),
             chain_attempt_index: 1,
             trigger_raw: Some("contract_output_failure".to_string()),
-            pause_reason_raw: None,
-            operator_action_hint: None,
-            runbook_anchor: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            ..crate::test_records::escalation_ledger()
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
@@ -4032,20 +3889,14 @@ mod tests {
             id: uuid::Uuid::new_v4().to_string(),
             run_id: run.id,
             stage_id: "state_10".to_string(),
-            stage_execution_id: None,
             agent_id: "code_writer".to_string(),
             policy_id: "p1".to_string(),
             policy_hash: "sha256:abc".to_string(),
             status_raw: "active".to_string(),
-            current_tier_id: None,
-            current_tier_kind_raw: None,
             chain_attempt_index: 0,
-            trigger_raw: None,
-            pause_reason_raw: None,
-            operator_action_hint: None,
-            runbook_anchor: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            ..crate::test_records::escalation_ledger()
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
@@ -4101,32 +3952,21 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: chrono::Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
             current_state: Some("state_1".into()),
             workflow_yaml_path: Some("/workspace/workflows/main.yaml".into()),
             agent_catalog_yaml_path: Some("/workspace/agents/agents.yaml".into()),
             worktree_root: Some("/tmp/worktrees/cw-abc123".into()),
             base_branch: Some("main".into()),
-            base_revision: None,
             target_branch: Some("cw/feature".into()),
             delivery_configuration_json: Some(r#"{"repo_identifier":"repo-3"}"#.into()),
             delivery_preflight_json: Some(r#"{"passed":true}"#.into()),
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
             workflow_snapshot_hash: Some("sha256:wf-hash".into()),
             catalog_snapshot_hash: Some("sha256:cat-hash".into()),
             workflow_snapshot_json: Some(r#"{"states":{"state_1":{"owner":"code_writer"}}}"#.into()),
             catalog_snapshot_json: Some(r#"{"escalation_policies":[{"policy_id":"p1","secret_tier_data":"must-not-leak"}]}"#.into()),
-            drift_detected_at: None,
             drift_details_json: Some(r#"{"policy_hash_mismatch":true}"#.into()),
             chainworks_meta_root: Some("/Users/user/Documents/Chainworks Forge/.chainworks".into()),
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 

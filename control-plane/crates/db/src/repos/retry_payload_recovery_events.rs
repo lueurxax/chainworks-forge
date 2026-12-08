@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
-use domain::ids::{RunId, StageExecutionId};
+
+use domain::ids::RunId;
 use domain::retry_authority::RetryPayloadRecoveryEvent;
 use serde_json::Value;
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 pub async fn upsert(pool: &SqlitePool, event: &RetryPayloadRecoveryEvent) -> Result<()> {
     let mut tx =
@@ -113,44 +113,7 @@ fn select_sql(where_clause: &str) -> String {
     )
 }
 
-fn parse_row(row: &sqlx::sqlite::SqliteRow) -> Result<RetryPayloadRecoveryEvent> {
-    let run_id_raw: String = row.get("run_id");
-    let target_raw: Option<String> = row.get("target_stage_execution_id");
-    let created_raw: String = row.get("created_at");
-    let updated_raw: String = row.get("updated_at");
-    Ok(RetryPayloadRecoveryEvent {
-        idempotency_key: row.get("idempotency_key"),
-        run_id: run_id_raw.parse::<RunId>().context("parse P092 run_id")?,
-        invoke_work_item_id: row.get("invoke_work_item_id"),
-        retry_authority_id: row.get("retry_authority_id"),
-        target_stage_execution_id: target_raw
-            .map(|raw| raw.parse::<StageExecutionId>())
-            .transpose()
-            .context("parse P092 target_stage_execution_id")?,
-        completed_agent_execution_id: row.get("completed_agent_execution_id"),
-        reason_code: row.get("reason_code"),
-        mode: row.get("mode"),
-        repaired: row.get::<i64, _>("repaired") != 0,
-        current_json: parse_json(row.get::<String, _>("current_json")).context("current_json")?,
-        provenance_json: parse_optional_json(row.get("provenance_json"))
-            .context("provenance_json")?,
-        repaired_fields_json: parse_optional_json(row.get("repaired_fields_json"))
-            .context("repaired_fields_json")?,
-        diagnostic_json: parse_optional_json(row.get("diagnostic_json"))
-            .context("diagnostic_json")?,
-        created_at: DateTime::parse_from_rfc3339(&created_raw)
-            .context("parse P092 created_at")?
-            .with_timezone(&Utc),
-        updated_at: DateTime::parse_from_rfc3339(&updated_raw)
-            .context("parse P092 updated_at")?
-            .with_timezone(&Utc),
-    })
-}
-
-fn parse_json(raw: String) -> Result<Value> {
-    serde_json::from_str(&raw).context("parse json")
-}
-
-fn parse_optional_json(raw: Option<String>) -> Result<Option<Value>> {
-    raw.map(parse_json).transpose()
-}
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/retry_payload_recovery_events.rs"
+));

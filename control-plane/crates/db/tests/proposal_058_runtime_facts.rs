@@ -1,8 +1,11 @@
+#[path = "fixtures/artifact_generation.rs"]
+mod generation;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{
     agent_execution_runtime_facts, agent_executions, agent_retry_budget_ledger, artifact_contracts,
     artifacts, escalation, ideas, runs, stages, work_items,
@@ -18,33 +21,20 @@ use domain::artifact_contracts::{
     SourceGenerationImportDecision,
 };
 use domain::escalation::{EscalationEvent, EscalationExecutionMetadata, EscalationLedger};
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, ArtifactId, IdeaId, RunId, StageExecutionId};
 use domain::mediation::OwnerKind;
-use domain::run::{Run, RunStatus};
-use domain::stage::{StageExecution, StageStatus};
+use domain::run::Run;
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as test_pool;
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
-        id: run_id,
-        idea_id,
-        status: RunStatus::Running,
-        workflow_id: "wf".into(),
-        workflow_title: "Workflow".into(),
-        workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
         current_state: Some("state_1".into()),
-        ..test_records::run()
+        ..workflow::running_run(run_id, idea_id, "wf", "Workflow", Utc::now())
     }
 }
 
@@ -64,12 +54,8 @@ async fn seed_execution(
     ideas::insert(
         pool,
         &Idea {
-            id: idea_id,
-            title: "Idea".into(),
             body: "Body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
+            ..workflow::active_idea(idea_id, "Idea", Utc::now())
         },
     )
     .await
@@ -79,17 +65,7 @@ async fn seed_execution(
         .unwrap();
     stages::insert(
         pool,
-        &StageExecution {
-            id: stage_execution_id,
-            run_id,
-            stage_id: "state_1".into(),
-            label: "State 1".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..test_records::stage_execution()
-        },
+        &workflow::running_stage(stage_execution_id, run_id, "state_1", "State 1", Utc::now()),
     )
     .await
     .unwrap();
@@ -121,6 +97,95 @@ async fn seed_execution(
         agent_execution_id,
         source_work_item_id,
     )
+}
+
+async fn seed_escalation_launch(
+    pool: &sqlx::SqlitePool,
+    run_id: RunId,
+    agent_execution_id: AgentExecutionId,
+    now: chrono::DateTime<Utc>,
+    ledger: &str,
+    policy: &str,
+) {
+    escalation::insert_ledger(
+        pool,
+        &EscalationLedger {
+            id: ledger.into(),
+            run_id,
+            stage_id: "state_1".into(),
+            stage_execution_id: None,
+            agent_id: "code_writer".into(),
+            policy_id: "policy-p058".into(),
+            policy_hash: policy.into(),
+            status_raw: "active".into(),
+            current_tier_id: Some("primary_retry".into()),
+            current_tier_kind_raw: Some("same_backend_retry".into()),
+            chain_attempt_index: 0,
+            trigger_raw: Some("contract_output_failure".into()),
+            pause_reason_raw: None,
+            operator_action_hint: None,
+            runbook_anchor: None,
+            created_at: now,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+    escalation::insert_execution_metadata(
+        pool,
+        &EscalationExecutionMetadata {
+            agent_execution_id,
+            escalation_ledger_id: ledger.into(),
+            tier_id: "primary_retry".into(),
+            tier_kind_raw: "same_backend_retry".into(),
+            tier_attempt_index: 0,
+            trigger_raw: Some("contract_output_failure".into()),
+            digest_version: Some("escalation_blocker_digest_v1".into()),
+            capacity_probe_counter: 0,
+            created_at: now,
+            updated_at: now,
+            would_select_tier_id: None,
+            would_select_trigger_raw: None,
+            would_select_decision_json: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn stage_claim_key(
+    run_id: RunId,
+    stage_execution_id: StageExecutionId,
+    agent_execution_id: AgentExecutionId,
+    source_work_item_id: &str,
+) -> ArtifactSourceGenerationClaimKey {
+    ArtifactSourceGenerationClaimKey {
+        run_id,
+        owner_kind: OwnerKind::StageExecution,
+        owner_id: stage_execution_id.to_string(),
+        stage_execution_id: Some(stage_execution_id),
+        agent_execution_id,
+        source_work_item_id: source_work_item_id.to_owned(),
+    }
+}
+
+fn active_claim(
+    key: ArtifactSourceGenerationClaimKey,
+    created_at: chrono::DateTime<Utc>,
+    updated_at: chrono::DateTime<Utc>,
+) -> ArtifactSourceGenerationClaim {
+    ArtifactSourceGenerationClaim {
+        key,
+        current_session_generation_id: Some("generation-1".into()),
+        claim_state: ArtifactSourceClaimState::Active,
+        superseding_work_item_id: None,
+        superseded_by_agent_execution_id: None,
+        supersession_journal_id: None,
+        superseded_at: None,
+        closed_at: None,
+        created_at,
+        updated_at,
+    }
 }
 
 #[tokio::test]
@@ -177,27 +242,18 @@ async fn proposal_058_session_reuse_update_preserves_valid_output_settlement_for
     let (run_id, stage_execution_id, agent_execution_id, source_work_item_id) =
         seed_execution(&pool).await;
     let now = Utc::now();
-    let claim_key = ArtifactSourceGenerationClaimKey {
+    let claim_key = stage_claim_key(
         run_id,
-        owner_kind: OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
+        stage_execution_id,
         agent_execution_id,
-        source_work_item_id: source_work_item_id.clone(),
-    };
+        &source_work_item_id,
+    );
     artifact_contracts::insert_source_generation_claim(
         &pool,
         ArtifactSourceGenerationClaim {
-            key: claim_key.clone(),
-            current_session_generation_id: Some("generation-1".into()),
             claim_state: ArtifactSourceClaimState::Closed,
-            superseding_work_item_id: None,
-            superseded_by_agent_execution_id: None,
-            supersession_journal_id: None,
-            superseded_at: None,
             closed_at: Some(now),
-            created_at: now,
-            updated_at: now,
+            ..active_claim(claim_key.clone(), now, now)
         },
     )
     .await
@@ -278,51 +334,15 @@ async fn proposal_058_counts_recent_escalation_launches_for_storm_detection() {
     let (run_id, _stage_execution_id, agent_execution_id, _work_item_id) =
         seed_execution(&pool).await;
     let now = Utc::now();
-    escalation::insert_ledger(
+    seed_escalation_launch(
         &pool,
-        &EscalationLedger {
-            id: "ledger-p058-recent-launches".into(),
-            run_id,
-            stage_id: "state_1".into(),
-            stage_execution_id: None,
-            agent_id: "code_writer".into(),
-            policy_id: "policy-p058".into(),
-            policy_hash: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                .into(),
-            status_raw: "active".into(),
-            current_tier_id: Some("primary_retry".into()),
-            current_tier_kind_raw: Some("same_backend_retry".into()),
-            chain_attempt_index: 0,
-            trigger_raw: Some("contract_output_failure".into()),
-            pause_reason_raw: None,
-            operator_action_hint: None,
-            runbook_anchor: None,
-            created_at: now,
-            updated_at: now,
-        },
+        run_id,
+        agent_execution_id,
+        now,
+        "ledger-p058-recent-launches",
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     )
-    .await
-    .unwrap();
-    escalation::insert_execution_metadata(
-        &pool,
-        &EscalationExecutionMetadata {
-            agent_execution_id,
-            escalation_ledger_id: "ledger-p058-recent-launches".into(),
-            tier_id: "primary_retry".into(),
-            tier_kind_raw: "same_backend_retry".into(),
-            tier_attempt_index: 0,
-            trigger_raw: Some("contract_output_failure".into()),
-            digest_version: Some("escalation_blocker_digest_v1".into()),
-            capacity_probe_counter: 0,
-            created_at: now,
-            updated_at: now,
-            would_select_tier_id: None,
-            would_select_trigger_raw: None,
-            would_select_decision_json: None,
-        },
-    )
-    .await
-    .unwrap();
+    .await;
 
     let recent = escalation::count_recent_metas_by_ledger(
         &pool,
@@ -349,51 +369,15 @@ async fn proposal_058_late_frame_event_and_runtime_facts_share_transaction() {
     let (run_id, _stage_execution_id, agent_execution_id, _work_item_id) =
         seed_execution(&pool).await;
     let now = Utc::now();
-    escalation::insert_ledger(
+    seed_escalation_launch(
         &pool,
-        &EscalationLedger {
-            id: "ledger-p058-late-frame".into(),
-            run_id,
-            stage_id: "state_1".into(),
-            stage_execution_id: None,
-            agent_id: "code_writer".into(),
-            policy_id: "policy-p058".into(),
-            policy_hash: "sha256:abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd"
-                .into(),
-            status_raw: "active".into(),
-            current_tier_id: Some("primary_retry".into()),
-            current_tier_kind_raw: Some("same_backend_retry".into()),
-            chain_attempt_index: 0,
-            trigger_raw: Some("contract_output_failure".into()),
-            pause_reason_raw: None,
-            operator_action_hint: None,
-            runbook_anchor: None,
-            created_at: now,
-            updated_at: now,
-        },
+        run_id,
+        agent_execution_id,
+        now,
+        "ledger-p058-late-frame",
+        "sha256:abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd",
     )
-    .await
-    .unwrap();
-    escalation::insert_execution_metadata(
-        &pool,
-        &EscalationExecutionMetadata {
-            agent_execution_id,
-            escalation_ledger_id: "ledger-p058-late-frame".into(),
-            tier_id: "primary_retry".into(),
-            tier_kind_raw: "same_backend_retry".into(),
-            tier_attempt_index: 0,
-            trigger_raw: Some("contract_output_failure".into()),
-            digest_version: Some("escalation_blocker_digest_v1".into()),
-            capacity_probe_counter: 0,
-            created_at: now,
-            updated_at: now,
-            would_select_tier_id: None,
-            would_select_trigger_raw: None,
-            would_select_decision_json: None,
-        },
-    )
-    .await
-    .unwrap();
+    .await;
 
     let before_late_frame =
         db::metrics::get_counter("escalation_provider_late_frame_after_detach_total");
@@ -495,7 +479,8 @@ async fn proposal_058_unknown_failure_kind_backfills_raw_debug_from_stored_value
     let pool = test_pool().await;
     let (_run_id, _stage_id, agent_execution_id, _work_item_id) = seed_execution(&pool).await;
     let now = Utc::now().to_rfc3339();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO agent_execution_runtime_facts
            (agent_execution_id, failure_kind, failure_kind_raw_debug, failure_kind_version,
             failure_message_redacted, failure_message_redaction_version, retry_after,
@@ -505,12 +490,9 @@ async fn proposal_058_unknown_failure_kind_backfills_raw_debug_from_stored_value
             quota_ledger_id, created_at, updated_at)
            VALUES (?1, 'future_provider_shape', NULL, 1, NULL, 1, NULL, NULL,
                    NULL, NULL, NULL, 'none', 0, 0, 0, NULL, NULL, ?2, ?2)"#,
-    )
-    .bind(agent_execution_id.to_string())
-    .bind(now)
-    .execute(&pool)
-    .await
-    .unwrap();
+        agent_execution_id.to_string(),
+        now,
+    );
 
     let read = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_execution_id)
         .await
@@ -602,28 +584,15 @@ async fn proposal_058_retry_enqueue_pending_supersession_blocks_late_import() {
     let pool = test_pool().await;
     let (run_id, stage_execution_id, agent_execution_id, source_work_item_id) =
         seed_execution(&pool).await;
-    let key = ArtifactSourceGenerationClaimKey {
+    let key = stage_claim_key(
         run_id,
-        owner_kind: OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
+        stage_execution_id,
         agent_execution_id,
-        source_work_item_id: source_work_item_id.clone(),
-    };
+        &source_work_item_id,
+    );
     artifact_contracts::insert_source_generation_claim(
         &pool,
-        ArtifactSourceGenerationClaim {
-            key: key.clone(),
-            current_session_generation_id: Some("generation-1".into()),
-            claim_state: ArtifactSourceClaimState::Active,
-            superseding_work_item_id: None,
-            superseded_by_agent_execution_id: None,
-            supersession_journal_id: None,
-            superseded_at: None,
-            closed_at: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        },
+        active_claim(key.clone(), Utc::now(), Utc::now()),
     )
     .await
     .unwrap();
@@ -654,21 +623,16 @@ async fn proposal_058_retry_enqueue_pending_supersession_blocks_late_import() {
         &key,
         "generation-1",
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
-            raw_path: "review/prepush.json".into(),
-            raw_status: "PASS".into(),
-            generation_id: "artifact-generation-old".into(),
             source_agent_execution_id: Some(agent_execution_id.to_string()),
             source_stage_execution_id: Some(stage_execution_id.to_string()),
             source_session_generation_id: Some("generation-1".into()),
             source_work_item_id: Some(source_work_item_id),
-            supersedes_generation_id: None,
-            output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::prepush_generation(
+                run_id,
+                ArtifactId::new(),
+                "artifact-generation-old",
+                "PASS",
+            )
         },
     )
     .await
@@ -722,28 +686,15 @@ async fn proposal_058_import_before_supersession_keeps_accepted_active_truth() {
     let pool = test_pool().await;
     let (run_id, stage_execution_id, agent_execution_id, source_work_item_id) =
         seed_execution(&pool).await;
-    let key = ArtifactSourceGenerationClaimKey {
+    let key = stage_claim_key(
         run_id,
-        owner_kind: OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
+        stage_execution_id,
         agent_execution_id,
-        source_work_item_id: source_work_item_id.clone(),
-    };
+        &source_work_item_id,
+    );
     artifact_contracts::insert_source_generation_claim(
         &pool,
-        ArtifactSourceGenerationClaim {
-            key: key.clone(),
-            current_session_generation_id: Some("generation-1".into()),
-            claim_state: ArtifactSourceClaimState::Active,
-            superseding_work_item_id: None,
-            superseded_by_agent_execution_id: None,
-            supersession_journal_id: None,
-            superseded_at: None,
-            closed_at: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        },
+        active_claim(key.clone(), Utc::now(), Utc::now()),
     )
     .await
     .unwrap();
@@ -753,21 +704,16 @@ async fn proposal_058_import_before_supersession_keeps_accepted_active_truth() {
         &key,
         "generation-1",
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
-            raw_path: "review/prepush.json".into(),
-            raw_status: "PASS".into(),
-            generation_id: "accepted-before-retry".into(),
             source_agent_execution_id: Some(agent_execution_id.to_string()),
             source_stage_execution_id: Some(stage_execution_id.to_string()),
             source_session_generation_id: Some("generation-1".into()),
             source_work_item_id: Some(source_work_item_id.clone()),
-            supersedes_generation_id: None,
-            output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::prepush_generation(
+                run_id,
+                ArtifactId::new(),
+                "accepted-before-retry",
+                "PASS",
+            )
         },
     )
     .await
@@ -807,67 +753,59 @@ async fn proposal_058_ignored_late_projection_and_runtime_facts_commit_or_rollba
     let pool = test_pool().await;
     let (run_id, stage_execution_id, agent_execution_id, source_work_item_id) =
         seed_execution(&pool).await;
-    let key = ArtifactSourceGenerationClaimKey {
+    let key = stage_claim_key(
         run_id,
-        owner_kind: OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
+        stage_execution_id,
         agent_execution_id,
-        source_work_item_id: source_work_item_id.clone(),
-    };
+        &source_work_item_id,
+    );
     artifact_contracts::insert_source_generation_claim(
         &pool,
         ArtifactSourceGenerationClaim {
-            key: key.clone(),
-            current_session_generation_id: Some("generation-1".into()),
             claim_state: ArtifactSourceClaimState::SupersededPendingRetry,
             superseding_work_item_id: Some("retry-work-item-1".into()),
-            superseded_by_agent_execution_id: None,
             supersession_journal_id: Some("journal-1".into()),
             superseded_at: Some(Utc::now()),
-            closed_at: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            ..active_claim(key.clone(), Utc::now(), Utc::now())
         },
     )
     .await
     .unwrap();
 
     let input = ActiveArtifactGenerationInput {
-        run_id,
-        artifact_id: ArtifactId::new(),
-        contract_id: "prepush_review_v1".into(),
-        canonical_path: "review/prepush.json".into(),
-        raw_path: "review/prepush.json".into(),
-        raw_status: "PASS".into(),
-        generation_id: "ignored-late-commit-or-rollback".into(),
         source_agent_execution_id: Some(agent_execution_id.to_string()),
         source_stage_execution_id: Some(stage_execution_id.to_string()),
         source_session_generation_id: Some("generation-1".into()),
         source_work_item_id: Some(source_work_item_id),
-        supersedes_generation_id: None,
-        output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-        partial: false,
-        warnings: vec![],
+        ..generation::prepush_generation(
+            run_id,
+            ArtifactId::new(),
+            "ignored-late-commit-or-rollback",
+            "PASS",
+        )
     };
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, Utc::now());
     facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs;
     facts.ignored_late_output_count = 1;
     facts.late_output_count = 1;
 
-    let mut rollback_tx = pool.begin().await.unwrap();
-    let decision = artifact_contracts::import_generation_with_claim_cas_tx(
-        &mut rollback_tx,
-        &key,
-        "generation-1",
-        input.clone(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(decision, SourceGenerationImportDecision::IgnoredLateOutputs);
-    agent_execution_runtime_facts::upsert_tx(&mut rollback_tx, &facts)
+    let import_late_output = async |tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, input| {
+        let decision = artifact_contracts::import_generation_with_claim_cas_tx(
+            tx,
+            &key,
+            "generation-1",
+            input,
+        )
         .await
         .unwrap();
+        assert_eq!(decision, SourceGenerationImportDecision::IgnoredLateOutputs);
+        agent_execution_runtime_facts::upsert_tx(tx, &facts)
+            .await
+            .unwrap();
+    };
+
+    let mut rollback_tx = pool.begin().await.unwrap();
+    import_late_output(&mut rollback_tx, input.clone()).await;
     rollback_tx.rollback().await.unwrap();
 
     assert!(artifact_contracts::find_run_state_projection(&pool, run_id)
@@ -882,18 +820,7 @@ async fn proposal_058_ignored_late_projection_and_runtime_facts_commit_or_rollba
     );
 
     let mut commit_tx = pool.begin().await.unwrap();
-    let decision = artifact_contracts::import_generation_with_claim_cas_tx(
-        &mut commit_tx,
-        &key,
-        "generation-1",
-        input,
-    )
-    .await
-    .unwrap();
-    assert_eq!(decision, SourceGenerationImportDecision::IgnoredLateOutputs);
-    agent_execution_runtime_facts::upsert_tx(&mut commit_tx, &facts)
-        .await
-        .unwrap();
+    import_late_output(&mut commit_tx, input).await;
     commit_tx.commit().await.unwrap();
 
     let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
@@ -926,28 +853,15 @@ async fn proposal_058_import_cas_and_runtime_facts_share_transaction_boundary() 
     let pool = test_pool().await;
     let (run_id, stage_execution_id, agent_execution_id, source_work_item_id) =
         seed_execution(&pool).await;
-    let key = ArtifactSourceGenerationClaimKey {
+    let key = stage_claim_key(
         run_id,
-        owner_kind: OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
+        stage_execution_id,
         agent_execution_id,
-        source_work_item_id: source_work_item_id.clone(),
-    };
+        &source_work_item_id,
+    );
     artifact_contracts::insert_source_generation_claim(
         &pool,
-        ArtifactSourceGenerationClaim {
-            key: key.clone(),
-            current_session_generation_id: Some("generation-1".into()),
-            claim_state: ArtifactSourceClaimState::Active,
-            superseding_work_item_id: None,
-            superseded_by_agent_execution_id: None,
-            supersession_journal_id: None,
-            superseded_at: None,
-            closed_at: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        },
+        active_claim(key.clone(), Utc::now(), Utc::now()),
     )
     .await
     .unwrap();
@@ -973,45 +887,42 @@ async fn proposal_058_import_cas_and_runtime_facts_share_transaction_boundary() 
         agent_execution_id: None,
     };
     let input = ActiveArtifactGenerationInput {
-        run_id,
-        artifact_id,
-        contract_id: "prepush_review_v1".into(),
-        canonical_path: "review/prepush.json".into(),
-        raw_path: "review/prepush.json".into(),
-        raw_status: "PASS".into(),
-        generation_id: "artifact-generation-commit-or-rollback".into(),
         source_agent_execution_id: Some(agent_execution_id.to_string()),
         source_stage_execution_id: Some(stage_execution_id.to_string()),
         source_session_generation_id: Some("generation-1".into()),
         source_work_item_id: Some(source_work_item_id),
-        supersedes_generation_id: None,
-        output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-        partial: false,
-        warnings: vec![],
+        ..generation::prepush_generation(
+            run_id,
+            artifact_id,
+            "artifact-generation-commit-or-rollback",
+            "PASS",
+        )
     };
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, Utc::now());
     facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
     facts.valid_required_outputs = true;
 
+    let import_artifact = async |tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, input| {
+        artifacts::insert_tx(tx, &artifact).await.unwrap();
+        let decision = artifact_contracts::import_generation_with_claim_cas_tx(
+            tx,
+            &key,
+            "generation-1",
+            input,
+        )
+        .await
+        .unwrap();
+        assert_eq!(decision, SourceGenerationImportDecision::Activated);
+        agent_execution_runtime_facts::upsert_tx(tx, &facts)
+            .await
+            .unwrap();
+        artifact_contracts::close_source_generation_claim_tx(tx, &key)
+            .await
+            .unwrap();
+    };
+
     let mut rollback_tx = pool.begin().await.unwrap();
-    artifacts::insert_tx(&mut rollback_tx, &artifact)
-        .await
-        .unwrap();
-    let decision = artifact_contracts::import_generation_with_claim_cas_tx(
-        &mut rollback_tx,
-        &key,
-        "generation-1",
-        input.clone(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(decision, SourceGenerationImportDecision::Activated);
-    agent_execution_runtime_facts::upsert_tx(&mut rollback_tx, &facts)
-        .await
-        .unwrap();
-    artifact_contracts::close_source_generation_claim_tx(&mut rollback_tx, &key)
-        .await
-        .unwrap();
+    import_artifact(&mut rollback_tx, input.clone()).await;
     rollback_tx.rollback().await.unwrap();
 
     assert_eq!(
@@ -1045,24 +956,7 @@ async fn proposal_058_import_cas_and_runtime_facts_share_transaction_boundary() 
     assert_eq!(claim.claim_state, ArtifactSourceClaimState::Active);
 
     let mut commit_tx = pool.begin().await.unwrap();
-    artifacts::insert_tx(&mut commit_tx, &artifact)
-        .await
-        .unwrap();
-    let decision = artifact_contracts::import_generation_with_claim_cas_tx(
-        &mut commit_tx,
-        &key,
-        "generation-1",
-        input,
-    )
-    .await
-    .unwrap();
-    assert_eq!(decision, SourceGenerationImportDecision::Activated);
-    agent_execution_runtime_facts::upsert_tx(&mut commit_tx, &facts)
-        .await
-        .unwrap();
-    artifact_contracts::close_source_generation_claim_tx(&mut commit_tx, &key)
-        .await
-        .unwrap();
+    import_artifact(&mut commit_tx, input).await;
     commit_tx.commit().await.unwrap();
     artifact_contracts::export_projection_files(&pool, run_id)
         .await

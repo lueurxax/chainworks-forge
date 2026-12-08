@@ -6,7 +6,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 ## Foundation Layer
 
-- [domain-model.md](domain-model.md) — SwiftData persistence: `Idea`, `Run`, `StageExecution`, `AgentExecution`, `Approval`, `Artifact`, Steward records, provenance snapshots, drift detection, cost tracking; plus Rust-only **lead mediation, side effects, and confirmation** models
+- [domain-model.md](domain-model.md) — Daemon-owned records, status types, artifact provenance, mediation, side effects and operator projections
 - [yaml-dsl-parser.md](yaml-dsl-parser.md) — YAML parsing, validation (10 check categories), compact workflow normalization, provenance hashing, verification scaffold
 - [architecture-decisions.md](architecture-decisions.md) — Key AD decisions: CodingKeys, single-active-run, drift detection, snapshot storage, integer cost, derived currentStageID, and **owner-aware execution identity**
 
@@ -14,16 +14,16 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 - [blocked-run-carry-forward.md](blocked-run-carry-forward.md) - Fenced historical sources, independent successors, preserved inputs, fresh approval and default-disabled admission
 
-- [workflow-execution-engine.md](workflow-execution-engine.md) — RunPlan compiler, Workflow Orchestrator, Agent Executor protocol, Artifact Manager, Transition Evaluator, Resume Manager, Execution Service, **durable side effects**, **quality-gate blocker boundary routing**, and **lead conflict mediation**
-- [artifact-discovery-and-settlement-optimization.md](artifact-discovery-and-settlement-optimization.md) — Bounded discovery, per-review attribution, settlement ownership and pre-prompt metadata
+- [workflow-execution-engine.md](workflow-execution-engine.md) — Frozen graph, queue and execution owners, transition authority, quality-gate boundary routing, side effects and lead mediation
+- [artifact-discovery-and-settlement-optimization.md](artifact-discovery-and-settlement-optimization.md) — Bounded discovery, review attribution, settlement ownership and pre-prompt metadata
 - [runtime-contract.md](runtime-contract.md) — Frozen run snapshots, state machines, artifact model, storage boundaries, resume/retry rules, and **mediation-owned execution identity**
 - [execution-truth-and-recovery.md](execution-truth-and-recovery.md) — Canonical terminal outcomes, durable execution-truth ownership, command idempotency, shutdown recovery, manual identity holds, atomic transition settlement, cursor-driven resume, stage-owned recovery evidence, approval restore, runtime binding truth, host interruption, **side-effect reconciliation**, **mediation settlement**, and startup recovery progress readback
 - [skill-resolution-and-runtime-integration.md](skill-resolution-and-runtime-integration.md) — Default-on mission context, strict frozen Agent Skills, copied-invocation authority, runtime injection, and operator readback
 - [per-agent-mcp-policy-and-runtime-validation.md](per-agent-mcp-policy-and-runtime-validation.md) — Per-agent MCP profiles, requested/predicted/actual/denied truth, runtime validation, and MCP telemetry
 - [failed-stage-evidence-delivery-preflight-and-mcp-resolution.md](failed-stage-evidence-delivery-preflight-and-mcp-resolution.md) — Rust failed-stage evidence packets, delivery preflight, execution-time MCP resolution, ACP `mcpServers`, and northbound readback
-- [acp-runtime-transport.md](acp-runtime-transport.md) — ACP transport contract, runtime selection, adapter families (Claude/Codex/Auggie/Junie/Antigravity), persisted runtime truth, Junie structured-output canary proof, Junie code-writer preflight/launch gating, provider toolchain cache mapping, and capacity management
-- [structured-output-envelope-and-contract-validation.md](structured-output-envelope-and-contract-validation.md) — Named ACP output envelopes, canonical contract binding, validation modes, normalized artifact identity, Junie canary proof, and durable validation-failure substrate
-- [output-contracts-failure-evidence-and-recovery.md](output-contracts-failure-evidence-and-recovery.md) — Catalog-backed output contracts, canonical artifact-contract transition truth, quality-gate blocker boundary contracts/readback, implementation self-assessment and handoff, generated run-state projection, failed-stage evidence, same-run retry truth, Junie code-writer completion-boundary subtypes, staged repair settlement, declarative Tier 1 enforcement, and bounded proposal compaction
+- [acp-runtime-transport.md](acp-runtime-transport.md) — ACP transport contract, runtime selection, adapter families (Claude, Codex, Antigravity), persisted runtime truth, historical Junie canary evidence, provider toolchain cache mapping, and capacity management
+- [structured-output-envelope-and-contract-validation.md](structured-output-envelope-and-contract-validation.md) — Named ACP output envelopes, canonical contract binding, validation modes, normalized artifact identity, and durable validation-failure evidence
+- [output-contracts-failure-evidence-and-recovery.md](output-contracts-failure-evidence-and-recovery.md) — Catalog-backed output contracts, canonical artifact-contract transition truth, quality-gate blocker boundary contracts/readback, implementation self-assessment and handoff, generated run-state projection, failed-stage evidence, same-run retry truth, historical completion-boundary subtypes, staged repair settlement, declarative Tier 1 enforcement, and bounded proposal compaction
 - [implementation-closeout-readiness.md](implementation-closeout-readiness.md) — Active closeout readiness authority, state-9 release routing, GraphQL/MCP/macOS readback, rollout evidence, and retained gate aliases
 - [p077-rollout-dependency-evidence.md](p077-rollout-dependency-evidence.md) — Retained historical alias evidence file for closeout readiness dependency checklist, rollout metric ledger, expansion decision fields, and rollback evidence contract
 - [session-lineage-reuse-and-operator-reset.md](session-lineage-reuse-and-operator-reset.md) — Reusable session lineage, invocation owner keys, binding fingerprints, reuse policy taxonomy, live ACP session ownership, context budget evaluation, checkpoint rehydration, and shell-owned per-agent reset
@@ -52,7 +52,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 ## Live Execution
 
-- [live-provider-execution-slice.md](live-provider-execution-slice.md) — Live proposal-loop slice: runtime boundary, safety contract, approval flow, app surfaces, verification
+- [live-provider-execution-slice.md](live-provider-execution-slice.md) — Operating live providers, reading attempt evidence and historical fallback
 - [operator-experience.md](operator-experience.md) — Read-only operator shell baseline: Runs workbench, reports, recovery guidance, comparison, artifact inspection, notifications, **mediation resolution**, backpressure visibility, and host interruption labels
 - [p031-operator-write-path-guide.md](p031-operator-write-path-guide.md) — External workflow mapping for removed governed thin UI write controls; the `p031` filename is a retained gate alias
 - [macos-operator-navigation.md](macos-operator-navigation.md) — Consolidated macOS operator navigation, Runs workbench, Ideas read-first surface, Definitions, Settings System Readiness, stage-grouped parallel agent Timeline lanes, metrics, and retained proof aliases
@@ -75,7 +75,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 ## Test Strategy
 
-- [test-suite-architecture.md](test-suite-architecture.md) — Swift Testing unit-suite structure, conventions, mock lanes, tags, plans, residual gaps
+- [test-suite-architecture.md](test-suite-architecture.md) — Swift and Rust suite ownership, gate selection, fixtures and remote UI proof
 - [test-gates.md](test-gates.md) — Layered local and CI execution gates, gate ownership, crash-aware runner behavior
 - [p041-generated-artifact-schemas.md](p041-generated-artifact-schemas.md) — Versioned schemas for server parity runtime artifacts, publication rows, and work products
 - [p031-p041-parity-evidence.json](p031-p041-parity-evidence.json) — Promoted reference snapshot for server parity evidence
@@ -84,7 +84,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 ## System Health
 
-- [forge-steward.md](forge-steward.md) — Forge Steward V1 (Observer): deterministic metrics, anomaly detection, cohorting, dossier building, trigger mechanisms
+- [forge-steward.md](forge-steward.md) — Interpreting Steward cohorts, recommendations, triggers and readback
 - [steward-analysis-system.md](steward-analysis-system.md) — Rust Steward implementation: frozen cohort owners, deterministic analysis, active-catalog IO, triggers, persistence, and northbound readback
 
 ## Risk Analysis

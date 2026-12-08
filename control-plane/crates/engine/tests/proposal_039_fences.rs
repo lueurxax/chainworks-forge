@@ -70,17 +70,11 @@ async fn source_commands_stop_before_journal_or_retry_idempotency_writes() {
             .to_string()
             .contains("continuation_in_progress"));
         assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM command_journal")
-                .fetch_one(&pool)
-                .await
-                .unwrap(),
+            sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
             1
         );
         assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM command_idempotency")
-                .fetch_one(&pool)
-                .await
-                .unwrap(),
+            sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_idempotency"),
             0
         );
     }
@@ -101,10 +95,7 @@ async fn orchestrator_rejects_fenced_source_before_workflow_or_flat_execution() 
         .to_string()
         .contains("continuation_in_progress"));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stage_executions")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM stage_executions"),
         0
     );
 }
@@ -178,17 +169,11 @@ async fn every_run_scoped_recovery_command_stops_before_business_admission() {
         );
     }
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM command_journal")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stage_executions")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM stage_executions"),
         0
     );
 }
@@ -228,17 +213,11 @@ async fn start_run_cannot_probe_files_or_create_a_sibling_for_a_reserved_idea() 
         "{error}"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM command_journal")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
         1
     );
 }
@@ -290,10 +269,7 @@ async fn actual_startup_recovery_keeps_reserved_source_historical_and_never_requ
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM provider_sessions")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM provider_sessions"),
         0
     );
     assert!(

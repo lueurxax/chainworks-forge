@@ -1,8 +1,6 @@
 pub mod antigravity;
-pub mod auggie;
 pub mod claude;
 pub mod codex;
-pub mod junie;
 
 #[cfg(all(test, unix))]
 mod p039_metadata_tests;
@@ -141,8 +139,6 @@ pub struct AcpLaunchSpec {
     pub env: Vec<(String, String)>,
     removed_env: Vec<&'static str>,
     pub cleanup_paths: Vec<CleanupPathSpec>,
-    pub current_dir_override: Option<PathBuf>,
-    pub runtime_tool_path_preflight_json: Option<String>,
     pub provider_launch_gate: Option<Arc<dyn AcpProviderLaunchGate>>,
     pub xcode_shim_runtime: Option<XcodeShimLaunchRuntime>,
     pub provider_runtime_home: Option<PathBuf>,
@@ -157,11 +153,6 @@ impl std::fmt::Debug for AcpLaunchSpec {
             .field("env", &self.env)
             .field("removed_env", &self.removed_env)
             .field("cleanup_paths", &self.cleanup_paths)
-            .field("current_dir_override", &self.current_dir_override)
-            .field(
-                "runtime_tool_path_preflight_json",
-                &self.runtime_tool_path_preflight_json,
-            )
             .field(
                 "provider_launch_gate",
                 &self.provider_launch_gate.as_ref().map(|_| "<configured>"),
@@ -232,8 +223,6 @@ impl AcpLaunchSpec {
             env: vec![("PATH".to_string(), default_provider_path_value())],
             removed_env: Vec::new(),
             cleanup_paths: Vec::new(),
-            current_dir_override: None,
-            runtime_tool_path_preflight_json: None,
             provider_launch_gate: None,
             xcode_shim_runtime: None,
             provider_runtime_home: None,
@@ -438,22 +427,14 @@ impl AcpLaunchSpec {
 
 #[async_trait]
 pub trait AcpProviderLaunchGate: Send + Sync {
-    async fn before_provider_launch(
-        &self,
-        req: &ExecutionRequest,
-        runtime_tool_path_preflight_json: Option<&str>,
-    ) -> Result<()>;
+    async fn before_provider_launch(&self, req: &ExecutionRequest) -> Result<()>;
 }
 
 pub struct NoopAcpProviderLaunchGate;
 
 #[async_trait]
 impl AcpProviderLaunchGate for NoopAcpProviderLaunchGate {
-    async fn before_provider_launch(
-        &self,
-        _req: &ExecutionRequest,
-        _runtime_tool_path_preflight_json: Option<&str>,
-    ) -> Result<()> {
+    async fn before_provider_launch(&self, _req: &ExecutionRequest) -> Result<()> {
         Ok(())
     }
 }
@@ -786,7 +767,6 @@ pub struct AcpSessionNewSpec {
     pub required_config_options_are_exact: bool,
     pub include_model_and_mode_in_session_new: bool,
     pub set_mode_after_session_new: bool,
-    pub permission_grant_debounce: Duration,
 }
 
 impl AcpSessionNewSpec {
@@ -801,7 +781,6 @@ impl AcpSessionNewSpec {
             required_config_options_are_exact: false,
             include_model_and_mode_in_session_new: true,
             set_mode_after_session_new: false,
-            permission_grant_debounce: Duration::ZERO,
         }
     }
 
@@ -816,7 +795,6 @@ impl AcpSessionNewSpec {
             required_config_options_are_exact: config.required_config_options_are_exact,
             include_model_and_mode_in_session_new: config.include_model_and_mode_in_session_new,
             set_mode_after_session_new: config.set_mode_after_session_new,
-            permission_grant_debounce: config.permission_grant_debounce,
         }
     }
 
@@ -831,7 +809,6 @@ impl AcpSessionNewSpec {
             required_config_options_are_exact: self.required_config_options_are_exact,
             include_model_and_mode_in_session_new: self.include_model_and_mode_in_session_new,
             set_mode_after_session_new: self.set_mode_after_session_new,
-            permission_grant_debounce: self.permission_grant_debounce,
         }
     }
 }
@@ -874,13 +851,6 @@ fn cleanup_path(path: &Path) {
     let _ = std::fs::remove_dir_all(path);
 }
 
-/// Opened session plus launch-time diagnostics that need to be copied onto the
-/// prompt result for durable engine readback.
-pub struct OpenedAcpAdapterSession {
-    pub session: AcpSessionHandle,
-    pub runtime_tool_path_preflight_json: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcpLaunchedProcess {
     pub child_pid: u32,
@@ -912,6 +882,16 @@ pub trait AcpAdapter: Send + Sync {
         )
     }
 
+    /// Revalidate provider launch conditions immediately before the subprocess
+    /// is spawned, after launch preparation and capability probes.
+    fn preflight_launch(
+        &self,
+        _req: &ExecutionRequest,
+        _launch_spec: &mut AcpLaunchSpec,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Prepare provider-specific `session/new` params independently from
     /// process launch. Broker/capability code can inspect this without owning
     /// subprocess lifecycle.
@@ -920,13 +900,6 @@ pub trait AcpAdapter: Send + Sync {
             "ACP adapter '{}' does not provide session/new specs",
             self.provider_name()
         )
-    }
-
-    /// Whether this adapter is in the P051 supported set for live HTTP MCP
-    /// capability probing. Unsupported adapters fail before subprocess launch
-    /// when brokered Xcode MCP is requested.
-    fn supports_http_mcp_capability_probe(&self) -> bool {
-        true
     }
 
     /// Whether this adapter can start a fresh ACP subprocess attached to a
@@ -986,13 +959,6 @@ pub trait AcpAdapter: Send + Sync {
             return Ok(());
         }
 
-        if !self.supports_http_mcp_capability_probe() {
-            bail!(
-                "provider_http_mcp_unsupported: provider '{}' does not advertise HTTP MCP support for brokered Xcode MCP",
-                self.provider_name()
-            );
-        }
-
         let runtime_profile_id = intents
             .iter()
             .find_map(|intent| intent.runtime_profile_id.as_deref());
@@ -1029,23 +995,13 @@ pub trait AcpAdapter: Send + Sync {
         Ok(())
     }
 
-    /// Provider-specific no-launch checks that must pass before the ACP
-    /// subprocess is spawned.
-    fn preflight_launch(
-        &self,
-        _req: &ExecutionRequest,
-        _launch_spec: &mut AcpLaunchSpec,
-    ) -> Result<()> {
-        Ok(())
-    }
-
     /// Open a session from precomputed launch and session specs.
     async fn open_session_with_specs(
         &self,
         req: &ExecutionRequest,
         launch_spec: AcpLaunchSpec,
         session_new_spec: AcpSessionNewSpec,
-    ) -> Result<OpenedAcpAdapterSession> {
+    ) -> Result<AcpSessionHandle> {
         self.open_session_with_specs_and_launch_observer(req, launch_spec, session_new_spec, None)
             .await
     }
@@ -1058,7 +1014,7 @@ pub trait AcpAdapter: Send + Sync {
         mut launch_spec: AcpLaunchSpec,
         session_new_spec: AcpSessionNewSpec,
         launch_observer: Option<Arc<dyn AcpLaunchObserver>>,
-    ) -> Result<OpenedAcpAdapterSession> {
+    ) -> Result<AcpSessionHandle> {
         let effective_req;
         let req = if req.provider_runtime_home.is_none() {
             if let Some(runtime_home) = launch_spec.provider_runtime_home.as_ref() {
@@ -1081,16 +1037,9 @@ pub trait AcpAdapter: Send + Sync {
         ensure_chainworks_meta_root_launch_dir(req)?;
         self.preflight_launch(req, &mut launch_spec)?;
         if let Some(gate) = launch_spec.provider_launch_gate.as_ref() {
-            gate.before_provider_launch(
-                req,
-                launch_spec.runtime_tool_path_preflight_json.as_deref(),
-            )
-            .await?;
+            gate.before_provider_launch(req).await?;
         }
-        let execution_root = match launch_spec.current_dir_override.as_ref() {
-            Some(path) => path.clone(),
-            None => provider_execution_root(req)?,
-        };
+        let execution_root = provider_execution_root(req)?;
         ensure_provider_execution_root(&execution_root)?;
         launch_spec.verify_capability_fingerprint()?;
         let mut command = launch_spec.command();
@@ -1165,14 +1114,11 @@ pub trait AcpAdapter: Send + Sync {
             xcode_shim_grant.into_iter().collect(),
         )
         .await?;
-        Ok(OpenedAcpAdapterSession {
-            session: AcpSessionHandle::new(session),
-            runtime_tool_path_preflight_json: launch_spec.runtime_tool_path_preflight_json,
-        })
+        Ok(AcpSessionHandle::new(session))
     }
 
     /// Open a live transport-backed ACP session.
-    async fn open_session(&self, req: &ExecutionRequest) -> Result<OpenedAcpAdapterSession> {
+    async fn open_session(&self, req: &ExecutionRequest) -> Result<AcpSessionHandle> {
         let capability_cache = ProviderCapabilityCache::default();
         self.open_session_with_capability_cache(req, &capability_cache)
             .await
@@ -1184,7 +1130,7 @@ pub trait AcpAdapter: Send + Sync {
         &self,
         req: &ExecutionRequest,
         capability_cache: &ProviderCapabilityCache,
-    ) -> Result<OpenedAcpAdapterSession> {
+    ) -> Result<AcpSessionHandle> {
         let mut resources = LaunchResourceGuard::default();
         let mut launch_spec = self.prepare_launch_spec(req, &mut resources)?;
         launch_spec.apply_chainworks_meta_root_env(req);
@@ -1201,8 +1147,7 @@ pub trait AcpAdapter: Send + Sync {
 
     /// Execute an agent session and return the result.
     async fn execute(&self, req: ExecutionRequest) -> Result<ExecutionResult> {
-        let opened = self.open_session(&req).await?;
-        let session = opened.session;
+        let session = self.open_session(&req).await?;
         let mut result = match session.prompt(&req).await {
             Ok(result) => result,
             Err(err) => {
@@ -1225,26 +1170,9 @@ pub trait AcpAdapter: Send + Sync {
         result.provider_session_store_capture =
             staged_capture.or(close_outcome.provider_session_store_capture);
         result.session_generation_id = None;
-        result.runtime_tool_path_preflight_json =
-            mark_runtime_tool_path_preflight_provider_launched(
-                opened.runtime_tool_path_preflight_json,
-            );
+        result.runtime_tool_path_preflight_json = None;
         Ok(result)
     }
-}
-
-pub(crate) fn mark_runtime_tool_path_preflight_provider_launched(
-    json: Option<String>,
-) -> Option<String> {
-    json.map(|json| {
-        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&json) else {
-            return json;
-        };
-        if let Some(object) = value.as_object_mut() {
-            object.insert("provider_launched".to_string(), serde_json::json!(true));
-        }
-        serde_json::to_string(&value).unwrap_or(json)
-    })
 }
 
 fn archive_context_for_failed_request(
@@ -1945,42 +1873,17 @@ mod tests {
         std::fs::write(&binary, "fixture").unwrap();
 
         let req = crate::ExecutionRequest {
-            agent_execution_id: None,
             run_id: domain::ids::RunId::new(),
-            stage_execution_id: None,
             stage_id: "stage_meta".to_string(),
             attempt_number: 1,
             agent_id: "agent_meta".to_string(),
             provider: "claude".to_string(),
-            model: None,
-            effort: None,
             workspace_root: tmp.path().to_string_lossy().into_owned(),
             prompt: "prompt".to_string(),
-            worktree_root: None,
-            worktree_write_enabled: false,
-            worktree_strategy: None,
-            expected_output_paths: Vec::new(),
-            expected_outputs: Vec::new(),
-            keep_session_alive: false,
-            reuse_existing_session: false,
-            session_generation_id: None,
-            provider_session_id: None,
-            provider_runtime_home: None,
-            approved_metadata_root: None,
-            p079_repair_canonical_paths: None,
-            input_manifest: None,
-            mcp_servers: Vec::new(),
             chainworks_meta_root: Some(".chainworks/run-meta".to_string()),
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
             owner_kind: "stage_execution".to_string(),
-            owner_id: None,
-            origin_stage_id: None,
-            origin_stage_execution_id: None,
-            mediation_record_id: None,
-            toolchain_home: None,
-            toolchain_go_scope_enabled: false,
+            ..crate::test_requests::execution_request()
         };
 
         let mut spec = AcpLaunchSpec::new(binary.to_string_lossy());
@@ -2095,42 +1998,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let workspace_root = tmp.path().canonicalize().unwrap();
         let req = crate::ExecutionRequest {
-            agent_execution_id: None,
             run_id: domain::ids::RunId::new(),
-            stage_execution_id: None,
             stage_id: "stage_meta".to_string(),
             attempt_number: 1,
             agent_id: "agent_meta".to_string(),
-            provider: "auggie".to_string(),
-            model: None,
-            effort: None,
+            provider: "antigravity".to_string(),
             workspace_root: workspace_root.to_string_lossy().into_owned(),
             prompt: "prompt".to_string(),
-            worktree_root: None,
-            worktree_write_enabled: false,
-            worktree_strategy: None,
-            expected_output_paths: Vec::new(),
-            expected_outputs: Vec::new(),
-            keep_session_alive: false,
-            reuse_existing_session: false,
-            session_generation_id: None,
-            provider_session_id: None,
-            provider_runtime_home: None,
-            approved_metadata_root: None,
-            p079_repair_canonical_paths: None,
-            input_manifest: None,
-            mcp_servers: Vec::new(),
             chainworks_meta_root: Some(".chainworks/run-meta".to_string()),
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
             owner_kind: "stage_execution".to_string(),
-            owner_id: None,
-            origin_stage_id: None,
-            origin_stage_execution_id: None,
-            mediation_record_id: None,
-            toolchain_home: None,
-            toolchain_go_scope_enabled: false,
+            ..crate::test_requests::execution_request()
         };
         let meta_root = workspace_root.join(".chainworks/run-meta");
 
@@ -2162,42 +2040,17 @@ mod tests {
         std::os::windows::fs::symlink_dir(outside.path(), &link).unwrap();
 
         let req = crate::ExecutionRequest {
-            agent_execution_id: None,
             run_id: domain::ids::RunId::new(),
-            stage_execution_id: None,
             stage_id: "stage_meta".to_string(),
             attempt_number: 1,
             agent_id: "agent_meta".to_string(),
             provider: "claude".to_string(),
-            model: None,
-            effort: None,
             workspace_root: tmp.path().to_string_lossy().into_owned(),
             prompt: "prompt".to_string(),
-            worktree_root: None,
-            worktree_write_enabled: false,
-            worktree_strategy: None,
-            expected_output_paths: Vec::new(),
-            expected_outputs: Vec::new(),
-            keep_session_alive: false,
-            reuse_existing_session: false,
-            session_generation_id: None,
-            provider_session_id: None,
-            provider_runtime_home: None,
-            approved_metadata_root: None,
-            p079_repair_canonical_paths: None,
-            input_manifest: None,
-            mcp_servers: Vec::new(),
             chainworks_meta_root: Some(".chainworks/run-meta".to_string()),
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
             owner_kind: "stage_execution".to_string(),
-            owner_id: None,
-            origin_stage_id: None,
-            origin_stage_execution_id: None,
-            mediation_record_id: None,
-            toolchain_home: None,
-            toolchain_go_scope_enabled: false,
+            ..crate::test_requests::execution_request()
         };
 
         let err = ensure_chainworks_meta_root_launch_dir(&req).unwrap_err();
@@ -2213,42 +2066,18 @@ mod tests {
         let workspace = tmp.path().join("workspace");
         let worktree = tmp.path().join("worktree");
         let mut req = crate::ExecutionRequest {
-            agent_execution_id: None,
             run_id: domain::ids::RunId::new(),
-            stage_execution_id: None,
             stage_id: "stage_cwd".to_string(),
             attempt_number: 1,
             agent_id: "agent_cwd".to_string(),
             provider: "junie".to_string(),
-            model: None,
-            effort: None,
             workspace_root: workspace.to_string_lossy().into_owned(),
             prompt: "prompt".to_string(),
             worktree_root: Some(worktree.to_string_lossy().into_owned()),
             worktree_write_enabled: true,
-            worktree_strategy: None,
-            expected_output_paths: Vec::new(),
-            expected_outputs: Vec::new(),
-            keep_session_alive: false,
-            reuse_existing_session: false,
-            session_generation_id: None,
-            provider_session_id: None,
-            provider_runtime_home: None,
-            approved_metadata_root: None,
-            p079_repair_canonical_paths: None,
-            input_manifest: None,
-            mcp_servers: Vec::new(),
-            chainworks_meta_root: None,
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
             owner_kind: "stage_execution".to_string(),
-            owner_id: None,
-            origin_stage_id: None,
-            origin_stage_execution_id: None,
-            mediation_record_id: None,
-            toolchain_home: None,
-            toolchain_go_scope_enabled: false,
+            ..crate::test_requests::execution_request()
         };
 
         assert_eq!(provider_execution_root(&req).unwrap(), worktree);

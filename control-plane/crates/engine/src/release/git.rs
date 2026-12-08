@@ -149,19 +149,6 @@ impl GitReleaseService {
         Ok(receipt)
     }
 
-    pub async fn commit_and_push(
-        &self,
-        worktree_root: &str,
-        target_branch: &str,
-        commit_message: &str,
-    ) -> Result<(ReleaseManifest, GitPushReceipt)> {
-        let manifest = self
-            .commit_changes(worktree_root, target_branch, commit_message)
-            .await?;
-        let receipt = self.push_commit(worktree_root, target_branch).await?;
-        Ok((manifest, receipt))
-    }
-
     async fn validate_worktree_and_branch<'a>(
         &self,
         worktree_root: &'a str,

@@ -25,31 +25,21 @@ pub struct DeliveryConfiguration {
     pub release_mode: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunStatus {
-    Pending,
-    Ready,
-    Running,
-    WaitingApproval,
-    Blocked,
-    Completed,
-    Failed,
-    Cancelled,
-    Cancelling,
-}
-
 crate::enum_text::impl_text_codec! {
-    RunStatus, "Unknown RunStatus: ";
-    Pending => "pending",
-    Ready => "ready",
-    Running => "running",
-    WaitingApproval => "waiting_approval",
-    Blocked => "blocked",
-    Completed => "completed",
-    Failed => "failed",
-    Cancelled => "cancelled",
-    Cancelling => "cancelling",
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RunStatus {
+        Pending => "pending",
+        Ready => "ready",
+        Running => "running",
+        WaitingApproval => "waiting_approval",
+        Blocked => "blocked",
+        Completed => "completed",
+        Failed => "failed",
+        Cancelled => "cancelled",
+        Cancelling => "cancelling",
+    }
+    parse_error("Unknown RunStatus: ");
 }
 
 impl RunStatus {

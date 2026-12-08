@@ -1,17 +1,9 @@
-use db::pool::create_pool;
 use db::repos::agent_work_continuations::{self, ContinuationAdmission, ContinuationClaimOutcome};
 use sqlx::Row;
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
-        .await
-        .expect("in-memory pool failed");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as test_pool;
 
 async fn seed_minimal_continuation(pool: &sqlx::SqlitePool, continuation_id: &str) {
     let now = "2026-05-22T00:00:00Z";
@@ -20,31 +12,25 @@ async fn seed_minimal_continuation(pool: &sqlx::SqlitePool, continuation_id: &st
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        pool,
         "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root)
          VALUES ('run-1','idea-1','running','wf','Workflow','/tmp/ws','/tmp/art',?,'/tmp/cw-run')",
-    )
-    .bind(now)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
+        now,
+    );
+    sqlite_fixture::execute!(
+        pool,
         "INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at)
          VALUES ('stage-exec-1','run-1','state_1','Stage','completed',?)",
-    )
-    .bind(now)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
+        now,
+    );
+    sqlite_fixture::execute!(
+        pool,
         "INSERT INTO agent_executions (id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id)
          VALUES ('agent-exec-1','stage-exec-1','code_writer','claude','completed',?,?,'stage_execution','stage-exec-1')",
-    )
-    .bind(now)
-    .bind(now)
-    .execute(pool)
-    .await
-    .unwrap();
+        now,
+        now,
+    );
 
     let admission = ContinuationAdmission {
         continuation_id: continuation_id.to_string(),
@@ -121,20 +107,18 @@ async fn p086_side_effect_guard_detects_unresolved_stage_effects() {
         "stage should start with no unresolved P078 side effects"
     );
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO side_effects
          (id, run_id, stage_execution_id, effect_kind, target_key,
           idempotency_key, request_fingerprint, status, created_at, updated_at)
          VALUES
          ('effect-1', 'run-1', 'stage-exec-1', 'git_push', 'origin/main',
           'effect-key-1', ?, 'needs_reconciliation', ?, ?)",
-    )
-    .bind("b".repeat(64))
-    .bind("2026-05-22T00:00:00Z")
-    .bind("2026-05-22T00:00:00Z")
-    .execute(&pool)
-    .await
-    .unwrap();
+        "b".repeat(64),
+        "2026-05-22T00:00:00Z",
+        "2026-05-22T00:00:00Z",
+    );
 
     assert!(
         agent_work_continuations::has_unresolved_side_effects_for_stage(
@@ -184,16 +168,14 @@ async fn p086_lead_auto_limits_count_terminal_rows_atomically() {
     ));
 
     for agent_execution_id in ["agent-exec-2", "agent-exec-3"] {
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO agent_executions
              (id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id)
              VALUES (?,'stage-exec-1','code_writer','claude','completed',
                      '2026-05-22T00:00:00Z','2026-05-22T00:00:00Z','stage_execution','stage-exec-1')",
-        )
-        .bind(agent_execution_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+            agent_execution_id,
+        );
     }
 
     let second_stage =
@@ -205,12 +187,10 @@ async fn p086_lead_auto_limits_count_terminal_rows_atomically() {
         outcome,
         agent_work_continuations::AtomicAdmissionOutcome::Accepted
     ));
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "UPDATE agent_work_continuations SET status='succeeded' WHERE id='cont-lead-stage-2'",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    );
 
     let third_stage =
         p086_lead_auto_admission("cont-lead-stage-3", "agent-exec-3", "lead-key-4", 'e');
@@ -589,14 +569,12 @@ async fn p086_worker_can_attach_canonical_request_artifact_id() {
     .await
     .unwrap();
 
-    let artifact_id: String = sqlx::query_scalar(
+    let artifact_id: String = sqlite_fixture::scalar!(
+        &pool,
         "SELECT canonical_request_artifact_id
          FROM agent_work_continuations
          WHERE id = 'cont-request-artifact'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    );
 
     assert_eq!(artifact_id, "canonical-request-artifact-id");
 }

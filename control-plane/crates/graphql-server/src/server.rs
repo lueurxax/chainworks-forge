@@ -551,10 +551,11 @@ pub(crate) fn build_router_with_live_principal_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::pool::test_pool;
 
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
-    use db::pool::create_pool;
+
     use db::repos::{approvals, ideas, runs, stages};
     use domain::approval::{Approval, ApprovalDecision};
     use domain::idea::{Idea, IdeaStatus};
@@ -1170,17 +1171,6 @@ mod tests {
         assert_eq!(GRAPHQL_WS_POLICY_RELOAD_CLOSE_REASON, "POLICY_RELOAD");
     }
 
-    async fn test_pool() -> sqlx::SqlitePool {
-        let pool = create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool failed");
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
-    }
-
     fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {
         let events = event_bus::new_bus(64);
         let work_queue = WorkQueue::new(pool.clone());
@@ -1192,11 +1182,9 @@ mod tests {
             id,
             title: "GraphQL route idea".into(),
             body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: chrono::Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         }
     }
 
@@ -1210,32 +1198,7 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: chrono::Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 
@@ -1248,17 +1211,9 @@ mod tests {
             status: StageStatus::WaitingApproval,
             iteration: 0,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: chrono::Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
             stage_type: Some("manual_gate".into()),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         }
     }
 

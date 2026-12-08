@@ -100,34 +100,6 @@ fn find_next_tier<'a>(
     tiers.get(pos + 1)
 }
 
-/// P058: Write escalation selection for a completed agent execution.
-///
-/// Best-effort — all errors are logged and silently swallowed so scheduler readback
-/// failures never affect the primary execution path.
-pub async fn try_write_shadow_escalation(
-    pool: &SqlitePool,
-    agent_execution_id: AgentExecutionId,
-    failure_kind: Option<&AgentFailureKind>,
-    completed_at: DateTime<Utc>,
-) {
-    let trigger_raw = classify_trigger_from_failure_kind(failure_kind);
-    if let Err(e) = write_shadow_escalation_inner(
-        pool,
-        agent_execution_id,
-        failure_kind,
-        trigger_raw,
-        completed_at,
-    )
-    .await
-    {
-        warn!(
-            agent_execution_id = %agent_execution_id,
-            error = %e,
-            "P058 escalation scheduler write failed (non-blocking to primary execution)"
-        );
-    }
-}
-
 /// P058: Write escalation selection using complete runtime facts.
 ///
 /// Prefer this from engine settlement paths. It preserves the legacy failure-kind mapping while

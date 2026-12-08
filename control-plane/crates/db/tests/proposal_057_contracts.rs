@@ -1,11 +1,14 @@
+#[path = "fixtures/artifact_generation.rs"]
+mod generation;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+#[path = "fixtures/workflow_records.rs"]
+mod workflow;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{artifact_contracts, ideas, runs};
 use domain::artifact_contracts::{ActiveArtifactGenerationInput, ArtifactContractOverrideInput};
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{ArtifactId, IdeaId, RunId};
 use domain::run::{Run, RunStatus};
 
@@ -33,7 +36,6 @@ fn proposal_094_required_metrics_inventory_and_emitters_are_wired() {
         );
     }
 
-    db::metrics::reset_for_tests();
     db::metrics::record_p094_invalid_blocker_claim("missing_evidence");
     db::metrics::record_p094_review_refresh_required("implementation_review");
     db::metrics::record_p094_output_settlement_required_before_boundary("missing_output");
@@ -107,26 +109,20 @@ async fn proposal_094_followup_seed_generation_records_metric() {
     )
     .unwrap();
 
-    db::metrics::reset_for_tests();
     artifact_contracts::upsert_verified_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "followup_proposal_seed_v1".into(),
-            canonical_path: "quality-gate/followup-proposal-seed.json".into(),
             raw_path: raw_path.to_string_lossy().into_owned(),
-            raw_status: "seeded".into(),
-            generation_id: "p094-followup-seed-1".into(),
             source_agent_execution_id: Some("lead_orchestrator".into()),
             source_stage_execution_id: Some("state_9_followup_proposal_seeded".into()),
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
-            output_settlement:
-                domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                run_id,
+                ArtifactId::new(),
+                "p094-followup-seed-1",
+                "followup_proposal_seed_v1",
+                "quality-gate/followup-proposal-seed.json",
+                "seeded",
+            )
         },
     )
     .await
@@ -145,28 +141,17 @@ async fn proposal_094_followup_seed_generation_records_metric() {
     );
 }
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as test_pool;
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
-        id: run_id,
-        idea_id,
         status: RunStatus::WaitingApproval,
-        workflow_id: "wf".into(),
-        workflow_title: "Workflow".into(),
-        workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
         current_state: Some("state_11_manual_release".into()),
         chainworks_meta_root: Some("/tmp/chainworks/run-1".into()),
-        ..test_records::run()
+        ..workflow::running_run(run_id, idea_id, "wf", "Workflow", Utc::now())
     }
 }
 
@@ -180,12 +165,8 @@ async fn seed_run_with_meta(pool: &sqlx::SqlitePool, meta_root: Option<String>) 
     ideas::insert(
         pool,
         &Idea {
-            id: idea_id,
-            title: "Idea".into(),
             body: "Body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
+            ..workflow::active_idea(idea_id, "Idea", Utc::now())
         },
     )
     .await
@@ -206,21 +187,15 @@ async fn proposal_057_active_index_is_sqlite_owned_and_json_export_is_rebuildabl
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
-            raw_path: "review/prepush.json".into(),
-            raw_status: "PASS_WITH_NOTES".into(),
-            generation_id: "agent-exec-1".into(),
             source_agent_execution_id: Some("agent-exec-1".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
             warnings: vec!["normalized PASS_WITH_NOTES to pass".into()],
+            ..generation::prepush_generation(
+                run_id,
+                ArtifactId::new(),
+                "agent-exec-1",
+                "PASS_WITH_NOTES",
+            )
         },
     )
     .await
@@ -276,7 +251,8 @@ async fn proposal_057_repairs_legacy_invalid_contract_statuses_after_vocab_expan
     let (run_id, _) = seed_run(&pool).await;
     let now = Utc::now().to_rfc3339();
 
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         r#"INSERT INTO artifact_contract_generations
            (generation_id, run_id, artifact_id, contract_id, canonical_path, raw_path, raw_status,
             canonical_status, source_agent_execution_id, source_stage_execution_id,
@@ -284,31 +260,28 @@ async fn proposal_057_repairs_legacy_invalid_contract_statuses_after_vocab_expan
             output_settlement, source_generation_verified, valid, partial, warnings_json,
             validation_errors_json, canonical_dimensions_json, created_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"#,
-    )
-    .bind("gen-docs-aligned")
-    .bind(run_id.to_string())
-    .bind(ArtifactId::new().to_string())
-    .bind("docs_report_v1")
-    .bind("docs/report.json")
-    .bind("docs/report.json")
-    .bind("aligned")
-    .bind("invalid")
-    .bind("agent-docs")
-    .bind("stage-review")
-    .bind("session-1")
-    .bind("work-1")
-    .bind(Option::<String>::None)
-    .bind("valid_outputs_from_completed_execution")
-    .bind(1_i64)
-    .bind(0_i64)
-    .bind(0_i64)
-    .bind("[]")
-    .bind(r#"["unknown status value: aligned"]"#)
-    .bind("{}")
-    .bind(&now)
-    .execute(&pool)
-    .await
-    .unwrap();
+        "gen-docs-aligned",
+        run_id.to_string(),
+        ArtifactId::new().to_string(),
+        "docs_report_v1",
+        "docs/report.json",
+        "docs/report.json",
+        "aligned",
+        "invalid",
+        "agent-docs",
+        "stage-review",
+        "session-1",
+        "work-1",
+        Option::<String>::None,
+        "valid_outputs_from_completed_execution",
+        1_i64,
+        0_i64,
+        0_i64,
+        "[]",
+        r#"["unknown status value: aligned"]"#,
+        "{}",
+        &now,
+    );
 
     let before =
         artifact_contracts::canonical_contract_field(&pool, run_id, "docs_report", "status")
@@ -358,21 +331,17 @@ async fn proposal_057_implementation_and_tests_contract_fields_are_canonical() {
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "implementation_self_assessment_v2".into(),
-            canonical_path: "implementation/self-assessment.json".into(),
             raw_path: assessment_path.to_string_lossy().into_owned(),
-            raw_status: "complete".into(),
-            generation_id: "agent-exec-impl".into(),
             source_agent_execution_id: Some("agent-exec-impl".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                run_id,
+                ArtifactId::new(),
+                "agent-exec-impl",
+                "implementation_self_assessment_v2",
+                "implementation/self-assessment.json",
+                "complete",
+            )
         },
     )
     .await
@@ -380,21 +349,16 @@ async fn proposal_057_implementation_and_tests_contract_fields_are_canonical() {
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "tests_result_v1".into(),
-            canonical_path: "implementation/tests.json".into(),
-            raw_path: "implementation/tests.json".into(),
-            raw_status: "green".into(),
-            generation_id: "agent-exec-tests".into(),
             source_agent_execution_id: Some("agent-exec-tests".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                run_id,
+                ArtifactId::new(),
+                "agent-exec-tests",
+                "tests_result_v1",
+                "implementation/tests.json",
+                "green",
+            )
         },
     )
     .await
@@ -530,22 +494,16 @@ async fn proposal_057_audit_report_splits_implementation_and_release_evidence_tr
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "audit_report_v1".into(),
-            canonical_path: "audit/proposal-vs-implementation.json".into(),
             raw_path: audit_path.to_string_lossy().into_owned(),
-            raw_status: "Implemented".into(),
-            generation_id: "audit-agent-exec-1".into(),
             source_agent_execution_id: Some("audit-agent-exec-1".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
-            output_settlement:
-                domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                run_id,
+                ArtifactId::new(),
+                "audit-agent-exec-1",
+                "audit_report_v1",
+                "audit/proposal-vs-implementation.json",
+                "Implemented",
+            )
         },
     )
     .await
@@ -620,22 +578,9 @@ async fn proposal_057_active_generation_records_supersession_edge() {
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
             raw_path: "review/prepush-a.json".into(),
-            raw_status: "PASS".into(),
-            generation_id: "agent-exec-a".into(),
             source_agent_execution_id: Some("agent-exec-a".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
-            output_settlement:
-                domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::prepush_generation(run_id, ArtifactId::new(), "agent-exec-a", "PASS")
         },
     )
     .await
@@ -644,22 +589,14 @@ async fn proposal_057_active_generation_records_supersession_edge() {
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
             raw_path: "review/prepush-b.json".into(),
-            raw_status: "PASS_WITH_NOTES".into(),
-            generation_id: "agent-exec-b".into(),
             source_agent_execution_id: Some("agent-exec-b".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
-            output_settlement:
-                domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::prepush_generation(
+                run_id,
+                ArtifactId::new(),
+                "agent-exec-b",
+                "PASS_WITH_NOTES",
+            )
         },
     )
     .await
@@ -687,21 +624,14 @@ async fn proposal_057_invalid_contract_is_structured_block_and_disables_raw_fall
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
-            raw_path: "review/prepush.json".into(),
-            raw_status: "PASSISH".into(),
-            generation_id: "agent-exec-invalid".into(),
             source_agent_execution_id: Some("agent-exec-invalid".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
+            ..generation::prepush_generation(
+                run_id,
+                ArtifactId::new(),
+                "agent-exec-invalid",
+                "PASSISH",
+            )
         },
     )
     .await
@@ -741,21 +671,15 @@ async fn proposal_057_superseded_invalid_contract_does_not_block_active_valid_co
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
             raw_path: "review/prepush-invalid.json".into(),
-            raw_status: "PASSISH".into(),
-            generation_id: "agent-exec-invalid".into(),
             source_agent_execution_id: Some("agent-exec-invalid".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
+            ..generation::prepush_generation(
+                run_id,
+                ArtifactId::new(),
+                "agent-exec-invalid",
+                "PASSISH",
+            )
         },
     )
     .await
@@ -764,22 +688,10 @@ async fn proposal_057_superseded_invalid_contract_does_not_block_active_valid_co
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "prepush_review_v1".into(),
-            canonical_path: "review/prepush.json".into(),
             raw_path: "review/prepush-valid.json".into(),
-            raw_status: "pass".into(),
-            generation_id: "agent-exec-valid".into(),
             source_agent_execution_id: Some("agent-exec-valid".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
             supersedes_generation_id: Some("agent-exec-invalid".into()),
-            output_settlement:
-                domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::prepush_generation(run_id, ArtifactId::new(), "agent-exec-valid", "pass")
         },
     )
     .await
@@ -835,24 +747,15 @@ async fn proposal_057_agent_written_run_state_is_advisory_and_superseded() {
     artifact_contracts::record_run_state_advisory_tx(
         &mut tx,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "run_state_projection_v1".into(),
-            canonical_path: "state/run-state.json".into(),
             raw_path: raw_path.to_string_lossy().into_owned(),
-            raw_status: "superseded_advisory".into(),
-            generation_id: "agent-run-state-1".into(),
             source_agent_execution_id: Some("agent-exec-run-state".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
             source_work_item_id: Some("work-item-run-state".into()),
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
             warnings: vec![
                 "agent-authored state/run-state.json is advisory only; sqlite projection remains canonical"
                     .into(),
             ],
+            ..generation::artifact_generation(run_id, ArtifactId::new(), "agent-run-state-1", "run_state_projection_v1", "state/run-state.json", "superseded_advisory")
         },
     )
     .await
@@ -907,22 +810,16 @@ async fn proposal_094_exposes_decomposition_plan_fields_as_canonical_truth() {
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "proposal_decomposition_plan_v1".into(),
-            canonical_path: "proposal/decomposition-plan.json".into(),
             raw_path: raw_path.to_string_lossy().into_owned(),
-            raw_status: "unknown".into(),
-            generation_id: "p094-decomposition-1".into(),
             source_agent_execution_id: Some("agent-decomposition".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
-            output_settlement:
-                domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                run_id,
+                ArtifactId::new(),
+                "p094-decomposition-1",
+                "proposal_decomposition_plan_v1",
+                "proposal/decomposition-plan.json",
+                "unknown",
+            )
         },
     )
     .await
@@ -1007,22 +904,16 @@ async fn proposal_094_decomposition_split_required_requires_blocking_split_candi
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "proposal_decomposition_plan_v1".into(),
-            canonical_path: "proposal/decomposition-plan.json".into(),
             raw_path: valid_path.to_string_lossy().into_owned(),
-            raw_status: "unknown".into(),
-            generation_id: "p094-decomposition-split-valid".into(),
             source_agent_execution_id: Some("agent-decomposition".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
-            output_settlement:
-                domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                run_id,
+                ArtifactId::new(),
+                "p094-decomposition-split-valid",
+                "proposal_decomposition_plan_v1",
+                "proposal/decomposition-plan.json",
+                "unknown",
+            )
         },
     )
     .await
@@ -1076,22 +967,16 @@ async fn proposal_094_decomposition_split_required_requires_blocking_split_candi
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id: malformed_run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "proposal_decomposition_plan_v1".into(),
-            canonical_path: "proposal/decomposition-plan.json".into(),
             raw_path: malformed_path.to_string_lossy().into_owned(),
-            raw_status: "unknown".into(),
-            generation_id: "p094-decomposition-split-invalid".into(),
             source_agent_execution_id: Some("agent-decomposition".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
-            output_settlement:
-                domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                malformed_run_id,
+                ArtifactId::new(),
+                "p094-decomposition-split-invalid",
+                "proposal_decomposition_plan_v1",
+                "proposal/decomposition-plan.json",
+                "unknown",
+            )
         },
     )
     .await
@@ -1170,22 +1055,16 @@ async fn proposal_094_exposes_blocker_boundary_fields_as_canonical_truth() {
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "blocker_boundary_status_v1".into(),
-            canonical_path: "quality/blocker-boundary-status.json".into(),
             raw_path: raw_path.to_string_lossy().into_owned(),
-            raw_status: "unknown".into(),
-            generation_id: "p094-boundary-status-1".into(),
             source_agent_execution_id: Some("agent-boundary".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
-            output_settlement:
-                domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                run_id,
+                ArtifactId::new(),
+                "p094-boundary-status-1",
+                "blocker_boundary_status_v1",
+                "quality/blocker-boundary-status.json",
+                "unknown",
+            )
         },
     )
     .await
@@ -1305,22 +1184,17 @@ async fn proposal_094_readback_includes_boundary_approval_request_lane() {
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "blocker_boundary_approval_request_v1".into(),
-            canonical_path: "quality/blocker-boundary-approval-request.json".into(),
             raw_path: raw_path.to_string_lossy().into_owned(),
-            raw_status: "requested".into(),
-            generation_id: "p094-approval-request-1".into(),
             source_agent_execution_id: Some("system.quality_gate_boundary".into()),
             source_stage_execution_id: Some("state_9_quality_gate_boundary_evaluated".into()),
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
-            output_settlement:
-                domain::agent::AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                run_id,
+                ArtifactId::new(),
+                "p094-approval-request-1",
+                "blocker_boundary_approval_request_v1",
+                "quality/blocker-boundary-approval-request.json",
+                "requested",
+            )
         },
     )
     .await
@@ -1363,21 +1237,17 @@ async fn proposal_094_readback_rejects_raw_path_outside_run_root() {
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "blocker_boundary_approval_request_v1".into(),
-            canonical_path: "quality/blocker-boundary-approval-request.json".into(),
             raw_path: outside_path.to_string_lossy().into_owned(),
-            raw_status: "requested".into(),
-            generation_id: "p094-approval-request-outside-root".into(),
             source_agent_execution_id: Some("system.quality_gate_boundary".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                run_id,
+                ArtifactId::new(),
+                "p094-approval-request-outside-root",
+                "blocker_boundary_approval_request_v1",
+                "quality/blocker-boundary-approval-request.json",
+                "requested",
+            )
         },
     )
     .await
@@ -1421,21 +1291,17 @@ async fn proposal_094_readback_rejects_symlinked_raw_path() {
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "blocker_boundary_approval_request_v1".into(),
-            canonical_path: "quality/blocker-boundary-approval-request.json".into(),
             raw_path: link_path.to_string_lossy().into_owned(),
-            raw_status: "requested".into(),
-            generation_id: "p094-approval-request-symlink".into(),
             source_agent_execution_id: Some("system.quality_gate_boundary".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                run_id,
+                ArtifactId::new(),
+                "p094-approval-request-symlink",
+                "blocker_boundary_approval_request_v1",
+                "quality/blocker-boundary-approval-request.json",
+                "requested",
+            )
         },
     )
     .await
@@ -1479,21 +1345,17 @@ async fn proposal_094_normalizes_human_decision_labels_to_durable_approval_state
     artifact_contracts::upsert_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            run_id,
-            artifact_id: ArtifactId::new(),
-            contract_id: "blocker_boundary_human_decision_v1".into(),
-            canonical_path: "quality/blocker-boundary-human-decision.json".into(),
             raw_path: raw_path.to_string_lossy().into_owned(),
-            raw_status: "unknown".into(),
-            generation_id: "p094-human-decision-1".into(),
             source_agent_execution_id: Some("operator-boundary-approval".into()),
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_generation_id: None,
             output_settlement: domain::agent::AgentOutputSettlement::None,
-            partial: false,
-            warnings: vec![],
+            ..generation::artifact_generation(
+                run_id,
+                ArtifactId::new(),
+                "p094-human-decision-1",
+                "blocker_boundary_human_decision_v1",
+                "quality/blocker-boundary-human-decision.json",
+                "unknown",
+            )
         },
     )
     .await

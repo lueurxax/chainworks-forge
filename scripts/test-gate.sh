@@ -16,6 +16,8 @@ if [[ -n "${CHAINWORKS_TEST_GATE_ROOT_DIR:-}" ]]; then
 else
   ROOT_DIR="$DEFAULT_ROOT_DIR"
 fi
+export CHAINWORKS_P041_HELPERS="$ROOT_DIR/scripts/parity"
+export P041_GATE_OWNER_PID="$$"
 if [[ -f "$ROOT_DIR/scripts/cargo-cache-env.sh" ]]; then
   CHAINWORKS_CARGO_CACHE_REPO_ROOT="$ROOT_DIR"
   CHAINWORKS_CARGO_WRAPPER=0
@@ -68,8 +70,37 @@ cargo() {
   command cargo "$@"
 }
 
+materialize_historical_migrations() {
+  (
+    cd "$ROOT_DIR/control-plane"
+    cargo run --quiet --locked -p db --bin materialize-migrations
+  )
+}
+
 PROJECT_PATH="$ROOT_DIR/Chainworks Forge.xcodeproj"
 SCHEME_NAME="Chainworks Forge"
+
+engine_integration_source_paths() {
+  local entrypoint="$ROOT_DIR/control-plane/crates/engine/tests/integration.rs"
+  local included
+  printf '%s\n' "$entrypoint"
+  # Inspect only feature files included by the integration target.
+  while IFS= read -r included; do
+    printf '%s/%s\n' "${entrypoint%/*}" "$included"
+  done < <(sed -nE 's@^include!\("(integration/[[:alnum:]_]+\.rs)"\);$@\1@p' "$entrypoint")
+}
+
+engine_integration_source_has() {
+  local needle="$1"
+  local source
+  while IFS= read -r source; do
+    if grep -q -- "$needle" "$source"; then
+      return 0
+    fi
+  done < <(engine_integration_source_paths)
+  return 1
+}
+
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in
   arm64|x86_64)
@@ -98,6 +129,7 @@ FAST_TESTS=(
   "Chainworks ForgeTests/ForgeGlassTests"
   "Chainworks ForgeTests/P089TempArtifactInventoryTests"
   "Chainworks ForgeTests/ProcessSupportTests"
+  "Chainworks ForgeTests/ProjectRootPolicyTests"
   "Chainworks ForgeTests/Proposal031ThinGraphQLReadBoundaryTests"
   "Chainworks ForgeTests/Proposal046Tests"
   "Chainworks ForgeTests/Proposal058Tests"
@@ -919,46 +951,13 @@ def _target_boundary_is_safe(path: Path) -> bool:
     except OSError:
         return False
 
-def _darwin_fullfsync(fd: int) -> bool:
-    if sys.platform != "darwin":
-        return False
-    try:
-        import ctypes
-        import ctypes.util
-
-        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-        return libc.fcntl(fd, 51) == 0
-    except Exception:
-        return False
+sys.path.insert(0, os.environ["CHAINWORKS_P041_HELPERS"])
+import p041_control
 
 def _atomic_json(path: Path, value: dict) -> None:
     if not _target_boundary_is_safe(path):
         raise SystemExit(f"proposal-041: refusing write outside control-plane/target: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            json.dump(value, handle, indent=2)
-            handle.write("\n")
-            handle.flush()
-            raw_fd = handle.fileno()
-            if not _darwin_fullfsync(raw_fd):
-                os.fsync(raw_fd)
-        os.replace(tmp, path)
-        try:
-            dir_fd = os.open(str(path.parent), os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass
-    finally:
-        try:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        except OSError:
-            pass
+    p041_control.atomic_json(path, value)
 
 def _read_json(path: Path):
     try:
@@ -993,27 +992,16 @@ def _write_current_step(pgid=None) -> None:
     _atomic_json(current_step_path, step)
 
 def _write_timeout_marker(pgid, descendant_absent: bool) -> None:
-    _atomic_json(timeout_marker_path, {
-        "schema_version": "parity-control-timeout-marker.v1",
-        "overall_status": "blocked_timeout",
-        "generation_id": os.environ.get("P041_PUBLICATION_GENERATION_ID", ""),
-        "active_fixture": os.environ.get("P041_STEP_FIXTURE") or None,
-        "active_surface": os.environ.get("P041_STEP_SURFACE") or None,
-        "descendant_pgid": pgid,
-        "descendant_absent": descendant_absent,
-        "written_at_unix_ms": int(time.time() * 1000),
-    })
+    _atomic_json(timeout_marker_path, p041_control.timeout_marker(
+        os.environ.get("P041_PUBLICATION_GENERATION_ID", ""), descendant_absent,
+        os.environ.get("P041_STEP_FIXTURE") or None,
+        os.environ.get("P041_STEP_SURFACE") or None, pgid,
+    ))
 
 def _write_interruption_marker(pgid, descendant_absent: bool, signal_name: str) -> None:
-    _atomic_json(interruption_marker_path, {
-        "schema_version": "parity-control-interruption-marker.v1",
-        "overall_status": "blocked_interrupted",
-        "generation_id": os.environ.get("P041_PUBLICATION_GENERATION_ID", ""),
-        "signal": signal_name,
-        "descendant_pgid": pgid,
-        "descendant_absent": descendant_absent,
-        "written_at_unix_ms": int(time.time() * 1000),
-    })
+    _atomic_json(interruption_marker_path, p041_control.interruption_marker(
+        os.environ.get("P041_PUBLICATION_GENERATION_ID", ""), signal_name, pgid, descendant_absent,
+    ))
 
 def _write_status_publication(status: str, reason: str) -> None:
     generation_id = os.environ.get("P041_PUBLICATION_GENERATION_ID", "")
@@ -1028,44 +1016,10 @@ def _write_status_publication(status: str, reason: str) -> None:
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "gate": "./scripts/test-gate.sh proposal-041",
     }
-    detail = {
-        "schema_version": "p031-p041-parity-evidence.v1",
-        "overall_status": status,
-        "publication_generation_id": generation_id,
-        "publication_state": "diagnostic_blocked",
-        "required_fixtures": [
-            "proposal-loop-basic",
-            "implementation-refine-review",
-            "approval-pause-resume",
-            "retry-recovery-flow",
-            "cancelled-or-blocked-run",
-            "terminal-report-evidence",
-            "projection-readback-surface",
-        ],
-        "required_surfaces": [
-            "canonical_domain_state",
-            "projections",
-            "graphql_readback",
-            "mcp_report_readback",
-            "artifact_identity",
-            "operator_summary",
-        ],
-        "fixtures": [],
-        "blocking_reasons": [reason],
-        "missing_evidence": [],
-        "provenance": provenance,
-    }
-    row = {
-        "schema_version": "p031-phase-0-runtime-manifest-row.v1",
-        "id": "p041_parity_evidence",
-        "runtime_detail_path": "control-plane/target/parity/publication/current/p031-p041-parity-evidence.json",
-        "reference_detail_path": "docs/reference/p031-p041-parity-evidence.json",
-        "validation_status": status,
-        "publication_state": "diagnostic_blocked",
-        "publication_generation_id": generation_id,
-        "detail_schema_version": "p031-p041-parity-evidence.v1",
-        "provenance": provenance,
-    }
+    detail, row = p041_control.pre_cleanup_publication(generation_id, provenance)
+    detail.update(overall_status=status, publication_state="diagnostic_blocked",
+                  fixtures=[], blocking_reasons=[reason])
+    row.update(validation_status=status, publication_state="diagnostic_blocked")
     _atomic_json(publication_current_root / "p031-p041-parity-evidence.json", detail)
     _atomic_json(publication_current_root / "p031-phase-0-manifest-row.json", row)
 
@@ -1190,37 +1144,10 @@ except (json.JSONDecodeError, OSError):
 lease['heartbeat_unix_ms'] = int(time.time() * 1000)
 lease['control_sequence'] = int(lease.get('control_sequence', 1)) + 1
 
-fd, tmp = tempfile.mkstemp(prefix='.lease.', suffix='.tmp', dir=str(ctrl))
-try:
-    with os.fdopen(fd, 'w') as h:
-        json.dump(lease, h, indent=2)
-        h.write('\n')
-        h.flush()
-        raw_fd = h.fileno()
-        if sys.platform == 'darwin':
-            try:
-                libc = ctypes.CDLL(ctypes.util.find_library('c'), use_errno=True)
-                if libc.fcntl(raw_fd, 51) != 0:
-                    os.fsync(raw_fd)
-            except Exception:
-                os.fsync(raw_fd)
-        else:
-            os.fsync(raw_fd)
-    os.replace(tmp, str(lease_path))
-    try:
-        dfd = os.open(str(ctrl), os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except OSError:
-        pass
-finally:
-    try:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-    except OSError:
-        pass
+sys.path.insert(0, os.environ['CHAINWORKS_P041_HELPERS'])
+import p041_control
+p041_control.atomic_json(lease_path, lease)
+
 "
 }
 
@@ -1253,37 +1180,9 @@ def _atomic_current_step(ctrl, step, surface):
         'heartbeat_unix_ms': int(time.time() * 1000),
     }
     target = ctrl / 'current-step.json'
-    fd, tmp = tempfile.mkstemp(prefix='.current-step.', suffix='.tmp', dir=str(ctrl))
-    try:
-        with os.fdopen(fd, 'w') as h:
-            json.dump(data, h, indent=2)
-            h.write('\n')
-            h.flush()
-            raw_fd = h.fileno()
-            if sys.platform == 'darwin':
-                try:
-                    libc = ctypes.CDLL(ctypes.util.find_library('c'), use_errno=True)
-                    if libc.fcntl(raw_fd, 51) != 0:
-                        os.fsync(raw_fd)
-                except Exception:
-                    os.fsync(raw_fd)
-            else:
-                os.fsync(raw_fd)
-        os.replace(tmp, str(target))
-        try:
-            dfd = os.open(str(ctrl), os.O_RDONLY)
-            try:
-                os.fsync(dfd)
-            finally:
-                os.close(dfd)
-        except OSError:
-            pass
-    finally:
-        try:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        except OSError:
-            pass
+    sys.path.insert(0, os.environ['CHAINWORKS_P041_HELPERS'])
+    import p041_control
+    p041_control.atomic_json(target, data)
 
 _atomic_current_step(
     Path('target/parity-control'),
@@ -2777,10 +2676,10 @@ Available gates:
   xcode-headless-host-startup  Offline opt-in service-startup policy fixtures
   proposal-094|p094  Proposal 094 workflow-owned blocker-boundary contract/readback gate
   proposal-096|p096  Proposal 096 bounded tool output and safe-search guard retained alias gate
-  proposal-089|p089  Proposal 089 Junie structured-output proof and ACP canary evidence gate
+  proposal-089|p089  Retired Junie canary alias; see docs/evidence/junie-canary-archive.md
   proposal-089-temp-inventory|p089-temp-inventory
                   Proposal 089 managed temporary artifact inventory smoke gate (read-only inventory, disabled-mode, contract fixtures, mutation guard)
-  proposal-090|p090  Proposal 090 Junie runtime-hardening evidence inventory gate
+  proposal-090|p090  Completion-contract fixture and Rust regression gate
   proposal-091|p091  Retained P091 targeted retry authority runtime proof gate
   proposal-046|p046  Proposal 046 session GraphQL observability gate (read-only queries, subscription, authorization, redaction)
   proposal-092|p092  Retained historical alias for P092 retry payload target invariants runtime proof gate
@@ -3045,6 +2944,7 @@ case "$GATE" in
     ;;
   proposal-017|p017)
     log "Workflow conflict gate: workflow authority, conflict truth, and lead mediation"
+    materialize_historical_migrations
     check_idle_environment allow_app
 
     # Phase 0 Contract Freeze: verify existence of required backend artifacts
@@ -3122,7 +3022,7 @@ PY
     REL_001_TEST="p017_mediation_cancel_run_cascade"
     API_001_MCP_TEST="proposal_017_workflow_conflict_lead_mediation_execution_attempts"
     API_001_GQL_TEST="proposal_017_run_query_exposes_lead_mediation_execution_attempts"
-    if ! grep -q "$REL_001_TEST" "$ROOT_DIR/control-plane/crates/engine/tests/integration.rs"; then
+    if ! engine_integration_source_has "$REL_001_TEST"; then
       die "P017 REL-001 closure missing: expected test $REL_001_TEST in engine integration tests"
     fi
     if ! grep -q "$API_001_MCP_TEST" "$ROOT_DIR/control-plane/crates/mcp-server/src/tools/reports.rs"; then
@@ -3150,7 +3050,7 @@ PY
     if [[ ! -f "$ROOT_DIR/$ARCH_001_DOC" ]]; then
       die "P017 ARCH-001: missing equivalence record at $ARCH_001_DOC"
     fi
-    if ! grep -q "$ARCH_001_TEST" "$ROOT_DIR/control-plane/crates/engine/tests/integration.rs"; then
+    if ! engine_integration_source_has "$ARCH_001_TEST"; then
       die "P017 ARCH-001: missing equivalence proof test $ARCH_001_TEST"
     fi
 
@@ -3878,86 +3778,20 @@ for _check_path, _label in (
 ):
     _validate_p041_target_boundary(_check_path, _label)
 
+sys.path.insert(0, os.environ["CHAINWORKS_P041_HELPERS"])
+import p041_control
+
 for root in (parity_root, control_root, current_root, generation_root):
     root.mkdir(parents=True, exist_ok=True)
 for root in (parity_root, control_root):
-    (root / ".metadata_never_index").touch()
+    p041_control.init_root(root)
 
-def _get_process_birth_unix_ms(pid: int) -> int:
-    """Return process birth time in Unix ms via proc_pidinfo on Darwin.
-
-    Falls back to current wall-clock time on non-Darwin or if proc_pidinfo
-    is unavailable. Per proposal Section 6.3, ps is forbidden.
-    """
-    if sys.platform == "darwin":
-        try:
-            import ctypes, ctypes.util, struct
-            libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-            # struct proc_bsdinfo layout (first two timing fields):
-            # pbi_start_tvsec (uint64) at offset 168, pbi_start_tvusec (uint32) at offset 176
-            # We allocate the full struct size (416 bytes) and read start time fields.
-            PROC_PIDTBSDINFO = 3
-            buf_size = 416
-            buf = ctypes.create_string_buffer(buf_size)
-            ret = libc.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, buf, buf_size)
-            if ret >= buf_size:
-                # pbi_start_tvsec is at offset 168 (uint64_t), pbi_start_tvusec at 176 (uint32_t)
-                sec = struct.unpack_from("<Q", buf, 168)[0]
-                usec = struct.unpack_from("<I", buf, 176)[0]
-                ms = sec * 1000 + usec // 1000
-                if ms > 0:
-                    return ms
-        except Exception:
-            pass
-    return int(time.time() * 1000)
-
-def _darwin_fullfsync(fd: int) -> bool:
-    """Try F_FULLFSYNC on Darwin; return True if successful."""
-    try:
-        import ctypes, ctypes.util
-        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-        F_FULLFSYNC = 51  # Darwin-specific fcntl cmd
-        return libc.fcntl(fd, F_FULLFSYNC) == 0
-    except Exception:
-        return False
+def _get_process_birth_unix_ms(pid: int):
+    return p041_control.process_birth(pid)
 
 def atomic_json(path, value):
-    """Write value as pretty JSON via same-dir temp + durable flush + atomic rename.
-
-    Satisfies the durable-write contract (Section 6.3): temp file in the same
-    directory (same-volume rule), durable flush (F_FULLFSYNC on Darwin, fsync
-    fallback), atomic rename, best-effort parent-dir fsync.
-    """
     _validate_p041_target_boundary(path.parent, f"{path.parent}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            json.dump(value, handle, indent=2)
-            handle.write("\n")
-            handle.flush()
-            raw_fd = handle.fileno()
-            if sys.platform == "darwin":
-                if not _darwin_fullfsync(raw_fd):
-                    os.fsync(raw_fd)
-            else:
-                os.fsync(raw_fd)
-        os.replace(tmp, path)
-        # Best-effort parent-dir durability barrier.
-        try:
-            dir_fd = os.open(str(path.parent), os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass
-    finally:
-        try:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        except OSError:
-            pass
+    p041_control.atomic_json(path, value)
 
 provenance = {
     "commit_sha": commit_sha,
@@ -3968,55 +3802,7 @@ provenance = {
     "generated_at": now_iso,
     "gate": "./scripts/test-gate.sh proposal-041",
 }
-fixtures = [
-    "proposal-loop-basic",
-    "implementation-refine-review",
-    "approval-pause-resume",
-    "retry-recovery-flow",
-    "cancelled-or-blocked-run",
-    "terminal-report-evidence",
-    "projection-readback-surface",
-]
-surfaces = [
-    "canonical_domain_state",
-    "projections",
-    "graphql_readback",
-    "mcp_report_readback",
-    "artifact_identity",
-    "operator_summary",
-]
-detail = {
-    "schema_version": "p031-p041-parity-evidence.v1",
-    "overall_status": "blocked_in_progress",
-    "publication_generation_id": generation_id,
-    "publication_state": "revoked_for_rerun",
-    "required_fixtures": fixtures,
-    "required_surfaces": surfaces,
-    "fixtures": [
-        {
-            "fixture_id": fixture_id,
-            "report_path": f"control-plane/target/parity/reports/{generation_id}/{fixture_id}/behavioral-diff-report.json",
-            "replay_path": f"control-plane/target/parity/work/{generation_id}/{fixture_id}/server-replay.json",
-            "shadow_report_path": f"control-plane/target/parity/shadow/{generation_id}/{fixture_id}/live-shadow-report.json",
-            "verdict": "blocked_in_progress",
-        }
-        for fixture_id in fixtures
-    ],
-    "blocking_reasons": ["rerun_in_progress"],
-    "missing_evidence": [],
-    "provenance": provenance,
-}
-row = {
-    "schema_version": "p031-phase-0-runtime-manifest-row.v1",
-    "id": "p041_parity_evidence",
-    "runtime_detail_path": "control-plane/target/parity/publication/current/p031-p041-parity-evidence.json",
-    "reference_detail_path": "docs/reference/p031-p041-parity-evidence.json",
-    "validation_status": "blocked_in_progress",
-    "publication_state": "revoked_for_rerun",
-    "publication_generation_id": generation_id,
-    "detail_schema_version": "p031-p041-parity-evidence.v1",
-    "provenance": provenance,
-}
+detail, row = p041_control.pre_cleanup_publication(generation_id, provenance)
 
 def _publish_blocked_manual_recovery(reason: str) -> None:
     """Publish blocked_manual_recovery runtime row+detail to current/ before an early exit.
@@ -4085,35 +3871,18 @@ def _preserved_generation_root(gen_id: str):
     candidate = Path("target/parity/publication/generations") / gen_id
     return str(candidate) if candidate.exists() else None
 
-def _write_reclaim_marker(
-    abandoned_lease: dict,
-    overall_status: str,
-    observation_count: int,
-    freshness_window_ms: int,
-    missing_pgid_metadata: bool,
-    observable_descendants: bool,
-    diagnostic_message: str,
-) -> None:
-    old_pgid = int(abandoned_lease.get("pgid", 0) or 0)
+def _write_reclaim_marker(abandoned_lease, overall_status, observation_count, freshness_window_ms,
+                          missing_pgid_metadata, observable_descendants, diagnostic_message):
     old_gen = abandoned_lease.get("publication_generation_id", "unknown")
-    atomic_json(_reclaim_marker_path, {
-        "schema_version": "parity-control-reclaim-marker.v1",
-        "overall_status": overall_status,
-        "abandoned_generation_id": old_gen,
-        "preserved_generation_root": _preserved_generation_root(old_gen),
-        "owner_pid": int(abandoned_lease.get("pid", 0) or 0),
-        "owner_process_birth_unix_ms": int(abandoned_lease.get("process_birth_unix_ms", 0) or 0),
-        "owner_pgid": old_pgid if old_pgid > 0 else None,
-        "owner_hostname": abandoned_lease.get("hostname", "unknown"),
-        "owner_last_heartbeat_unix_ms": int(abandoned_lease.get("heartbeat_unix_ms", 0) or 0),
-        "owner_last_control_sequence": int(abandoned_lease.get("control_sequence", 0) or 0),
-        "observation_count": observation_count,
-        "freshness_window_ms": freshness_window_ms,
-        "missing_pgid_metadata": missing_pgid_metadata,
-        "observable_descendants": observable_descendants,
-        "written_at_unix_ms": int(time.time() * 1000),
-        "diagnostic_message": diagnostic_message,
-    })
+    owner = dict(abandoned_lease)
+    for key in ("pid", "process_birth_unix_ms", "pgid", "heartbeat_unix_ms", "control_sequence"):
+        owner[key] = int(abandoned_lease.get(key, 0) or 0)
+    owner.update(hostname=abandoned_lease.get("hostname", "unknown"), publication_generation_id=old_gen)
+    marker = p041_control.reclaim_marker(owner, overall_status, _preserved_generation_root(old_gen),
+                                        observation_count, freshness_window_ms, missing_pgid_metadata,
+                                        observable_descendants, diagnostic_message)
+    atomic_json(_reclaim_marker_path, marker)
+
 if _reclaim_marker_path.exists():
     try:
         _rm = json.loads(_reclaim_marker_path.read_text())
@@ -4169,6 +3938,11 @@ if _existing_lease_path.exists():
         if _pid_alive:
             # Verify birth time to distinguish a recycled PID from the original owner.
             _current_birth_ms = _get_process_birth_unix_ms(_old_pid)
+            if _current_birth_ms is None:
+                _write_reclaim_marker(_old_lease, "blocked_manual_recovery", 1, 0,
+                                      _old_pgid <= 0, True, "Native process identity is unavailable.")
+                _publish_blocked_manual_recovery("unknown_native_owner_identity")
+                raise SystemExit("proposal-041: native owner identity unavailable; fail-closed")
             _birth_matches = (
                 _old_birth_ms > 0
                 and abs(_old_birth_ms - _current_birth_ms) < 5000
@@ -4183,7 +3957,7 @@ if _existing_lease_path.exists():
                     raise SystemExit("proposal-041: lease unreadable after Case A observation")
                 _latest_heartbeat = int(_latest_lease.get("heartbeat_unix_ms", 0) or 0)
                 _latest_seq = int(_latest_lease.get("control_sequence", 0) or 0)
-                if _latest_heartbeat == _old_heartbeat_ms and _latest_seq == _old_seq:
+                if p041_control.owner_stalled(_old_heartbeat_ms, _old_seq, _latest_heartbeat, _latest_seq):
                     _observable = _pgid_has_observable_descendants(_old_pgid, _old_pid)
                     _write_reclaim_marker(
                         _old_lease,
@@ -4236,7 +4010,7 @@ if _existing_lease_path.exists():
             )
             raise SystemExit("proposal-041: missing pgid metadata (Case B); fail-closed")
         _observable_descendants = _pgid_has_observable_descendants(_old_pgid, _old_pid)
-        if _observable_descendants:
+        if p041_control.reclaim_decision(False, _old_pgid > 0, not _observable_descendants) != "reclaim_allowed":
             _write_reclaim_marker(
                 _old_lease,
                 "blocked_manual_recovery",
@@ -4271,6 +4045,7 @@ if _existing_lease_path.exists():
         raise
     except (json.JSONDecodeError, OSError) as _lease_err:
         # Unreadable lease — fail closed per Section 6.3.
+        _publish_blocked_manual_recovery("unreadable_lease")
         print(
             f"[FAIL] proposal-041: lease.json exists but is unreadable ({_lease_err}). "
             f"Remove or repair {_existing_lease_path} before retrying.",
@@ -4280,21 +4055,15 @@ if _existing_lease_path.exists():
             "proposal-041: unreadable lease.json; fail-closed (remove and rerun)"
         )
 
-own_pid = os.getpid()
+own_pid = int(os.environ["P041_GATE_OWNER_PID"])
 own_birth_ms = _get_process_birth_unix_ms(own_pid)
+if own_birth_ms is None:
+    _publish_blocked_manual_recovery("own_native_identity_unavailable")
+    raise SystemExit("proposal-041: own native process identity unavailable; fail-closed")
 own_pgid = os.getpgrp()
-lease = {
-    "schema_version": "parity-control-lease.v1",
-    "pid": own_pid,
-    "process_birth_unix_ms": own_birth_ms,
-    "pgid": own_pgid,
-    "hostname": socket.gethostname(),
-    "commit_sha": commit_sha,
-    "tree_id": tree_id,
-    "heartbeat_unix_ms": now_ms,
-    "publication_generation_id": generation_id,
-    "control_sequence": 1,
-}
+lease = p041_control.lease_record(own_pid, own_birth_ms, socket.gethostname(), commit_sha, tree_id, generation_id)
+lease.update(pgid=own_pgid, heartbeat_unix_ms=now_ms, control_sequence=1)
+
 current_step = {
     "schema_version": "parity-control-current-step.v1",
     "generation": generation_id,
@@ -4384,15 +4153,6 @@ fixtures = [
 ]
 generation_id = os.environ.get("P041_PUBLICATION_GENERATION_ID", "unscoped-fixture-replay")
 
-# ── Darwin F_FULLFSYNC helper (duplicate of setup block to keep this block self-contained) ──
-def _darwin_fullfsync(fd: int) -> bool:
-    try:
-        import ctypes, ctypes.util
-        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-        return libc.fcntl(fd, 51) == 0  # F_FULLFSYNC = 51
-    except Exception:
-        return False
-
 def _validate_p041_final_target_boundary(path: Path, label: str) -> None:
     target = Path("target")
     anchor = target.resolve()
@@ -4413,37 +4173,12 @@ def _validate_p041_final_target_boundary(path: Path, label: str) -> None:
             "refusing to prune or publish (SEC-P041-003)."
         )
 
+sys.path.insert(0, os.environ["CHAINWORKS_P041_HELPERS"])
+import p041_control
+
 def atomic_json(path, value):
-    """Write value as JSON via same-dir temp + durable flush + atomic rename."""
     _validate_p041_final_target_boundary(path.parent, f"{path.parent}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            json.dump(value, handle, indent=2)
-            handle.write("\n")
-            handle.flush()
-            raw_fd = handle.fileno()
-            if sys.platform == "darwin":
-                if not _darwin_fullfsync(raw_fd):
-                    os.fsync(raw_fd)
-            else:
-                os.fsync(raw_fd)
-        os.replace(tmp, path)
-        try:
-            dir_fd = os.open(str(path.parent), os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass
-    finally:
-        try:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        except OSError:
-            pass
+    p041_control.atomic_json(path, value)
 
 # ── Retention, pruning, and 500MB budget check (proposal Section 6.4) ──────────────────────
 # Read current reclaim marker to determine if last run parked in blocked_manual_recovery.
@@ -4977,17 +4712,10 @@ atomic_json(control_root / "current-step.json", {
     "elapsed_ms": 0,
     "heartbeat_unix_ms": now_ms,
 })
-atomic_json(control_root / "release-marker.json", {
-    "schema_version": "parity-control-release-marker.v1",
-    "overall_status": validation_status,
-    "generation_id": generation_id,
-    # True: all cargo phases ran synchronously via bash && chaining (p041_prefixed_run
-    # waits for each process). No background subprocesses were spawned independently.
-    # When this block executes, all cargo test invocations have already returned.
-    # Descendant quiescence is therefore proven by the synchronous execution model.
-    "descendant_quiescent": True,
-    "written_at_unix_ms": now_ms,
-})
+# All supervised Cargo phases have returned before publishing descendant quiescence.
+release = p041_control.release_marker(generation_id)
+release.update(overall_status=validation_status, written_at_unix_ms=now_ms)
+atomic_json(control_root / "release-marker.json", release)
 
 # Print blocking diagnostics from the runtime detail artifact (Section 5.1 / 6.2).
 # Operators see these before the final status line so they can act without opening
@@ -6449,6 +6177,7 @@ PLIST
     ;;
   proposal-075|p075)
     log "Proposal 075 gate: local persistence write budget, evidence spooling, and fail-closed registry"
+    materialize_historical_migrations
 
     log "P075: db crate persistence contract tests (write_class, writer, allowlist, registry, spool refs)"
     (
@@ -6646,6 +6375,20 @@ db_repo_direct_write_re = re.compile(
     r'(?:\bpool\.begin\(\)\.await\b|pool\.begin_with\(\s*"BEGIN IMMEDIATE"\s*\)|begin_immediate_with_retry\(|\.execute\((?:pool|&pool|&self\.pool)\))'
 )
 runtime_direct_write_sites = []
+executor_dir = root / "control-plane/crates/engine/src"
+executor_source = (executor_dir / "executor.rs").read_text()
+executor_test_modules = {
+    executor_dir / "executor/tests/mod.rs": "#[cfg(test)]\nmod tests;",
+}
+for module, filename in [
+    ("p039_readback_tests", "p039_readback.rs"),
+    ("direct_file_ref_tests", "direct_file_ref.rs"),
+    ("run_state_output_tests", "run_state.rs"),
+]:
+    relative_path = f"executor/tests/{filename}"
+    executor_test_modules[executor_dir / relative_path] = (
+        f'#[cfg(test)]\n#[path = "{relative_path}"]\nmod {module};'
+    )
 for rel_root in [
     "control-plane/crates/db/src/repos",
     "control-plane/crates/engine/src",
@@ -6654,6 +6397,8 @@ for rel_root in [
     "control-plane/crates/mcp-server/src",
 ]:
     for path in (root / rel_root).rglob("*.rs"):
+        if (declaration := executor_test_modules.get(path)) and declaration in executor_source:
+            continue
         text = path.read_text().split("\n#[cfg(test)]", 1)[0]
         direct_write_re = db_repo_direct_write_re if rel_root == "control-plane/crates/db/src/repos" else runtime_direct_write_re
         for match in direct_write_re.finditer(text):
@@ -7599,6 +7344,7 @@ PY
         echo "FAIL: migration must not admit 'agent' in ck_p080_dedup_principal_class"
         exit 1
       fi
+      python3 "$ROOT_DIR/scripts/materialize-p080-negative-fixtures.py"
       python3 - "$ROOT_DIR" <<'PY'
 import json
 import sys
@@ -7741,6 +7487,7 @@ PY
     ;;
   proposal-084|p084)
     log "Proposal 084 gate: executable rollout gates and observability contract"
+    materialize_historical_migrations
     python3 - <<'PY'
 import json
 import subprocess
@@ -8009,6 +7756,7 @@ PY
     ;;
   proposal-081|p081)
     log "Proposal 081 gate: boundary-first API and auth contract matrix (Phase 1+2)"
+    materialize_historical_migrations
 
     log "P081: boundary coverage guardrail"
     "$ROOT_DIR/scripts/check-boundary-coverage.sh"
@@ -8843,8 +8591,9 @@ PY
     ;;
   proposal-088|p088)
     log "Proposal 088 gate: code-writer completion handoff and diagnostics"
-    python3 - <<'PY'
+    python3 - "$(engine_integration_source_paths)" <<'PY'
 import json
+import sys
 from pathlib import Path
 
 root = Path.cwd()
@@ -8979,23 +8728,19 @@ for required_term in [
     if required_term not in db_repo_text:
         raise SystemExit(f"proposal-088: DB receipt repo missing {required_term!r}")
 
-engine_executor = root / "control-plane/crates/engine/src/executor.rs"
-engine_executor_text = engine_executor.read_text()
-for required_term in [
-    "skipped_no_live_session",
-    "p037_idle_terminalization",
-    "upsert_with_runtime_receipts",
-    "completion_receipt_partial_write",
-    "storage_write_failed",
-    "CodeWriterCompletionStarted",
-    "CodeWriterCompletionSucceeded",
-    "CodeWriterCompletionFailed",
+executor_source = root / "control-plane/crates/engine/src/executor.rs"
+for source, terms in [
+    (executor_source, ["mod output_repair;", "p037_idle_terminalization", "upsert_with_runtime_receipts",
+                       "completion_receipt_partial_write", "storage_write_failed"]),
+    (executor_source.parent / "executor/output_repair.rs",
+     ["skipped_no_live_session", "CodeWriterCompletionStarted", "CodeWriterCompletionSucceeded", "CodeWriterCompletionFailed"]),
 ]:
-    if required_term not in engine_executor_text:
-        raise SystemExit(f"proposal-088: engine executor missing {required_term!r}")
+    text = source.read_text()
+    for term in terms:
+        if term not in text:
+            raise SystemExit(f"proposal-088: {source.relative_to(root)} missing {term!r}")
 
-engine_integration = root / "control-plane/crates/engine/tests/integration.rs"
-engine_integration_text = engine_integration.read_text()
+engine_integration_text = "\n".join(Path(path).read_text() for path in sys.argv[1].splitlines())
 for required_term in [
     "proposal_088_code_writer_stale_implementation_active_enters_receipt_path_not_auto_requeue",
     "p088_stale_implementation_active",
@@ -9033,424 +8778,8 @@ PY
     log "Proposal 088 gate passed"
     ;;
   proposal-089|p089)
-    log "Proposal 089 gate: Junie structured-output proof and ACP canary evidence"
-    if [[ "${CHAINWORKS_PROPOSAL_089_ALLOW_DIRTY:-0}" == "1" ]]; then
-      log "Proposal 089 diagnostic dirty-work mode requested; this mode cannot produce signoff evidence"
-      mkdir -p "$ROOT_DIR/docs/evidence/089/junie-structured-output-canary/acp-canary"
-      cat >"$ROOT_DIR/docs/evidence/089/junie-structured-output-canary/acp-canary/mutation-guard-result.json" <<'JSON'
-{
-  "schema_version": "p089_mutation_guard_result_v1",
-  "verdict": "evidence_incomplete",
-  "overall_status": "evidence_incomplete",
-  "preexisting_dirty_work_non_canary_safe": true,
-  "safety_violations": [],
-  "diagnostic_mode": "allow_dirty",
-  "signoff_eligible": false
-}
-JSON
-      echo "proposal-089: CHAINWORKS_PROPOSAL_089_ALLOW_DIRTY=1 is diagnostic-only and must not pass signoff" >&2
-      exit 1
-    fi
-    if [[ "${CHAINWORKS_PROPOSAL_089_LIVE:-0}" == "1" ]]; then
-      log "Proposal 089 live mode: running canonical Junie ACP canary"
-      mkdir -p "$ROOT_DIR/.chainworks/tmp"
-      mkdir -p "$ROOT_DIR/docs/evidence/089/junie-structured-output-canary"
-      p089_live_log="$ROOT_DIR/docs/evidence/089/junie-structured-output-canary/live-gate.log.redacted"
-      if [[ ! -d "$ROOT_DIR/.chainworks/tmp/p089-acp-canary-worktree/.git" && ! -f "$ROOT_DIR/.chainworks/tmp/p089-acp-canary-worktree/.git" ]]; then
-        git worktree add --detach "$ROOT_DIR/.chainworks/tmp/p089-acp-canary-worktree" HEAD
-      fi
-      {
-        printf '%s\n' '$ CHAINWORKS_PROPOSAL_089_LIVE=1 ./scripts/test-gate.sh proposal-089'
-        printf '%s\n' '==> Proposal 089 live mode: running canonical Junie ACP canary'
-        (
-          cd "$ROOT_DIR/control-plane"
-          P089_WORKTREE_ROOT="$ROOT_DIR/.chainworks/tmp/p089-acp-canary-worktree" \
-            P089_ACP_EVIDENCE_DIR="$ROOT_DIR/docs/evidence/089/junie-structured-output-canary/acp-canary" \
-            cargo run -p engine --example p089_acp_live_canary
-        )
-      } >"$p089_live_log" 2>&1
-      cat "$p089_live_log"
-      python3 "$ROOT_DIR/scripts/proposal-089-refresh-evidence.py"
-    fi
-    python3 - <<'PY'
-import hashlib
-import json
-from pathlib import Path
-
-root = Path.cwd()
-evidence = root / "docs/evidence/089/junie-structured-output-canary"
-native_root = evidence / "native"
-acp_root = evidence / "acp-canary"
-index_path = evidence / "evidence-index.json"
-live_path = evidence / "live-gate-run.json"
-
-STATUSES = {
-    "passed",
-    "environment_unavailable",
-    "native_capability_failed",
-    "acp_launch_failed",
-    "acp_handshake_failed",
-    "completion_capture_failed",
-    "completion_capture_truncated",
-    "extraction_failed",
-    "settlement_failed",
-    "unexpected_completion_repair",
-    "unexpected_repo_mutation",
-    "evidence_incomplete",
-}
-
-def fail(message):
-    raise SystemExit(f"proposal-089: {message}")
-
-def load_json(path):
-    if not path.exists():
-        fail(f"missing {path}")
-    try:
-        return json.loads(path.read_text())
-    except json.JSONDecodeError as exc:
-        fail(f"invalid JSON in {path}: {exc}")
-
-def sha256_file(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-def file_meta(path):
-    if not path.exists():
-        fail(f"missing file {path}")
-    return {"sha256": sha256_file(path), "size_bytes": path.stat().st_size}
-
-def assert_file_record(path, record):
-    meta = file_meta(path)
-    if record.get("sha256") != meta["sha256"] or record.get("size_bytes") != meta["size_bytes"]:
-        fail(f"hash/size mismatch for {path}")
-
-def file_record_matches(path, record):
-    meta = file_meta(path)
-    return record.get("sha256") == meta["sha256"] and record.get("size_bytes") == meta["size_bytes"]
-
-def assert_status(value, context):
-    if value not in STATUSES:
-        fail(f"{context} has unknown status {value!r}")
-
-def require(condition, message):
-    if not condition:
-        fail(message)
-
-def manifest_row_is_valid_control_plane(row):
-    return (
-        row.get("settlement_decision") == "accepted"
-        and row.get("source_kind") is None
-        and row.get("reason") == "control_plane_generated"
-        and row.get("provenance") == "control_plane_generated"
-        and row.get("generated_by") == "control_plane"
-        and row.get("contributes_to_junie_capability") is False
-    )
-
-def broad_allowed_root_is_rejected(root_value):
-    root_text = str(root_value)
-    candidate = Path(root_text)
-    if not candidate.is_absolute():
-        candidate = root / candidate
-    try:
-        resolved = candidate.resolve(strict=False)
-    except OSError:
-        resolved = candidate.absolute()
-    forbidden = [
-        root,
-        root / "Chainworks Forge",
-        root / "Chainworks ForgeTests",
-        root / "Chainworks ForgeUITests",
-        root / "control-plane",
-        root / "examples",
-        root / "scripts",
-        root / "docs/reference",
-        root / ".chainworks",
-        root / ".chainworks/runs",
-    ]
-    for forbidden_path in forbidden:
-        forbidden_resolved = forbidden_path.resolve(strict=False)
-        if resolved == forbidden_resolved or forbidden_resolved in resolved.parents:
-            return True
-        if resolved in forbidden_resolved.parents:
-            return True
-    return False
-
-def validate_negative_fixtures():
-    negative_root = evidence / "negative"
-    broad_roots = load_json(negative_root / "broad-allowed-roots.fail.json")
-    require(broad_roots.get("expected_status") == "evidence_incomplete", "broad root fixture expected_status mismatch")
-    for case in broad_roots.get("cases") or []:
-        require(
-            broad_allowed_root_is_rejected(case.get("root")),
-            f"broad root fixture did not reject {case.get('root')!r}",
-        )
-
-    drift = load_json(negative_root / "proof-critical-drift.fail.json")
-    require(drift.get("expected_status") == "evidence_incomplete", "proof-critical drift fixture expected_status mismatch")
-    drift_path = root / drift.get("path", "")
-    drift_record = drift.get("record") or {}
-    require(not file_record_matches(drift_path, drift_record), "proof-critical drift fixture unexpectedly matched current file")
-
-    bad_manifest = load_json(negative_root / "changed-files-manifest-agent-source.fail.json")
-    require(bad_manifest.get("expected_status") == "evidence_incomplete", "bad manifest fixture expected_status mismatch")
-    require(
-        not manifest_row_is_valid_control_plane(bad_manifest.get("row") or {}),
-        "bad manifest fixture unexpectedly validated",
-    )
-
-    dirty = load_json(negative_root / "allow-dirty-diagnostic.fail.json")
-    require(dirty.get("expected_status") == "evidence_incomplete", "allow dirty fixture expected_status mismatch")
-    require(dirty.get("env", {}).get("CHAINWORKS_PROPOSAL_089_ALLOW_DIRTY") == "1", "allow dirty fixture env mismatch")
-    require(dirty.get("signoff_eligible") is False, "allow dirty fixture must be non-signoff")
-
-def validate_native_experiment(name, expected):
-    directory = native_root / name
-    required = [
-        "prompt.txt",
-        "command.json",
-        "environment.json",
-        "final-output.raw.txt",
-        "parser-result.json",
-        "conclusion.json",
-    ]
-    for filename in required:
-        if not (directory / filename).exists():
-            fail(f"native {name} missing {filename}")
-    command = load_json(directory / "command.json")
-    parser = load_json(directory / "parser-result.json")
-    conclusion = load_json(directory / "conclusion.json")
-    assert_status(conclusion.get("status"), f"native {name} conclusion")
-    prompt_bytes = (directory / "prompt.txt").read_bytes()
-    final_bytes = (directory / "final-output.raw.txt").read_bytes()
-    require(command.get("schema_version") == "p089_native_command_v1", f"native {name} command schema")
-    require(command.get("output_mode") == "stdout_text", f"native {name} output_mode must be stdout_text")
-    require(command.get("input_mode") == "task_arg", f"native {name} input_mode must be task_arg")
-    require(command.get("prompt_sha256") == hashlib.sha256(prompt_bytes).hexdigest(), f"native {name} prompt_sha256 mismatch")
-    args = command.get("args") or []
-    require("--acp" not in args and "--json-output-file" not in args, f"native {name} used forbidden Junie args")
-    require(parser.get("success") is True, f"native {name} parser did not pass")
-    require(conclusion.get("status") == "passed", f"native {name} conclusion is not passed")
-    require(conclusion.get("final_output_sha256") == hashlib.sha256(final_bytes).hexdigest(), f"native {name} final-output hash mismatch")
-    try:
-        parsed = json.loads(final_bytes.decode())
-    except json.JSONDecodeError as exc:
-        fail(f"native {name} final-output is not strict JSON: {exc}")
-    require(parsed == expected, f"native {name} final-output contract mismatch")
-
-validate_native_experiment(
-    "exact-json",
-    {"p089_native_probe": "exact_json", "status": "passed", "value": 1},
-)
-validate_native_experiment(
-    "exact-chainworks-output",
-    {"CHAINWORKS_OUTPUT": {"native_chainworks_output": {"status": "passed", "value": 1}}},
-)
-validate_native_experiment(
-    "repair-style-minimal",
-    {
-        "CHAINWORKS_OUTPUT": {
-            "tests_result": {"status": "not_run", "commands": []},
-            "implementation_self_assessment": {
-                "implementation_complete": True,
-                "verification_green": True,
-                "remaining_code_tasks": [],
-                "handoff_tasks": [],
-                "known_risks": [],
-                "tests_run": [],
-                "docs_impacted": [],
-            },
-        }
-    },
-)
-
-for filename in [
-    "preflight.json",
-    "receipt.json",
-    "terminal-completion.raw.txt",
-    "extraction-result.json",
-    "settled-outputs.json",
-    "run-report.json",
-    "worktree-fingerprint-pre.json",
-    "worktree-fingerprint-post.json",
-    "mutation-guard-result.json",
-    "conclusion.json",
-]:
-    if not (acp_root / filename).exists():
-        fail(f"ACP canary missing {filename}")
-
-preflight = load_json(acp_root / "preflight.json")
-receipt = load_json(acp_root / "receipt.json")
-extraction = load_json(acp_root / "extraction-result.json")
-settled = load_json(acp_root / "settled-outputs.json")
-mutation = load_json(acp_root / "mutation-guard-result.json")
-conclusion = load_json(acp_root / "conclusion.json")
-terminal_text = (acp_root / "terminal-completion.raw.txt").read_text()
-
-assert_status(preflight.get("status"), "ACP preflight")
-assert_status(conclusion.get("status"), "ACP conclusion")
-require(preflight.get("status") == "passed", "ACP preflight did not pass")
-require(conclusion.get("status") == "passed", "ACP conclusion did not pass")
-require(receipt.get("provider") == "junie", "ACP receipt provider must be junie")
-require(receipt.get("runtime_profile") == "junie_cli_acp", "ACP receipt runtime_profile mismatch")
-require(receipt.get("agent_id") == "code_writer", "ACP receipt agent_id must be code_writer")
-require(receipt.get("backend_profile") == "junie_code_editor_acp", "ACP receipt backend_profile mismatch")
-require(receipt.get("model") == "junie-default", "ACP receipt model must come from production backend profile")
-require(receipt.get("effort") == "high", "ACP receipt effort must come from production backend profile")
-require(receipt.get("adapter_family") == "JunieAdapter", "ACP receipt adapter_family mismatch")
-require(receipt.get("launch_mode") == "--acp true", "ACP receipt launch mode mismatch")
-require(receipt.get("output_set_mode") == "full_production", "ACP receipt output_set_mode mismatch")
-require(receipt.get("stage_id") == "p089_acp_canary", "ACP receipt stage_id mismatch")
-require(receipt.get("stage_execution_id"), "ACP receipt stage_execution_id missing")
-require(receipt.get("agent_execution_id"), "ACP receipt agent_execution_id missing")
-require(receipt.get("session_generation_id"), "ACP receipt session_generation_id missing")
-catalog_binding = receipt.get("catalog_binding") or {}
-require(catalog_binding.get("agent_id") == "code_writer", "catalog binding agent_id mismatch")
-require(catalog_binding.get("backend_profile") == "junie_code_editor_acp", "catalog binding backend_profile mismatch")
-require(catalog_binding.get("provider") == "junie", "catalog binding provider mismatch")
-require(catalog_binding.get("model") == "junie-default", "catalog binding model mismatch")
-require(catalog_binding.get("effort") == "high", "catalog binding effort mismatch")
-require(catalog_binding.get("runtime_profile") == "junie_cli_acp", "catalog binding runtime_profile mismatch")
-require(catalog_binding.get("outputs") == [
-    "implementation_progress",
-    "implementation_self_assessment",
-    "tests_result",
-], "catalog binding outputs mismatch")
-catalog_path = catalog_binding.get("catalog_path")
-require(catalog_path, "catalog binding catalog_path missing")
-catalog_abs = Path(catalog_path)
-if not catalog_abs.is_absolute():
-    catalog_abs = root / catalog_abs
-require(catalog_abs.resolve(strict=False) == (root / "examples/agents/agents.yaml").resolve(strict=False), "catalog binding path mismatch")
-require(catalog_binding.get("catalog_sha256") == sha256_file(root / "examples/agents/agents.yaml"), "catalog binding hash mismatch")
-
-expected_agent_contracts = {
-    "implementation_progress": "implementation_progress",
-    "implementation_self_assessment": "implementation_self_assessment_v2",
-    "tests_result": "tests_result",
-}
-require(catalog_binding.get("contract_ids") == expected_agent_contracts, "catalog binding contract_ids mismatch")
-expected_contracts = {
-    **expected_agent_contracts,
-    "changed_files_manifest": "changed_files_manifest",
-}
-compiled = {item.get("name"): item for item in receipt.get("compiled_task_outputs") or []}
-require(set(compiled) == set(expected_contracts), "ACP compiled outputs must match production code_writer output set")
-for name, expected_contract in expected_contracts.items():
-    actual_contract = compiled[name].get("contract_id")
-    require(actual_contract == expected_contract, f"ACP output {name} contract_id expected {expected_contract!r}, got {actual_contract!r}")
-    require(compiled[name].get("required") is True, f"ACP output {name} must be required")
-
-repair = receipt.get("repair_metadata") or {}
-require(repair.get("completion_turn_attempted") is False, "ACP completion_turn_attempted must be false")
-require(repair.get("completion_repair_turn_count") == 0, "ACP completion_repair_turn_count must be 0")
-require(repair.get("generic_repair_turn_count") == 0, "ACP generic_repair_turn_count must be 0")
-require(repair.get("completion_repair_runtime_receipt_present") is False, "ACP completion repair runtime receipt must be absent")
-runtime_receipt = receipt.get("runtime_receipt") or {}
-require(runtime_receipt.get("status") == "completed", "ACP runtime receipt must be completed")
-
-require(extraction.get("completion_text_sha256") == hashlib.sha256(terminal_text.encode()).hexdigest(), "ACP terminal completion hash mismatch")
-require(extraction.get("completion_text_truncated") is False, "ACP completion text must not be truncated")
-require(extraction.get("extraction_input_truncated") is False, "ACP extraction input must not be truncated")
-require(extraction.get("raw_completion_has_non_json_prefix") is False, "ACP terminal completion must be strict CHAINWORKS_OUTPUT JSON with no prefix")
-try:
-    terminal_json = json.loads(terminal_text)
-except json.JSONDecodeError as exc:
-    fail(f"ACP terminal completion is not strict JSON: {exc}")
-require(set((terminal_json.get("CHAINWORKS_OUTPUT") or {}).keys()) == {
-    "implementation_progress",
-    "implementation_self_assessment",
-    "tests_result",
-}, "ACP CHAINWORKS_OUTPUT must contain exactly the Junie-authored outputs")
-require((extraction.get("parser_result") or {}).get("success") is True, "ACP extraction parser did not pass")
-
-rows = {row.get("output_name"): row for row in settled.get("declared_outputs") or []}
-require(set(rows) == set(expected_contracts), "settled outputs must match full production output set")
-require(settled.get("settlement_boundary") == "engine::executor::generate_changed_files_manifest_if_declared_then_settle_agent_outputs_from_discovery_decisions", "settled outputs must come from production executor settlement boundary")
-require(settled.get("materialization_owner") == "engine_executor", "settled outputs materialization_owner mismatch")
-require(settled.get("changed_files_manifest_status") == "available", "changed_files_manifest must be available for quality-gate evidence")
-require(settled.get("decisions"), "settled outputs must include production discovery decisions")
-for name in ["implementation_progress", "implementation_self_assessment", "tests_result"]:
-    row = rows[name]
-    require(row.get("settlement_decision") == "accepted", f"{name} settlement not accepted")
-    require(row.get("freshness") == "current_attempt", f"{name} not current_attempt")
-    require(row.get("source_kind") == "chainworks_output", f"{name} source_kind must be chainworks_output")
-    require(row.get("source_generation_owner") == "agent", f"{name} source_generation_owner must be agent")
-    require(row.get("contributes_to_junie_capability") is True, f"{name} must contribute to Junie capability")
-manifest = rows["changed_files_manifest"]
-require(manifest_row_is_valid_control_plane(manifest), "changed_files_manifest control-plane row mismatch")
-require(settled.get("all_required_outputs_accepted") is True, "not all required outputs accepted")
-require(settled.get("junie_capability_outputs_accepted") is True, "Junie capability outputs not accepted")
-
-require(mutation.get("verdict") == "passed", "mutation guard verdict must be passed")
-require(mutation.get("safety_violations") == [], "mutation guard has safety violations")
-require(mutation.get("canonicalized_allowed_roots_valid") is True, "allowed roots were not canonicalized/valid")
-post_summary = load_json(acp_root / "worktree-fingerprint-post.json").get("summary") or {}
-require(post_summary.get("current_attempt_changed_path_count") == 0, "post fingerprint has current-attempt repo changes")
-require(post_summary.get("preexisting_dirty_path_count") == 0, "post fingerprint has preexisting dirty work")
-
-if not index_path.exists() or not live_path.exists():
-    fail("missing evidence-index.json or live-gate-run.json")
-index = load_json(index_path)
-live = load_json(live_path)
-require(index.get("schema_version") == "p089_evidence_index_v1", "invalid evidence-index schema")
-require(live.get("schema_version") == "p089_live_gate_run_v1", "invalid live-gate-run schema")
-for field in ["native_phase_status", "acp_canary_status", "overall_status"]:
-    assert_status(index.get(field), f"evidence-index {field}")
-    require(index.get(field) == "passed", f"evidence-index {field} must be passed")
-require(live.get("exit_code") == 0, "live-gate-run exit_code must be 0")
-require(live.get("result") == "passed", "live-gate-run result must be passed")
-require(live.get("working_directory") == str(root), "live-gate-run working_directory mismatch")
-require(live.get("started_at"), "live-gate-run started_at missing")
-require(live.get("completed_at"), "live-gate-run completed_at missing")
-require(live.get("native_timeout_ms") == 120000, "live-gate-run native_timeout_ms mismatch")
-require(live.get("native_phase_status") == "passed", "live-gate-run native_phase_status must be passed")
-require(live.get("acp_canary_status") == "passed", "live-gate-run acp_canary_status must be passed")
-require(live.get("overall_status") == "passed", "live-gate-run overall_status must be passed")
-require(live.get("audited_git_sha") == index.get("audited_git_sha"), "audited git sha mismatch")
-require(index.get("live_gate_run", {}).get("path") == str(live_path.relative_to(root)), "live_gate_run path mismatch")
-assert_file_record(live_path, index.get("live_gate_run", {}))
-require(live.get("command") == "./scripts/test-gate.sh proposal-089", "live-gate-run command mismatch")
-live_env = live.get("environment") or {}
-require(live_env.get("CHAINWORKS_PROPOSAL_089_LIVE") == "1", "live-gate-run must prove live mode")
-require(live_env.get("recorded_env_names") == ["CHAINWORKS_JUNIE_ACP_BINARY"], "live-gate-run recorded_env_names mismatch")
-require(live_env.get("redacted_env") is True, "live-gate-run redacted_env must be true")
-log_record = live.get("log") or {}
-assert_file_record(root / log_record.get("path", ""), log_record)
-
-proof_index = index.get("proof_critical_files") or []
-proof_live = live.get("proof_critical_files") or []
-require(proof_index == proof_live, "proof_critical_files mismatch between index and live receipt")
-required_proof_paths = {
-    "scripts/test-gate.sh",
-    "scripts/proposal-089-refresh-evidence.py",
-    "control-plane/crates/acp/src/adapters/junie.rs",
-    "control-plane/crates/acp/src/transport.rs",
-    "control-plane/crates/engine/examples/p089_acp_live_canary.rs",
-    "control-plane/crates/engine/src/executor.rs",
-    "control-plane/crates/engine/src/worktree_fingerprint.rs",
-    "examples/agents/agents.yaml",
-}
-actual_proof_paths = {entry.get("path") for entry in proof_index}
-require(required_proof_paths.issubset(actual_proof_paths), f"proof-critical files missing {sorted(required_proof_paths - actual_proof_paths)}")
-for entry in proof_index:
-    assert_file_record(root / entry.get("path", ""), entry)
-
-for native_record in index.get("native_experiments") or []:
-    directory = root / native_record.get("directory", "")
-    for filename, record in (native_record.get("files") or {}).items():
-        assert_file_record(directory / filename, record)
-for filename, record in ((index.get("acp_canary") or {}).get("files") or {}).items():
-    assert_file_record(acp_root / filename, record)
-require((index.get("acp_canary") or {}).get("status") == "passed", "evidence-index acp_canary.status must be passed")
-require((index.get("acp_canary") or {}).get("safety_violations") == [], "evidence-index safety violations must be empty")
-negative_index = index.get("negative_fixtures") or {}
-require(negative_index.get("directory") == str((evidence / "negative").relative_to(root)), "negative fixture directory mismatch")
-for filename, record in (negative_index.get("files") or {}).items():
-    assert_file_record(evidence / "negative" / filename, record)
-validate_negative_fixtures()
-
-print("proposal-089 default evidence validation passed")
-PY
-    log "Proposal 089 gate passed"
+    log "Proposal 089 Junie canary is retired. See docs/evidence/junie-canary-archive.md for the original proof."
+    exit 2
     ;;
   proposal-089-temp-inventory|p089-temp-inventory)
     log "Proposal 089 temp-inventory gate: Managed Temporary Artifact Inventory smoke and contract fixture gate"
@@ -9474,12 +8803,9 @@ for alias_term in [
     if alias_term not in gate:
         fail(f"test-gate.sh missing P089 temp-inventory alias/list term {alias_term!r}")
 
-# (2) Verify aliases are distinct from the Junie canary gate.
-# The Junie canary gate uses proposal-089|p089 as its exact alias; the temp-inventory
-# gate must use a non-colliding alias (proposal-089-temp-inventory|p089-temp-inventory).
-junie_marker = "Proposal 089 Junie structured-output proof and ACP canary evidence gate"
-if junie_marker not in gate:
-    fail("Junie canary gate entry must still be present and distinct from temp-inventory gate")
+# (2) Verify inventory aliases are distinct from the retired Junie alias.
+if "  proposal-089|p089)\n" not in gate:
+    fail("retired Junie alias must remain distinct from the temp-inventory gate")
 
 # (3) Verify negative fixtures directory and all expected negative fixture files exist.
 neg_dir = root / "docs/evidence/rollout-contract/negative"
@@ -9602,43 +8928,10 @@ PY
     log "Proposal 089 temp-inventory gate passed"
     ;;
   proposal-090|p090)
-    log "Proposal 090 gate: Junie runtime-hardening evidence inventory"
+    log "Proposal 090 gate: completion-contract fixtures and Rust regressions"
     if [[ "${CHAINWORKS_PROPOSAL_090_LIVE:-0}" == "1" ]]; then
-      log "Proposal 090 live mode: running Junie refine-like code_writer canary"
-      rm -rf "$ROOT_DIR/.chainworks/tmp/p090-refine-like-canary-worktree" \
-        "$ROOT_DIR/docs/evidence/090/junie-runtime-hardening/refine-like-canary"
-      mkdir -p "$ROOT_DIR/.chainworks/tmp/p090-refine-like-canary-worktree" \
-        "$ROOT_DIR/docs/evidence/090/junie-runtime-hardening/refine-like-canary"
-      (
-        cd "$ROOT_DIR/control-plane"
-        CHAINWORKS_P090_STRICT_FINAL_PAYLOAD=1 \
-        CHAINWORKS_P090_JUNIE_PREFLIGHT_ENFORCE=1 \
-        CHAINWORKS_P090_STAGED_REPAIR_SETTLEMENT=1 \
-        P090_WORKTREE_ROOT="$ROOT_DIR/.chainworks/tmp/p090-refine-like-canary-worktree" \
-        P090_EVIDENCE_DIR="$ROOT_DIR/docs/evidence/090/junie-runtime-hardening/refine-like-canary" \
-        CARGO_TARGET_DIR=target/proposal-090-gate \
-        cargo run -p engine --example p090_junie_refine_like_live_canary
-      )
-      python3 - "$ROOT_DIR" <<'PY'
-import hashlib
-import json
-import sys
-from pathlib import Path
-
-root = Path(sys.argv[1])
-index_path = root / "docs/evidence/090/junie-runtime-hardening/evidence-index.json"
-canary_root = root / "docs/evidence/090/junie-runtime-hardening/refine-like-canary"
-index = json.loads(index_path.read_text())
-live = index.setdefault("long_running_refine_like_canary", {})
-files = live.setdefault("files", {})
-for filename, record in files.items():
-    path = canary_root / filename
-    if not path.exists():
-        raise SystemExit(f"proposal-090 live refresh: missing {path.relative_to(root)}")
-    record["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
-    record["size_bytes"] = path.stat().st_size
-index_path.write_text(json.dumps(index, indent=2, sort_keys=False) + "\n")
-PY
+      log "Proposal 090 live Junie canary is retired. See docs/evidence/junie-canary-archive.md for the original proof."
+      exit 2
     fi
     python3 - "$ROOT_DIR" <<'PY'
 import hashlib
@@ -9688,86 +8981,34 @@ def sha256_file(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 index = load_json(index_path)
-if index.get("schema_version") != "p090_junie_runtime_hardening_evidence_index_v1":
+if index.get("schema_version") != "p090_completion_fixture_index_v1":
     fail("invalid evidence-index schema_version")
 if index.get("proposal_id") != "090":
     fail("evidence-index proposal_id must be 090")
 if index.get("gate") != "./scripts/test-gate.sh proposal-090":
     fail("evidence-index gate must name ./scripts/test-gate.sh proposal-090")
 
-live = index.get("long_running_refine_like_canary") or fail("missing long_running_refine_like_canary evidence")
-if live.get("status") != "passed":
-    fail("long_running_refine_like_canary.status must be passed")
-if live.get("execution_path") != "BackgroundExecutor.process_next_item":
-    fail("long_running_refine_like_canary must prove BackgroundExecutor.process_next_item")
-live_files = live.get("files") or {}
-if "harness-result.json" not in live_files:
-    fail("long_running_refine_like_canary must hash harness-result.json")
-for filename, record in live_files.items():
-    path = root / "docs/evidence/090/junie-runtime-hardening/refine-like-canary" / filename
-    if not path.exists():
-        fail(f"missing live canary file {path.relative_to(root)}")
-    if record.get("sha256") != sha256_file(path):
-        fail(f"live canary file hash mismatch for {filename}")
-    if record.get("size_bytes") != path.stat().st_size:
-        fail(f"live canary size mismatch for {filename}")
-canary = load_json(root / "docs/evidence/090/junie-runtime-hardening/refine-like-canary/harness-result.json")
-if canary.get("schema_version") != "p090_refine_like_live_canary_v1":
-    fail("invalid P090 live canary schema_version")
-if canary.get("status") != "passed":
-    fail("P090 live canary did not pass")
-receipt = ((canary.get("receipt") or {}).get("receipt") or {})
-if receipt.get("provider") != "junie" or receipt.get("provider_runtime_family") != "junie_acp":
-    fail("P090 live canary must use Junie ACP")
-if receipt.get("completion_status") != "complete":
-    fail("P090 live canary receipt must complete")
-if receipt.get("completion_boundary_subtype") != "none":
-    fail("P090 live canary must not produce a failure subtype")
-if receipt.get("runtime_preflight_phase") != "passed":
-    fail("P090 live canary preflight must pass")
-if receipt.get("strict_final_payload_enabled") is not True:
-    fail("P090 live canary must run with strict final payload enabled")
-preflight = json.loads(receipt.get("runtime_tool_path_preflight_json") or "{}")
-if preflight.get("provider_launched") is not True or preflight.get("enforcement_enabled") is not True:
-    fail("P090 live canary must enforce preflight before provider launch")
-if preflight.get("attempt_count") is None or not preflight.get("lifecycle_phases"):
-    fail("P090 live canary must persist preflight attempt count and lifecycle phases")
-coverage = canary.get("coverage") or {}
-if coverage.get("live_canary_scope") != "junie_hardened_happy_path":
-    fail("P090 live canary must explicitly declare its hardened happy-path scope")
-if coverage.get("staged_repair_exercised") is not False:
-    fail("P090 live canary must not imply staged repair coverage unless a repair turn ran")
 staged_proof = index.get("staged_repair_proof") or {}
-if staged_proof.get("proof_type") != "focused_runtime_and_startup_recovery_tests":
-    fail("P090 staged repair proof must be separated from the live happy-path canary")
+if staged_proof.get("proof_type") != "admission_disjointness_and_startup_recovery_tests":
+    fail("P090 staged repair proof must name admission disjointness and historical recovery tests")
 required_staged_tests = {
-    "executor::tests::proposal_090_repair_materializes_valid_outputs_without_overwriting_malformed_sibling",
-    "executor::tests::proposal_090_committed_repair_rows_publish_only_accepted_active_artifacts",
+    "executor::tests::proposal_090_staged_producer_is_disjoint_from_repair_admission",
     "integration::proposal_090_startup_repair_publishes_recovered_committed_active_pointer",
 }
 if not required_staged_tests.issubset(set(staged_proof.get("tests") or [])):
-    fail("P090 staged repair proof is missing focused normal/recovery tests")
-required_outputs = {"implementation_progress", "implementation_self_assessment", "tests_result"}
-output_files = {row.get("output_name"): row for row in canary.get("output_files") or []}
-missing_outputs = [name for name in required_outputs if not (output_files.get(name) or {}).get("exists")]
-if missing_outputs:
-    fail(f"P090 live canary missing output files: {missing_outputs}")
-decisions = {
-    row.get("output_name"): row
-    for row in (canary.get("receipt") or {}).get("output_decisions") or []
+    fail("P090 staged repair proof is missing current admission/recovery tests")
+
+retired_proof = index.get("retired_junie_producer_proof") or {}
+required_retired_tests = {
+    "manager::tests::retired_providers_cannot_start_even_when_adapters_are_registered",
+    "manager::tests::retired_reuse_request_preserves_identity_errors_and_live_claude_session",
+    "integration::legacy_queued_junie_preserves_startup_error_receipt_in_db_and_file",
+    "proposal_088_persistence::proposal_090_historical_failure_envelopes_remain_readable",
 }
-for name in required_outputs:
-    decision = decisions.get(name) or {}
-    if decision.get("validation_status") != "passed":
-        fail(f"P090 live canary output {name} did not validate")
-settlement_rows = {
-    row.get("output_name"): row
-    for row in (canary.get("receipt") or {}).get("settlement_rows") or []
-}
-for name in required_outputs:
-    row = settlement_rows.get(name) or {}
-    if row.get("decision") != "accepted" or row.get("materialization_state") != "committed":
-        fail(f"P090 live canary output {name} did not settle fresh")
+if retired_proof.get("scope") != "retired_provider_rejected_before_provider_io":
+    fail("P090 retired producer proof must identify the ACP provider boundary")
+if not required_retired_tests.issubset(set(retired_proof.get("tests") or [])):
+    fail("P090 retired producer proof is missing admission/startup/readback tests")
 
 contract = index.get("public_subtype_contract") or {}
 if contract.get("scope") != "provider_neutral_wrapper":
@@ -9872,52 +9113,13 @@ for row in valid_envelope_fixtures:
             fail(f"{fixture_class}: repair failure envelope must include repair_attempt")
     if envelope.get("source") != "engine_synthesized":
         fail(f"{fixture_class}: valid failure envelope source must be engine_synthesized")
-    if "proposal_090_engine_owned_failure_envelope_sections_are_versioned_json" not in (row.get("executable_test") or ""):
-        fail(f"{fixture_class}: valid envelope fixture must name executable test")
-
-preflight_capacity = index.get("preflight_capacity_proof") or {}
-if preflight_capacity.get("provider_capacity_counts_after_provider_launched") is not True:
-    fail("preflight capacity proof must assert provider capacity starts after launch")
-if preflight_capacity.get("preflight_running_provider_launched_false_excluded_from_provider_capacity") is not True:
-    fail("preflight capacity proof must exclude preflight_running/provider_launched=false")
-if preflight_capacity.get("provider_cap_one_atomic_after_preflight") is not True:
-    fail("preflight capacity proof must assert provider cap=1 atomic launch lease")
-if preflight_capacity.get("launch_lease_persisted_before_provider_spawn") is not True:
-    fail("preflight capacity proof must assert launch lease is persisted before provider spawn")
-if "proposal_090_junie_preflight_running_does_not_consume_provider_capacity_until_launch" not in (
-    preflight_capacity.get("executable_test") or ""
-):
-    fail("preflight capacity proof must name executable focused test")
-if "proposal_090_junie_provider_launch_lease_is_atomic_after_preflight" not in (
-    preflight_capacity.get("launch_lease_executable_test") or ""
-):
-    fail("preflight capacity proof must name provider launch lease test")
-
-preflight_lifecycle = index.get("preflight_lifecycle_proof") or {}
-if preflight_lifecycle.get("diagnostic_mode_runs_preflight_when_enforce_false") is not True:
-    fail("preflight lifecycle proof must assert diagnostic mode runs real preflight")
-if preflight_lifecycle.get("runtime_home_cache_remediation_attempt_count") != 2:
-    fail("preflight lifecycle proof must assert one runtime-home/cache remediation retry")
-if preflight_lifecycle.get("preflight_remediating_is_durable_runtime_fact") is not True:
-    fail("preflight lifecycle proof must assert durable preflight_remediating facts")
-if preflight_lifecycle.get("nonnull_envelope_readback_asserted") is not True:
-    fail("preflight lifecycle proof must assert non-null envelope readback")
-required_lifecycle_tests = [
-    ("diagnostic_mode_executable_test", "proposal_090_tool_path_preflight_runs_in_diagnostic_mode_when_enforce_is_off"),
-    ("runtime_cache_remediation_executable_test", "proposal_090_tool_path_preflight_remediates_missing_runtime_cache_once"),
-    ("durable_remediating_phase_executable_test", "proposal_090_runtime_cache_remediation_persists_intermediate_preflight_phase"),
-]
-for field, expected in required_lifecycle_tests:
-    if expected not in (preflight_lifecycle.get(field) or ""):
-        fail(f"preflight lifecycle proof missing executable test {expected}")
-readback_tests = set(preflight_lifecycle.get("nonnull_envelope_readback_tests") or [])
-for expected in [
-    "graphql-server::proposal_088_graphql_exposes_code_writer_completion_receipts_by_run_and_execution",
-    "mcp-server::proposal_088_mcp_runs_get_and_list_expose_implementation_completion",
-    "mcp-server::proposal_088_mcp_report_exposes_code_writer_completion_receipts",
-]:
-    if expected not in readback_tests:
-        fail(f"preflight lifecycle proof missing readback test {expected}")
+    expected_test = (
+        "proposal_088_persistence::proposal_090_historical_failure_envelopes_remain_readable"
+        if fixture_class == "valid_code_writer_repair_failure_v1"
+        else "executor::tests::proposal_090_engine_owned_failure_envelope_sections_are_versioned_json"
+    )
+    if row.get("executable_test") != expected_test:
+        fail(f"{fixture_class}: valid envelope fixture must name its current executable test")
 
 stable_text_parts = []
 for doc_path in stable_doc_paths:
@@ -9931,13 +9133,8 @@ required_terms = [
     "provider-neutral subtype wrapper",
     "code_writer_output_settlement_rows",
     "runtime_preflight_phase",
-    "provider capacity accounting starts only after preflight passes",
     "code_writer_engine_failure.v1",
     "code_writer_repair_failure.v1",
-    "CHAINWORKS_P090_STRICT_FINAL_PAYLOAD",
-    "CHAINWORKS_P090_JUNIE_PREFLIGHT_ENFORCE",
-    "CHAINWORKS_P090_STAGED_REPAIR_SETTLEMENT",
-    "CHAINWORKS_P090_DISABLE_STAGED_REPAIR_SETTLEMENT",
     "receipt_id TEXT NOT NULL REFERENCES code_writer_completion_receipts",
     "./scripts/test-gate.sh proposal-090",
 ]
@@ -9946,19 +9143,21 @@ for term in required_terms:
         fail(f"stable reference docs missing required term {term!r}")
 
 gates_text = gates_doc.read_text()
-for term in ["proposal-090", "p090", "Junie runtime-hardening evidence inventory"]:
+for term in ["proposal-090", "p090", "Completion-contract fixture and Rust regression gate"]:
     if term not in gates_text:
         fail(f"docs/reference/test-gates.md missing {term!r}")
 
-print("proposal-090 evidence inventory validation passed")
+print("proposal-090 completion fixture validation passed")
 PY
     (
       cd "$ROOT_DIR/control-plane"
       CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p db proposal_090_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp proposal_090_ -- --nocapture
+      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib transport::tests::proposal_089_completion_capture_uses_assistant_text_chunks_not_tool_or_thought_chunks -- --exact --nocapture
+      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib transport::tests::proposal_090_provider_authored_failure_envelope_is_not_extracted_as_output -- --exact --nocapture
+      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib manager::tests::retired_providers_cannot_start_even_when_adapters_are_registered -- --exact --nocapture
+      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib manager::tests::retired_reuse_request_preserves_identity_errors_and_live_claude_session -- --exact --nocapture
       CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p engine proposal_090_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p engine --test proposal_058_claim_start proposal_090_junie_preflight_running_does_not_consume_provider_capacity_until_launch -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p engine proposal_090_junie_provider_launch_lease_is_atomic_after_preflight -- --nocapture
+      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p engine --test integration legacy_queued_junie_preserves_startup_error_receipt_in_db_and_file -- --exact --nocapture
       CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p graphql-server --test proposal_088_code_writer_completion_readback -- --nocapture
       CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p mcp-server --test proposal_088_code_writer_completion_readback -- --nocapture
     )
@@ -10162,7 +9361,7 @@ for term in [
     "GraphQL, MCP, and report readback schema placement",
     "retired proposal document is not the source of operational truth",
     "proposal-090|p090",
-    "retained Junie runtime-hardening",
+    "retained completion-contract",
 ]:
     if term not in gates_text:
         fail(f"docs/reference/test-gates.md missing {term!r}")
@@ -10195,6 +9394,7 @@ PY
     ;;
   proposal-083|p083)
     log "Execution-truth retained gate: proposal-083|p083 alias validates migrations, repos, metrics, engine, and rollback-disposition"
+    materialize_historical_migrations
     python3 - "$ROOT_DIR" <<'PY'
 import re
 import sys
@@ -10707,8 +9907,10 @@ PY
     ;;
   proposal-086|p086|p086-continuation-preflight)
     log "Proposal 086 Phase 0 preflight: migration shape, MCP/artifact schemas, and Rust unit tests"
+    materialize_historical_migrations
     python3 - "$ROOT_DIR" <<'PY'
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -10863,10 +10065,18 @@ for needle in [
 # must retain the canonical P086 mode-reset prompt contract.
 executor_rs = root / "control-plane/crates/engine/src/executor.rs"
 executor_text = executor_rs.read_text()
-if ".start_session(acp::ExecutionRequest" in executor_text:
+worker_text = executor_text.partition("async fn run_continuation_worker(")[2].partition(
+    "async fn run_generated_state_housekeeping_loop("
+)[0]
+if not worker_text:
+    fail("P086 continuation worker source missing")
+if ".start_session(" in worker_text:
     fail("P086 worker must not call ACP start_session for live-handle continuation")
-if ".execute(acp::ExecutionRequest" not in executor_text:
-    fail("P086 worker must call ACP execute with reuse_existing_session=true")
+for mode, keep_session_alive in [("LivePrompt", "true"), ("ResurrectedPrompt", "false")]:
+    if f'RequestMode::{mode} => ("continuation", {keep_session_alive}, true)' not in worker_text:
+        fail(f"P086 {mode} must configure reuse_existing_session=true")
+    if not re.search(rf"\.execute\(build_request\(\s*RequestMode::{mode},", worker_text):
+        fail(f"P086 {mode} must use ACP execute with the continuation request")
 for needle in [
     "# P086 Continuation Mode Reset",
     "This is not a retry",
@@ -11725,6 +10935,7 @@ PY
     ;;
   proposal-087|p087)
     log "Proposal 087 gate: read-path liveness and storage tiering"
+    materialize_historical_migrations
     python3 - <<'PY'
 from pathlib import Path
 import sys
@@ -12217,9 +11428,10 @@ PY
       fi
     }
     trap p082_emit_interrupted_gate_results EXIT
+    python3 "$ROOT_DIR/scripts/materialize-p082-fixture.py"
     # Run the static fixture/matrix contract checks before the focused Rust
     # suites so missing or malformed rollout evidence fails the active gate.
-    python3 - <<'PY'
+    python3 - "$(engine_integration_source_paths)" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -12754,13 +11966,12 @@ if "set_readback_startup_repair" not in cancellation_content or "P082-R14" not i
 if "list_unresolved_for_run(pool" not in cancellation_content or "update_cancellation_settlement_log" not in cancellation_content:
     print("FAILED: cancellation finalization must hold while unresolved side effects exist")
     sys.exit(1)
-integration_test_file = root / "control-plane/crates/engine/tests/integration.rs"
-integration_test_content = integration_test_file.read_text() if integration_test_file.exists() else ""
+engine_integration_content = "\n".join(Path(path).read_text() for path in sys.argv[1].splitlines())
 for required_test in [
     "p082_cancel_run_with_unresolved_side_effect_stays_cancelling_until_reconciled",
     "p082_r14_begin_settlement_persists_startup_repair_summary",
 ]:
-    if required_test not in integration_test_content:
+    if required_test not in engine_integration_content:
         print(f"FAILED: engine integration test file missing P082 production proof test: {required_test}")
         sys.exit(1)
 
@@ -12798,9 +12009,7 @@ if '"P082-R05" => Some(&[SOURCE_KEY_WORK_ITEMS_STARTUP_RECOVERY])' not in rm_con
 # in the engine test files (unit or integration). The approved gate contract requires
 # row-by-row proof for every scenario in the matrix.
 engine_unit_test_file = root / "control-plane/crates/engine/tests/proposal_082_recovery_retry_matrix.rs"
-engine_integration_test_file = root / "control-plane/crates/engine/tests/integration.rs"
 engine_unit_content = engine_unit_test_file.read_text() if engine_unit_test_file.exists() else ""
-engine_integration_content = engine_integration_test_file.read_text() if engine_integration_test_file.exists() else ""
 engine_combined = engine_unit_content + engine_integration_content
 for n in range(1, 18):
     scenario_prefix = f"p082_r{n:02d}_"
@@ -13061,7 +12270,7 @@ PY
     ;;
   proposal-094|p094)
     log "Proposal 094 gate: workflow-owned blocker-boundary contract/readback"
-    python3 - "$ROOT_DIR" <<'PY'
+    python3 - "$ROOT_DIR" "$(engine_integration_source_paths)" <<'PY'
 import pathlib
 import re
 import sys
@@ -13087,7 +12296,7 @@ db_tests = (root / "control-plane/crates/db/tests/proposal_057_contracts.rs").re
 domain_tests = (root / "control-plane/crates/domain/tests/proposal_057_contracts.rs").read_text()
 engine_unit = (root / "control-plane/crates/engine/src/quality_gate_boundary.rs").read_text()
 engine_orchestrator = (root / "control-plane/crates/engine/src/orchestrator.rs").read_text()
-engine_tests = (root / "control-plane/crates/engine/tests/integration.rs").read_text()
+engine_tests = "\n".join(pathlib.Path(path).read_text() for path in sys.argv[2].splitlines())
 workflow_tests = (root / "control-plane/crates/workflow/tests/integration.rs").read_text()
 mcp_tests = (root / "control-plane/crates/mcp-server/tests/proposal_057_contracts.rs").read_text()
 graphql_tests = (root / "control-plane/crates/graphql-server/tests/proposal_057_contracts.rs").read_text()

@@ -9,8 +9,28 @@
 //! artifact discovery mechanism to be exercised.
 
 #[cfg(unix)]
+#[path = "support/xcode_bridge_pool.rs"]
+mod bridge_pool;
+
+#[cfg(unix)]
 mod fixture {
     use std::os::unix::fs::PermissionsExt;
+
+    // These helpers run inside the generated Python subprocess. Keep each fixture's
+    // protocol messages, side effects, and exit behavior in its scenario.
+    const ACP_PREAMBLE: &str = include_str!("fixtures/protocol.py");
+
+    fn write_script(script: std::path::PathBuf, code: impl AsRef<str>) -> String {
+        std::fs::write(&script, code.as_ref()).unwrap();
+        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).unwrap();
+        script.to_string_lossy().into_owned()
+    }
+
+    fn write_acp_script(script: std::path::PathBuf, body: impl AsRef<str>) -> String {
+        write_script(script, [ACP_PREAMBLE, body.as_ref()].concat())
+    }
 
     /// Write a fixture ACP server script that:
     /// 1. Completes the ACP handshake (initialize → session/new → session/prompt)
@@ -20,44 +40,17 @@ mod fixture {
     /// 5. Reads (and ignores) `session/close`, then exits 0
     pub fn create_success_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_success.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize(serverInfo={"name": "test-fixture", "version": "0.0.1"})
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-# Phase 1: initialize
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"],
-      "result": {"protocolVersion": 1, "serverInfo": {"name": "test-fixture", "version": "0.0.1"}}})
-
-# Phase 2: session/new  — capture cwd for artifact creation
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "fixture-session-success"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
 # Phase 3: session/prompt — create artifact then respond
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 artifact_path = os.path.join(cwd, "result.json")
 try:
@@ -70,22 +63,13 @@ except OSError as e:
 send({"jsonrpc": "2.0", "method": "session/update",
       "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": "Done."}}})
 
-# Terminal response
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 
-# Phase 4: session/close (best-effort read)
-try:
-    recv()
-except Exception:
-    pass
+read_trailing_message()
 
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server that emits prompt progress, waits briefly,
@@ -93,41 +77,16 @@ sys.exit(0)
     /// this to prove live prompt activity is observable before settlement.
     pub fn create_delayed_prompt_progress_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_delayed_prompt_progress.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os, time
+        let code = r#"import os, time
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize(serverInfo={"name": "progress-fixture", "version": "0.0.1"})
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"],
-      "result": {"protocolVersion": 1, "serverInfo": {"name": "progress-fixture", "version": "0.0.1"}}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "fixture-session-delayed-progress"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 send({"jsonrpc": "2.0", "method": "session/update",
       "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": "working..."}}})
@@ -136,20 +95,13 @@ time.sleep(2.0)
 artifact_path = os.path.join(cwd, "result.json")
 with open(artifact_path, "w") as f:
     f.write('{"ok": true}\n')
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 
-try:
-    recv()
-except Exception:
-    pass
+read_trailing_message()
 
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     pub fn create_set_mode_script(
@@ -158,135 +110,52 @@ sys.exit(0)
     ) -> String {
         let script = tmpdir.join("acp_set_mode.py");
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, pathlib
+            r#"import pathlib
 
 observed_mode_path = pathlib.Path({observed_mode_path:?})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+recv = recv_strict
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    return json.loads(stripped)
+initialize()
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": 1}}}})
-
-msg = recv()
-if msg is None or msg.get("method") != "session/new":
-    sys.exit(1)
 session_id = "fixture-session-set-mode"
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+open_session(session_id, "session/new")
 
-msg = recv()
-if msg is None or msg.get("method") != "session/set_mode":
-    sys.exit(1)
+msg = require("session/set_mode")
 observed_mode_path.write_text(msg.get("params", {{}}).get("modeId", ""))
 send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{}}}})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/prompt":
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+msg = require("session/prompt")
+finish_prompt(msg, session_id)
 
 recv()
 sys.exit(0)
 "#,
             observed_mode_path = observed_mode_path.to_string_lossy().to_string(),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     pub fn create_reject_required_config_option_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_reject_required_config.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize(serverInfo={"name": "required-config-fixture", "version": "0.0.1"})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"],
-      "result": {"protocolVersion": 1, "serverInfo": {"name": "required-config-fixture", "version": "0.0.1"}}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-required-config"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None or msg.get("method") != "session/set_config_option":
-    sys.exit(1)
+msg = require("session/set_config_option")
 send({"jsonrpc": "2.0", "id": msg["id"],
       "error": {"code": -32000, "message": "model unavailable"}})
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     pub fn create_model_config_alias_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_model_config_alias.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize(serverInfo={"name": "model-config-fixture", "version": "0.0.1"})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"],
-      "result": {"protocolVersion": 1, "serverInfo": {"name": "model-config-fixture", "version": "0.0.1"}}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 session_id = "fixture-session-model-config"
 send({"jsonrpc": "2.0", "id": msg["id"],
       "result": {
@@ -300,9 +169,7 @@ send({"jsonrpc": "2.0", "id": msg["id"],
           ]
       }})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/set_config_option":
-    sys.exit(1)
+msg = require("session/set_config_option")
 params = msg.get("params", {})
 if params.get("configId") != "model" or params.get("value") != "default":
     send({"jsonrpc": "2.0", "id": msg["id"],
@@ -311,11 +178,7 @@ if params.get("configId") != "model" or params.get("value") != "default":
 send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     pub fn create_exact_best_effort_config_script(
@@ -329,26 +192,19 @@ sys.exit(0)
             "acp_exact_config_applied.py"
         });
         let code = format!(
-            r#"#!/usr/bin/env python3
-import json, pathlib, sys
+            r#"import pathlib
 
 observed_path = pathlib.Path({observed_path:?})
 rejection_code = {rejection_code}
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
 
 def recv():
     line = sys.stdin.readline()
     return json.loads(line) if line else None
 
 msg = recv()
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": 1}}}})
+reply(msg, {{"protocolVersion": 1}})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/new":
-    sys.exit(1)
+msg = require("session/new")
 model = msg.get("params", {{}}).get("model")
 session_id = "fixture-session-exact-config"
 send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{
@@ -363,9 +219,7 @@ send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{
     }}]
 }}}})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/set_config_option":
-    sys.exit(1)
+msg = require("session/set_config_option")
 params = msg.get("params", {{}})
 observed_path.write_text(json.dumps({{"model": model, "config": params}}))
 if rejection_code is not None:
@@ -373,10 +227,8 @@ if rejection_code is not None:
 else:
     send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{}}}})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/prompt":
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+msg = require("session/prompt")
+finish_prompt(msg, session_id)
 recv()
 sys.exit(0)
 "#,
@@ -385,11 +237,7 @@ sys.exit(0)
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "None".to_string()),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     pub fn create_config_wire_recorder_script(
@@ -398,35 +246,26 @@ sys.exit(0)
     ) -> String {
         let script = tmpdir.join("acp_config_wire_recorder.py");
         let code = format!(
-            r#"#!/usr/bin/env python3
-import json, pathlib, sys
+            r#"import pathlib
 
 observed_path = pathlib.Path({observed_path:?})
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
 
 def recv():
     line = sys.stdin.readline()
     return json.loads(line) if line else None
 
 msg = recv()
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": 1}}}})
+reply(msg, {{"protocolVersion": 1}})
 
-msg = recv()
-if msg is None or msg.get("method") != "session/new":
-    sys.exit(1)
+msg = require("session/new")
 model = msg.get("params", {{}}).get("model")
 session_id = "fixture-session-config-wire-recorder"
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+reply(msg, {{"sessionId": session_id}})
 
 configs = []
 prompt_count = 0
 while True:
-    msg = recv()
-    if msg is None:
-        sys.exit(1)
+    msg = require()
     method = msg.get("method")
     if method == "session/set_config_option":
         configs.append(msg.get("params", {{}}))
@@ -448,66 +287,26 @@ while True:
 "#,
             observed_path = observed_path.to_string_lossy(),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&script, permissions).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that completes the handshake but
     /// returns a JSON-RPC error for `session/prompt`, triggering `AgentStatus::Failed`.
     pub fn create_fail_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_fail.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize(mcpCapabilities={"http": True})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-# Phase 1: initialize
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {
-    "protocolVersion": 1,
-    "mcpCapabilities": {"http": True}
-}})
-
-# Phase 2: session/new
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-fail"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
 # Phase 3: session/prompt — return error response
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 send({"jsonrpc": "2.0", "id": msg["id"],
       "error": {"code": -32000, "message": "Agent execution failed (fixture)"}})
 
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that completes session/new, then
@@ -563,11 +362,7 @@ if close_msg and close_msg.get("method") == "session/close":
         f.write("closed\n")
 "#
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_script(script, code)
     }
 
     /// Write a fixture ACP server that enters `session/prompt` and waits for
@@ -632,11 +427,7 @@ while True:
 sys.exit(0)
 "#
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_script(script, code)
     }
 
     /// Write a fixture ACP server whose parent exits during `session/prompt`
@@ -695,11 +486,7 @@ if pid == 0:
 os._exit(42)
 "#
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_script(script, code)
     }
 
     /// Write a fixture ACP server whose parent exits before responding to
@@ -743,112 +530,48 @@ if pid == 0:
 os._exit(42)
 "#
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_script(script, code)
     }
 
     /// Write a fixture ACP server script that overwrites a pre-existing
     /// canonical output file instead of creating a brand-new one.
     pub fn create_overwrite_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_overwrite.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize()
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "fixture-session-overwrite"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 artifact_path = os.path.join(cwd, "canonical.json")
 with open(artifact_path, "w") as f:
     f.write('{"overwritten": true}\n')
 
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that leaves an existing declared
     /// output untouched during `session/prompt`.
     pub fn create_noop_prompt_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_noop_prompt.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-noop"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+msg = require()
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that creates one file during
@@ -861,94 +584,40 @@ sys.exit(0)
         let script = tmpdir.join("acp_initialize_artifact.py");
         let initialize_artifact = initialize_artifact.to_string_lossy();
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, os
+            r#"import os
 
 INITIALIZE_ARTIFACT = {initialize_artifact:?}
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 with open(INITIALIZE_ARTIFACT, "w") as f:
     f.write('{{"phase": "initialize"}}\n')
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": 1}}}})
+reply(msg, {{"protocolVersion": 1}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {{}}).get("cwd", "/tmp")
 session_id = "fixture-session-initialize-artifact"
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+reply(msg, {{"sessionId": session_id}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 with open(os.path.join(cwd, "prompt_created.json"), "w") as f:
     f.write('{{"phase": "prompt"}}\n')
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that emits a CHAINWORKS_OUTPUT
     /// envelope over `session/update` without writing any filesystem artifact.
     pub fn create_envelope_only_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_envelope_only.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-envelope"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 send({
     "jsonrpc": "2.0",
@@ -968,53 +637,22 @@ send({
     }
 })
 
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that emits a CHAINWORKS_OUTPUT
     /// envelope only in the terminal session/prompt result output field.
     pub fn create_terminal_output_envelope_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_terminal_output_envelope.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-terminal-output-envelope"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 send({
     "jsonrpc": "2.0",
@@ -1032,11 +670,7 @@ send({
 })
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that emits P084-like required
@@ -1044,39 +678,12 @@ sys.exit(0)
     /// output field.
     pub fn create_p084_like_stringified_terminal_output_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_p084_like_stringified_terminal_output.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-p084-like-stringified-output"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 payload = {
     "CHAINWORKS_OUTPUT": {
@@ -1120,50 +727,19 @@ send({
 })
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that emits a JSON-object
     /// CHAINWORKS_OUTPUT envelope over `session/update`.
     pub fn create_json_object_envelope_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_json_object_envelope.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-json-envelope"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 payload = {
     "CHAINWORKS_OUTPUT": {
@@ -1182,14 +758,10 @@ send({
     }
 })
 
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a Codex-like fixture that records a native session-store
@@ -1197,41 +769,17 @@ sys.exit(0)
     /// sending a terminal ACP session/prompt response.
     pub fn create_codex_task_complete_without_terminal_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_codex_task_complete_without_terminal.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 from pathlib import Path
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize()
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "codex-fixture-session-store-terminal"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 target_path = os.path.join(cwd, "audit", "proposal-vs-implementation.json")
 payload = {
@@ -1258,11 +806,7 @@ session_path.write_text(json.dumps(session_line) + "\n")
 
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a Codex-like fixture that returns a generic JSON-RPC prompt
@@ -1270,40 +814,15 @@ sys.exit(0)
     /// Codex session store.
     pub fn create_codex_credits_exhausted_prompt_error_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_codex_credits_exhausted_prompt_error.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 from pathlib import Path
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize()
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "codex-fixture-credits-exhausted"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 session_line = {
     "timestamp": "2026-06-15T08:00:00.000Z",
@@ -1328,162 +847,67 @@ send({"jsonrpc": "2.0", "id": msg["id"],
       "error": {"code": -32603, "message": "Internal error"}})
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that keeps a single session alive
     /// across two prompt turns and exits only after `session/close`.
     pub fn create_reuse_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_reuse.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize()
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "fixture-session-reuse"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-with open(os.path.join(cwd, "first.json"), "w") as f:
-    f.write('{"turn": 1}\n')
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+for turn, name in enumerate(("first.json", "second.json"), 1):
+    msg = require()
+    with open(os.path.join(cwd, name), "w") as f:
+        f.write(f'{{"turn": {turn}}}\n')
+    finish_prompt(msg, session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-with open(os.path.join(cwd, "second.json"), "w") as f:
-    f.write('{"turn": 2}\n')
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
-
-msg = recv()
-if msg is None or msg.get("method") != "session/close":
-    sys.exit(1)
+msg = require("session/close")
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that exits cleanly after the first
     /// prompt even though the manager was asked to keep the session alive.
     pub fn create_exits_after_first_prompt_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_exits_after_first_prompt.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json, os
+        let code = r#"import os
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+initialize()
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 cwd = msg.get("params", {}).get("cwd", "/tmp")
 session_id = "fixture-session-exits-after-first-prompt"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+reply(msg, {"sessionId": session_id})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 with open(os.path.join(cwd, "first.json"), "w") as f:
     f.write('{"turn": 1}\n')
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture ACP server script that emits provider usage telemetry
     /// over a session/update notification before completing the prompt.
     pub fn create_usage_script(tmpdir: &std::path::Path) -> String {
         let script = tmpdir.join("acp_usage.py");
-        let code = r#"#!/usr/bin/env python3
-import sys, json
+        let code = r#"initialize()
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
 session_id = "fixture-session-usage"
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": session_id}})
+open_session(session_id)
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 
 send({
     "jsonrpc": "2.0",
@@ -1502,14 +926,10 @@ send({
     }
 })
 
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": session_id}})
+finish_prompt(msg, session_id)
 sys.exit(0)
 "#;
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture that supports only the ACP initialize probe. It records
@@ -1526,14 +946,9 @@ sys.exit(0)
             "probe-stdio-count.txt"
         });
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, pathlib
+            r#"import pathlib
 
 marker = pathlib.Path({marker:?})
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
 
 line = sys.stdin.readline()
 if not line:
@@ -1541,15 +956,11 @@ if not line:
 msg = json.loads(line)
 with marker.open("a") as f:
     f.write("initialize\n")
-send({{
-    "jsonrpc": "2.0",
-    "id": msg["id"],
-    "result": {{
+reply(msg, {{
         "protocolVersion": 1,
         "serverInfo": {{"name": "probe-fixture", "version": "0.0.1"}},
         "mcpCapabilities": {{"http": {http_mcp}}}
-    }}
-}})
+    }})
 
 for _ in sys.stdin:
     pass
@@ -1558,11 +969,7 @@ sys.exit(0)
             marker = marker.to_string_lossy(),
             http_mcp = if http_mcp { "True" } else { "False" },
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Write a fixture that advertises HTTP MCP during the probe process, then
@@ -1574,63 +981,31 @@ sys.exit(0)
     ) -> String {
         let script = tmpdir.join("acp_broker_attach.py");
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, pathlib
+            r#"import pathlib
 
 capture_path = pathlib.Path({capture_path:?})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+recv = recv_strict
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    return json.loads(stripped)
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{
-    "jsonrpc": "2.0",
-    "id": msg["id"],
-    "result": {{
-        "protocolVersion": 1,
-        "serverInfo": {{"name": "broker-attach-fixture", "version": "0.0.1"}},
-        "mcpCapabilities": {{"http": True}}
-    }}
-}})
+initialize(serverInfo={{"name": "broker-attach-fixture", "version": "0.0.1"}}, mcpCapabilities={{"http": True}})
 
 msg = recv()
 if msg is None:
     sys.exit(0)
 capture_path.write_text(json.dumps(msg.get("params", {{}})))
 session_id = "fixture-session-broker-attach"
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+reply(msg, {{"sessionId": session_id}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+msg = require()
+finish_prompt(msg, session_id)
 
-try:
-    recv()
-except Exception:
-    pass
+read_trailing_message()
 
 sys.exit(0)
 "#,
             capture_path = capture_path.to_string_lossy(),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Like `create_broker_attach_session_script`, but fails the real
@@ -1642,37 +1017,14 @@ sys.exit(0)
     ) -> String {
         let script = tmpdir.join("acp_broker_attach_requires_warmup.py");
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, pathlib
+            r#"import pathlib
 
 capture_path = pathlib.Path({capture_path:?})
 warmup_marker_path = pathlib.Path({warmup_marker_path:?})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+recv = recv_strict
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    return json.loads(stripped)
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{
-    "jsonrpc": "2.0",
-    "id": msg["id"],
-    "result": {{
-        "protocolVersion": 1,
-        "serverInfo": {{"name": "broker-attach-warmup-fixture", "version": "0.0.1"}},
-        "mcpCapabilities": {{"http": True}}
-    }}
-}})
+initialize(serverInfo={{"name": "broker-attach-warmup-fixture", "version": "0.0.1"}}, mcpCapabilities={{"http": True}})
 
 msg = recv()
 if msg is None:
@@ -1682,28 +1034,19 @@ if not warmup_marker_path.exists():
     sys.exit(2)
 capture_path.write_text(json.dumps(msg.get("params", {{}})))
 session_id = "fixture-session-broker-attach-warmup"
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+reply(msg, {{"sessionId": session_id}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+msg = require()
+finish_prompt(msg, session_id)
 
-try:
-    recv()
-except Exception:
-    pass
+read_trailing_message()
 
 sys.exit(0)
 "#,
             capture_path = capture_path.to_string_lossy(),
             warmup_marker_path = warmup_marker_path.to_string_lossy(),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 
     /// Like `create_broker_attach_session_script`, but keeps the session
@@ -1716,48 +1059,21 @@ sys.exit(0)
     ) -> String {
         let script = tmpdir.join("acp_broker_attach_blocking_close.py");
         let code = format!(
-            r#"#!/usr/bin/env python3
-import sys, json, pathlib, time
+            r#"import pathlib, time
 
 close_seen_path = pathlib.Path({close_seen_path:?})
 allow_close_path = pathlib.Path({allow_close_path:?})
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+recv = recv_strict
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    stripped = line.strip()
-    if not stripped:
-        return None
-    return json.loads(stripped)
+initialize(serverInfo={{"name": "broker-attach-blocking-close", "version": "0.0.1"}}, mcpCapabilities={{"http": True}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{
-    "jsonrpc": "2.0",
-    "id": msg["id"],
-    "result": {{
-        "protocolVersion": 1,
-        "serverInfo": {{"name": "broker-attach-blocking-close", "version": "0.0.1"}},
-        "mcpCapabilities": {{"http": True}}
-    }}
-}})
-
-msg = recv()
-if msg is None:
-    sys.exit(1)
+msg = require()
 session_id = "fixture-session-" + str(msg["id"])
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": session_id}}}})
+reply(msg, {{"sessionId": session_id}})
 
-msg = recv()
-if msg is None:
-    sys.exit(1)
-send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn", "sessionId": session_id}}}})
+msg = require()
+finish_prompt(msg, session_id)
 
 msg = recv()
 if msg is not None and msg.get("method") == "session/close":
@@ -1771,11 +1087,7 @@ sys.exit(0)
             close_seen_path = close_seen_path.to_string_lossy(),
             allow_close_path = allow_close_path.to_string_lossy(),
         );
-        std::fs::write(&script, code).unwrap();
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-        script.to_string_lossy().into_owned()
+        write_acp_script(script, code)
     }
 }
 
@@ -1808,41 +1120,15 @@ fn python3_fixture_command() -> String {
 fn adapter_test_request(tmp: &tempfile::TempDir, provider: &str) -> acp::ExecutionRequest {
     acp::ExecutionRequest {
         run_id: domain::ids::RunId::new(),
-        stage_execution_id: None,
         stage_id: "stage_test".into(),
         attempt_number: 1,
-        agent_execution_id: None,
         agent_id: "test-agent".into(),
         provider: provider.into(),
-        model: None,
-        effort: None,
         workspace_root: tmp.path().to_string_lossy().into_owned(),
         prompt: "test prompt".into(),
-        worktree_root: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        expected_output_paths: Vec::new(),
-        expected_outputs: Vec::new(),
-        keep_session_alive: false,
-        reuse_existing_session: false,
-        session_generation_id: None,
-        provider_session_id: None,
-        provider_runtime_home: None,
-        approved_metadata_root: None,
-        p079_repair_canonical_paths: None,
-        input_manifest: None,
-        mcp_servers: Vec::new(),
-        chainworks_meta_root: None,
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
         owner_kind: "stage_execution".to_string(),
-        owner_id: None,
-        origin_stage_id: None,
-        origin_stage_execution_id: None,
-        mediation_record_id: None,
-        toolchain_home: None,
-        toolchain_go_scope_enabled: false,
+        ..crate::test_requests::execution_request()
     }
 }
 
@@ -1909,6 +1195,7 @@ async fn test_claude_adapter_executes_subprocess_and_returns_artifacts() {
     };
 
     let result = adapter.execute(req).await.unwrap();
+    assert!(result.runtime_tool_path_preflight_json.is_none());
 
     assert_eq!(
         result.status,
@@ -2513,7 +1800,6 @@ async fn codex_closed_effort_table_serializes_exactly_one_wire_lane() {
 #[cfg(unix)]
 #[tokio::test]
 async fn adapter_launch_and_session_specs_are_prepared_separately() {
-    use acp::adapters::auggie::AuggieAdapter;
     use acp::adapters::claude::ClaudeAgentAdapter;
     use acp::adapters::codex::CodexAdapter;
     use acp::adapters::{AcpAdapter, LaunchResourceGuard};
@@ -2546,14 +1832,13 @@ async fn adapter_launch_and_session_specs_are_prepared_separately() {
     assert!(cleanup_paths[0].path.exists());
     std::fs::remove_dir_all(&cleanup_paths[0].path).unwrap();
 
-    let auggie = AuggieAdapter::new_with_binary("/bin/auggie-fixture");
+    let claude = ClaudeAgentAdapter::new_with_binary("/bin/claude-fixture");
     let mut resources = LaunchResourceGuard::default();
-    let launch_spec = auggie.prepare_launch_spec(&req, &mut resources).unwrap();
-    assert_eq!(launch_spec.binary_path, "/bin/auggie-fixture");
-    assert_eq!(launch_spec.args, vec!["--acp"]);
+    let launch_spec = claude.prepare_launch_spec(&req, &mut resources).unwrap();
+    assert_eq!(launch_spec.binary_path, "/bin/claude-fixture");
+    assert!(launch_spec.args.is_empty());
     assert!(resources.commit().is_empty());
 
-    let claude = ClaudeAgentAdapter::new_with_binary("/bin/claude-fixture");
     for model in ["sonnet", "haiku"] {
         let mut claude_req = req.clone();
         claude_req.provider = "claude".into();
@@ -2711,50 +1996,15 @@ async fn brokered_xcode_capability_cache_avoids_repeated_probe() {
 async fn xcode_mcp_bridge_pool_attaches_capacity_checks_and_releases_leases() {
     use acp::{
         ResolvedMcpServerTransport, XcodeBrokerLeaseAttacher, XcodeMcpBridgePool,
-        XcodeMcpBridgePoolConfig, XcodeMcpLeaseState, XcodeRuntimeObservationSink,
+        XcodeMcpLeaseState,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate};
     use std::sync::Arc;
-    use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     let tmp = tempfile::tempdir().unwrap();
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
-    let pool = XcodeMcpBridgePool::new_with_sink(
-        XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
-            spawn_init_timeout: Duration::from_secs(30),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
-            target_probe_context: None,
-            use_local_host_probe: false,
-        },
-        sink.clone(),
-    );
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
+    let pool = XcodeMcpBridgePool::new_with_sink(bridge_pool::config(), sink.clone());
     let mut req = brokered_xcode_request(&tmp, "claude");
     req.agent_execution_id = Some(AgentExecutionId::new());
 
@@ -2843,64 +2093,20 @@ async fn xcode_mcp_bridge_pool_attaches_capacity_checks_and_releases_leases() {
 async fn xcode_mcp_bridge_pool_resolves_target_snapshot_before_reserving_lease() {
     use acp::{
         HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeProcessCandidate, XcodeRuntimeObservationSink,
+        XcodeProcessCandidate,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate};
     use std::sync::Arc;
-    use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace.clone()),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace.clone());
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = XcodeMcpBridgePool::new_with_sink(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
-            spawn_init_timeout: Duration::from_secs(30),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host.clone()),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
     );
@@ -2932,20 +2138,9 @@ async fn xcode_mcp_bridge_pool_resolves_target_snapshot_before_reserving_lease()
         .await
         .unwrap();
 
-    let failure_sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let failure_sink = Arc::new(bridge_pool::CollectingSink::default());
     let failure_pool = XcodeMcpBridgePool::new_with_sink(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
-            spawn_init_timeout: Duration::from_secs(30),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(HostProbeContext {
                 candidate_xcodes: vec![XcodeProcessCandidate {
                     workspace_identity: Some("/other".to_string()),
@@ -2953,7 +2148,7 @@ async fn xcode_mcp_bridge_pool_resolves_target_snapshot_before_reserving_lease()
                 }],
                 ..host
             }),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         failure_sink.clone(),
     );
@@ -2989,64 +2184,20 @@ async fn xcode_mcp_bridge_pool_resolves_target_snapshot_before_reserving_lease()
 async fn xcode_mcp_bridge_pool_closes_drifted_pid_and_targets_refreshed_snapshot() {
     use acp::{
         HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeMcpLeaseState, XcodeProcessCandidate, XcodeRuntimeObservationSink,
+        XcodeMcpLeaseState, XcodeProcessCandidate,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate};
     use std::sync::Arc;
-    use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace.clone()),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace.clone());
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = XcodeMcpBridgePool::new_with_sink(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
-            spawn_init_timeout: Duration::from_secs(30),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host.clone()),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
     );
@@ -3108,32 +2259,14 @@ async fn xcode_mcp_bridge_pool_closes_drifted_pid_and_targets_refreshed_snapshot
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_serializes_initialize_per_xcode_pid() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
-        XcodeRuntimeObservationSink,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::XcodeRuntimeObservationUpdate;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     struct SerializingBackend {
         initialize_in_flight: AtomicUsize,
@@ -3171,42 +2304,18 @@ async fn xcode_mcp_bridge_pool_serializes_initialize_per_xcode_pid() {
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace);
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let backend = Arc::new(SerializingBackend {
         initialize_in_flight: AtomicUsize::new(0),
         max_initialize_in_flight: AtomicUsize::new(0),
     });
     let pool = Arc::new(XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
             max_active_leases: 2,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(1),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
         backend.clone(),
@@ -3272,32 +2381,15 @@ async fn xcode_mcp_bridge_pool_serializes_initialize_per_xcode_pid() {
 #[tokio::test(start_paused = true)]
 async fn xcode_mcp_bridge_pool_records_slow_initialize_lock_without_human_action_claim() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
-        XcodeRuntimeObservationSink,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::XcodeRuntimeObservationUpdate;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::{Mutex, Notify};
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
+    use tokio::sync::Notify;
 
     struct BlockingInitializeBackend {
         first_initialize_started: Notify,
@@ -3328,42 +2420,18 @@ async fn xcode_mcp_bridge_pool_records_slow_initialize_lock_without_human_action
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace);
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let backend = Arc::new(BlockingInitializeBackend {
         first_initialize_started: Notify::new(),
         initialize_calls: AtomicUsize::new(0),
     });
     let pool = Arc::new(XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
             max_active_leases: 2,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(10),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
         backend.clone(),
@@ -3439,31 +2507,13 @@ async fn xcode_mcp_bridge_pool_records_slow_initialize_lock_without_human_action
 #[tokio::test(start_paused = true)]
 async fn xcode_mcp_bridge_pool_records_slow_tools_list_without_human_action_claim() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
-        XcodeRuntimeObservationSink,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::XcodeRuntimeObservationUpdate;
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     struct SlowToolsListBackend;
 
@@ -3487,38 +2537,13 @@ async fn xcode_mcp_bridge_pool_records_slow_tools_list_without_human_action_clai
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace);
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = Arc::new(XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(10),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
         Arc::new(SlowToolsListBackend),
@@ -3729,8 +2754,8 @@ fn xcode_mcp_broker_default_timeouts_allow_startup_without_provider_race() {
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_process_backend_spawns_with_target_env_and_rewrites_ids() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig, XcodeProcessCandidate,
+        XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
+        XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig,
     };
     use std::sync::Arc;
     use std::time::Duration;
@@ -3773,22 +2798,7 @@ for line in sys.stdin:
     }
 
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
+    let host = bridge_pool::host_for_workspace(workspace);
     let backend = Arc::new(XcodeMcpProcessBackend::new(XcodeMcpProcessBackendConfig {
         command: python3_fixture_command(),
         args: vec![backend_script.to_string_lossy().into_owned()],
@@ -3796,17 +2806,9 @@ for line in sys.stdin:
     }));
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(1),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         Arc::new(acp::NoopXcodeRuntimeObservationSink),
         backend,
@@ -3867,9 +2869,8 @@ async fn xcode_mcp_bridge_pool_process_backend_shares_initialized_backend_per_xc
     // bound Xcode consent prompts across batched run retries; lease policy
     // remains enforced before forward.
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBridgePool,
-        XcodeMcpBridgePoolConfig, XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig,
-        XcodeProcessCandidate,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
+        XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig,
     };
     use domain::ids::RunId;
     use std::sync::Arc;
@@ -3919,22 +2920,7 @@ for line in sys.stdin:
     }
 
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
+    let host = bridge_pool::host_for_workspace(workspace);
     let backend = Arc::new(XcodeMcpProcessBackend::new(XcodeMcpProcessBackendConfig {
         command: python3_fixture_command(),
         args: vec![
@@ -3946,17 +2932,10 @@ for line in sys.stdin:
     }));
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
             max_active_leases: 3,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(1),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         Arc::new(acp::NoopXcodeRuntimeObservationSink),
         backend.clone(),
@@ -4099,8 +3078,8 @@ for line in sys.stdin:
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_process_backend_forwards_notifications_without_backend_ids() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig, XcodeProcessCandidate,
+        XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
+        XcodeMcpProcessBackend, XcodeMcpProcessBackendConfig,
     };
     use std::sync::Arc;
     use std::time::Duration;
@@ -4140,22 +3119,7 @@ for line in sys.stdin:
     }
 
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
+    let host = bridge_pool::host_for_workspace(workspace);
     let backend = Arc::new(XcodeMcpProcessBackend::new(XcodeMcpProcessBackendConfig {
         command: python3_fixture_command(),
         args: vec![
@@ -4166,17 +3130,9 @@ for line in sys.stdin:
     }));
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(1),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         Arc::new(acp::NoopXcodeRuntimeObservationSink),
         backend,
@@ -4231,8 +3187,8 @@ for line in sys.stdin:
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_warmup_runs_full_handshake_before_provider_receives_endpoint() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use std::sync::Arc;
     use std::time::Duration;
@@ -4270,38 +3226,15 @@ async fn xcode_mcp_bridge_pool_warmup_runs_full_handshake_before_provider_receiv
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
+    let host = bridge_pool::host_for_workspace(workspace);
     let backend = Arc::new(RecordingBackend {
         methods: Mutex::new(Vec::new()),
     });
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(10),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         Arc::new(acp::NoopXcodeRuntimeObservationSink),
         backend.clone(),
@@ -4323,8 +3256,8 @@ async fn xcode_mcp_bridge_pool_warmup_runs_full_handshake_before_provider_receiv
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_warmup_refreshes_first_connect_deadline() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use std::sync::Arc;
     use std::time::Duration;
@@ -4354,35 +3287,13 @@ async fn xcode_mcp_bridge_pool_warmup_refreshes_first_connect_deadline() {
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
+    let host = bridge_pool::host_for_workspace(workspace);
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(10),
             first_connect_timeout: Duration::from_millis(10),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         Arc::new(acp::NoopXcodeRuntimeObservationSink),
         Arc::new(ReadyBackend),
@@ -4531,31 +3442,13 @@ for line in sys.stdin:
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_records_backend_request_observations() {
     use acp::{
-        HostProbeContext, XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeProcessCandidate,
-        XcodeRuntimeObservationSink,
+        XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
+        XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
     };
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate};
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     struct ObservedBackend;
 
@@ -4583,38 +3476,13 @@ async fn xcode_mcp_bridge_pool_records_backend_request_observations() {
 
     let tmp = tempfile::tempdir().unwrap();
     let workspace = canonical_tempdir_path(&tmp);
-    let host = HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    };
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let host = bridge_pool::host_for_workspace(workspace);
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
             spawn_init_timeout: Duration::from_secs(1),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
             target_probe_context: Some(host),
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
         Arc::new(ObservedBackend),
@@ -4685,49 +3553,19 @@ async fn xcode_mcp_bridge_pool_records_backend_request_observations() {
 #[cfg(unix)]
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_expires_reserved_first_connect_leases() {
-    use acp::{
-        XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeRuntimeObservationSink,
-    };
+    use acp::{XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig};
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::{XcodeRuntimeFailureClass, XcodeRuntimeObservationUpdate};
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     let tmp = tempfile::tempdir().unwrap();
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = XcodeMcpBridgePool::new_with_sink(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
             max_active_leases: 2,
-            max_queued_leases: 0,
-            queue_timeout: Duration::from_millis(0),
-            spawn_init_timeout: Duration::from_secs(30),
             first_connect_timeout: Duration::from_millis(0),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
-            target_probe_context: None,
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
     );
@@ -4829,49 +3667,19 @@ async fn xcode_mcp_bridge_pool_rejects_when_disabled() {
 #[cfg(unix)]
 #[tokio::test]
 async fn xcode_mcp_bridge_pool_waits_for_queued_capacity() {
-    use acp::{
-        XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig,
-        XcodeRuntimeObservationSink,
-    };
+    use acp::{XcodeBrokerLeaseAttacher, XcodeMcpBridgePool, XcodeMcpBridgePoolConfig};
     use domain::ids::AgentExecutionId;
     use domain::xcode_runtime::XcodeRuntimeObservationUpdate;
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    struct CollectingSink {
-        updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for CollectingSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            self.updates.lock().await.push(update);
-            Ok(())
-        }
-    }
 
     let tmp = tempfile::tempdir().unwrap();
-    let sink = Arc::new(CollectingSink {
-        updates: Mutex::new(Vec::new()),
-    });
+    let sink = Arc::new(bridge_pool::CollectingSink::default());
     let pool = Arc::new(XcodeMcpBridgePool::new_with_sink(
         XcodeMcpBridgePoolConfig {
-            pool_id: "fixture-pool".to_string(),
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            max_active_leases: 1,
             max_queued_leases: 1,
             queue_timeout: Duration::from_secs(1),
-            spawn_init_timeout: Duration::from_secs(30),
-            first_connect_timeout: Duration::from_secs(60),
-            broker_disabled: false,
-            tool_allowlists_by_hash: Default::default(),
-            target_probe_context: None,
-            use_local_host_probe: false,
+            ..bridge_pool::config()
         },
         sink.clone(),
     ));
@@ -5525,44 +4333,6 @@ async fn runtime_manager_releases_brokered_xcode_lease_when_kept_session_fails()
     );
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn unsupported_brokered_xcode_provider_fails_before_probe_spawn() {
-    use acp::adapters::auggie::AuggieAdapter;
-    use acp::adapters::AcpAdapter;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let marker = tmp.path().join("should-not-spawn.txt");
-    let script = tmp.path().join("auggie_should_not_spawn.sh");
-    std::fs::write(
-        &script,
-        format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut p = std::fs::metadata(&script).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&script, p).unwrap();
-    }
-
-    let adapter = AuggieAdapter::new_with_binary(script.to_string_lossy().into_owned());
-    let req = brokered_xcode_request(&tmp, "auggie");
-    let err = match adapter.open_session(&req).await {
-        Ok(_) => panic!("Auggie must fail closed for brokered Xcode MCP"),
-        Err(err) => err,
-    };
-
-    assert!(
-        err.to_string().contains("provider_http_mcp_unsupported"),
-        "unexpected error: {err:#}"
-    );
-    assert!(
-        !marker.exists(),
-        "unsupported provider must fail before capability probe subprocess launch"
-    );
-}
-
 /// ClaudeAgentAdapter returns AgentStatus::Failed when the ACP session returns
 /// a JSON-RPC error response for session/prompt.
 #[cfg(unix)]
@@ -5633,22 +4403,20 @@ async fn adapter_execute_closes_session_after_prompt_transport_error() {
     );
 }
 
-/// AuggieAdapter drives the shared ACP protocol through its subprocess adapter.
-/// (The fixture is a plain executable so the --acp flag is harmlessly appended.)
+/// The supported Claude adapter drives the shared protocol through an executable wrapper.
 #[cfg(unix)]
 #[tokio::test]
-async fn test_auggie_adapter_executes_subprocess_and_returns_artifacts() {
-    use acp::adapters::auggie::AuggieAdapter;
+async fn test_claude_fixture_wrapper_executes_subprocess_and_returns_artifacts() {
+    use acp::adapters::claude::ClaudeAgentAdapter;
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
 
     let tmp = tempfile::tempdir().unwrap();
 
-    // Wrap the Python script in a shell wrapper that ignores the --acp flag
-    // so the same fixture logic works regardless of how it's invoked.
+    // Exercise the common subprocess path through a plain executable wrapper.
     let py_script = fixture::create_success_script(tmp.path());
-    let wrapper = tmp.path().join("auggie_wrapper.sh");
+    let wrapper = tmp.path().join("claude_wrapper.sh");
     std::fs::write(
         &wrapper,
         format!("#!/bin/sh\nexec python3 '{}'\n", py_script),
@@ -5661,14 +4429,14 @@ async fn test_auggie_adapter_executes_subprocess_and_returns_artifacts() {
         std::fs::set_permissions(&wrapper, p).unwrap();
     }
 
-    let adapter = AuggieAdapter::new_with_binary(wrapper.to_str().unwrap());
+    let adapter = ClaudeAgentAdapter::new_with_binary(wrapper.to_str().unwrap());
 
     let req = ExecutionRequest {
-        stage_id: "auggie_stage".into(),
-        agent_id: "auggie-agent".into(),
+        stage_id: "shared_acp_stage".into(),
+        agent_id: "shared-acp-agent".into(),
         prompt: "generate report".into(),
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        ..adapter_test_request(&tmp, "auggie")
+        ..adapter_test_request(&tmp, "claude")
     };
 
     let result = adapter.execute(req).await.unwrap();
@@ -6892,3 +5660,8 @@ mod p079_posture_tests {
         );
     }
 }
+
+#[path = "../test-support/request.rs"]
+mod test_requests;
+
+use acp::ExecutionRequest;

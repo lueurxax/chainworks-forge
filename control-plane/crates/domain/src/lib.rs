@@ -87,3 +87,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../db/build-support/materialize.rs"]
+mod migration_inventory;

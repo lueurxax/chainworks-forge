@@ -388,54 +388,12 @@ impl AcpSession {
             return None;
         }
         let recovery = recover_codex_task_complete_from_cleanup_paths(&self.cleanup_paths, req)?;
-        let mcp_observation = self.transport.mcp_observation();
-        let actual_mcp_extensions = mcp_observation
-            .as_ref()
-            .map(|observation| observation.actual_extensions.clone())
-            .unwrap_or_default();
-        let actual_mcp_runtime_ids = mcp_observation
-            .as_ref()
-            .map(|observation| observation.actual_runtime_ids.clone())
-            .unwrap_or_default();
-        let runtime_receipt = recovered_task_complete_runtime_receipt(
-            self.transport.runtime_receipt().cloned(),
+        Some(self.recovered_execution_result(
+            req,
+            self.transport.session_id().to_string(),
+            recovery,
             &error_message,
-        );
-
-        Some(ExecutionResult {
-            agent_execution_id: req.agent_execution_id.unwrap_or_else(AgentExecutionId::new),
-            status: domain::agent::AgentStatus::Completed,
-            artifact_paths: Vec::new(),
-            discovered_artifacts: recovery.discovered_artifacts,
-            pre_prompt_expected_outputs: Vec::new(),
-            transcript_text: Some(recovery.text),
-            completion_text_capture: recovery.completion_text_capture,
-            cost_cents: None,
-            usage: None,
-            provider_session_id: Some(self.transport.session_id().to_string()),
-            reused_existing_session: false,
-            session_generation_id: None,
-            mcp_observation,
-            actual_mcp_extensions,
-            actual_mcp_runtime_ids,
-            mcp_session_startup_latency_ms: self.transport.mcp_session_startup_latency_ms(),
-            xcode_shim_warning_events: Vec::new(),
-            close_diagnostic: None,
-            provider_session_store_capture: None,
-            provider_session_store_recovery: recovery.metadata,
-            acp_pre_initialize_local_latency_ms: Some(
-                self.transport.acp_pre_initialize_local_latency_ms(),
-            ),
-            acp_initialize_latency_ms: Some(self.transport.acp_initialize_latency_ms()),
-            acp_session_new_latency_ms: Some(self.transport.acp_session_new_latency_ms()),
-            acp_prompt_duration_ms: None,
-            acp_pre_prompt_metadata_latency_ms: None,
-            acp_pre_prompt_metadata_timeout: false,
-            acp_pre_prompt_metadata_digest_bytes: 0,
-            legacy_broad_discovery_snapshot: None,
-            runtime_receipt,
-            runtime_tool_path_preflight_json: None,
-        })
+        ))
     }
 
     fn recover_claude_task_complete_after_prompt_error(
@@ -459,6 +417,16 @@ impl AcpSession {
             &req.expected_outputs,
             recovery_target.as_ref(),
         )?;
+        Some(self.recovered_execution_result(req, provider_session_id, recovery, &error_message))
+    }
+
+    fn recovered_execution_result(
+        &self,
+        req: &ExecutionRequest,
+        provider_session_id: String,
+        recovery: ProviderSessionStoreTaskCompleteRecovery,
+        error_message: &str,
+    ) -> ExecutionResult {
         let mcp_observation = self.transport.mcp_observation();
         let actual_mcp_extensions = mcp_observation
             .as_ref()
@@ -470,43 +438,30 @@ impl AcpSession {
             .unwrap_or_default();
         let runtime_receipt = recovered_task_complete_runtime_receipt(
             self.transport.runtime_receipt().cloned(),
-            &error_message,
+            error_message,
         );
 
-        Some(ExecutionResult {
-            agent_execution_id: req.agent_execution_id.unwrap_or_else(AgentExecutionId::new),
-            status: domain::agent::AgentStatus::Completed,
-            artifact_paths: Vec::new(),
+        ExecutionResult {
             discovered_artifacts: recovery.discovered_artifacts,
-            pre_prompt_expected_outputs: Vec::new(),
             transcript_text: Some(recovery.text),
             completion_text_capture: recovery.completion_text_capture,
-            cost_cents: None,
-            usage: None,
             provider_session_id: Some(provider_session_id),
-            reused_existing_session: false,
-            session_generation_id: None,
             mcp_observation,
             actual_mcp_extensions,
             actual_mcp_runtime_ids,
             mcp_session_startup_latency_ms: self.transport.mcp_session_startup_latency_ms(),
-            xcode_shim_warning_events: Vec::new(),
-            close_diagnostic: None,
-            provider_session_store_capture: None,
             provider_session_store_recovery: recovery.metadata,
             acp_pre_initialize_local_latency_ms: Some(
                 self.transport.acp_pre_initialize_local_latency_ms(),
             ),
             acp_initialize_latency_ms: Some(self.transport.acp_initialize_latency_ms()),
             acp_session_new_latency_ms: Some(self.transport.acp_session_new_latency_ms()),
-            acp_prompt_duration_ms: None,
-            acp_pre_prompt_metadata_latency_ms: None,
-            acp_pre_prompt_metadata_timeout: false,
-            acp_pre_prompt_metadata_digest_bytes: 0,
-            legacy_broad_discovery_snapshot: None,
             runtime_receipt,
-            runtime_tool_path_preflight_json: None,
-        })
+            ..ExecutionResult::new(
+                req.agent_execution_id.unwrap_or_else(AgentExecutionId::new),
+                domain::agent::AgentStatus::Completed,
+            )
+        }
     }
 
     fn recover_claude_task_complete_after_missing_completion_capture(
@@ -636,7 +591,6 @@ fn stage_external_provider_session_store(
 ) -> Result<Option<ProviderSessionStoreCapture>> {
     match canonical_provider_for_capture(&context.provider).as_deref() {
         Some("claude") => stage_claude_session_store(context),
-        Some("junie") => stage_junie_session_store(context),
         _ => Ok(None),
     }
 }
@@ -646,7 +600,6 @@ fn canonical_provider_for_capture(provider: &str) -> Option<&'static str> {
     match provider.as_str() {
         "codex" => Some("codex"),
         "claude" | "claude-code" | "claude_code" => Some("claude"),
-        "junie" => Some("junie"),
         _ => None,
     }
 }
@@ -674,37 +627,6 @@ fn stage_claude_session_store(
         provider: "claude".to_string(),
         staging_root: staging_root.to_string_lossy().into_owned(),
         captured_subdirs: vec![format!("projects/{}", relative.to_string_lossy())],
-    }))
-}
-
-fn stage_junie_session_store(
-    context: &ProviderSessionStoreArchiveContext,
-) -> Result<Option<ProviderSessionStoreCapture>> {
-    let Some(provider_session_id) = non_empty(context.provider_session_id.as_deref()) else {
-        return Ok(None);
-    };
-    let sessions_root = junie_sessions_root();
-    if !sessions_root.exists() {
-        return Ok(None);
-    }
-    let source = sessions_root.join(provider_session_id);
-    let source = if source.exists() {
-        Some(source)
-    } else {
-        find_dir_named(&sessions_root, provider_session_id)?
-    };
-    let Some(source) = source else {
-        return Ok(None);
-    };
-    let relative = source.strip_prefix(&sessions_root).unwrap_or(&source);
-    let staging_root = pending_session_store_root("junie");
-    let dest = staging_root.join("sessions").join(relative);
-    copy_dir_recursive(&source, &dest)
-        .with_context(|| format!("copy Junie provider session {}", source.display()))?;
-    Ok(Some(ProviderSessionStoreCapture {
-        provider: "junie".to_string(),
-        staging_root: staging_root.to_string_lossy().into_owned(),
-        captured_subdirs: vec![format!("sessions/{}", relative.to_string_lossy())],
     }))
 }
 
@@ -1160,18 +1082,6 @@ fn claude_projects_root() -> PathBuf {
         .join("projects")
 }
 
-fn junie_sessions_root() -> PathBuf {
-    if let Ok(explicit) = std::env::var("CHAINWORKS_JUNIE_SESSION_STORE_ROOT") {
-        if !explicit.is_empty() {
-            return PathBuf::from(explicit);
-        }
-    }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(".junie")
-        .join("sessions")
-}
-
 pub fn finalize_provider_session_store_capture(
     capture: &ProviderSessionStoreCapture,
     preserve_failure: bool,
@@ -1250,7 +1160,6 @@ fn refresh_external_provider_session_store_capture(
 ) -> Result<()> {
     match canonical_provider_for_capture(&capture.provider).as_deref() {
         Some("claude") => refresh_claude_session_store_capture(capture, context),
-        Some("junie") => refresh_junie_session_store_capture(capture, context),
         _ => Ok(()),
     }
 }
@@ -1276,38 +1185,6 @@ fn refresh_claude_session_store_capture(
         .join(relative);
     copy_file(&source, &dest)
         .with_context(|| format!("refresh Claude provider transcript {}", source.display()))?;
-    Ok(())
-}
-
-fn refresh_junie_session_store_capture(
-    capture: &ProviderSessionStoreCapture,
-    context: &ProviderSessionStoreArchiveContext,
-) -> Result<()> {
-    let Some(provider_session_id) = non_empty(context.provider_session_id.as_deref()) else {
-        return Ok(());
-    };
-    let sessions_root = junie_sessions_root();
-    if !sessions_root.exists() {
-        return Ok(());
-    }
-    let source = sessions_root.join(provider_session_id);
-    let source = if source.exists() {
-        Some(source)
-    } else {
-        find_dir_named(&sessions_root, provider_session_id)?
-    };
-    let Some(source) = source else {
-        return Ok(());
-    };
-    let relative = source.strip_prefix(&sessions_root).unwrap_or(&source);
-    let dest = Path::new(&capture.staging_root)
-        .join("sessions")
-        .join(relative);
-    if dest.exists() {
-        fs::remove_dir_all(&dest).ok();
-    }
-    copy_dir_recursive(&source, &dest)
-        .with_context(|| format!("refresh Junie provider session {}", source.display()))?;
     Ok(())
 }
 
@@ -1346,15 +1223,7 @@ fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn find_file_named(root: &Path, file_name: &str) -> Result<Option<PathBuf>> {
-    find_entry_named(root, file_name, true)
-}
-
-fn find_dir_named(root: &Path, dir_name: &str) -> Result<Option<PathBuf>> {
-    find_entry_named(root, dir_name, false)
-}
-
-fn find_entry_named(root: &Path, name: &str, want_file: bool) -> Result<Option<PathBuf>> {
+fn find_file_named(root: &Path, name: &str) -> Result<Option<PathBuf>> {
     let mut stack = vec![root.to_path_buf()];
     let mut visited = 0usize;
     while let Some(dir) = stack.pop() {
@@ -1381,9 +1250,7 @@ fn find_entry_named(root: &Path, name: &str, want_file: bool) -> Result<Option<P
             let entry = entry?;
             let file_type = entry.file_type()?;
             let path = entry.path();
-            if entry.file_name().to_string_lossy() == name
-                && ((want_file && file_type.is_file()) || (!want_file && file_type.is_dir()))
-            {
+            if file_type.is_file() && entry.file_name().to_string_lossy() == name {
                 return Ok(Some(path));
             }
             if file_type.is_dir() {
@@ -1632,20 +1499,13 @@ mod tests {
         );
         let req = ExecutionRequest {
             run_id: domain::ids::RunId::new(),
-            stage_execution_id: None,
             stage_id: "state_9_implementation_reviewed".into(),
             attempt_number: 1,
-            agent_execution_id: None,
             agent_id: "proposal_implementation_auditor".into(),
             provider: "codex".into(),
             model: Some("gpt-5.6".into()),
-            effort: None,
             workspace_root: temp.path().to_string_lossy().into_owned(),
             prompt: "audit".into(),
-            worktree_root: None,
-            worktree_write_enabled: false,
-            worktree_strategy: None,
-            expected_output_paths: Vec::new(),
             expected_outputs: vec![domain::discovery::ExpectedOutputSpec {
                 output_name: "audit_report".into(),
                 output_role: domain::discovery::ExpectedOutputRole::Machine,
@@ -1660,26 +1520,9 @@ mod tests {
                 authorized_roots: Vec::new(),
                 source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
             }],
-            keep_session_alive: false,
-            reuse_existing_session: false,
-            session_generation_id: None,
-            provider_session_id: None,
-            provider_runtime_home: None,
-            approved_metadata_root: None,
-            p079_repair_canonical_paths: None,
-            input_manifest: None,
-            mcp_servers: Vec::new(),
-            chainworks_meta_root: None,
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
             owner_kind: "stage_execution".to_string(),
-            owner_id: None,
-            origin_stage_id: None,
-            origin_stage_execution_id: None,
-            mediation_record_id: None,
-            toolchain_home: None,
-            toolchain_go_scope_enabled: false,
+            ..crate::test_requests::execution_request()
         };
 
         let recovery = recover_codex_task_complete_from_runtime_home(&runtime_home, &req)
@@ -1997,48 +1840,6 @@ mod tests {
 
         std::env::remove_var("CHAINWORKS_APP_SUPPORT_ROOT");
         std::env::remove_var("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT");
-        std::env::remove_var("CHAINWORKS_SESSION_STORE_ROOT");
-    }
-
-    #[test]
-    fn stage_junie_session_store_copies_native_session_directory() {
-        let _guard = SESSION_STORE_ENV_LOCK.lock().unwrap();
-        let temp = tempdir().unwrap();
-        std::env::set_var(
-            "CHAINWORKS_SESSION_STORE_ROOT",
-            temp.path()
-                .join("pending-root")
-                .to_string_lossy()
-                .to_string(),
-        );
-        std::env::set_var(
-            "CHAINWORKS_JUNIE_SESSION_STORE_ROOT",
-            temp.path()
-                .join("junie-sessions")
-                .to_string_lossy()
-                .to_string(),
-        );
-        write_file(
-            &temp
-                .path()
-                .join("junie-sessions")
-                .join("session-1")
-                .join("events.jsonl"),
-            "{\"kind\":\"AgentMessageUpdatedEvent\"}\n",
-        );
-
-        let capture =
-            stage_external_provider_session_store(&archive_context("junie", Some("session-1")))
-                .unwrap()
-                .expect("capture expected");
-
-        assert_eq!(capture.provider, "junie");
-        assert!(Path::new(&capture.staging_root)
-            .join("sessions")
-            .join("session-1")
-            .join("events.jsonl")
-            .exists());
-        std::env::remove_var("CHAINWORKS_JUNIE_SESSION_STORE_ROOT");
         std::env::remove_var("CHAINWORKS_SESSION_STORE_ROOT");
     }
 

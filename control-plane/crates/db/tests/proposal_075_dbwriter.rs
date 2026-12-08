@@ -6,6 +6,9 @@
 //! Later closeout slices extend this file with evidence spooling, coalescing flush,
 //! storageHealth/MCP parity, diagnostics, and fail-closed gate coverage.
 
+#[path = "fixtures/write_operation.rs"]
+mod write_fixture;
+
 use db::evidence_spool::{
     sha256_hex, sweep_evidence_orphans, verify_spool_file, write_spool_file, VerifyResult,
     SWEEP_DEFAULT_MAX_BYTES, SWEEP_DEFAULT_MAX_FILES,
@@ -53,34 +56,13 @@ async fn insert_pressure_snapshot_raw(
 }
 
 fn class_a_op(name: &'static str) -> WriteOperation {
-    WriteOperation {
-        class: WriteClass::A,
-        lane: WriteLane::CriticalBarrier,
-        operation_name: name,
-        expected_rows: 1,
-        batchable: false,
-        barrier: true,
-        deadline: WriteClass::A.default_deadline(),
-        deadline_reason: None,
-        idempotency_key: format!("run-test/{name}"),
-        replay_policy: ReplayPolicy::NaturalKey,
-        observed_at: None,
-    }
+    write_fixture::operation(WriteClass::A, name, format!("run-test/{name}"))
 }
 
 fn class_d_op(name: &'static str) -> WriteOperation {
     WriteOperation {
-        class: WriteClass::D,
-        lane: WriteLane::TelemetryRollup,
-        operation_name: name,
-        expected_rows: 1,
         batchable: true,
-        barrier: false,
-        deadline: WriteClass::D.default_deadline(),
-        deadline_reason: None,
-        idempotency_key: format!("metric/{name}"),
-        replay_policy: ReplayPolicy::TelemetryMerge,
-        observed_at: None,
+        ..write_fixture::operation(WriteClass::D, name, format!("metric/{name}"))
     }
 }
 
@@ -279,19 +261,17 @@ async fn class_d_rollup_producer_persists_bounded_snapshot_and_purges_retention(
 
     for idx in 0..300 {
         let old = chrono::Utc::now() - chrono::Duration::hours(25) + chrono::Duration::seconds(idx);
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO storage_write_pressure_snapshots
                (id, window_start, window_end, payload_json, created_at)
                VALUES (?1, ?2, ?3, ?4, ?5)"#,
-        )
-        .bind(format!("old-pressure-{idx}"))
-        .bind((old - chrono::Duration::minutes(5)).to_rfc3339())
-        .bind(old.to_rfc3339())
-        .bind(serde_json::json!({"legacy": idx}).to_string())
-        .bind(old.to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+            format!("old-pressure-{idx}"),
+            (old - chrono::Duration::minutes(5)).to_rfc3339(),
+            old.to_rfc3339(),
+            serde_json::json!({"legacy": idx}).to_string(),
+            old.to_rfc3339(),
+        );
     }
 
     let snapshot = storage_health::record_live_write_pressure_rollup(&pool, &writer.heartbeat)
@@ -405,14 +385,12 @@ async fn class_d_duplicate_window_rollups_merge_counters_and_max_gauges() {
     .await
     .unwrap();
 
-    let row_count: i64 = sqlx::query_scalar(
+    let row_count: i64 = sqlite_fixture::scalar!(
+        &pool,
         "SELECT COUNT(*) FROM storage_write_pressure_snapshots WHERE window_start = ?1 AND window_end = ?2",
-    )
-    .bind(window_start.to_rfc3339())
-    .bind(window_end.to_rfc3339())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        window_start.to_rfc3339(),
+        window_end.to_rfc3339(),
+    );
     assert_eq!(
         row_count, 1,
         "duplicate Class D windows must merge into one row"
@@ -473,19 +451,11 @@ async fn dbwriter_multiple_concurrent_class_a_writes_all_commit() {
 
     for i in 0..n {
         let w = writer.clone();
-        let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "concurrent_barrier",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
-            deadline: WriteClass::A.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: format!("run-concurrent/{i}"),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
-        };
+        let op = write_fixture::operation(
+            WriteClass::A,
+            "concurrent_barrier",
+            format!("run-concurrent/{i}"),
+        );
         handles.push(tokio::spawn(async move {
             w.submit(op, |pool| async move {
                 let tx = begin_immediate_with_retry(&pool, "concurrent_barrier").await?;
@@ -642,19 +612,11 @@ async fn shutdown_class_a_admitted_when_in_admitted_list() {
     // and then verify the result is NOT "shutdown_admission_denied".
     writer.shutdown().await;
 
-    let op = WriteOperation {
-        class: WriteClass::A,
-        lane: WriteLane::CriticalBarrier,
-        operation_name: admitted_op_name,
-        expected_rows: 1,
-        batchable: false,
-        barrier: true,
-        deadline: WriteClass::A.default_deadline(),
-        deadline_reason: None,
-        idempotency_key: format!("run-shutdown-admitted/{admitted_op_name}"),
-        replay_policy: ReplayPolicy::NaturalKey,
-        observed_at: None,
-    };
+    let op = write_fixture::operation(
+        WriteClass::A,
+        admitted_op_name,
+        format!("run-shutdown-admitted/{admitted_op_name}"),
+    );
     let result = writer.submit(op, |_pool| async { Ok(1u32) }).await;
     assert!(
         !matches!(
@@ -690,17 +652,12 @@ async fn enqueue_to_commit_deadline_is_not_doubled() {
     let work_sleep_ms = 250u64; // > 1× deadline but < 2× deadline
 
     let op = WriteOperation {
-        class: WriteClass::A,
-        lane: WriteLane::CriticalBarrier,
-        operation_name: "deadline_accounting_test",
-        expected_rows: 1,
-        batchable: false,
-        barrier: true,
         deadline: Duration::from_millis(deadline_ms),
-        deadline_reason: None,
-        idempotency_key: "run-deadline-test/barrier-1".to_string(),
-        replay_policy: ReplayPolicy::NaturalKey,
-        observed_at: None,
+        ..write_fixture::operation(
+            WriteClass::A,
+            "deadline_accounting_test",
+            "run-deadline-test/barrier-1",
+        )
     };
 
     let start = std::time::Instant::now();
@@ -1008,17 +965,12 @@ async fn coalesced_projection_invalidation_merges_and_flushes_500ms_64() {
     for i in 0..n {
         let w = writer.clone();
         let op = WriteOperation {
-            class: WriteClass::B,
-            lane: WriteLane::CoalescedProjection,
-            operation_name: "test_coalesced_projection",
-            expected_rows: 1,
-            batchable: true,
-            barrier: false,
-            deadline: WriteClass::B.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-coalesce-test/surface-1/proj-1".to_string(),
-            replay_policy: ReplayPolicy::LastWriterWins,
             observed_at: Some(i as u64), // ascending observed_at: last one always wins
+            ..write_fixture::operation(
+                WriteClass::B,
+                "test_coalesced_projection",
+                "run-coalesce-test/surface-1/proj-1",
+            )
         };
         handles.push(tokio::spawn(async move {
             w.submit(op, |_pool| async { Ok(1u32) }).await
@@ -1064,17 +1016,12 @@ async fn class_b_single_write_commits_via_500ms_periodic_flush() {
     let writer = DbWriter::new(pool);
 
     let op = WriteOperation {
-        class: WriteClass::B,
-        lane: WriteLane::CoalescedProjection,
-        operation_name: "test_single_class_b_periodic",
-        expected_rows: 1,
-        batchable: true,
-        barrier: false,
         deadline: WriteClass::B.default_deadline(), // 1000 ms
-        deadline_reason: None,
-        idempotency_key: "run-single-b-flush/surface-1/proj-unique-no-merge".to_string(),
-        replay_policy: ReplayPolicy::LastWriterWins,
-        observed_at: None,
+        ..write_fixture::operation(
+            WriteClass::B,
+            "test_single_class_b_periodic",
+            "run-single-b-flush/surface-1/proj-unique-no-merge",
+        )
     };
 
     let start = std::time::Instant::now();

@@ -2708,16 +2708,14 @@ mod tests {
     async fn attach_receipt_test_pool() -> SqlitePool {
         let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
         sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
-        sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&pool, "PRAGMA foreign_keys = OFF");
         pool
     }
 
     async fn seed_attach_receipt_row(pool: &SqlitePool) {
         let now = "2026-01-01T00:00:00Z";
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             r#"INSERT INTO agent_work_continuations
                (id, run_id, stage_execution_id, agent_execution_id, command_journal_id,
                 mode, trigger_kind, status, idempotency_scope, idempotency_key,
@@ -2729,12 +2727,9 @@ mod tests {
                 'provider_session_resurrection', 'operator_mcp', 'succeeded',
                 'scope', 'key', ?1, 'artifact-attach-1',
                 ?2, ?2, 'completed', NULL, ?2)"#,
-        )
-        .bind("a".repeat(64))
-        .bind(now)
-        .execute(pool)
-        .await
-        .unwrap();
+            "a".repeat(64),
+            now,
+        );
         let receipt = serde_json::json!({
             "schema_version": 2,
             "continuation_id": "cont-attach-1",

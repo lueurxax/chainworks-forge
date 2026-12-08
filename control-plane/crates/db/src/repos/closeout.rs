@@ -713,16 +713,7 @@ mod tests {
     use domain::proposal_gate_result::{ProposalGateResult, ProposalGateStatus};
     use domain::risk_lineage::{RiskAcceptanceLineage, RiskAcceptanceSource, RiskClassification};
 
-    async fn setup_test_db() -> SqlitePool {
-        let pool = crate::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool failed");
-        let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
-        crate::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
-    }
+    use crate::pool_fixture::registered_pool as setup_test_db;
 
     fn make_gate(run_id: &str, status: ProposalGateStatus) -> ProposalGateResult {
         ProposalGateResult {
@@ -788,11 +779,9 @@ mod tests {
             id: IdeaId::new(),
             title: "Test Idea".into(),
             body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         };
         crate::repos::ideas::insert(pool, &idea).await.unwrap();
 
@@ -805,32 +794,10 @@ mod tests {
             workspace_root: "/workspace".into(),
             artifact_root: "/artifacts".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
             current_state: Some("state_9".into()),
             workflow_yaml_path: Some("workflow.yaml".into()),
             agent_catalog_yaml_path: Some("agents.yaml".into()),
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         };
         let run_id = run.id.to_string();
         crate::repos::runs::insert(pool, &run).await.unwrap();
@@ -990,37 +957,33 @@ mod tests {
         let generation_id = format!("gen-{}", Uuid::new_v4());
         let artifact_id = format!("art-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             r#"INSERT INTO artifact_contract_generations
                 (generation_id, run_id, artifact_id, contract_id, canonical_path, raw_path,
                  raw_status, canonical_status, valid, partial, warnings_json, validation_errors_json,
                  created_at)
                VALUES (?1, ?2, ?3, ?4, '/canonical', '/raw', ?5, ?5, 1, 0, '[]', '[]', ?6)"#,
-        )
-        .bind(&generation_id)
-        .bind(run_id)
-        .bind(&artifact_id)
-        .bind(contract_id)
-        .bind(canonical_status)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
+            &generation_id,
+            run_id,
+            &artifact_id,
+            contract_id,
+            canonical_status,
+            &now,
+        );
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             r#"INSERT INTO active_artifact_contracts (run_id, contract_id, generation_id, updated_at)
                VALUES (?1, ?2, ?3, ?4)
                ON CONFLICT(run_id, contract_id) DO UPDATE SET
                  generation_id = excluded.generation_id,
                  updated_at = excluded.updated_at"#,
-        )
-        .bind(run_id)
-        .bind(contract_id)
-        .bind(&generation_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
+            run_id,
+            contract_id,
+            &generation_id,
+            &now,
+        );
     }
 
     #[tokio::test]

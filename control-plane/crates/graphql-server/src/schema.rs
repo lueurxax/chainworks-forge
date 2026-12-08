@@ -521,6 +521,24 @@ fn session_event_type_metric_label(event_type: &domain::session::SessionEventTyp
 //   session_status_subscription_emit_lag_seconds → db::metrics::record_p046_emit_lag
 //   session_graphql_observability_query_success_rate → incremented inside record_p046_query_duration
 
+fn p046_database_error(error: anyhow::Error) -> Error {
+    warn!("p046 db error: {error:#}");
+    Error::new("db_unavailable")
+}
+
+async fn require_session_observability(ctx: &Context<'_>) -> Result<()> {
+    require_operator_read(ctx).await?;
+    let p046 = ctx.data::<P046Config>()?;
+    if !p046.enabled {
+        db::metrics::increment_counter_with_label(
+            "session_graphql_disabled_schema_guard_total",
+            "graphql_external:blocked",
+        );
+        return Err(Error::new("session observability is not enabled"));
+    }
+    Ok(())
+}
+
 /// P046 resolver deadline: 2 seconds per resolver. Passed into p046_retry_db so all
 /// chained DB calls within a single resolver share the same budget.
 fn p046_resolver_deadline() -> tokio::time::Instant {
@@ -2692,15 +2710,7 @@ impl QueryRoot {
         #[graphql(default = 100)] first: i32,
         after: Option<String>,
     ) -> Result<GqlSessionLineageConnection> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?; // boundary-no-op: shared resolver guard
         let pool = ctx.data::<SqlitePool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -2740,10 +2750,7 @@ impl QueryRoot {
             }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         // Load per-lineage stats (generation_count, latest_event_at, active_generation_status)
         // scoped to the returned page's lineage IDs only — this bounds the DB work to the
         // current page rather than scanning all lineages in the run.
@@ -2781,15 +2788,7 @@ impl QueryRoot {
         ctx: &Context<'_>,
         id: ID,
     ) -> Result<Option<GqlSessionLineage>> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -2801,10 +2800,7 @@ impl QueryRoot {
             async move { session_repo::find_lineage_owner_run(&pool, &id_str).await }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         let owner_run_id_str = match owner {
             None => return Ok(None),
             Some(r) => r,
@@ -2820,10 +2816,8 @@ impl QueryRoot {
             async move { session_repo::find_lineage_by_id(&pool, &id_str).await }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })? {
+        .map_err(p046_database_error)?
+        {
             None => return Ok(None),
             Some(l) => l,
         };
@@ -2883,15 +2877,7 @@ impl QueryRoot {
         #[graphql(default = 100)] first: i32,
         after: Option<String>,
     ) -> Result<GqlSessionGenerationConnection> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?;
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -2919,10 +2905,8 @@ impl QueryRoot {
             async move { session_repo::find_lineage_owner_run(&pool, &lineage_id_str).await }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })? {
+        .map_err(p046_database_error)?
+        {
             Some(r) => r,
             None => {
                 return Ok(GqlSessionGenerationConnection::from_page(
@@ -2966,10 +2950,7 @@ impl QueryRoot {
             }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         db::metrics::increment_counter_with_label(
             "session_graphql_query_total",
             "sessionGenerations:ok",
@@ -2990,15 +2971,7 @@ impl QueryRoot {
         #[graphql(default = 200)] first: i32,
         after: Option<String>,
     ) -> Result<GqlSessionEventConnection> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?;
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -3029,10 +3002,7 @@ impl QueryRoot {
             async move { session_repo::find_lineage_owner_run(&pool, &lineage_id_str).await }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         let empty_page = || db::repos::sessions::SessionEventPage {
             items: vec![],
             has_next_page: false,
@@ -3072,10 +3042,7 @@ impl QueryRoot {
                 }
             })
             .await
-            .map_err(|e| {
-                warn!("p046 db error: {e:#}");
-                Error::new("db_unavailable")
-            })?;
+            .map_err(p046_database_error)?;
 
             if !gen_belongs {
                 return Ok(GqlSessionEventConnection::from_page(empty_page()));
@@ -3099,10 +3066,7 @@ impl QueryRoot {
             }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         db::metrics::increment_counter_with_label(
             "session_graphql_query_total",
             "sessionEvents:ok",
@@ -3120,15 +3084,7 @@ impl QueryRoot {
         ctx: &Context<'_>,
         run_id: ID,
     ) -> Result<GqlSessionKpiSummary> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -3144,10 +3100,7 @@ impl QueryRoot {
             async move { session_repo::aggregate_kpis_for_run(&pool, &run_id_str).await }
         })
         .await
-        .map_err(|e| {
-            warn!("p046 db error: {e:#}");
-            Error::new("db_unavailable")
-        })?;
+        .map_err(p046_database_error)?;
         db::metrics::increment_counter_with_label(
             "session_graphql_query_total",
             "sessionKpiSummary:ok",
@@ -3180,15 +3133,7 @@ impl QueryRoot {
         ctx: &Context<'_>,
         run_id: ID,
     ) -> Result<GqlSessionHealthReport> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
@@ -3266,15 +3211,7 @@ impl QueryRoot {
     // daemon capability (holds_conditions: every P046 query/subscription requires operator-read).
     #[graphql(visible = "crate::types::session::p046_visible")]
     async fn session_observability_available(&self, ctx: &Context<'_>) -> Result<bool> {
-        require_operator_read(ctx).await?;
-        let p046 = ctx.data::<P046Config>()?;
-        if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
-            return Err(Error::new("session observability is not enabled"));
-        }
+        require_session_observability(ctx).await?;
         Ok(true)
     }
 
@@ -4504,93 +4441,60 @@ impl GqlDaemonStatus {
     }
 }
 
-/// GraphQL mirror of [`domain::lifecycle::DaemonLifecycleState`]. Names
-/// match the domain enum exactly so the `#[Enum]` mapping round-trips.
-#[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
-pub enum GqlDaemonLifecycleState {
-    NotStarted,
-    Starting,
-    Ready,
-    Degraded,
-    Restarting,
-    Failed,
-    Shutdown,
+// Each inventory drives both the public GraphQL enum and its exhaustive conversion.
+macro_rules! lifecycle_enum {
+    ($(#[$meta:meta])* $name:ident => $domain:ident { $($variant:ident),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
+        pub enum $name { $($variant),+ }
+
+        impl From<domain::lifecycle::$domain> for $name {
+            fn from(value: domain::lifecycle::$domain) -> Self {
+                match value { $(domain::lifecycle::$domain::$variant => Self::$variant),+ }
+            }
+        }
+    };
 }
 
-impl From<domain::lifecycle::DaemonLifecycleState> for GqlDaemonLifecycleState {
-    fn from(s: domain::lifecycle::DaemonLifecycleState) -> Self {
-        use domain::lifecycle::DaemonLifecycleState::*;
-        match s {
-            NotStarted => Self::NotStarted,
-            Starting => Self::Starting,
-            Ready => Self::Ready,
-            Degraded => Self::Degraded,
-            Restarting => Self::Restarting,
-            Failed => Self::Failed,
-            Shutdown => Self::Shutdown,
-        }
+lifecycle_enum! {
+    /// GraphQL mirror of [`domain::lifecycle::DaemonLifecycleState`]. Names
+    /// match the domain enum exactly so the `#[Enum]` mapping round-trips.
+    GqlDaemonLifecycleState => DaemonLifecycleState {
+        NotStarted,
+        Starting,
+        Ready,
+        Degraded,
+        Restarting,
+        Failed,
+        Shutdown,
     }
 }
 
-#[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
-pub enum GqlDegradedKind {
-    BackgroundExecutorStalled,
-    AcpRuntimeUnavailable,
-    StaleProjection,
-    AuthPrincipalTableUnreadable,
-    DiskSpaceLow,
-}
-
-impl From<domain::lifecycle::DegradedKind> for GqlDegradedKind {
-    fn from(k: domain::lifecycle::DegradedKind) -> Self {
-        use domain::lifecycle::DegradedKind::*;
-        match k {
-            BackgroundExecutorStalled => Self::BackgroundExecutorStalled,
-            AcpRuntimeUnavailable => Self::AcpRuntimeUnavailable,
-            StaleProjection => Self::StaleProjection,
-            AuthPrincipalTableUnreadable => Self::AuthPrincipalTableUnreadable,
-            DiskSpaceLow => Self::DiskSpaceLow,
-        }
+lifecycle_enum! {
+    GqlDegradedKind => DegradedKind {
+        BackgroundExecutorStalled,
+        AcpRuntimeUnavailable,
+        StaleProjection,
+        AuthPrincipalTableUnreadable,
+        DiskSpaceLow,
     }
 }
 
-#[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
-pub enum GqlFailureKind {
-    MigrationFailed,
-    SchemaNewerThanBinary,
-    BackupFailed,
-    CrashLoopBudgetExhausted,
-}
-
-impl From<domain::lifecycle::FailureKind> for GqlFailureKind {
-    fn from(k: domain::lifecycle::FailureKind) -> Self {
-        use domain::lifecycle::FailureKind::*;
-        match k {
-            MigrationFailed => Self::MigrationFailed,
-            SchemaNewerThanBinary => Self::SchemaNewerThanBinary,
-            BackupFailed => Self::BackupFailed,
-            CrashLoopBudgetExhausted => Self::CrashLoopBudgetExhausted,
-        }
+lifecycle_enum! {
+    GqlFailureKind => FailureKind {
+        MigrationFailed,
+        SchemaNewerThanBinary,
+        BackupFailed,
+        CrashLoopBudgetExhausted,
     }
 }
 
-#[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Debug)]
-pub enum GqlXcodeBrokerHealthState {
-    Disabled,
-    Healthy,
-    Degraded,
-    Failed,
-}
-
-impl From<domain::lifecycle::XcodeBrokerHealthState> for GqlXcodeBrokerHealthState {
-    fn from(s: domain::lifecycle::XcodeBrokerHealthState) -> Self {
-        use domain::lifecycle::XcodeBrokerHealthState::*;
-        match s {
-            Disabled => Self::Disabled,
-            Healthy => Self::Healthy,
-            Degraded => Self::Degraded,
-            Failed => Self::Failed,
-        }
+lifecycle_enum! {
+    GqlXcodeBrokerHealthState => XcodeBrokerHealthState {
+        Disabled,
+        Healthy,
+        Degraded,
+        Failed,
     }
 }
 
@@ -5894,6 +5798,106 @@ fn idempotency_conflict_gql_error(request_id: &Option<String>) -> Error {
     gql_err
 }
 
+// All three approval surfaces settle the same command and re-read its authoritative row.
+async fn resolve_approval(
+    ctx: &Context<'_>,
+    approval_id: ID,
+    rationale: Option<String>,
+    request_id: String,
+    mutation: MutationName,
+    decision: ApprovalResolutionDecision,
+) -> Result<ApprovalsResolveSuccess> {
+    let pool = ctx.data::<SqlitePool>()?;
+    let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
+
+    let principal = ctx
+        .data::<auth::Principal>()
+        .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
+        .clone();
+
+    mutation_allowed(ctx, &principal, mutation).await?;
+
+    // P083: Validate request_id as lowercase UUIDv4 (caller_request_id_v1).
+    validate_caller_request_id_graphql(&request_id)?;
+
+    if matches!(mutation, MutationName::RejectApproval) {
+        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "rejectApproval request_id received");
+    }
+    let caller = graphql_caller_with_request_id(ctx, &principal, mutation.graphql_name());
+    let http_request_id = caller.request_id.clone();
+    if matches!(mutation, MutationName::ApproveApproval) {
+        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "approveApproval request_id received");
+    }
+
+    let aid: domain::ids::ApprovalId = approval_id
+        .parse()
+        .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+
+    // Server-resolve run_id and stage_id from the approval record.
+    let approval = approvals::find_by_id(pool, aid)
+        .await?
+        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
+
+    let cmd = Command::ResolveApproval(ResolveApprovalCmd {
+        approval_id: aid,
+        decision,
+        rationale,
+        run_id: approval.run_id,
+        stage_id: approval.stage_id.clone(),
+        idempotency_key: None,
+        request_id: Some(request_id.clone()),
+    });
+
+    let result = cmd_handler.handle(cmd, caller).await;
+    match result {
+        Ok(commanded) => {
+            let jid = ID::from(commanded.journal_id);
+            // Re-fetch for authoritative readback.
+            let updated = approvals::find_by_id(pool, aid)
+                .await?
+                .ok_or_else(|| Error::new("Approval not found after update"))?;
+            Ok(ApprovalsResolveSuccess {
+                approval: GqlApproval::from(updated),
+                journal_id: jid,
+                conflict_result_code: None,
+            })
+        }
+        Err(e) => {
+            if let Some((journal_id, conflict_result_code)) = approval_resolution_conflict_code(&e)
+            {
+                let current = approvals::find_by_id(pool, aid)
+                    .await?
+                    .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
+                Ok(ApprovalsResolveSuccess {
+                    approval: GqlApproval::from(current),
+                    journal_id,
+                    conflict_result_code: Some(conflict_result_code),
+                })
+            } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
+                // P083: same request_id with a different intent hash.
+                Err(idempotency_conflict_gql_error(&http_request_id))
+            } else {
+                // Log full error chain server-side; expose only INTERNAL + request_id.
+                match mutation {
+                    MutationName::ApproveApproval => {
+                        tracing::error!(error = %e, request_id = %request_id, "approveApproval: internal command error")
+                    }
+                    MutationName::RejectApproval => {
+                        tracing::error!(error = %e, request_id = %request_id, "rejectApproval: internal command error")
+                    }
+                    _ => {
+                        tracing::error!(error = %e, request_id = %request_id, "approvalsResolve: internal command error")
+                    }
+                }
+                let mut gql_err = Error::new("INTERNAL");
+                gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
+                gql_err = gql_err.extend_with(|_, ext| ext.set("requestId", request_id.clone()));
+                Err(gql_err)
+            }
+        }
+    }
+}
+
 #[Object]
 impl MutationRoot {
     /// P072/P083: Approve a stage approval by approval_id. The resolver
@@ -5908,84 +5912,20 @@ impl MutationRoot {
         comment: Option<String>,
         request_id: String,
     ) -> Result<ApproveApprovalPayload> {
-        let pool = ctx.data::<SqlitePool>()?;
-        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
-
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
-            .clone();
-
-        mutation_allowed(ctx, &principal, MutationName::ApproveApproval).await?;
-
-        // P083: Validate request_id as lowercase UUIDv4 (caller_request_id_v1).
-        validate_caller_request_id_graphql(&request_id)?;
-
-        let caller = graphql_caller_with_request_id(ctx, &principal, "approveApproval");
-        // Capture http_request_id for error attribution before caller is consumed.
-        let http_request_id = caller.request_id.clone();
-
-        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "approveApproval request_id received");
-
-        let aid: domain::ids::ApprovalId = approval_id
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-
-        // Server-resolve run_id and stage_id from the approval record.
-        let approval = approvals::find_by_id(pool, aid)
-            .await?
-            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-
-        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-            approval_id: aid,
-            decision: ApprovalResolutionDecision::Approved,
-            rationale: comment,
-            run_id: approval.run_id,
-            stage_id: approval.stage_id.clone(),
-            idempotency_key: None,
-            request_id: Some(request_id.clone()),
-        });
-
-        let result = cmd_handler.handle(cmd, caller).await;
-        match result {
-            Ok(commanded) => {
-                let jid = ID::from(commanded.journal_id);
-                // Re-fetch for authoritative readback.
-                let updated = approvals::find_by_id(pool, aid)
-                    .await?
-                    .ok_or_else(|| Error::new("Approval not found after update"))?;
-                Ok(ApproveApprovalPayload {
-                    approval: GqlApproval::from(updated),
-                    journal_id: jid,
-                    conflict_result_code: None,
-                })
-            }
-            Err(e) => {
-                if let Some((journal_id, conflict_result_code)) =
-                    approval_resolution_conflict_code(&e)
-                {
-                    let current = approvals::find_by_id(pool, aid)
-                        .await?
-                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-                    Ok(ApproveApprovalPayload {
-                        approval: GqlApproval::from(current),
-                        journal_id,
-                        conflict_result_code: Some(conflict_result_code),
-                    })
-                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
-                    // P083: same request_id with a different intent hash.
-                    Err(idempotency_conflict_gql_error(&http_request_id))
-                } else {
-                    // Log full error chain server-side; expose only INTERNAL + request_id.
-                    tracing::error!(error = %e, request_id = %request_id, "approveApproval: internal command error");
-                    let mut gql_err = Error::new("INTERNAL");
-                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
-                    gql_err =
-                        gql_err.extend_with(|_, ext| ext.set("requestId", request_id.clone()));
-                    Err(gql_err)
-                }
-            }
-        }
+        resolve_approval(
+            ctx,
+            approval_id,
+            comment,
+            request_id,
+            MutationName::ApproveApproval,
+            ApprovalResolutionDecision::Approved,
+        )
+        .await
+        .map(|resolved| ApproveApprovalPayload {
+            approval: resolved.approval,
+            journal_id: resolved.journal_id,
+            conflict_result_code: resolved.conflict_result_code,
+        })
     }
 
     /// P072/P083: Reject a stage approval by approval_id with a required reason.
@@ -5998,81 +5938,20 @@ impl MutationRoot {
         reason: String,
         request_id: String,
     ) -> Result<RejectApprovalPayload> {
-        let pool = ctx.data::<SqlitePool>()?;
-        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
-
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
-            .clone();
-
-        mutation_allowed(ctx, &principal, MutationName::RejectApproval).await?;
-
-        // P083: Validate request_id as lowercase UUIDv4 (caller_request_id_v1).
-        validate_caller_request_id_graphql(&request_id)?;
-
-        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "rejectApproval request_id received");
-
-        let caller = graphql_caller_with_request_id(ctx, &principal, "rejectApproval");
-        let http_request_id = caller.request_id.clone();
-
-        let aid: domain::ids::ApprovalId = approval_id
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-
-        // Server-resolve run_id and stage_id from the approval record.
-        let approval = approvals::find_by_id(pool, aid)
-            .await?
-            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-
-        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-            approval_id: aid,
-            decision: ApprovalResolutionDecision::Rejected,
-            rationale: Some(reason),
-            run_id: approval.run_id,
-            stage_id: approval.stage_id.clone(),
-            idempotency_key: None,
-            request_id: Some(request_id.clone()),
-        });
-
-        let result = cmd_handler.handle(cmd, caller).await;
-        match result {
-            Ok(commanded) => {
-                let jid = ID::from(commanded.journal_id);
-                let updated = approvals::find_by_id(pool, aid)
-                    .await?
-                    .ok_or_else(|| Error::new("Approval not found after update"))?;
-                Ok(RejectApprovalPayload {
-                    approval: GqlApproval::from(updated),
-                    journal_id: jid,
-                    conflict_result_code: None,
-                })
-            }
-            Err(e) => {
-                if let Some((journal_id, conflict_result_code)) =
-                    approval_resolution_conflict_code(&e)
-                {
-                    let current = approvals::find_by_id(pool, aid)
-                        .await?
-                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-                    Ok(RejectApprovalPayload {
-                        approval: GqlApproval::from(current),
-                        journal_id,
-                        conflict_result_code: Some(conflict_result_code),
-                    })
-                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
-                    // P083: same request_id with a different intent hash.
-                    Err(idempotency_conflict_gql_error(&http_request_id))
-                } else {
-                    tracing::error!(error = %e, request_id = %request_id, "rejectApproval: internal command error");
-                    let mut gql_err = Error::new("INTERNAL");
-                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
-                    gql_err =
-                        gql_err.extend_with(|_, ext| ext.set("requestId", request_id.clone()));
-                    Err(gql_err)
-                }
-            }
-        }
+        resolve_approval(
+            ctx,
+            approval_id,
+            Some(reason),
+            request_id,
+            MutationName::RejectApproval,
+            ApprovalResolutionDecision::Rejected,
+        )
+        .await
+        .map(|resolved| RejectApprovalPayload {
+            approval: resolved.approval,
+            journal_id: resolved.journal_id,
+            conflict_result_code: resolved.conflict_result_code,
+        })
     }
 
     /// P083 R70: Unified approval resolver. `approve` and `reject` route through
@@ -6085,80 +5964,19 @@ impl MutationRoot {
         caller_request_id: CallerRequestId,
         comment: Option<String>,
     ) -> Result<ApprovalsResolvePayload> {
-        let pool = ctx.data::<SqlitePool>()?;
-        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
-        let caller_request_id = caller_request_id.to_string();
-
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
-            .clone();
-
-        mutation_allowed(ctx, &principal, MutationName::ApprovalsResolve).await?;
-        validate_caller_request_id_graphql(&caller_request_id)?;
-
-        let caller = graphql_caller_with_request_id(ctx, &principal, "approvalsResolve");
-        let http_request_id = caller.request_id.clone();
-
-        let aid: domain::ids::ApprovalId = approval_id
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-        let approval = approvals::find_by_id(pool, aid)
-            .await?
-            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-
-        let decision = match resolution {
-            ApprovalResolution::Approve => ApprovalResolutionDecision::Approved,
-            ApprovalResolution::Reject => ApprovalResolutionDecision::Rejected,
-        };
-
-        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-            approval_id: aid,
-            decision,
-            rationale: comment,
-            run_id: approval.run_id,
-            stage_id: approval.stage_id.clone(),
-            idempotency_key: None,
-            request_id: Some(caller_request_id.clone()),
-        });
-
-        let result = cmd_handler.handle(cmd, caller).await;
-        match result {
-            Ok(commanded) => {
-                let jid = ID::from(commanded.journal_id);
-                let updated = approvals::find_by_id(pool, aid)
-                    .await?
-                    .ok_or_else(|| Error::new("Approval not found after update"))?;
-                Ok(ApprovalsResolvePayload::Success(ApprovalsResolveSuccess {
-                    approval: GqlApproval::from(updated),
-                    journal_id: jid,
-                    conflict_result_code: None,
-                }))
-            }
-            Err(e) => {
-                if let Some((journal_id, conflict_result_code)) =
-                    approval_resolution_conflict_code(&e)
-                {
-                    let current = approvals::find_by_id(pool, aid)
-                        .await?
-                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-                    Ok(ApprovalsResolvePayload::Success(ApprovalsResolveSuccess {
-                        approval: GqlApproval::from(current),
-                        journal_id,
-                        conflict_result_code: Some(conflict_result_code),
-                    }))
-                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
-                    Err(idempotency_conflict_gql_error(&http_request_id))
-                } else {
-                    tracing::error!(error = %e, request_id = %caller_request_id, "approvalsResolve: internal command error");
-                    let mut gql_err = Error::new("INTERNAL");
-                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
-                    gql_err = gql_err
-                        .extend_with(|_, ext| ext.set("requestId", caller_request_id.clone()));
-                    Err(gql_err)
-                }
-            }
-        }
+        resolve_approval(
+            ctx,
+            approval_id,
+            comment,
+            caller_request_id.to_string(),
+            MutationName::ApprovalsResolve,
+            match resolution {
+                ApprovalResolution::Approve => ApprovalResolutionDecision::Approved,
+                ApprovalResolution::Reject => ApprovalResolutionDecision::Rejected,
+            },
+        )
+        .await
+        .map(ApprovalsResolvePayload::Success)
     }
 
     /// P083: Cancel a run through the lifecycle authority.
@@ -8337,35 +8155,43 @@ fn runtime_event_id(
     format!("rte_{:x}", hasher.finalize())
 }
 
+// boundary-no-op: share test data construction for existing boundary assertions.
 #[cfg(test)]
 mod tests {
+    use crate::test_fixtures::artifact_readback::{
+        persist_blocked_implementation_summary, persist_rollout_contract_readback, RolloutFixture,
+    };
+    use crate::test_fixtures::parity::{
+        p041_replay, p041_replay_path, p041_report, p041_report_path, p041_selected_fixtures,
+        update_p041_surface, workspace_root, write_p041_report,
+    };
+    use crate::test_fixtures::pool::test_pool;
+    use crate::test_fixtures::run::{make_idea, seed_run};
+    use crate::test_fixtures::validation::{
+        seed_validation_attempt, validation_failure_payload, validation_failure_record,
+    };
+    use crate::test_fixtures::workflow_conflict::make_lead_mediation_record;
+    const VALIDATION_FAILURE_ID: &str = "33333333-3333-3333-3333-333333333333";
     use super::*;
 
     use async_graphql::Request;
     use chrono::Utc;
     use db::pool::create_pool;
     use db::repos::{
-        artifact_contracts, artifacts, audit_log, ideas, projections, provider_sessions,
-        rollout_contract_checks, runs, stages, steward, workflow_conflicts,
+        artifacts, audit_log, ideas, projections, provider_sessions, runs, stages, steward,
+        workflow_conflicts,
     };
     use db::write_class::{ReplayPolicy, WriteClass, WriteLane, WriteOperation, WriteResult};
     use domain::artifact::{Artifact, ArtifactFormat};
-    use domain::artifact_contracts::{
-        parse_implementation_self_assessment_v2, ContractParseContext,
-        IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
-        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-    };
+
     use domain::idea::{Idea, IdeaStatus};
     use domain::ids::{ArtifactId, IdeaId, RunId};
-    use domain::mediation::{LeadConflictMediationRecord, LeadMediationStatus};
+
     use domain::steward::{
         CohortQuality, StewardAnalysis, StewardAnalysisRunLink, StewardAnalysisStatus,
         StewardRecommendation,
     };
-    use domain::validation::{
-        ContractValidationMetadata, OutputValidationResult, RecoveryRecommendation,
-        ValidationFailureClass, ValidationFailureRecord, ValidationStatus,
-    };
+
     use domain::workflow_conflict::{
         candidate_transition_hash, workflow_conflict_fingerprint, CandidateTransitionEvaluation,
         CandidateTransitionResult, WorkflowConflictReason, WorkflowConflictRecord,
@@ -8383,33 +8209,6 @@ mod tests {
     /// seeded in `NotStarted` unless they need a specific transition.
     fn test_reporter() -> LifecycleReporter {
         LifecycleReporter::new(0, "test", event_bus::new_bus(16))
-    }
-
-    const P041_FIXTURES: &[&str] = &[
-        "proposal-loop-basic",
-        "implementation-refine-review",
-        "approval-pause-resume",
-        "retry-recovery-flow",
-        "cancelled-or-blocked-run",
-        "terminal-report-evidence",
-        "projection-readback-surface",
-    ];
-
-    fn p041_selected_fixtures() -> Vec<&'static str> {
-        match std::env::var("P041_ONLY_FIXTURE") {
-            Ok(raw) if !raw.trim().is_empty() => {
-                let requested = raw.trim().to_string();
-                let fixture = P041_FIXTURES
-                    .iter()
-                    .copied()
-                    .find(|candidate| *candidate == requested.as_str())
-                    .unwrap_or_else(|| {
-                        panic!("P041_ONLY_FIXTURE {requested:?} is not in P041_FIXTURES")
-                    });
-                vec![fixture]
-            }
-            _ => P041_FIXTURES.to_vec(),
-        }
     }
 
     #[test]
@@ -8431,13 +8230,7 @@ mod tests {
     #[tokio::test]
     async fn graphql_mutation_root_exposes_only_approval_mutations() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let sdl = schema.sdl();
 
         assert!(sdl.contains("approveApproval("));
@@ -8462,13 +8255,7 @@ mod tests {
     #[tokio::test]
     async fn p083_graphql_sdl_exposes_caller_request_id_scalar_and_identity_hold_query() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let sdl = schema.sdl();
 
         assert!(
@@ -8525,12 +8312,7 @@ mod tests {
     #[tokio::test]
     async fn p083_identity_hold_sessions_query_returns_authoritative_redacted_readback() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
 
         let provider_session_id = "p083-held-session-1";
         provider_sessions::insert(
@@ -8566,17 +8348,11 @@ mod tests {
                 .unwrap()
         );
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P083IdentityHoldSessions {{
                       p083IdentityHoldSessions(runId: "{run_id}") {{
                         providerSessionId
@@ -8591,10 +8367,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -8635,13 +8410,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_timeline_p093_readback_fields_are_in_schema() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let sdl = schema.sdl();
 
         for field in [
@@ -8716,13 +8485,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let raw = format!("{}{}", "a".repeat(530_000), "tail-marker");
         let expected_digest = sha256_digest(&raw);
         let mut stream = schema.execute_stream(
@@ -8783,20 +8546,19 @@ mod tests {
             .as_str()
             .expect("over-budget live event should expose daemon raw-detail handle");
 
-        let resolver_response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let resolver_response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       timelineRawDetail(handle: "{handle}") {{
                         status rawDetail rawDetailBytes rawDetailDigest errorReason
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             resolver_response.errors.is_empty(),
             "stored live raw detail handle should resolve: {resolver_response:?}"
@@ -8816,13 +8578,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_timeline_p093_raw_detail_resolver_covers_status_matrix() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let raw = "full retained raw response";
         let digest = sha256_digest(raw);
         let idea_id = IdeaId::new();
@@ -8857,32 +8613,29 @@ mod tests {
                 "sha256:not-the-content",
             ),
         ] {
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 r#"
                 INSERT INTO timeline_raw_details
                     (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
                      raw_detail, raw_detail_bytes, raw_detail_digest, status)
                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                 "#,
-            )
-            .bind(handle)
-            .bind(run_id.to_string())
-            .bind(&agent_execution_id)
-            .bind("session-code_writer")
-            .bind(format!("rte_{handle}"))
-            .bind(detail)
-            .bind(detail.len() as i64)
-            .bind(digest_override)
-            .bind(status)
-            .execute(&pool)
-            .await
-            .unwrap();
+                handle,
+                run_id.to_string(),
+                &agent_execution_id,
+                "session-code_writer",
+                format!("rte_{handle}"),
+                detail,
+                detail.len() as i64,
+                digest_override,
+                status,
+            );
         }
 
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                     query {
                       available: timelineRawDetail(handle: "trd_available") {
                         status rawDetail rawDetailBytes rawDetailDigest errorReason
@@ -8907,10 +8660,8 @@ mod tests {
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -8978,110 +8729,89 @@ mod tests {
 
         let raw = "full scoped raw detail";
         let digest = sha256_digest(raw);
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"
             INSERT INTO timeline_raw_details
                 (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
                  raw_detail, raw_detail_bytes, raw_detail_digest, status, expires_at)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available', ?9)
             "#,
-        )
-        .bind("trd_scoped")
-        .bind(run_id.to_string())
-        .bind(&agent_execution_id)
-        .bind("session-code_writer")
-        .bind("rte_scoped")
-        .bind(raw)
-        .bind(raw.len() as i64)
-        .bind(&digest)
-        .bind((Utc::now() + chrono::Duration::minutes(5)).to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        sqlx::query(
-            r#"
-            INSERT INTO timeline_raw_details
-                (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
-                 raw_detail, raw_detail_bytes, raw_detail_digest, status, expires_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available', ?9)
-            "#,
-        )
-        .bind("trd_expired")
-        .bind(run_id.to_string())
-        .bind(&agent_execution_id)
-        .bind("session-code_writer")
-        .bind("rte_expired")
-        .bind(raw)
-        .bind(raw.len() as i64)
-        .bind(&digest)
-        .bind((Utc::now() - chrono::Duration::minutes(5)).to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        sqlx::query(
-            r#"
-            INSERT INTO timeline_raw_details
-                (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
-                 raw_detail, raw_detail_bytes, raw_detail_digest, status)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available')
-            "#,
-        )
-        .bind("trd_wrong_session")
-        .bind(run_id.to_string())
-        .bind(&agent_execution_id)
-        .bind("session-other")
-        .bind("rte_wrong_session")
-        .bind(raw)
-        .bind(raw.len() as i64)
-        .bind(&digest)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        sqlx::query(
-            r#"
-            INSERT INTO timeline_raw_details
-                (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
-                 raw_detail, raw_detail_bytes, raw_detail_digest, status)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available')
-            "#,
-        )
-        .bind("trd_wrong_run")
-        .bind(RunId::new().to_string())
-        .bind(&agent_execution_id)
-        .bind("session-code_writer")
-        .bind("rte_wrong_run")
-        .bind(raw)
-        .bind(raw.len() as i64)
-        .bind(&digest)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
+            "trd_scoped",
+            run_id.to_string(),
+            &agent_execution_id,
+            "session-code_writer",
+            "rte_scoped",
+            raw,
+            raw.len() as i64,
+            &digest,
+            (Utc::now() + chrono::Duration::minutes(5)).to_rfc3339(),
         );
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+
+        sqlite_fixture::execute!(
+            &pool,
+            r#"
+            INSERT INTO timeline_raw_details
+                (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
+                 raw_detail, raw_detail_bytes, raw_detail_digest, status, expires_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available', ?9)
+            "#,
+            "trd_expired",
+            run_id.to_string(),
+            &agent_execution_id,
+            "session-code_writer",
+            "rte_expired",
+            raw,
+            raw.len() as i64,
+            &digest,
+            (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339(),
+        );
+
+        sqlite_fixture::execute!(
+            &pool,
+            r#"
+            INSERT INTO timeline_raw_details
+                (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
+                 raw_detail, raw_detail_bytes, raw_detail_digest, status)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available')
+            "#,
+            "trd_wrong_session",
+            run_id.to_string(),
+            &agent_execution_id,
+            "session-other",
+            "rte_wrong_session",
+            raw,
+            raw.len() as i64,
+            &digest,
+        );
+
+        sqlite_fixture::execute!(
+            &pool,
+            r#"
+            INSERT INTO timeline_raw_details
+                (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
+                 raw_detail, raw_detail_bytes, raw_detail_digest, status)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available')
+            "#,
+            "trd_wrong_run",
+            RunId::new().to_string(),
+            &agent_execution_id,
+            "session-code_writer",
+            "rte_wrong_run",
+            raw,
+            raw.len() as i64,
+            &digest,
+        );
+
+        let schema = test_schema(&pool);
+        let response = operator_request(&schema, r#"
                     query {
                       scoped: timelineRawDetail(handle: "trd_scoped") { status rawDetail errorReason }
                       expired: timelineRawDetail(handle: "trd_expired") { status rawDetail errorReason }
                       wrongSession: timelineRawDetail(handle: "trd_wrong_session") { status rawDetail errorReason }
                       wrongRun: timelineRawDetail(handle: "trd_wrong_run") { status rawDetail errorReason }
                     }
-                    "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+                    "#).await;
 
         assert!(
             response.errors.is_empty(),
@@ -9163,17 +8893,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       activeAgentExecutions(runId: "{run_id}") {{
                         agentId
@@ -9185,10 +8909,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -9275,17 +8998,11 @@ mod tests {
         )
         .await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       activeAgentExecutions(runId: "{run_id}") {{
                         agentId
@@ -9295,10 +9012,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -9322,21 +9038,17 @@ mod tests {
         assert_eq!(agents[2]["eventCount"], serde_json::json!(2));
     }
 
-    fn test_principal() -> auth::Principal {
-        auth::Principal::new("test-operator", auth::PrincipalClass::Operator)
+    async fn operator_request(
+        schema: &AppSchema,
+        query: impl Into<String>,
+    ) -> async_graphql::Response {
+        schema
+            .execute(Request::new(query).data(test_principal()))
+            .await
     }
 
-    fn make_idea(id: IdeaId) -> Idea {
-        Idea {
-            id,
-            title: "Test idea".into(),
-            body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        }
+    fn test_principal() -> auth::Principal {
+        auth::Principal::new("test-operator", auth::PrincipalClass::Operator)
     }
 
     fn make_run(id: RunId, idea_id: IdeaId) -> domain::run::Run {
@@ -9349,35 +9061,11 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 
@@ -9403,17 +9091,8 @@ mod tests {
             status: domain::stage::StageStatus::Running,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at,
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         }
     }
 
@@ -9430,45 +9109,9 @@ mod tests {
             provider: provider.into(),
             model: Some("test-model".into()),
             started_at,
-            completed_at: None,
             status: domain::agent::AgentStatus::Running,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
             session_generation_id: Some(format!("session-{agent_id}")),
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         }
     }
 
@@ -9480,7 +9123,8 @@ mod tests {
         last_event_at_ms: i64,
     ) {
         let now = Utc::now().to_rfc3339();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             r#"
             INSERT INTO agent_execution_runtime_receipts
                 (runtime_receipt_id, agent_execution_id, prompt_kind, turn_index,
@@ -9488,158 +9132,22 @@ mod tests {
                  last_event_at_ms, receipt_json, created_at, updated_at)
             VALUES (?1, ?2, 'original', 0, ?3, 'acp', 'running', ?4, 'text_chunk', ?5, '{}', ?6, ?7)
             "#,
-        )
-        .bind(format!("{agent_execution_id}:original:0"))
-        .bind(agent_execution_id)
-        .bind(provider)
-        .bind(event_count)
-        .bind(last_event_at_ms)
-        .bind(&now)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
-    }
-
-    async fn persist_rollout_contract_readback(pool: &SqlitePool, run_id: RunId) {
-        use rollout_contract_checks::{
-            ProjectionIntegrity, RolloutContractDecision, RolloutContractEnforcementMode,
-            RolloutContractLifecycleState, RolloutContractStatus, UpsertRolloutContractCheck,
-        };
-
-        let now = Utc::now();
-        rollout_contract_checks::upsert_rollout_contract_check(
-            pool,
-            &UpsertRolloutContractCheck {
-                id: uuid::Uuid::new_v4(),
-                run_id: run_id.inner(),
-                proposal_id: "proposal-084".into(),
-                proposal_revision_id: "p084-r5".into(),
-                proposal_content_hash: "sha256:proposal".into(),
-                contract_object_hash: "sha256:contract".into(),
-                content_snapshot_id: "snapshot-1".into(),
-                checker_version: "p084-lint-1".into(),
-                status: RolloutContractStatus::Pass,
-                decision: RolloutContractDecision::Release,
-                lifecycle_state: RolloutContractLifecycleState::Terminal,
-                enforcement_mode: RolloutContractEnforcementMode::Enforce,
-                failure_reasons: vec![],
-                diagnostics: vec![],
-                waiver: None,
-                rollback_disposition: serde_json::json!({
-                    "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-                    "data_loss_risk": "none",
-                    "steps": ["Move enforcement mode through an audited mutation."]
-                }),
-                projection_integrity: ProjectionIntegrity::Valid,
-                cutover_policy_revision: Some("p084-cutover-v1".into()),
-                redaction_state: "partial".into(),
-                retry_count: 0,
-                preflight_timeout_seconds: 45,
-            },
-            now,
-        )
-        .await
-        .unwrap();
+            format!("{agent_execution_id}:original:0"),
+            agent_execution_id,
+            provider,
+            event_count,
+            last_event_at_ms,
+            &now,
+            &now,
+        );
     }
 
     fn make_workflow_conflict(run_id: RunId) -> WorkflowConflictRecord {
-        let candidates = vec![CandidateTransitionEvaluation {
-            transition_id: "review_to_refine".into(),
-            from_state_id: "review".into(),
-            to_state_id: "refine".into(),
-            condition_expression_id: Some("proposal_review_summary.pass == false".into()),
-            result: CandidateTransitionResult::MissingInput,
-            required_artifacts: vec!["proposal_review_summary".into()],
-            missing_artifacts: vec!["proposal_review_summary".into()],
-            missing_fields: vec![],
-            source_artifact_ids: vec![],
-            source_agent_execution_id: None,
-            sanitized_diagnostic: Some("proposal_review_summary is required".into()),
-        }];
-        let reason = WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition;
-        let candidate_hash = candidate_transition_hash(&candidates);
-        WorkflowConflictRecord {
-            conflict_id: uuid::Uuid::new_v4().to_string(),
-            conflict_fingerprint: workflow_conflict_fingerprint(
-                &run_id.to_string(),
-                "review",
-                &reason,
-                &candidate_hash,
-                &[],
-            ),
-            run_id: run_id.to_string(),
-            stage_execution_id: None,
-            lineage_id: Some("lineage-p017".into()),
-            current_state_id: "review".into(),
-            reason,
-            operator_label: "Required transition input is missing".into(),
-            status: WorkflowConflictStatus::Unresolved,
-            candidate_transitions: candidates,
-            candidate_transition_hash: candidate_hash,
-            advisory_evidence_refs: vec![],
-            lead_agent_id: None,
-            mediation_record_id: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            resolved_at: None,
-            superseded_by_conflict_id: None,
-            resolution_record_json: None,
-            terminal_failure_reason: None,
-            diagnostic_redaction_tier: "operator_safe".into(),
-        }
-    }
-
-    fn make_lead_mediation_record(
-        run_id: RunId,
-        conflict: &WorkflowConflictRecord,
-        mediation_id: &str,
-    ) -> LeadConflictMediationRecord {
-        LeadConflictMediationRecord {
-            id: mediation_id.to_string(),
-            run_id: run_id.to_string(),
-            conflict_id: conflict.conflict_id.clone(),
-            conflict_fingerprint: conflict.conflict_fingerprint.clone(),
-            lead_agent_id: "lead-agent-1".into(),
-            status: LeadMediationStatus::OperatorConfirmationRequired,
-            settlement_result: Some("operator_confirmed".into()),
-            recovery_action: None,
-            chosen_action: Some("advance".into()),
-            chosen_next_state_id: Some("release".into()),
-            chosen_next_state_label: Some("Release".into()),
-            operator_rationale: Some("PRIVATE rationale must not leave storage".into()),
-            sanitized_progress: Some("Lead mediation selected a release transition.".into()),
-            validation_errors_json: Some(
-                serde_json::json!([{"field": "summary", "message": "safe validation note"}])
-                    .to_string(),
-            ),
-            cost_summary_json: Some(
-                serde_json::json!({
-                    "total_cost_cents": 42,
-                    "input_tokens": 100,
-                    "output_tokens": 25
-                })
-                .to_string(),
-            ),
-            metric_event_id: Some("metric-1".into()),
-            superseded_by_event_ref: Some("event-2".into()),
-            agent_execution_id: Some("agent-exec-1".into()),
-            confirmation_subject_id: Some("confirmation-1".into()),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            settled_at: None,
-        }
-    }
-
-    async fn test_pool() -> sqlx::SqlitePool {
-        let pool = create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool failed");
-        let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
+        crate::test_fixtures::workflow_conflict::make_workflow_conflict(
+            run_id,
+            "refine",
+            "proposal_review_summary.pass == false",
+        )
     }
 
     async fn p043_test_pool() -> sqlx::SqlitePool {
@@ -9661,6 +9169,29 @@ mod tests {
         Arc::new(CommandHandler::new(pool, events, work_queue))
     }
 
+    // boundary-no-op: schema tests use the same handler, event buses, principals and reporter.
+    fn test_schema(pool: &SqlitePool) -> AppSchema {
+        test_schema_with(
+            pool,
+            event_bus::new_bus(64),
+            auth::PrincipalTable::test_fixture(),
+        )
+    }
+
+    fn test_schema_with(
+        pool: &SqlitePool,
+        events: event_bus::EventSender,
+        principals: auth::PrincipalTable,
+    ) -> AppSchema {
+        build_schema(
+            pool.clone(),
+            make_command_handler(pool.clone()),
+            events,
+            principals,
+            test_reporter(),
+        )
+    }
+
     fn assert_enum_values(json: &serde_json::Value, alias: &str, expected: &[&str]) {
         let values = json[alias]["enumValues"]
             .as_array()
@@ -9676,274 +9207,36 @@ mod tests {
         assert_eq!(actual, expected.to_vec(), "{alias} enum values drifted");
     }
 
-    async fn persist_blocked_implementation_summary(pool: &sqlx::SqlitePool, run_id: RunId) {
-        let artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
-            stage_id: "state_8_implementation_continued".into(),
-            agent_id: "code_writer".into(),
-            name: "implementation_self_assessment".into(),
-            contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
-            format: ArtifactFormat::Json,
-            file_path: "/tmp/implementation/self-assessment.json".into(),
-            checksum_sha256: None,
-            size_bytes: None,
-            provider: "test".into(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
-        artifacts::insert(pool, &artifact).await.unwrap();
-        let raw = serde_json::json!({
-            "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-            "implementation_complete": true,
-            "verification_green": false,
-            "remaining_code_tasks": [],
-            "handoff_tasks": [],
-            "known_risks": ["verification blocked by environment"],
-            "tests_run": ["cargo test: blocked"],
-            "docs_impacted": []
-        });
-        let summary = parse_implementation_self_assessment_v2(
-            &raw,
-            ContractParseContext {
-                run_id: run_id.to_string(),
-                run_age: None,
-                declared_contract_id: Some(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into()),
-                canonical_artifact_path: IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.into(),
-                raw_artifact_path: Some(artifact.file_path.clone()),
-                source_generation_id: None,
-                artifact_created_at: Some(artifact.created_at),
-                v2_generation_seen_for_run: true,
-                legacy_v1_generation_available: false,
-            },
-        );
-        artifact_contracts::persist_implementation_self_assessment_summary(
-            pool,
-            run_id,
-            artifact.id,
-            &artifact.contract_id,
-            &summary,
-            artifact.created_at,
-        )
-        .await
-        .unwrap();
-    }
-
-    async fn seed_validation_attempt(
-        pool: &sqlx::SqlitePool,
-        run_id: RunId,
-    ) -> (domain::ids::StageExecutionId, domain::ids::AgentExecutionId) {
-        let stage_id = domain::ids::StageExecutionId::new();
-        let agent_execution_id = domain::ids::AgentExecutionId::new();
-        db::repos::stages::insert(
-            pool,
-            &domain::stage::StageExecution {
-                id: stage_id,
-                run_id,
-                stage_id: "stage_1".to_string(),
-                label: "Stage 1".to_string(),
-                status: domain::stage::StageStatus::Failed,
-                iteration: 1,
-                attempt_number: 1,
-                settlement_kind: Some(domain::stage::StageSettlementKind::Failed),
-                started_at: Utc::now(),
-                completed_at: Some(Utc::now()),
-                owner_agent: Some("validation_agent".to_string()),
-                provider: Some("system".to_string()),
-                model: None,
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::agent_executions::insert(
-            pool,
-            &domain::agent::AgentExecution {
-                id: agent_execution_id,
-                stage_execution_id: Some(stage_id),
-                agent_id: "validation_agent".to_string(),
-                provider: "system".to_string(),
-                model: None,
-                started_at: Utc::now(),
-                completed_at: Some(Utc::now()),
-                status: domain::agent::AgentStatus::Failed,
-                owner_execution_lineage_id: None,
-                session_lineage_id: None,
-                session_generation_id: None,
-                rehydrated_from_checkpoint_artifact_id: None,
-                invocation_owner_key: None,
-                session_reuse_scope: None,
-                session_family_id: None,
-                session_reuse_disposition: Some("reused".into()),
-                session_reset_reason: Some("operator_reset".into()),
-                backend_profile_id: Some("codex_with_mcp".into()),
-                requested_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
-                predicted_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
-                predicted_mcp_runtime_ids_json: Some(r#"["fs-runtime"]"#.into()),
-                actual_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
-                actual_mcp_runtime_ids_json: Some(r#"["fs-runtime"]"#.into()),
-                denied_mcp_extensions_json: Some("[]".into()),
-                mcp_blocking_issues_json: Some("[]".into()),
-                actual_mcp_observation_json: Some(
-                    r#"{"source":"provider_session_new_response"}"#.into(),
-                ),
-                actual_xcode_runtime_observation_json: None,
-                mcp_session_startup_latency_ms: Some(17),
-                owner_kind: None,
-                owner_id: None,
-                lead_mediation_record_id: None,
-                origin_stage_execution_id: None,
-                total_cost_cents: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_input_tokens: None,
-                transcript_artifact_id: None,
-                actual_toolchain_mapping_diagnostics_json: None,
-                escalation_policy_id: None,
-                escalation_policy_hash: None,
-                escalation_tier_id: None,
-                escalation_tier_kind_raw: None,
-                escalation_trigger_raw: None,
-                escalation_digest_version: None,
-                escalation_ledger_id: None,
-            },
-        )
-        .await
-        .unwrap();
-        (stage_id, agent_execution_id)
-    }
-
-    fn validation_failure_payload(run_id: RunId) -> serde_json::Value {
-        serde_json::json!({
-            "id": "33333333-3333-3333-3333-333333333333",
-            "timestamp": "2026-04-15T09:30:00Z",
-            "agentID": "validation_agent",
-            "stageID": "stage_1",
-            "runID": run_id.to_string(),
-            "outputResults": [{
-                "outputName": "report",
-                "contractID": "report_v1",
-                "status": "failed",
-                "missingFields": ["summary"],
-                "validationError": "Missing required fields: summary",
-                "rawPayloadSize": 17
-            }],
-            "failureSummary": "report: Missing required fields: summary",
-            "failureClass": "output_contract_mismatch",
-            "contractMetadata": [{
-                "outputName": "report",
-                "contractID": "report_v1",
-                "machineFormat": "json",
-                "validationMode": "strict_structured",
-                "requiredFieldCount": 1,
-                "rawArtifactName": "report_raw",
-                "normalizedArtifactName": "report"
-            }],
-            "rawOutputExists": true,
-            "receiptExists": false,
-            "transcriptExists": true,
-            "recoveryRecommendation": {
-                "action": "retry_failed_agent",
-                "explanation": "Retry the agent with the same inputs.",
-                "source": "runtime_policy"
-            }
-        })
-    }
-
-    fn validation_failure_record(
-        artifact_id: ArtifactId,
-        run_id: RunId,
-        stage_execution_id: domain::ids::StageExecutionId,
-        agent_execution_id: domain::ids::AgentExecutionId,
-    ) -> ValidationFailureRecord {
-        ValidationFailureRecord {
-            id: "33333333-3333-3333-3333-333333333333".to_string(),
-            artifact_id,
-            timestamp: chrono::DateTime::parse_from_rfc3339("2026-04-15T09:30:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
-            agent_id: "validation_agent".to_string(),
-            stage_id: "stage_1".to_string(),
-            stage_execution_id,
-            agent_execution_id,
-            run_id,
-            output_results: vec![OutputValidationResult {
-                output_name: "report".to_string(),
-                contract_id: Some("report_v1".to_string()),
-                status: ValidationStatus::Failed,
-                missing_fields: vec!["summary".to_string()],
-                validation_error: Some("Missing required fields: summary".to_string()),
-                raw_payload_size: 17,
-            }],
-            failure_summary: "report: Missing required fields: summary".to_string(),
-            failure_class: ValidationFailureClass::OutputContractMismatch,
-            contract_metadata: vec![ContractValidationMetadata {
-                output_name: "report".to_string(),
-                contract_id: "report_v1".to_string(),
-                machine_format: "json".to_string(),
-                validation_mode: "strict_structured".to_string(),
-                required_field_count: 1,
-                raw_artifact_name: Some("report_raw".to_string()),
-                normalized_artifact_name: Some("report".to_string()),
-            }],
-            raw_output_exists: true,
-            receipt_exists: false,
-            transcript_exists: true,
-            diagnostic_artifact_paths: Vec::new(),
-            recovery_recommendation: RecoveryRecommendation {
-                action: "retry_failed_agent".to_string(),
-                explanation: "Retry the agent with the same inputs.".to_string(),
-            },
-        }
-    }
-
     #[tokio::test]
     async fn proposal_064_run_query_exposes_sync_and_capsule_readback() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
 
         let now = Utc::now().to_rfc3339();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO main_sync_attempts (id, run_id, idempotency_key, trigger_reason, status, conflict_count, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        )
-        .bind("attempt-1")
-        .bind(run_id.to_string())
-        .bind("before-review-1")
-        .bind("before_review")
-        .bind("waiting_for_barrier")
-        .bind(0_i64)
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            "attempt-1",
+            run_id.to_string(),
+            "before-review-1",
+            "before_review",
+            "waiting_for_barrier",
+            0_i64,
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO worktree_mutation_barriers (id, run_id, worktree_resource_key, owner_id, owner_kind, status, reason, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        )
-        .bind("barrier-1")
-        .bind(run_id.to_string())
-        .bind(format!("run-worktree:{run_id}"))
-        .bind("main-sync")
-        .bind("main_sync")
-        .bind("pending")
-        .bind("active reader")
-        .bind(&now)
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            "barrier-1",
+            run_id.to_string(),
+            format!("run-worktree:{run_id}"),
+            "main-sync",
+            "main_sync",
+            "pending",
+            "active reader",
+            &now,
+            &now,
+        );
         let run_id_string = run_id.to_string();
         db::repos::command_journal::record(
             &pool,
@@ -9964,17 +9257,11 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     {{
                       run(id: "{run_id}") {{
                         mainSyncReadbackJson
@@ -9982,10 +9269,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10031,18 +9317,12 @@ mod tests {
         run.delivery_configuration_json = Some(delivery_json.clone());
         runs::insert(&pool, &run).await.unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     id
@@ -10050,10 +9330,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10075,19 +9354,19 @@ mod tests {
         runs::insert(&pool, &make_run(run_id, idea_id))
             .await
             .unwrap();
-        persist_blocked_implementation_summary(&pool, run_id).await;
+        persist_blocked_implementation_summary(
+            &pool,
+            run_id,
+            "verification blocked by environment",
+            "cargo test: blocked",
+        )
+        .await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     id
@@ -10101,10 +9380,9 @@ mod tests {
 	                  }}
 	                }}
 	                "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10130,22 +9408,21 @@ mod tests {
         runs::insert(&pool, &make_run(run_id, idea_id))
             .await
             .unwrap();
-        persist_blocked_implementation_summary(&pool, run_id).await;
+        persist_blocked_implementation_summary(
+            &pool,
+            run_id,
+            "verification blocked by environment",
+            "cargo test: blocked",
+        )
+        .await;
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            r#"
                 query RunsProjectionOnly {
                   runs {
                     id
@@ -10157,10 +9434,8 @@ mod tests {
                   }
                 }
                 "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10197,17 +9472,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     id
@@ -10224,10 +9493,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10287,17 +9555,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     workflowConflict {{
@@ -10306,10 +9568,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10325,12 +9586,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_017_run_query_exposes_sanitized_lead_mediation_readback() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
 
         let mediation_id = "mediation-p017-readback";
         let mut conflict = make_workflow_conflict(run_id);
@@ -10346,19 +9602,13 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         assert!(!schema.sdl().contains("operatorRationale"));
 
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query P017LeadMediationReadback {{
                   run(id: "{run_id}") {{
                     workflowConflict {{
@@ -10388,10 +9638,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10466,12 +9715,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_017_run_query_exposes_lead_mediation_execution_attempts() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
 
         let mediation_id = "mediation-p017-attempts";
         let mut conflict = make_workflow_conflict(run_id);
@@ -10490,50 +9734,16 @@ mod tests {
         // Insert two mediation-owned agent_executions (no stage_execution_id).
         let exec_one = domain::agent::AgentExecution {
             id: domain::ids::AgentExecutionId::new(),
-            stage_execution_id: None,
             agent_id: "lead-agent-1".into(),
             provider: "claude".into(),
             model: Some("sonnet".into()),
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             status: domain::agent::AgentStatus::Failed,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
             owner_kind: Some("lead_conflict_mediation".into()),
             owner_id: Some(mediation_id.into()),
             lead_mediation_record_id: Some(mediation_id.into()),
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         };
         let exec_one_id = exec_one.id;
         db::repos::agent_executions::insert(&pool, &exec_one)
@@ -10551,18 +9761,12 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query P017LeadMediationAttempts {{
                   run(id: "{run_id}") {{
                     workflowConflict {{
@@ -10592,10 +9796,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10672,17 +9875,10 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            r#"
                 query Runs {
                   runs {
                     id
@@ -10694,10 +9890,8 @@ mod tests {
                   }
                 }
                 "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -10746,19 +9940,13 @@ mod tests {
             .to_string(),
         );
         runs::insert(&pool, &run).await.unwrap();
-        persist_rollout_contract_readback(&pool, run_id).await;
+        persist_rollout_contract_readback(&pool, run_id, RolloutFixture::Released).await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     id
@@ -10767,10 +9955,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             response.errors.is_empty(),
             "query must succeed: {response:?}"
@@ -10917,25 +10104,14 @@ mod tests {
     #[tokio::test]
     async fn execution_mcp_truth_contract_tests() {
         let pool = p043_test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query StageExecutions {{
                   stages(runId: "{run_id}") {{
                     id
@@ -10953,10 +10129,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -11009,17 +10184,11 @@ mod tests {
                 status: domain::stage::StageStatus::Running,
                 iteration: 1,
                 attempt_number: 2,
-                settlement_kind: None,
                 started_at: Utc::now(),
-                completed_at: None,
                 owner_agent: Some("proposal_writer".into()),
                 provider: Some("codex".into()),
                 model: Some("gpt-5.5".into()),
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
+                ..crate::test_records::stage_execution()
             },
         )
         .await
@@ -11033,45 +10202,9 @@ mod tests {
                 provider: "codex".into(),
                 model: Some("gpt-5.5".into()),
                 started_at: Utc::now(),
-                completed_at: None,
                 status: domain::agent::AgentStatus::Running,
-                owner_execution_lineage_id: None,
-                session_lineage_id: None,
-                session_generation_id: None,
-                rehydrated_from_checkpoint_artifact_id: None,
-                invocation_owner_key: None,
-                session_reuse_scope: None,
-                session_family_id: None,
-                session_reuse_disposition: None,
-                session_reset_reason: None,
                 backend_profile_id: Some("codex".into()),
-                requested_mcp_extensions_json: None,
-                predicted_mcp_extensions_json: None,
-                predicted_mcp_runtime_ids_json: None,
-                actual_mcp_extensions_json: None,
-                actual_mcp_runtime_ids_json: None,
-                denied_mcp_extensions_json: None,
-                mcp_blocking_issues_json: None,
-                actual_mcp_observation_json: None,
-                actual_xcode_runtime_observation_json: None,
-                mcp_session_startup_latency_ms: None,
-                owner_kind: None,
-                owner_id: None,
-                lead_mediation_record_id: None,
-                origin_stage_execution_id: None,
-                total_cost_cents: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_input_tokens: None,
-                transcript_artifact_id: None,
-                actual_toolchain_mapping_diagnostics_json: None,
-                escalation_policy_id: None,
-                escalation_policy_hash: None,
-                escalation_tier_id: None,
-                escalation_tier_kind_raw: None,
-                escalation_trigger_raw: None,
-                escalation_digest_version: None,
-                escalation_ledger_id: None,
+                ..crate::test_records::agent_execution()
             },
         )
         .await
@@ -11087,15 +10220,11 @@ mod tests {
                 contract_id: "proposal_markdown_v1".into(),
                 format: ArtifactFormat::Markdown,
                 file_path: "/tmp/proposal.md".into(),
-                checksum_sha256: None,
                 size_bytes: Some(42),
                 provider: "codex".into(),
                 model: Some("gpt-5.5".into()),
                 created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -11104,17 +10233,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query P036StageTopology {{
                   runStageTopology(runId: "{run_id}") {{
                     stageId
@@ -11128,10 +10251,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -11212,17 +10334,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       runStageTopology(runId: "{run_id}") {{ stageId label }}
                       activeAgentExecutions(runId: "{run_id}") {{
@@ -11230,10 +10346,9 @@ mod tests {
                       }}
                     }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -11284,17 +10399,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       runStageTopology(runId: "{run_id}") {{ stageId }}
                       activeAgentExecutions(runId: "{run_id}") {{
@@ -11302,10 +10411,9 @@ mod tests {
                       }}
                     }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(response.errors.is_empty(), "{response:?}");
         let json = response.data.into_json().unwrap();
@@ -11336,21 +10444,12 @@ mod tests {
         run.catalog_snapshot_hash = Some("0".repeat(64));
         runs::insert(&pool, &run).await.unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"query {{ runStageTopology(runId: "{run_id}") {{ stageId label }} }}"#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(r#"query {{ runStageTopology(runId: "{run_id}") {{ stageId label }} }}"#),
+        )
+        .await;
 
         assert!(response.errors.is_empty(), "{response:?}");
         assert_eq!(
@@ -11517,27 +10616,20 @@ mod tests {
             assert_eq!(stage_scoped.provider, execution.provider);
         }
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query {{
                       activeAgentExecutions(runId: "{run_id}") {{ id provider }}
                       agentExecutions(stageExecutionId: "{}") {{ id provider }}
                     }}
                 "#,
-                    stage.id
-                ))
-                .data(test_principal()),
-            )
-            .await;
+                stage.id
+            ),
+        )
+        .await;
         assert!(response.errors.is_empty(), "{response:?}");
         let json = response.data.into_json().unwrap();
         let active_by_id = json["activeAgentExecutions"]
@@ -11592,12 +10684,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_043_run_query_uses_projection_summary_fields() {
         let pool = p043_test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
         approvals::insert(
             &pool,
@@ -11618,17 +10705,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P043RunDetail {{
                       run(id: "{run_id}") {{
                         id
@@ -11644,10 +10725,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -11665,12 +10745,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_043_stage_queries_expose_projection_decision_flags() {
         let pool = p043_test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
         approvals::insert(
             &pool,
@@ -11698,35 +10773,29 @@ mod tests {
             contract_id: "validation_failure_record".into(),
             format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("validation_failure".into()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
-        let record =
-            validation_failure_record(artifact.id, run_id, stage_execution_id, agent_execution_id);
+        let record = validation_failure_record(
+            VALIDATION_FAILURE_ID,
+            artifact.id,
+            run_id,
+            stage_execution_id,
+            agent_execution_id,
+        );
         db::repos::validation::insert(&pool, &record).await.unwrap();
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P043StageReadback {{
                       stages(runId: "{run_id}") {{
                         id
@@ -11748,10 +10817,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -11787,23 +10855,12 @@ mod tests {
     #[tokio::test]
     async fn proposal_043_graphql_reads_are_operator_only_v1() {
         let pool = p043_test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 Request::new(
@@ -11838,29 +10895,17 @@ mod tests {
         run.completed_at = Some(Utc::now());
         runs::insert(&pool, &run).await.unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
-        let default_response = schema
-            .execute(Request::new("{ runs { id } }").data(test_principal()))
-            .await;
+        let default_response = operator_request(&schema, "{ runs { id } }").await;
         assert!(default_response.errors.is_empty());
         assert_eq!(
             default_response.data.into_json().unwrap()["runs"],
             serde_json::json!([])
         );
 
-        let history_response = schema
-            .execute(
-                Request::new("{ runs(includeTerminal: true) { id status } }")
-                    .data(test_principal()),
-            )
-            .await;
+        let history_response =
+            operator_request(&schema, "{ runs(includeTerminal: true) { id status } }").await;
         assert!(history_response.errors.is_empty());
         assert_eq!(
             history_response.data.into_json().unwrap()["runs"][0]["id"],
@@ -11874,12 +10919,7 @@ mod tests {
 
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         seed_validation_attempt(&pool, run_id).await;
         approvals::insert(
             &pool,
@@ -11900,13 +10940,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let mut stream = schema.execute_stream(
             Request::new(format!(
                 r#"
@@ -11966,23 +11000,12 @@ mod tests {
 
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let mut stream = schema.execute_stream(
             Request::new(format!(
                 r#"
@@ -12030,13 +11053,7 @@ mod tests {
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
         let run_id = RunId::new();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
 
         let mut live_stream = schema.execute_stream(
             Request::new(format!(
@@ -12119,12 +11136,7 @@ mod tests {
 
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
         approvals::insert(
             &pool,
@@ -12152,31 +11164,25 @@ mod tests {
             contract_id: "validation_failure_record".into(),
             format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("validation_failure".into()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
-        let record =
-            validation_failure_record(artifact.id, run_id, stage_execution_id, agent_execution_id);
+        let record = validation_failure_record(
+            VALIDATION_FAILURE_ID,
+            artifact.id,
+            run_id,
+            stage_execution_id,
+            agent_execution_id,
+        );
         db::repos::validation::insert(&pool, &record).await.unwrap();
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let mut stream = schema.execute_stream(
             Request::new(format!(
                 r#"
@@ -12265,13 +11271,7 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            bus.clone(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let mut stream = schema.execute_stream(
             Request::new(
                 r#"
@@ -12326,25 +11326,14 @@ mod tests {
     #[tokio::test]
     async fn proposal_043_missing_projection_rows_are_explicit_lag_state() {
         let pool = p043_test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P043MissingProjectionLag {{
                       run(id: "{run_id}") {{
                         projectionPresent
@@ -12360,10 +11349,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12394,17 +11382,10 @@ mod tests {
     #[tokio::test]
     async fn proposal_031_schema_exposes_required_enum_values() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            r#"
                     query P031EnumContract {
                       freshness: __type(name: "FreshnessState") {
                         enumValues { name }
@@ -12423,10 +11404,8 @@ mod tests {
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12502,13 +11481,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_075_storage_health_is_typed_graphql_contract() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let sdl = schema.sdl();
         assert!(sdl.contains("type StorageHealth"));
         assert!(sdl.contains("type DbWriterHealth"));
@@ -12516,10 +11489,9 @@ mod tests {
         assert!(sdl.contains("enum StorageDbState"));
         assert!(!sdl.contains("storageHealth: JSON"));
 
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                     query P075StorageHealthTyped {
                       storageHealth {
                         updatedAt
@@ -12541,10 +11513,8 @@ mod tests {
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12619,10 +11589,9 @@ mod tests {
             writer.heartbeat.clone(),
         );
 
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let response = operator_request(
+            &schema,
+            r#"
                     query P075StorageHealthWriter {
                       storageHealth {
                         isStale
@@ -12639,10 +11608,8 @@ mod tests {
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12674,35 +11641,23 @@ mod tests {
     #[tokio::test]
     async fn proposal_031_freshness_state_is_derived_from_server_projection() {
         let pool = p043_test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
-        let lagging = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let lagging = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031LaggingFreshness {{
                       run(id: "{run_id}") {{ freshnessState projectionLag }}
                       stage(id: "{stage_execution_id}") {{ freshnessState projectionLag }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             lagging.errors.is_empty(),
             "P031 lagging freshness query must succeed: {lagging:?}"
@@ -12720,19 +11675,18 @@ mod tests {
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
-        let live = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let live = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031LiveFreshness {{
                       run(id: "{run_id}") {{ freshnessState projectionLag }}
                       stage(id: "{stage_execution_id}") {{ freshnessState projectionLag }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             live.errors.is_empty(),
             "P031 live freshness query must succeed: {live:?}"
@@ -12777,17 +11731,10 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            r#"
                     query P031ApprovalDiagnostics {
                       approvalInbox {
                         id
@@ -12799,10 +11746,8 @@ mod tests {
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12875,17 +11820,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031RunScopedApprovalDiagnostics {{
                       approvalInbox(runId: "{run_id}") {{
                         id
@@ -12895,10 +11834,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -12937,15 +11875,12 @@ mod tests {
                 contract_id: "release_report_v1".into(),
                 format: ArtifactFormat::Json,
                 file_path: "/tmp/report.json".into(),
-                checksum_sha256: None,
                 size_bytes: Some(64),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -12954,17 +11889,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031ReportPayloadMetadata {{
                       artifacts(runId: "{run_id}") {{
                         id
@@ -12976,10 +11905,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -13034,15 +11962,10 @@ mod tests {
                 contract_id: "proposal_markdown_v1".into(),
                 format: ArtifactFormat::Markdown,
                 file_path: artifact_path.to_string_lossy().into_owned(),
-                checksum_sha256: None,
                 size_bytes: Some(24),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -13051,17 +11974,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031ArtifactPayloadReadback {{
                       artifacts(runId: "{run_id}") {{
                         id
@@ -13072,10 +11989,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -13126,31 +12042,20 @@ mod tests {
                 contract_id: "proposal_markdown_v1".into(),
                 format: ArtifactFormat::Markdown,
                 file_path: artifact_path.to_string_lossy().into_owned(),
-                checksum_sha256: None,
                 size_bytes: Some(29),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031SelectedArtifactPayload {{
                       artifact(id: "{artifact_id}") {{
                         id
@@ -13159,10 +12064,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -13216,15 +12120,10 @@ mod tests {
                 contract_id: "proposal_markdown_v1".into(),
                 format: ArtifactFormat::Markdown,
                 file_path: artifact_path.to_string_lossy().into_owned(),
-                checksum_sha256: None,
                 size_bytes: Some(payload.len() as i64),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -13233,17 +12132,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031ArtifactPayloadPreview {{
                       artifacts(runId: "{run_id}") {{
                         payloadAvailabilityState
@@ -13252,10 +12145,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -13319,18 +12211,13 @@ mod tests {
                     contract_id: "proposal_markdown_v1".into(),
                     format: ArtifactFormat::Markdown,
                     file_path: artifact_path.to_string_lossy().into_owned(),
-                    checksum_sha256: None,
                     // Stale discovery metadata can under-report size. The
                     // response budget must be enforced from actual preview
                     // bytes, not only the indexed size.
                     size_bytes: Some(0),
                     provider: "test".into(),
-                    model: None,
                     created_at: Utc::now(),
-                    is_pinned: false,
-                    report_kind: None,
-                    report_version: None,
-                    agent_execution_id: None,
+                    ..crate::test_records::artifact()
                 },
             )
             .await
@@ -13340,17 +12227,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031ArtifactPayloadBulkBudget {{
                       artifacts(runId: "{run_id}") {{
                         payloadAvailabilityState
@@ -13360,10 +12241,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -13438,15 +12318,10 @@ mod tests {
                     contract_id: "proposal_markdown_v1".into(),
                     format: ArtifactFormat::Markdown,
                     file_path: artifact_path.to_string_lossy().into_owned(),
-                    checksum_sha256: None,
                     size_bytes: Some(payload.len() as i64),
                     provider: "test".into(),
-                    model: None,
                     created_at: Utc::now(),
-                    is_pinned: false,
-                    report_kind: None,
-                    report_version: None,
-                    agent_execution_id: None,
+                    ..crate::test_records::artifact()
                 },
             )
             .await
@@ -13456,17 +12331,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P031ArtifactMetadataList {{
                       artifacts(runId: "{run_id}") {{
                         id
@@ -13476,10 +12345,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -13534,15 +12402,12 @@ mod tests {
                 contract_id: "release_report_v1".into(),
                 format: ArtifactFormat::Json,
                 file_path: "/tmp/report.json".into(),
-                checksum_sha256: None,
                 size_bytes: Some(64),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -13554,13 +12419,7 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let approval_response = schema
             .execute(
                 Request::new(
@@ -13641,17 +12500,11 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     id
@@ -13659,10 +12512,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -13709,17 +12561,10 @@ mod tests {
                 status: domain::stage::StageStatus::Running,
                 iteration: 0,
                 attempt_number: 2,
-                settlement_kind: None,
                 started_at: now,
-                completed_at: None,
                 owner_agent: Some("code_writer".to_string()),
                 provider: Some("junie".to_string()),
-                model: None,
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
+                ..crate::test_records::stage_execution()
             },
         )
         .await
@@ -13803,36 +12648,26 @@ mod tests {
         )
         .await
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO p091_orphan_repair_passes
                (id, mode, disabled, run_id, candidates_total, excluded_total,
                 would_repair_total, repaired_total, disabled_total,
                 bounded_samples_json, created_at)
                VALUES ('pass-1', 'diagnostic', 0, ?1, 2, 1, 1, 0, 0, ?2, ?3)"#,
-        )
-        .bind(run_id.to_string())
-        .bind(
+            run_id.to_string(),
             serde_json::json!([
                 {"stage_execution_id": stage_execution_id.to_string(), "reason": "pending_approval"}
             ])
             .to_string(),
-        )
-        .bind(now.to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
+            now.to_rfc3339(),
         );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query RunById {{
                   run(id: "{run_id}") {{
                     retryAuthorityJson
@@ -13841,10 +12676,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -13929,17 +12763,10 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            r#"
                 query Runs {
                   runs {
                     id
@@ -13948,10 +12775,8 @@ mod tests {
                   }
                 }
                 "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -13968,17 +12793,12 @@ mod tests {
     #[tokio::test]
     async fn artifacts_query_decodes_validation_failure_record() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
 
         let payload_path = std::env::temp_dir().join(format!("validation-failure-{}.json", run_id));
         std::fs::write(
             &payload_path,
-            serde_json::to_vec(&validation_failure_payload(run_id)).unwrap(),
+            serde_json::to_vec(&validation_failure_payload(VALIDATION_FAILURE_ID, run_id)).unwrap(),
         )
         .unwrap();
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
@@ -13992,36 +12812,30 @@ mod tests {
             contract_id: "validation_failure_record".into(),
             format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("validation_failure".into()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
-        let record =
-            validation_failure_record(artifact.id, run_id, stage_execution_id, agent_execution_id);
+        let record = validation_failure_record(
+            VALIDATION_FAILURE_ID,
+            artifact.id,
+            run_id,
+            stage_execution_id,
+            agent_execution_id,
+        );
         db::repos::validation::insert(&pool, &record).await.unwrap();
 
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            format!(
+                r#"
                 query Artifacts {{
                   artifacts(runId: "{run_id}") {{
                     name
@@ -14039,10 +12853,9 @@ mod tests {
                   }}
                 }}
                 "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -14110,12 +12923,7 @@ mod tests {
             error_summary: None,
         };
         steward::insert_analysis(&pool, &analysis).await.unwrap();
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         steward::insert_run_link(
             &pool,
             &StewardAnalysisRunLink {
@@ -14146,17 +12954,10 @@ mod tests {
         .await
         .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            r#"
                 query Steward {
                   stewardAnalyses(limit: 10) {
                     id
@@ -14178,10 +12979,8 @@ mod tests {
                   }
                 }
                 "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         assert_eq!(
             response.data.into_json().unwrap()["stewardAnalyses"][0]["id"],
@@ -14250,17 +13049,11 @@ mod tests {
             )
             .await
             .expect("register P041 fixture shared writer");
-            let schema = build_schema(
-                pool.clone(),
-                make_command_handler(pool.clone()),
-                event_bus::new_bus(64),
-                auth::PrincipalTable::test_fixture(),
-                test_reporter(),
-            );
-            let response = schema
-                .execute(
-                    Request::new(format!(
-                        r#"
+            let schema = test_schema(&pool);
+            let response = operator_request(
+                &schema,
+                format!(
+                    r#"
                     query P041FixtureReadback {{
                       run(id: "{run_id}") {{
                         id
@@ -14304,10 +13097,9 @@ mod tests {
                       }}
                     }}
                     "#
-                    ))
-                    .data(test_principal()),
-                )
-                .await;
+                ),
+            )
+            .await;
             assert!(
                 response.errors.is_empty(),
                 "P041 GraphQL fixture readback query must succeed for {fixture_id}: {response:?}"
@@ -14319,87 +13111,10 @@ mod tests {
                 "graphql_readback",
                 actual,
                 "graphql-server::schema::build_schema",
+                "P041 fixture-bound GraphQL readback diverged from expected client truth.",
             );
             write_p041_report(fixture_id, &report);
         }
-    }
-
-    fn workspace_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-            .expect("graphql crate should be under control-plane/crates")
-            .to_path_buf()
-    }
-
-    fn control_plane_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .expect("graphql crate should be under control-plane/crates")
-            .to_path_buf()
-    }
-
-    fn p041_report_path(fixture_id: &str) -> PathBuf {
-        control_plane_root()
-            .join("target/parity/reports")
-            .join(p041_generation_id())
-            .join(fixture_id)
-            .join("behavioral-diff-report.json")
-    }
-
-    fn p041_replay_path(fixture_id: &str) -> PathBuf {
-        control_plane_root()
-            .join("target/parity/work")
-            .join(p041_generation_id())
-            .join(fixture_id)
-            .join("server-replay.json")
-    }
-
-    fn p041_generation_id() -> String {
-        let generation_id = std::env::var("P041_PUBLICATION_GENERATION_ID")
-            .unwrap_or_else(|_| "unscoped-fixture-replay".to_string());
-        assert_safe_p041_generation_id(&generation_id);
-        generation_id
-    }
-
-    fn assert_safe_p041_generation_id(raw: &str) {
-        if raw == "unscoped-fixture-replay" {
-            return;
-        }
-        let valid_prefix = raw.starts_with("p041-");
-        let valid_chars = raw
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | ':' | 'T' | 'Z'));
-        assert!(
-            valid_prefix
-                && valid_chars
-                && !raw.contains("..")
-                && !raw.contains('/')
-                && !raw.contains('\\'),
-            "P041_PUBLICATION_GENERATION_ID must be a safe path segment"
-        );
-    }
-
-    fn read_json(path: &Path) -> serde_json::Value {
-        serde_json::from_str(&fs::read_to_string(path).expect("read JSON")).expect("parse JSON")
-    }
-
-    fn p041_report(fixture_id: &str) -> serde_json::Value {
-        read_json(&p041_report_path(fixture_id))
-    }
-
-    fn p041_replay(fixture_id: &str) -> serde_json::Value {
-        read_json(&p041_replay_path(fixture_id))
-    }
-
-    fn write_p041_report(fixture_id: &str, report: &serde_json::Value) {
-        fs::write(
-            p041_report_path(fixture_id),
-            serde_json::to_string_pretty(report).expect("serialize P041 report"),
-        )
-        .expect("write P041 report");
     }
 
     fn normalize_p041_graphql_actual(
@@ -14495,45 +13210,6 @@ mod tests {
         })
     }
 
-    fn update_p041_surface(
-        report: &mut serde_json::Value,
-        surface: &str,
-        actual: serde_json::Value,
-        collector_owner: &str,
-    ) {
-        let comparisons = report["surface_comparisons"]
-            .as_array_mut()
-            .expect("surface_comparisons");
-        let comparison = comparisons
-            .iter_mut()
-            .find(|item| item["surface"] == serde_json::json!(surface))
-            .expect("surface comparison");
-        let expected = comparison["expected"].clone();
-        let matched = expected == actual;
-        comparison["actual"] = actual.clone();
-        comparison["collector_owner"] = serde_json::json!(collector_owner);
-        comparison["status"] = serde_json::json!(if matched { "matched" } else { "diverged" });
-
-        let divergences = report["divergences"].as_array_mut().expect("divergences");
-        divergences.retain(|item| item["owner_surface"] != serde_json::json!(surface));
-        if !matched {
-            divergences.push(serde_json::json!({
-                "path": format!("$.{surface}"),
-                "expected": expected,
-                "actual": actual,
-                "severity": "blocking",
-                "owner_surface": surface,
-                "investigation_hint": "P041 fixture-bound GraphQL readback diverged from expected client truth."
-            }));
-        }
-        let blocking_count = divergences
-            .iter()
-            .filter(|item| item["severity"] == "blocking")
-            .count();
-        report["summary"]["blocking_count"] = serde_json::json!(blocking_count);
-        report["verdict"] = serde_json::json!(if blocking_count == 0 { "ready" } else { "red" });
-    }
-
     // ── P050 GraphQL readback proof ──
 
     #[tokio::test]
@@ -14548,11 +13224,9 @@ mod tests {
                 id: idea_id,
                 title: "P050 GraphQL proof".into(),
                 body: "body".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: IdeaStatus::Active,
                 created_at: Utc::now(),
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await
@@ -14562,13 +13236,7 @@ mod tests {
         run.chainworks_meta_root = Some(format!(".chainworks/runs/{run_id}"));
         runs::insert(&pool, &run).await.unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
         let response = schema
             .execute(
                 async_graphql::Request::new(format!(
@@ -14641,17 +13309,9 @@ mod tests {
             status: StageStatus::WaitingApproval,
             iteration: 0,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
             stage_type: Some("manual_gate".into()),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         }
     }
 
@@ -14902,9 +13562,7 @@ mod tests {
             Some(policy),
         );
 
-        let response = schema
-            .execute(Request::new("{ boundaryRuntime }").data(test_principal()))
-            .await;
+        let response = operator_request(&schema, "{ boundaryRuntime }").await;
 
         assert!(
             response.errors.is_empty(),
@@ -15002,9 +13660,7 @@ mod tests {
             Some(policy),
         );
 
-        let response = schema
-            .execute(Request::new(r#"{ operatorAlerts }"#).data(test_principal()))
-            .await;
+        let response = operator_request(&schema, r#"{ operatorAlerts }"#).await;
 
         assert!(
             response.errors.is_empty(),
@@ -15053,9 +13709,7 @@ mod tests {
             )),
         );
 
-        let response = schema
-            .execute(Request::new("{ boundaryRuntime }").data(test_principal()))
-            .await;
+        let response = operator_request(&schema, "{ boundaryRuntime }").await;
         assert!(response.errors.is_empty(), "{response:?}");
         let json = response.data.into_json().unwrap();
         let subscription = &json["boundaryRuntime"]["subscriptionReplay"];
@@ -15159,25 +13813,14 @@ mod tests {
     #[tokio::test]
     async fn test_graphql_approve_approval_uses_p072_ui_operator_policy() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let stage = make_manual_gate_stage(run_id, "state_6");
         stages::insert(&pool, &stage).await.unwrap();
         let approval = make_approval(run_id, "state_6");
         approvals::insert(&pool, &approval).await.unwrap();
 
         let (principal_table, default_operator, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let allowed_with_default_operator = schema
             .execute(
@@ -15251,29 +13894,16 @@ mod tests {
     #[tokio::test]
     async fn proposal_081_audit_budget_safe_mode_denies_approval_mutation() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let stage = make_manual_gate_stage(run_id, "state_6");
         stages::insert(&pool, &stage).await.unwrap();
         let approval = make_approval(run_id, "state_6");
         approvals::insert(&pool, &approval).await.unwrap();
         force_p081_audit_budget_safe_mode(&pool).await;
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
-        let denied = schema
-            .execute(
-                Request::new(format!(
+        let denied = operator_request(&schema, format!(
                     r#"mutation {{
                       approveApproval(approvalId: "{}", requestId: "a0000000-0000-4000-8000-000000000003") {{
                         approval {{ id decision }}
@@ -15281,10 +13911,7 @@ mod tests {
                       }}
                     }}"#,
                     approval.id
-                ))
-                .data(test_principal()),
-            )
-            .await;
+                )).await;
         assert!(
             denied
                 .errors
@@ -15316,13 +13943,7 @@ mod tests {
         stages::insert(&pool, &stage).await.unwrap();
 
         let (principal_table, default_operator, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let cases = [
             "mutation { startRun }".to_string(),
@@ -15350,13 +13971,7 @@ mod tests {
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
         let (principal_table, principal) = p072_legacy_default_operator_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let response = schema
             .execute(Request::new("mutation { startRun }").data(principal))
@@ -15387,13 +14002,7 @@ mod tests {
                 (table, principal, "agent")
             },
         ] {
-            let schema = build_schema(
-                pool.clone(),
-                make_command_handler(pool.clone()),
-                event_bus::new_bus(64),
-                principal_table,
-                test_reporter(),
-            );
+            let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
             let response = schema.execute(Request::new(query).data(principal)).await;
             assert!(
@@ -15401,12 +14010,10 @@ mod tests {
                 "{label} must not see removed startRun GraphQL mutation: {response:?}"
             );
 
-            let count: i64 = sqlx::query_scalar(
+            let count: i64 = sqlite_fixture::scalar!(
+                &pool,
                 "SELECT COUNT(*) FROM command_journal WHERE command_type = 'StartRun'",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+            );
             assert_eq!(
                 count, 0,
                 "{label} denial must not create a command_journal row"
@@ -15417,25 +14024,14 @@ mod tests {
     #[tokio::test]
     async fn test_graphql_approve_approval_rejects_missing_or_resolved_approval() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let stage = make_manual_gate_stage(run_id, "state_6");
         stages::insert(&pool, &stage).await.unwrap();
         let approval = make_approval(run_id, "state_6");
         approvals::insert(&pool, &approval).await.unwrap();
 
         let (principal_table, _, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let missing_id = ApprovalId::new();
         let missing = schema
@@ -15507,25 +14103,14 @@ mod tests {
     #[tokio::test]
     async fn proposal_085_approval_conflict_result_code_uses_real_failed_journal_id() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let stage = make_manual_gate_stage(run_id, "state_6");
         stages::insert(&pool, &stage).await.unwrap();
         let approval = make_approval(run_id, "state_6");
         approvals::insert(&pool, &approval).await.unwrap();
 
         let (principal_table, _, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         // P081: each attempt uses a distinct idempotency key.
         let approve = |fields: &str, key: &str| {
@@ -15608,27 +14193,18 @@ mod tests {
     #[tokio::test]
     async fn proposal_085_conflict_enum_matches_backend_emitted_codes() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
+        let schema = test_schema(&pool);
+        let response = operator_request(
+            &schema,
+            r#"
                     query P085ConflictEnumContract {
                       conflict: __type(name: "MutationConflictResultCode") {
                         enumValues { name }
                       }
                     }
                     "#,
-                )
-                .data(test_principal()),
-            )
-            .await;
+        )
+        .await;
 
         assert!(
             response.errors.is_empty(),
@@ -15645,12 +14221,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_085_reject_conflict_result_code_uses_real_failed_journal_id() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         stages::insert(&pool, &make_manual_gate_stage(run_id, "state_6"))
             .await
             .unwrap();
@@ -15658,13 +14229,7 @@ mod tests {
         approvals::insert(&pool, &approval).await.unwrap();
 
         let (principal_table, _, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let approve = schema
             .execute(
@@ -15785,15 +14350,12 @@ mod tests {
                     .join("report.json")
                     .to_string_lossy()
                     .into_owned(),
-                checksum_sha256: None,
                 size_bytes: Some(64),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -15813,15 +14375,10 @@ mod tests {
                     contract_id: "proposal_markdown_v1".into(),
                     format: ArtifactFormat::Markdown,
                     file_path: path.to_string_lossy().into_owned(),
-                    checksum_sha256: None,
                     size_bytes: Some(P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES as i64),
                     provider: "test".into(),
-                    model: None,
                     created_at: Utc::now(),
-                    is_pinned: false,
-                    report_kind: None,
-                    report_version: None,
-                    agent_execution_id: None,
+                    ..crate::test_records::artifact()
                 },
             )
             .await
@@ -15840,15 +14397,10 @@ mod tests {
                 contract_id: "proposal_markdown_v1".into(),
                 format: ArtifactFormat::Markdown,
                 file_path: outside_path.to_string_lossy().into_owned(),
-                checksum_sha256: None,
                 size_bytes: Some(16),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -15857,17 +14409,11 @@ mod tests {
             .await
             .unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let list = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let schema = test_schema(&pool);
+        let list = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P085ArtifactProjectionStateMatrix {{
                       artifacts(runId: "{run_id}") {{
                         name
@@ -15880,10 +14426,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             list.errors.is_empty(),
             "P085 artifact projection state matrix query must succeed: {list:?}"
@@ -15917,10 +14462,10 @@ mod tests {
                     })
         }));
 
-        let detail = schema
-            .execute(
-                Request::new(format!(
-                    r#"
+        let detail = operator_request(
+            &schema,
+            format!(
+                r#"
                     query P085UnavailableArtifactDetail {{
                       artifact(id: "{unavailable_id}") {{
                         payloadAvailabilityState
@@ -15930,10 +14475,9 @@ mod tests {
                       }}
                     }}
                     "#
-                ))
-                .data(test_principal()),
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(
             detail.errors.is_empty(),
             "P085 unavailable artifact detail query must succeed: {detail:?}"
@@ -15997,15 +14541,12 @@ mod tests {
                 contract_id: "release_report_v1".into(),
                 format: ArtifactFormat::Json,
                 file_path: "/tmp/release-report.json".into(),
-                checksum_sha256: None,
                 size_bytes: Some(128),
                 provider: "test".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -16018,13 +14559,7 @@ mod tests {
             .unwrap();
 
         let (principal_table, _, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let query = format!(
             r#"
@@ -16108,25 +14643,14 @@ mod tests {
     #[tokio::test]
     async fn test_graphql_reject_approval_uses_p072_ui_operator_policy() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let stage = make_manual_gate_stage(run_id, "state_6");
         stages::insert(&pool, &stage).await.unwrap();
         let approval = make_approval(run_id, "state_6");
         approvals::insert(&pool, &approval).await.unwrap();
 
         let (principal_table, default_operator, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
 
         let allowed_with_default_operator = schema
             .execute(
@@ -16184,21 +14708,10 @@ mod tests {
         // The app uses one operator bearer, so P072 UI principals must support
         // read operations and approval-only mutations on the same GraphQL surface.
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
 
         let (principal_table, _, ui_operator) = p072_principal_table();
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table.clone(),
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table.clone());
 
         let ui_allowed = schema
             .execute(
@@ -16658,20 +15171,13 @@ mod tests {
             guard.record_violation("timeout").await.unwrap();
         }
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
-        let resp = schema
-            .execute(
-                Request::new("{ storageHealth { projections { pendingInvalidations } } }")
-                    .data(test_principal()),
-            )
-            .await;
+        let resp = operator_request(
+            &schema,
+            "{ storageHealth { projections { pendingInvalidations } } }",
+        )
+        .await;
 
         std::env::remove_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE");
 
@@ -16714,13 +15220,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_087_swift_storage_diagnostics_query_matches_graphql_schema() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
         // Exact field set from DaemonLifecycleClient.swift storageDiagnosticsQuery.
         // Must stay in sync: if schema changes break this test, update both the query and schema.
@@ -16764,9 +15264,7 @@ mod tests {
           }
         }"#;
 
-        let response = schema
-            .execute(Request::new(query).data(test_principal()))
-            .await;
+        let response = operator_request(&schema, query).await;
 
         assert!(
             response.errors.is_empty(),
@@ -16781,13 +15279,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_087_graphql_storage_health_projections_type_is_projection_storage_health() {
         let pool = test_pool().await;
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
+        let schema = test_schema(&pool);
 
         // Introspect StorageHealth to verify the `projections` field type.
         let introspect_query = r#"{
@@ -16803,9 +15295,7 @@ mod tests {
           }
         }"#;
 
-        let response = schema
-            .execute(Request::new(introspect_query).data(test_principal()))
-            .await;
+        let response = operator_request(&schema, introspect_query).await;
 
         assert!(
             response.errors.is_empty(),
@@ -16863,9 +15353,7 @@ mod tests {
           }
         }"#;
 
-        let freshness_response = schema
-            .execute(Request::new(freshness_introspect).data(test_principal()))
-            .await;
+        let freshness_response = operator_request(&schema, freshness_introspect).await;
 
         assert!(
             freshness_response.errors.is_empty(),
@@ -17010,13 +15498,7 @@ mod tests {
         let table = auth::PrincipalTable::load_or_bootstrap(file.path()).unwrap();
         let ro_principal = auth::resolve_bearer("ro-deny-token", &table).unwrap();
 
-        let schema = build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            table,
-            test_reporter(),
-        );
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), table);
 
         let result = schema
             .execute(

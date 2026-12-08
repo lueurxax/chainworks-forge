@@ -3540,45 +3540,38 @@ mod p029_capability_tests {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_fixtures::artifact_readback::{
+        persist_blocked_implementation_summary, persist_rollout_contract_readback, RolloutFixture,
+    };
+    use crate::test_fixtures::parity::{
+        p041_replay, p041_replay_path, p041_report, p041_report_path, p041_selected_fixtures,
+        update_p041_surface, workspace_root, write_p041_report,
+    };
+    use crate::test_fixtures::pool::test_pool;
+    use crate::test_fixtures::run::make_idea;
+    use crate::test_fixtures::validation::{
+        seed_validation_attempt, validation_failure_payload, validation_failure_record,
+    };
+    const VALIDATION_FAILURE_ID: &str = "44444444-4444-4444-4444-444444444444";
     use super::*;
 
     use chrono::Utc;
     use db::pool::create_pool;
     use db::repos::{
-        artifact_contracts, artifacts, audit_log, command_journal, ideas, projections,
-        rollout_contract_checks, runs, startup_repairs, steward, validation,
+        artifacts, audit_log, command_journal, ideas, projections, runs, startup_repairs, steward,
+        validation,
     };
     use domain::artifact::{Artifact, ArtifactFormat};
-    use domain::artifact_contracts::{
-        parse_implementation_self_assessment_v2, ContractParseContext,
-        IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
-        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-    };
-    use domain::idea::{Idea, IdeaStatus};
+
     use domain::ids::{ArtifactId, IdeaId, RunId};
     use domain::run::{Run, RunStatus};
     use domain::steward::{
         CohortQuality, StewardAnalysis, StewardAnalysisRunLink, StewardAnalysisStatus,
         StewardRecommendation,
     };
-    use domain::validation::{
-        ContractValidationMetadata, OutputValidationResult, RecoveryRecommendation,
-        ValidationFailureClass, ValidationFailureRecord, ValidationStatus,
-    };
+
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
-    use std::fs;
-    use std::path::{Path, PathBuf};
-
-    const P041_FIXTURES: &[&str] = &[
-        "proposal-loop-basic",
-        "implementation-refine-review",
-        "approval-pause-resume",
-        "retry-recovery-flow",
-        "cancelled-or-blocked-run",
-        "terminal-report-evidence",
-        "projection-readback-surface",
-    ];
 
     #[test]
     fn p080_clear_permanent_hold_uses_p080_specific_dedup_not_generic_precheck() {
@@ -3586,36 +3579,6 @@ mod tests {
             !is_state_changing_tool("p080.clear_permanent_hold.v1"),
             "P080 clear_permanent_hold must reach the P080 handler before generic MCP idempotency"
         );
-    }
-
-    fn p041_selected_fixtures() -> Vec<&'static str> {
-        match std::env::var("P041_ONLY_FIXTURE") {
-            Ok(raw) if !raw.trim().is_empty() => {
-                let requested = raw.trim().to_string();
-                let fixture = P041_FIXTURES
-                    .iter()
-                    .copied()
-                    .find(|candidate| *candidate == requested.as_str())
-                    .unwrap_or_else(|| {
-                        panic!("P041_ONLY_FIXTURE {requested:?} is not in P041_FIXTURES")
-                    });
-                vec![fixture]
-            }
-            _ => P041_FIXTURES.to_vec(),
-        }
-    }
-
-    fn make_idea(id: IdeaId) -> Idea {
-        Idea {
-            id,
-            title: "Test idea".into(),
-            body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        }
     }
 
     fn make_run(id: domain::ids::RunId, idea_id: IdeaId) -> Run {
@@ -3628,141 +3591,13 @@ mod tests {
             workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
             delivery_preflight_json: Some(r#"{"passed":true,"checks":[{"id":"repo_root_exists","passed":true}]}"#.into()),
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
-    }
-
-    async fn persist_blocked_implementation_summary(
-        pool: &sqlx::SqlitePool,
-        run_id: domain::ids::RunId,
-    ) {
-        let artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
-            stage_id: "state_8_implementation_continued".into(),
-            agent_id: "code_writer".into(),
-            name: "implementation_self_assessment".into(),
-            contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
-            format: ArtifactFormat::Json,
-            file_path: "/tmp/implementation/self-assessment.json".into(),
-            checksum_sha256: None,
-            size_bytes: None,
-            provider: "test".into(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
-        artifacts::insert(pool, &artifact).await.unwrap();
-        let raw = serde_json::json!({
-            "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-            "implementation_complete": true,
-            "verification_green": false,
-            "remaining_code_tasks": [],
-            "handoff_tasks": [],
-            "known_risks": ["verification blocked"],
-            "tests_run": ["proposal-054: blocked"],
-            "docs_impacted": []
-        });
-        let summary = parse_implementation_self_assessment_v2(
-            &raw,
-            ContractParseContext {
-                run_id: run_id.to_string(),
-                run_age: None,
-                declared_contract_id: Some(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into()),
-                canonical_artifact_path: IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.into(),
-                raw_artifact_path: Some(artifact.file_path.clone()),
-                source_generation_id: None,
-                artifact_created_at: Some(artifact.created_at),
-                v2_generation_seen_for_run: true,
-                legacy_v1_generation_available: false,
-            },
-        );
-        artifact_contracts::persist_implementation_self_assessment_summary(
-            pool,
-            run_id,
-            artifact.id,
-            &artifact.contract_id,
-            &summary,
-            artifact.created_at,
-        )
-        .await
-        .unwrap();
-    }
-
-    async fn persist_rollout_contract_readback(
-        pool: &sqlx::SqlitePool,
-        run_id: domain::ids::RunId,
-    ) {
-        use rollout_contract_checks::{
-            ProjectionIntegrity, RolloutContractDecision, RolloutContractEnforcementMode,
-            RolloutContractLifecycleState, RolloutContractStatus, UpsertRolloutContractCheck,
-        };
-
-        let now = Utc::now();
-        rollout_contract_checks::upsert_rollout_contract_check(
-            pool,
-            &UpsertRolloutContractCheck {
-                id: uuid::Uuid::new_v4(),
-                run_id: run_id.inner(),
-                proposal_id: "proposal-084".into(),
-                proposal_revision_id: "p084-r5".into(),
-                proposal_content_hash: "sha256:proposal".into(),
-                contract_object_hash: "sha256:contract".into(),
-                content_snapshot_id: "snapshot-1".into(),
-                checker_version: "p084-lint-1".into(),
-                status: RolloutContractStatus::Fail,
-                decision: RolloutContractDecision::Hold,
-                lifecycle_state: RolloutContractLifecycleState::Terminal,
-                enforcement_mode: RolloutContractEnforcementMode::Enforce,
-                failure_reasons: vec!["missing_metrics".into()],
-                diagnostics: vec!["bounded diagnostic".into()],
-                waiver: None,
-                rollback_disposition: serde_json::json!({
-                    "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-                    "data_loss_risk": "none",
-                    "steps": ["Move enforcement mode through an audited mutation."]
-                }),
-                projection_integrity: ProjectionIntegrity::Valid,
-                cutover_policy_revision: Some("p084-cutover-v1".into()),
-                redaction_state: "partial".into(),
-                retry_count: 0,
-                preflight_timeout_seconds: 45,
-            },
-            now,
-        )
-        .await
-        .unwrap();
     }
 
     async fn persist_p082_startup_repair_readback(
@@ -3823,193 +3658,27 @@ mod tests {
         readback
     }
 
-    async fn test_pool() -> sqlx::SqlitePool {
-        let pool = create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool failed");
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
+    // boundary-no-op: tests exercise the same MCP server with its original principal table.
+    fn test_server(pool: &SqlitePool) -> McpServer {
+        McpServer::new(
+            pool.clone(),
+            make_command_handler(pool.clone()),
+            auth::PrincipalTable::test_fixture(),
+        )
     }
 
-    async fn seed_validation_attempt(
-        pool: &sqlx::SqlitePool,
-        run_id: RunId,
-    ) -> (domain::ids::StageExecutionId, domain::ids::AgentExecutionId) {
-        let stage_execution_id = domain::ids::StageExecutionId::new();
-        let agent_execution_id = domain::ids::AgentExecutionId::new();
-        db::repos::stages::insert(
-            pool,
-            &domain::stage::StageExecution {
-                id: stage_execution_id,
-                run_id,
-                stage_id: "stage_1".to_string(),
-                label: "Stage 1".to_string(),
-                status: domain::stage::StageStatus::Failed,
-                iteration: 1,
-                attempt_number: 1,
-                settlement_kind: Some(domain::stage::StageSettlementKind::Failed),
-                started_at: Utc::now(),
-                completed_at: Some(Utc::now()),
-                owner_agent: Some("validation_agent".to_string()),
-                provider: Some("system".to_string()),
-                model: None,
-                stage_type: None,
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::agent_executions::insert(
-            pool,
-            &domain::agent::AgentExecution {
-                id: agent_execution_id,
-                stage_execution_id: Some(stage_execution_id),
-                agent_id: "validation_agent".to_string(),
-                provider: "system".to_string(),
-                model: None,
-                started_at: Utc::now(),
-                completed_at: Some(Utc::now()),
-                status: domain::agent::AgentStatus::Failed,
-                owner_execution_lineage_id: None,
-                session_lineage_id: None,
-                session_generation_id: None,
-                rehydrated_from_checkpoint_artifact_id: None,
-                invocation_owner_key: None,
-                session_reuse_scope: None,
-                session_family_id: None,
-                session_reuse_disposition: Some("reused".into()),
-                session_reset_reason: Some("operator_reset".into()),
-                backend_profile_id: Some("codex_with_mcp".into()),
-                requested_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
-                predicted_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
-                predicted_mcp_runtime_ids_json: Some(r#"["fs-runtime"]"#.into()),
-                actual_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
-                actual_mcp_runtime_ids_json: Some(r#"["fs-runtime"]"#.into()),
-                denied_mcp_extensions_json: Some("[]".into()),
-                mcp_blocking_issues_json: Some("[]".into()),
-                actual_mcp_observation_json: Some(
-                    r#"{"source":"provider_session_new_response"}"#.into(),
-                ),
-                actual_xcode_runtime_observation_json: None,
-                mcp_session_startup_latency_ms: Some(17),
-                owner_kind: None,
-                owner_id: None,
-                lead_mediation_record_id: None,
-                origin_stage_execution_id: None,
-                total_cost_cents: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_input_tokens: None,
-                transcript_artifact_id: None,
-                actual_toolchain_mapping_diagnostics_json: None,
-                escalation_policy_id: None,
-                escalation_policy_hash: None,
-                escalation_tier_id: None,
-                escalation_tier_kind_raw: None,
-                escalation_trigger_raw: None,
-                escalation_digest_version: None,
-                escalation_ledger_id: None,
-            },
-        )
-        .await
-        .unwrap();
-        (stage_execution_id, agent_execution_id)
+    async fn seed_run(pool: &SqlitePool) -> RunId {
+        let idea_id = IdeaId::new();
+        let run_id = RunId::new();
+        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+        runs::insert(pool, &make_run(run_id, idea_id)).await.unwrap();
+        run_id
     }
 
     fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {
         let events = event_bus::new_bus(64);
         let work_queue = WorkQueue::new(pool.clone());
         Arc::new(CommandHandler::new(pool, events, work_queue))
-    }
-
-    fn validation_failure_payload(run_id: RunId) -> serde_json::Value {
-        serde_json::json!({
-            "id": "44444444-4444-4444-4444-444444444444",
-            "timestamp": "2026-04-15T09:30:00Z",
-            "agentID": "validation_agent",
-            "stageID": "stage_1",
-            "runID": run_id.to_string(),
-            "outputResults": [{
-                "outputName": "report",
-                "contractID": "report_v1",
-                "status": "failed",
-                "missingFields": ["summary"],
-                "validationError": "Missing required fields: summary",
-                "rawPayloadSize": 17
-            }],
-            "failureSummary": "report: Missing required fields: summary",
-            "failureClass": "output_contract_mismatch",
-            "contractMetadata": [{
-                "outputName": "report",
-                "contractID": "report_v1",
-                "machineFormat": "json",
-                "validationMode": "strict_structured",
-                "requiredFieldCount": 1,
-                "rawArtifactName": "report_raw",
-                "normalizedArtifactName": "report"
-            }],
-            "rawOutputExists": true,
-            "receiptExists": false,
-            "transcriptExists": true,
-            "recoveryRecommendation": {
-                "action": "retry_failed_agent",
-                "explanation": "Retry the agent with the same inputs.",
-                "source": "runtime_policy"
-            }
-        })
-    }
-
-    fn validation_failure_record(
-        artifact_id: ArtifactId,
-        run_id: RunId,
-        stage_execution_id: domain::ids::StageExecutionId,
-        agent_execution_id: domain::ids::AgentExecutionId,
-    ) -> ValidationFailureRecord {
-        ValidationFailureRecord {
-            id: "44444444-4444-4444-4444-444444444444".to_string(),
-            artifact_id,
-            timestamp: chrono::DateTime::parse_from_rfc3339("2026-04-15T09:30:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
-            agent_id: "validation_agent".to_string(),
-            stage_id: "stage_1".to_string(),
-            stage_execution_id,
-            agent_execution_id,
-            run_id,
-            output_results: vec![OutputValidationResult {
-                output_name: "report".to_string(),
-                contract_id: Some("report_v1".to_string()),
-                status: ValidationStatus::Failed,
-                missing_fields: vec!["summary".to_string()],
-                validation_error: Some("Missing required fields: summary".to_string()),
-                raw_payload_size: 17,
-            }],
-            failure_summary: "report: Missing required fields: summary".to_string(),
-            failure_class: ValidationFailureClass::OutputContractMismatch,
-            contract_metadata: vec![ContractValidationMetadata {
-                output_name: "report".to_string(),
-                contract_id: "report_v1".to_string(),
-                machine_format: "json".to_string(),
-                validation_mode: "strict_structured".to_string(),
-                required_field_count: 1,
-                raw_artifact_name: Some("report_raw".to_string()),
-                normalized_artifact_name: Some("report".to_string()),
-            }],
-            raw_output_exists: true,
-            receipt_exists: false,
-            transcript_exists: true,
-            recovery_recommendation: RecoveryRecommendation {
-                action: "retry_failed_agent".to_string(),
-                explanation: "Retry the agent with the same inputs.".to_string(),
-            },
-            diagnostic_artifact_paths: vec![],
-        }
     }
 
     #[tokio::test]
@@ -4021,14 +3690,16 @@ mod tests {
         runs::insert(&pool, &make_run(run_id, idea_id))
             .await
             .unwrap();
-        persist_blocked_implementation_summary(&pool, run_id).await;
-        persist_rollout_contract_readback(&pool, run_id).await;
+        persist_blocked_implementation_summary(
+            &pool,
+            run_id,
+            "verification blocked",
+            "proposal-054: blocked",
+        )
+        .await;
+        persist_rollout_contract_readback(&pool, run_id, RolloutFixture::Held).await;
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("run://{}", run_id))
             .await
@@ -4067,22 +3738,13 @@ mod tests {
     #[tokio::test]
     async fn p082_report_resource_includes_plural_readbacks_not_singular() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
         let expected = persist_p082_startup_repair_readback(&pool, run_id).await;
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("report://{}", run_id))
             .await
@@ -4106,22 +3768,13 @@ mod tests {
     #[tokio::test]
     async fn p082_report_resource_non_empty_readbacks_when_startup_repair_exists() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
         persist_p082_startup_repair_readback(&pool, run_id).await;
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("report://{}", run_id))
             .await
@@ -4141,12 +3794,7 @@ mod tests {
     #[tokio::test]
     async fn p082_report_resource_run_report_artifact_empty_for_non_operator() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
         persist_p082_startup_repair_readback(&pool, run_id).await;
         let artifact = Artifact {
             id: ArtifactId::new(),
@@ -4157,15 +3805,11 @@ mod tests {
             contract_id: "run_report".into(),
             format: ArtifactFormat::Json,
             file_path: "/tmp/p082-run-report.json".into(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("run_report".into()),
             report_version: Some(1),
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
 
         let value = tools::reports::artifact_report_json(
@@ -4187,18 +3831,13 @@ mod tests {
     #[tokio::test]
     async fn report_resource_decodes_validation_failure_payload() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
 
         let payload_path =
             std::env::temp_dir().join(format!("validation-failure-report-{}.json", run_id));
         std::fs::write(
             &payload_path,
-            serde_json::to_vec(&validation_failure_payload(run_id)).unwrap(),
+            serde_json::to_vec(&validation_failure_payload(VALIDATION_FAILURE_ID, run_id)).unwrap(),
         )
         .unwrap();
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
@@ -4212,20 +3851,21 @@ mod tests {
             contract_id: "validation_failure_record".into(),
             format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "system".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("validation_failure".into()),
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         validation::insert(
             &pool,
-            &validation_failure_record(artifact.id, run_id, stage_execution_id, agent_execution_id),
+            &validation_failure_record(
+                VALIDATION_FAILURE_ID,
+                artifact.id,
+                run_id,
+                stage_execution_id,
+                agent_execution_id,
+            ),
         )
         .await
         .unwrap();
@@ -4234,11 +3874,7 @@ mod tests {
             .await
             .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("report://{}", run_id))
             .await
@@ -4271,22 +3907,13 @@ mod tests {
     #[tokio::test]
     async fn report_resource_exposes_mcp_execution_truth() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
         seed_validation_attempt(&pool, run_id).await;
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("report://{}", run_id))
             .await
@@ -4347,15 +3974,11 @@ mod tests {
                 contract_id: "failed_stage_evidence".into(),
                 format: ArtifactFormat::Json,
                 file_path: payload_path.to_string_lossy().to_string(),
-                checksum_sha256: None,
-                size_bytes: None,
                 provider: "system".into(),
-                model: None,
                 created_at: Utc::now(),
-                is_pinned: false,
                 report_kind: Some("failed_stage_evidence".into()),
                 report_version: Some(1),
-                agent_execution_id: None,
+                ..crate::test_records::artifact()
             },
         )
         .await
@@ -4364,11 +3987,7 @@ mod tests {
             .await
             .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource(&format!("report://{}", run_id))
             .await
@@ -4471,87 +4090,10 @@ mod tests {
                 "mcp_report_readback",
                 actual,
                 "mcp-server::tools::reports::execute + mcp-server::server::McpServer::read_resource",
+                "P041 fixture-bound MCP readback diverged from expected client truth.",
             );
             write_p041_report(fixture_id, &report);
         }
-    }
-
-    fn workspace_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-            .expect("mcp crate should be under control-plane/crates")
-            .to_path_buf()
-    }
-
-    fn control_plane_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .expect("mcp crate should be under control-plane/crates")
-            .to_path_buf()
-    }
-
-    fn p041_report_path(fixture_id: &str) -> PathBuf {
-        control_plane_root()
-            .join("target/parity/reports")
-            .join(p041_generation_id())
-            .join(fixture_id)
-            .join("behavioral-diff-report.json")
-    }
-
-    fn p041_replay_path(fixture_id: &str) -> PathBuf {
-        control_plane_root()
-            .join("target/parity/work")
-            .join(p041_generation_id())
-            .join(fixture_id)
-            .join("server-replay.json")
-    }
-
-    fn p041_generation_id() -> String {
-        let generation_id = std::env::var("P041_PUBLICATION_GENERATION_ID")
-            .unwrap_or_else(|_| "unscoped-fixture-replay".to_string());
-        assert_safe_p041_generation_id(&generation_id);
-        generation_id
-    }
-
-    fn assert_safe_p041_generation_id(raw: &str) {
-        if raw == "unscoped-fixture-replay" {
-            return;
-        }
-        let valid_prefix = raw.starts_with("p041-");
-        let valid_chars = raw
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | ':' | 'T' | 'Z'));
-        assert!(
-            valid_prefix
-                && valid_chars
-                && !raw.contains("..")
-                && !raw.contains('/')
-                && !raw.contains('\\'),
-            "P041_PUBLICATION_GENERATION_ID must be a safe path segment"
-        );
-    }
-
-    fn read_json(path: &Path) -> serde_json::Value {
-        serde_json::from_str(&fs::read_to_string(path).expect("read JSON")).expect("parse JSON")
-    }
-
-    fn p041_report(fixture_id: &str) -> serde_json::Value {
-        read_json(&p041_report_path(fixture_id))
-    }
-
-    fn p041_replay(fixture_id: &str) -> serde_json::Value {
-        read_json(&p041_replay_path(fixture_id))
-    }
-
-    fn write_p041_report(fixture_id: &str, report: &serde_json::Value) {
-        fs::write(
-            p041_report_path(fixture_id),
-            serde_json::to_string_pretty(report).expect("serialize P041 report"),
-        )
-        .expect("write P041 report");
     }
 
     fn normalize_p041_mcp_actual(
@@ -4617,45 +4159,6 @@ mod tests {
             .collect::<Vec<_>>();
         names.sort();
         names
-    }
-
-    fn update_p041_surface(
-        report: &mut serde_json::Value,
-        surface: &str,
-        actual: serde_json::Value,
-        collector_owner: &str,
-    ) {
-        let comparisons = report["surface_comparisons"]
-            .as_array_mut()
-            .expect("surface_comparisons");
-        let comparison = comparisons
-            .iter_mut()
-            .find(|item| item["surface"] == serde_json::json!(surface))
-            .expect("surface comparison");
-        let expected = comparison["expected"].clone();
-        let matched = expected == actual;
-        comparison["actual"] = actual.clone();
-        comparison["collector_owner"] = serde_json::json!(collector_owner);
-        comparison["status"] = serde_json::json!(if matched { "matched" } else { "diverged" });
-
-        let divergences = report["divergences"].as_array_mut().expect("divergences");
-        divergences.retain(|item| item["owner_surface"] != serde_json::json!(surface));
-        if !matched {
-            divergences.push(serde_json::json!({
-                "path": format!("$.{surface}"),
-                "expected": expected,
-                "actual": actual,
-                "severity": "blocking",
-                "owner_surface": surface,
-                "investigation_hint": "P041 fixture-bound MCP readback diverged from expected client truth."
-            }));
-        }
-        let blocking_count = divergences
-            .iter()
-            .filter(|item| item["severity"] == "blocking")
-            .count();
-        report["summary"]["blocking_count"] = serde_json::json!(blocking_count);
-        report["verdict"] = serde_json::json!(if blocking_count == 0 { "ready" } else { "red" });
     }
 
     #[tokio::test]
@@ -4735,11 +4238,7 @@ mod tests {
         .await
         .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let value = server
             .read_resource("steward-analysis://analysis-resource")
             .await
@@ -4879,12 +4378,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        )
-        .with_boundary_policy(policy);
+        let server = test_server(&pool).with_boundary_policy(policy);
 
         let response = server
             .handle_request(
@@ -4925,12 +4419,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        )
-        .with_boundary_policy(policy);
+        let server = test_server(&pool).with_boundary_policy(policy);
 
         let response = server
             .handle_request(
@@ -4958,21 +4447,14 @@ mod tests {
         let data = error.data.expect("policy denial data");
         assert_eq!(data["reason_code"], "AUDIT_BUDGET_EXHAUSTED");
         assert_eq!(data["row_id"], "p081.audit_budget.safe_mode");
-        let ideas: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ideas")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let ideas: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM ideas");
         assert_eq!(ideas, 0, "denied MCP call must not mutate domain state");
     }
 
     #[tokio::test]
     async fn proposal_075_storage_tool_dispatch_returns_typed_unauthorized() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let observer = auth::Principal::new("storage-observer", auth::PrincipalClass::Observer);
 
         let payload =
@@ -4986,11 +4468,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_075_storage_tool_dispatch_returns_typed_maintenance_disabled() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
 
         std::env::set_var("CHAINWORKS_STORAGE_MAINTENANCE_DISABLED", "1");
         let payload = call_tool_and_parse(
@@ -5015,18 +4493,9 @@ mod tests {
         // runs.cancel is a command tool — its payload must carry journal_id
         // inside the MCP content[0].text wire format.
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let run_id = seed_run(&pool).await;
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let payload = call_tool_and_parse(
             &server,
             &operator_principal(),
@@ -5052,11 +4521,7 @@ mod tests {
         // runs.list never invokes CommandHandler — no journal row is written,
         // so no journal_id should appear in the response payload.
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let payload = call_tool_and_parse(
             &server,
             &operator_principal(),
@@ -5079,11 +4544,7 @@ mod tests {
     async fn tools_list_records_mcp_liveness_duration_metric() {
         db::repos::storage_health::reset_read_path_metrics_for_tests();
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id: Some(serde_json::json!(1)),
@@ -5112,11 +4573,7 @@ mod tests {
     #[tokio::test]
     async fn p080_tools_list_omits_codex_aliases_when_rollout_control_unreadable() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id: Some(serde_json::json!(1)),
@@ -5145,11 +4602,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_087_runtime_health_returns_projection_backed_summary() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
 
         let payload = call_tool_and_parse(
             &server,
@@ -5180,11 +4633,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_096_runtime_health_includes_tool_output_guard() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
 
         let payload = call_tool_and_parse(
             &server,
@@ -5249,12 +4698,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        )
-        .with_boundary_policy(policy);
+        let server = test_server(&pool).with_boundary_policy(policy);
 
         let payload = call_tool_and_parse(
             &server,
@@ -5334,12 +4778,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        )
-        .with_boundary_policy(policy);
+        let server = test_server(&pool).with_boundary_policy(policy);
 
         let payload = call_tool_and_parse(
             &server,
@@ -5378,11 +4817,7 @@ mod tests {
     async fn proposal_087_mcp_liveness_gate_covers_required_read_sequence() {
         db::repos::storage_health::reset_read_path_metrics_for_tests();
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let principal = operator_principal();
 
         let initialize = server
@@ -5481,11 +4916,7 @@ mod tests {
     async fn test_mcp_steward_list_analyses_response_omits_journal_id() {
         // steward.list_analyses is a direct reader, not a command tool.
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let payload = call_tool_and_parse(
             &server,
             &operator_principal(),
@@ -5558,11 +4989,7 @@ mod tests {
         .await
         .unwrap();
 
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let payload = call_tool_and_parse(
             &server,
             &operator_principal(),
@@ -5593,11 +5020,7 @@ mod tests {
         // call succeeds (returns Some(result)), the parsed payload contains
         // a journal_id key. Failure handling is tested elsewhere.
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
 
         let req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
@@ -5642,11 +5065,7 @@ mod tests {
     #[tokio::test]
     async fn p081_ideas_create_records_command_journal_and_idempotency_linkage() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let key = uuid::Uuid::now_v7().to_string();
 
         let payload = call_tool_and_parse(
@@ -5705,11 +5124,7 @@ mod tests {
     #[tokio::test]
     async fn p081_ideas_create_idempotency_replay_does_not_duplicate_command_commit() {
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        );
+        let server = test_server(&pool);
         let key = uuid::Uuid::now_v7().to_string();
         let args = serde_json::json!({
             "title": "P081 replayed idea",

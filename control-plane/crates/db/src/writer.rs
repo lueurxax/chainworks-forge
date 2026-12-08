@@ -405,20 +405,6 @@ pub async fn execute_repository_unit_operation(
     }
 }
 
-pub async fn execute_repository_unit_write(
-    pool: &SqlitePool,
-    operation_name: &'static str,
-    work: WriteWork,
-) -> anyhow::Result<()> {
-    execute_repository_unit_operation(
-        pool,
-        repository_transaction_operation(operation_name),
-        operation_name,
-        work,
-    )
-    .await
-}
-
 pub async fn execute_repository_transaction_operation(
     pool: &SqlitePool,
     op: WriteOperation,
@@ -494,6 +480,13 @@ impl QueuedTransaction {
             .send(QueuedTransactionFinish::Commit(tx))
             .map_err(|_| anyhow::anyhow!("queued transaction worker dropped before commit"))?;
         self.await_result().await
+    }
+
+    pub(crate) async fn commit_and_log(self, started: std::time::Instant) -> anyhow::Result<()> {
+        let operation = self.context;
+        self.commit().await?;
+        crate::pool::log_write_transaction(operation, started);
+        Ok(())
     }
 
     pub async fn rollback(mut self) -> anyhow::Result<()> {
@@ -1371,59 +1364,6 @@ impl DbWriter {
         })
     }
 
-    /// Submit a write that owns a full SQLite transaction inside the DbWriter lane.
-    ///
-    /// This is the migration bridge for existing multi-row repository flows: the
-    /// transaction is opened, executed, committed, and classified by DbWriter, so
-    /// callers do not create runtime write transactions outside the gateway.
-    pub async fn submit_transaction<T>(
-        &self,
-        op: WriteOperation,
-        context: &'static str,
-        work: TransactionWork<T>,
-    ) -> anyhow::Result<T>
-    where
-        T: Send + 'static,
-    {
-        let (value_tx, value_rx) = oneshot::channel();
-        let cancel = CANCELLATION_TOKEN
-            .try_with(|c| c.clone())
-            .unwrap_or_else(|_| CancellationToken::new());
-        let result = self
-            .submit_cancellable(
-                op,
-                move |pool, cancel| async move {
-                    let mut tx = crate::pool::begin_immediate_with_retry(&pool, context).await?;
-                    // P087: Pass cancellation token down?
-                    // Currently TransactionWork doesn't take it.
-                    // But we can check it here before commit.
-                    let (value, rows) = tokio::select! {
-                        _ = cancel.cancelled() => anyhow::bail!("cancelled"),
-                        res = work(&mut tx) => res?,
-                    };
-                    tx.commit().await?;
-                    value_tx.send(value).map_err(|_| {
-                        anyhow::anyhow!("DbWriter transaction result receiver dropped")
-                    })?;
-                    Ok(rows)
-                },
-                cancel,
-            )
-            .await;
-        match result {
-            WriteResult::Committed => value_rx
-                .await
-                .map_err(|_| anyhow::anyhow!("DbWriter transaction committed without result")),
-            WriteResult::WriteRejected { reason, .. } => {
-                anyhow::bail!("DbWriter rejected {context}: {reason}")
-            }
-            other => anyhow::bail!(
-                "DbWriter transaction {context} did not commit: {}",
-                other.as_str()
-            ),
-        }
-    }
-
     pub async fn submit_unit_transaction(
         &self,
         op: WriteOperation,
@@ -2122,23 +2062,12 @@ fn is_busy_error(err: &anyhow::Error) -> bool {
 mod tests {
     use super::*;
     use crate::pool::begin_immediate_with_retry;
-    use crate::write_class::{ReplayPolicy, WriteClass, WriteLane, WriteOperation, WriteResult};
+    use crate::write_class::write_fixture;
+    use crate::write_class::{WriteClass, WriteLane, WriteOperation, WriteResult};
     use std::time::Duration;
 
     fn make_class_a_op() -> WriteOperation {
-        WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_barrier",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
-            deadline: WriteClass::A.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/barrier-1".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
-        }
+        write_fixture::operation(WriteClass::A, "test_barrier", "run-1/barrier-1")
     }
 
     #[tokio::test]
@@ -2306,19 +2235,7 @@ mod tests {
             // Simulate insertion by directly inserting a placeholder entry.
             use tokio::sync::oneshot;
             let (tx, _rx) = oneshot::channel::<WriteResult>();
-            let op = WriteOperation {
-                class: WriteClass::B,
-                lane: WriteLane::CoalescedProjection,
-                operation_name: "test_saturation",
-                expected_rows: 1,
-                batchable: true,
-                barrier: false,
-                deadline: WriteClass::B.default_deadline(),
-                deadline_reason: None,
-                idempotency_key: key.clone(),
-                replay_policy: ReplayPolicy::LastWriterWins,
-                observed_at: None,
-            };
+            let op = write_fixture::operation(WriteClass::B, "test_saturation", key.clone());
             let work: WriteWork = Box::new(|_pool, _| Box::pin(async { Ok(1u32) }));
             buf.entries.insert(
                 key,
@@ -2391,17 +2308,8 @@ mod tests {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
         let writer = DbWriter::new(pool);
         let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_deadline_policy",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
             deadline: Duration::from_millis(20_000), // exceeds 5_000 ms policy
-            deadline_reason: None,
-            idempotency_key: "k".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
+            ..write_fixture::operation(WriteClass::A, "test_deadline_policy", "k")
         };
         let result = writer.submit(op, |_pool| async { Ok(0u32) }).await;
         assert!(
@@ -2458,10 +2366,7 @@ mod tests {
             .execute(&mut **tx)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO p075_registered_tx_probe (id) VALUES (1)")
-            .execute(&mut **tx)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&mut **tx, "INSERT INTO p075_registered_tx_probe (id) VALUES (1)");
         tx.commit().await.unwrap();
 
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM p075_registered_tx_probe")
@@ -2481,17 +2386,8 @@ mod tests {
         let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
         let writer = DbWriter::new(pool);
         let op = WriteOperation {
-            class: WriteClass::A,
-            lane: WriteLane::CriticalBarrier,
-            operation_name: "test_slow_write",
-            expected_rows: 1,
-            batchable: false,
-            barrier: true,
             deadline: Duration::from_millis(50), // very short deadline
-            deadline_reason: None,
-            idempotency_key: "run-1/slow".to_string(),
-            replay_policy: ReplayPolicy::NaturalKey,
-            observed_at: None,
+            ..write_fixture::operation(WriteClass::A, "test_slow_write", "run-1/slow")
         };
 
         let result = writer
@@ -2675,19 +2571,8 @@ mod tests {
         let writer = DbWriter::new(pool);
         writer.shutdown().await;
 
-        let op = WriteOperation {
-            class: WriteClass::B,
-            lane: WriteLane::CoalescedProjection,
-            operation_name: "test_coalesced",
-            expected_rows: 1,
-            batchable: true,
-            barrier: false,
-            deadline: WriteClass::B.default_deadline(),
-            deadline_reason: None,
-            idempotency_key: "run-1/surface-1/proj-1".to_string(),
-            replay_policy: ReplayPolicy::LastWriterWins,
-            observed_at: None,
-        };
+        let op =
+            write_fixture::operation(WriteClass::B, "test_coalesced", "run-1/surface-1/proj-1");
 
         let result = writer.submit(op, |_pool| async { Ok(0u32) }).await;
         assert!(

@@ -8,6 +8,6 @@
 //! Phase B using a versioned JSON compatibility map.
 
 pub mod feature_flag;
+// boundary-no-op: lead admission remains in the workflow compiler and command handler.
 pub mod lead_resolver;
-pub mod phase_c_validator;
 pub mod settlement;

@@ -1279,10 +1279,17 @@ fn p082_r13_cancel_with_side_effects_uses_reconcile_decision() {
 /// through validate_readback_v1_shape so schema drift is caught at gate time.
 #[test]
 fn p082_full_surface_fixture_all_readbacks_pass_schema_validation() {
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let fixture_path = std::path::Path::new(manifest_dir).join(
-        "../../../docs/evidence/rollout-contract/operator-readback/p082-full-surface.fixture.json",
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let status = std::process::Command::new("python3")
+        .arg(root.join("scripts/materialize-p082-fixture.py"))
+        .status()
+        .expect("run the P082 fixture generator");
+    assert!(
+        status.success(),
+        "P082 fixture generator exited with {status}"
     );
+    let fixture_path = root
+        .join("docs/evidence/rollout-contract/operator-readback/p082-full-surface.fixture.json");
     let fixture_text = std::fs::read_to_string(&fixture_path).unwrap_or_else(|err| {
         panic!(
             "P082 fixture must be readable at {}: {err}",

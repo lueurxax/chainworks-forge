@@ -1,6 +1,6 @@
 # Provider Platform
 
-Stable reference for provider settings, setup, and diagnostics.
+Stable reference for provider settings, setup and daemon diagnostics.
 
 ## Purpose
 
@@ -17,14 +17,14 @@ Related stable docs:
 
 ## Supported MVP provider families
 
-The current MVP provider set is normalized into five canonical families for
-consistent capacity management and scheduling:
+Live admission and capacity management use three canonical provider families:
 
 1. `claude` (aliases: `claude_acp`, `claude_agent`, `claude_agent_acp`)
-2. `codex` (aliases: `codex_acp`, `codex_cli`, `codex_cli_acp`, `openai_codex`)
-3. `auggie` (aliases: `auggie_acp`)
-4. `junie` (alias `junie_acp`)
-5. `antigravity` (aliases `antigravity_acp` and `antigravity_cli_acp`)
+2. `antigravity` (aliases: `antigravity_acp`, `antigravity_cli_acp`)
+3. `codex` (aliases: `codex_acp`, `codex_cli`, `codex_cli_acp`, `openai_codex`)
+
+Existing Auggie and Junie runs and receipts retain their recorded provider
+identities for readback. Live execution for those providers is retired.
 
 ### Capacity Caps
 
@@ -34,10 +34,8 @@ prevent saturation and ensure scheduling fairness:
 | Family | Default Cap |
 |---|---|
 | `claude` | 8 |
-| `codex` | 10 |
-| `auggie` | 1 |
-| `junie` | 1 |
 | `antigravity` | 4 |
+| `codex` | 10 |
 
 System-wide, the daemon enforces a global cap of **20 active agent executions** and
 a per-run cap of **4 active agent executions**. Surplus work remains queued

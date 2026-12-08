@@ -1280,6 +1280,7 @@ fn pre_migration_v2_inline_snapshot_survives_external_bundle_migration() {
     assert_eq!(prepush_prompt.as_bytes(), golden.prepush_prompt.as_bytes());
 }
 
+// boundary-no-op: test-only fixture authoring preserves historical bytes and API authorization.
 #[test]
 #[ignore = "fixture regeneration requires explicit historical source paths"]
 fn regenerate_security_prepush_compatibility_fixtures() {
@@ -1303,11 +1304,7 @@ fn regenerate_security_prepush_compatibility_fixtures() {
         "security_prompt": security_prompt,
         "prepush_prompt": prepush_prompt,
     });
-    std::fs::write(
-        fixture_dir.join("security_prepush_catalog_v2.json"),
-        serde_json::to_vec_pretty(&snapshot).unwrap(),
-    )
-    .unwrap();
+    frozen_fixtures::record_legacy(&root, &serde_json::to_vec_pretty(&snapshot).unwrap()).unwrap();
     std::fs::write(
         fixture_dir.join("security_prepush_golden_prompts.json"),
         serde_json::to_vec_pretty(&golden).unwrap(),
@@ -1479,31 +1476,162 @@ fn validate_producer_inventory(
 }
 
 fn production_engine_sources(root: &std::path::Path) -> HashMap<String, String> {
-    fn visit(base: &std::path::Path, dir: &std::path::Path, sources: &mut HashMap<String, String>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let file_type = entry.file_type().unwrap();
-            if file_type.is_dir() {
-                visit(base, &path, sources);
-            } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
-                let relative = path
-                    .strip_prefix(base)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/");
-                let source = std::fs::read_to_string(&path).unwrap();
-                sources.insert(
-                    relative,
-                    source.split("#[cfg(test)]").next().unwrap().to_string(),
-                );
+    use std::path::PathBuf;
+    use syn::{spanned::Spanned, visit::Visit};
+
+    struct Modules {
+        directory: PathBuf,
+        path_base: PathBuf,
+        children: Vec<(PathBuf, PathBuf, bool)>,
+        in_test: bool,
+        excluded: Vec<std::ops::Range<usize>>,
+    }
+
+    fn test_only(attrs: &[syn::Attribute]) -> bool {
+        attrs.iter().any(|attr| {
+            attr.path().is_ident("cfg")
+                && attr
+                    .parse_args::<syn::Ident>()
+                    .is_ok_and(|ident| ident == "test")
+        })
+    }
+
+    impl<'ast> Visit<'ast> for Modules {
+        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+            let parent_is_test = self.in_test;
+            let is_test = parent_is_test || test_only(&item.attrs);
+            if is_test && !parent_is_test {
+                self.excluded.push(item.span().byte_range());
+            }
+            let name = item.ident.to_string();
+            let explicit = item
+                .attrs
+                .iter()
+                .find(|attr| attr.path().is_ident("path"))
+                .map(|attr| {
+                    let syn::Expr::Lit(value) = &attr.meta.require_name_value().unwrap().value
+                    else {
+                        panic!("expected literal module path")
+                    };
+                    let syn::Lit::Str(path) = &value.lit else {
+                        panic!("expected string module path")
+                    };
+                    self.path_base.join(path.value())
+                });
+            if let Some((_, items)) = &item.content {
+                let directory = explicit.unwrap_or_else(|| self.directory.join(&name));
+                let old_dir = std::mem::replace(&mut self.directory, directory.clone());
+                let old_base = std::mem::replace(&mut self.path_base, directory);
+                self.in_test = is_test;
+                for child in items {
+                    self.visit_item(child);
+                }
+                self.in_test = parent_is_test;
+                self.path_base = old_base;
+                self.directory = old_dir;
+            } else {
+                let explicit_path = explicit.is_some();
+                let file = explicit.unwrap_or_else(|| {
+                    let flat = self.directory.join(format!("{name}.rs"));
+                    if flat.exists() {
+                        flat
+                    } else {
+                        self.directory.join(&name).join("mod.rs")
+                    }
+                });
+                let directory = if explicit_path || file.ends_with("mod.rs") {
+                    file.parent().unwrap().to_path_buf()
+                } else {
+                    file.with_extension("")
+                };
+                self.children.push((file, directory, is_test));
+            }
+        }
+
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            if self.in_test {
+                return;
+            }
+            if test_only(&item.attrs) {
+                self.excluded.push(item.span().byte_range());
+            } else {
+                syn::visit::visit_item_fn(self, item);
+            }
+        }
+
+        fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+            if self.in_test {
+                return;
+            }
+            if test_only(&item.attrs) {
+                self.excluded.push(item.span().byte_range());
+            } else {
+                syn::visit::visit_impl_item_fn(self, item);
             }
         }
     }
 
-    let source_root = root.join("control-plane/crates/engine/src");
+    let base = root
+        .join("control-plane/crates/engine/src")
+        .canonicalize()
+        .unwrap();
+    let mut pending = vec![(base.join("lib.rs"), base.clone(), false)];
+    let mut visited = std::collections::HashSet::new();
     let mut sources = HashMap::new();
-    visit(&source_root, &source_root, &mut sources);
+    while let Some((file, directory, in_test)) = pending.pop() {
+        let file = file.canonicalize().unwrap();
+        if !file.starts_with(&base) || !visited.insert((file.clone(), in_test)) {
+            continue;
+        }
+        let relative = file
+            .strip_prefix(&base)
+            .unwrap()
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+
+        let mut source = std::fs::read_to_string(&file).unwrap();
+        let syntax = syn::parse_file(&source).unwrap();
+        let mut modules = Modules {
+            path_base: file.parent().unwrap().to_owned(),
+            directory,
+            in_test,
+            children: Vec::new(),
+            excluded: Vec::new(),
+        };
+        modules.visit_file(&syntax);
+        pending.extend(modules.children);
+        if in_test {
+            continue;
+        }
+        for span in modules.excluded.into_iter().rev() {
+            source.replace_range(span, "\n");
+        }
+        sources.insert(relative, source);
+    }
+    // A new source file can appear before its mod declaration. Keep the guard
+    // fail-closed for these files until their owning module is known.
+    let mut dirs = vec![base.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file()
+                && path.extension().is_some_and(|ext| ext == "rs")
+                && !visited.contains(&(path.clone(), true))
+                && !visited.contains(&(path.clone(), false))
+            {
+                let relative = path
+                    .strip_prefix(&base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                sources.insert(relative, std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
     sources
 }
 
@@ -1535,6 +1663,9 @@ fn invoke_agent_producer_manifest_is_closed_and_each_guard_is_mutation_sensitive
     assert_eq!(actual_ids, expected_ids.into_iter().collect());
 
     let sources = production_engine_sources(&root);
+    assert!(!sources.contains_key("executor/tests/mod.rs"));
+    assert!(!sources.contains_key("orchestrator/tests/reviewer_retry.rs"));
+    assert!(sources["orchestrator.rs"].contains("fn resolve_path_template("));
     validate_producer_inventory(&manifest, &sources).unwrap();
 
     for entry in &manifest {
@@ -2096,24 +2227,17 @@ fn persisted_mediation_copy_validation_rejects_coordinated_frozen_authority_subs
         conflict_id: "conflict-canonical".into(),
         conflict_fingerprint: "sha256:mission-context-conflict".into(),
         run_id: run.id.to_string(),
-        stage_execution_id: None,
-        lineage_id: None,
         current_state_id: lead_state.id.clone(),
         reason: WorkflowConflictReason::NoDeclarativeTransitionMatched,
         operator_label: "No declarative transition matched".into(),
         status: WorkflowConflictStatus::LeadMediationPending,
-        candidate_transitions: Vec::new(),
         candidate_transition_hash: "sha256:empty".into(),
-        advisory_evidence_refs: Vec::new(),
         lead_agent_id: Some(lead_state.owner.agent_id.clone()),
         mediation_record_id: Some("mediation-conflict-canonical".into()),
         created_at: now,
         updated_at: now,
-        resolved_at: None,
-        superseded_by_conflict_id: None,
-        resolution_record_json: None,
-        terminal_failure_reason: None,
         diagnostic_redaction_tier: "operator_safe".into(),
+        ..crate::test_records::workflow_conflict()
     };
     let mediation = LeadConflictMediationRecord {
         id: "mediation-conflict-canonical".into(),
@@ -2122,22 +2246,9 @@ fn persisted_mediation_copy_validation_rejects_coordinated_frozen_authority_subs
         conflict_fingerprint: conflict.conflict_fingerprint.clone(),
         lead_agent_id: lead_state.owner.agent_id.clone(),
         status: LeadMediationStatus::Queued,
-        settlement_result: None,
-        recovery_action: None,
-        chosen_action: None,
-        chosen_next_state_id: None,
-        chosen_next_state_label: None,
-        operator_rationale: None,
-        sanitized_progress: None,
-        validation_errors_json: None,
-        cost_summary_json: None,
-        metric_event_id: None,
-        superseded_by_event_ref: None,
-        agent_execution_id: None,
-        confirmation_subject_id: None,
         created_at: now,
         updated_at: now,
-        settled_at: None,
+        ..crate::test_records::lead_mediation()
     };
     let p017_truth = p017_mediation_copy_truth(&plan, &run, &conflict, &mediation).unwrap();
     let (policy, lead_tier) = plan
@@ -2431,6 +2542,55 @@ async fn test_pool() -> SqlitePool {
     pool
 }
 
+fn start_run_catalog(lead_prompt: &str) -> String {
+    use std::fmt::Write;
+
+    let mut catalog = String::from(
+        r#"
+schema_version: 1
+permission_profiles:
+  ORCH: {}
+contracts:
+  LeadResolutionContract:
+    format: json
+    required_fields: [resolution_mode]
+backend_profiles:
+"#,
+    );
+    for (profile, model) in [
+        ("codex_orchestrator_high", "gpt-6.1-sol"),
+        ("codex_architect_high", "gpt-6.1-sol"),
+        ("codex_audit_high", "gpt-6.1-sol"),
+        ("codex_writer_high", "gpt-6.1-sol"),
+        ("codex_builder_high", "gpt-6.1-sol"),
+        ("codex_orchestrator_acp", "gpt-6.1-sol"),
+        ("codex_ops_low", "gpt-6-luna"),
+        ("astra_orchestrator_critical", "gpt-6-astra"),
+        ("astra_audit_critical", "gpt-6-astra"),
+        ("astra_builder_critical", "gpt-6-astra"),
+    ] {
+        writeln!(
+            catalog,
+            "  {profile}:
+    provider: codex_acp
+    model: {model}
+    effort: high"
+        )
+        .unwrap();
+    }
+    catalog.push_str(
+        r#"agents:
+  - id: lead
+    system_role: lead
+    backend_profile: codex_orchestrator_high
+    permission_profile: ORCH
+    lead_resolution_contract: LeadResolutionContract
+"#,
+    );
+    writeln!(catalog, "    prompt: {lead_prompt}").unwrap();
+    catalog
+}
+
 fn start_run_fixture(root: &std::path::Path, idea_id: IdeaId) -> Command {
     let workflow = root.join("workflow.yaml");
     let catalog = root.join("catalog.yaml");
@@ -2449,67 +2609,7 @@ states:
 "#,
     )
     .unwrap();
-    std::fs::write(
-        &catalog,
-        r#"
-schema_version: 1
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields: [resolution_mode]
-backend_profiles:
-  codex_orchestrator_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_architect_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_audit_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_writer_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_builder_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_orchestrator_acp:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_ops_low:
-    provider: codex_acp
-    model: gpt-6-luna
-    effort: high
-  astra_orchestrator_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-  astra_audit_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-  astra_builder_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-agents:
-  - id: lead
-    system_role: lead
-    backend_profile: codex_orchestrator_high
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-    prompt: Lead the run.
-"#,
-    )
-    .unwrap();
+    std::fs::write(&catalog, start_run_catalog("Lead the run.")).unwrap();
     std::fs::copy(
         repository_root().join("examples/agents/codex-model-variant-matrix.v1.json"),
         root.join("codex-model-variant-matrix.v1.json"),
@@ -2570,63 +2670,8 @@ states:
     .unwrap();
     std::fs::write(
         root.join("catalog.yaml"),
-        r#"
-schema_version: 1
-permission_profiles:
-  ORCH: {}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields: [resolution_mode]
-backend_profiles:
-  codex_orchestrator_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_architect_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_audit_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_writer_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_builder_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_orchestrator_acp:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_ops_low:
-    provider: codex_acp
-    model: gpt-6-luna
-    effort: high
-  astra_orchestrator_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-  astra_audit_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-  astra_builder_critical:
-    provider: codex_acp
-    model: gpt-6-astra
-    effort: high
-agents:
-  - id: lead
-    system_role: lead
-    backend_profile: codex_orchestrator_high
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-    prompt: Orchestrate the test.
-  - id: architect
+        start_run_catalog("Orchestrate the test.")
+            + r#"  - id: architect
     backend_profile: codex_architect_high
     permission_profile: ORCH
     prompt: Architect the test.
@@ -2815,18 +2860,9 @@ async fn assert_start_run_catalog_text_mutation_is_write_free(
         "{case_name}: {error}"
     );
 
-    let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    let stage_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stage_executions")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let run_count: i64 = sqlite_fixture::scalar!(pool, "SELECT COUNT(*) FROM runs");
+    let stage_count: i64 = sqlite_fixture::scalar!(pool, "SELECT COUNT(*) FROM stage_executions");
+    let work_count: i64 = sqlite_fixture::scalar!(pool, "SELECT COUNT(*) FROM work_items");
     assert_eq!(
         (run_count, stage_count, work_count),
         (0, 0, 0),
@@ -2877,10 +2913,7 @@ async fn production_start_run_rejects_missing_or_oversized_idea_before_run_and_w
         .unwrap()
         .is_empty());
 
-    let work_items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let work_items: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM work_items");
     assert_eq!(work_items, 0, "failed preflight must enqueue no work");
 }
 

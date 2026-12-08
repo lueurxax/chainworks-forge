@@ -169,6 +169,38 @@ pub struct ClassifierCounts {
     pub total: usize,
 }
 
+fn upsert_heartbeat_query<'a>(
+    run_id: &'a str,
+    stage_id: &'a str,
+    work_item_id: &'a str,
+    stale_class: &'a str,
+    now_str: &'a str,
+    readback_json: &'a str,
+) -> super::WriteQuery<'a> {
+    sqlx::query(
+        r#"
+            INSERT INTO p080_readback_heartbeats_v1
+              (run_id, stage_id, work_item_id, stale_class,
+               projection_generation, projection_updated_at, projection_integrity,
+               readback_json, updated_at)
+            VALUES (?1, ?2, ?3, ?4, 1, ?5, 'valid', ?6, ?7)
+            ON CONFLICT(run_id, stage_id, work_item_id, stale_class) DO UPDATE SET
+              projection_generation = projection_generation + 1,
+              projection_updated_at = excluded.projection_updated_at,
+              projection_integrity  = 'valid',
+              readback_json         = excluded.readback_json,
+              updated_at            = excluded.updated_at
+            "#,
+    )
+    .bind(run_id)
+    .bind(stage_id)
+    .bind(work_item_id)
+    .bind(stale_class)
+    .bind(now_str)
+    .bind(readback_json)
+    .bind(now_str)
+}
+
 /// Classify all `running` agent_executions and upsert into
 /// `p080_readback_heartbeats_v1`. Returns per-class breakdown for metric emission.
 ///
@@ -422,28 +454,14 @@ pub async fn classify_and_upsert_running_executions(pool: &SqlitePool) -> Result
             continue;
         }
 
-        sqlx::query(
-            r#"
-            INSERT INTO p080_readback_heartbeats_v1
-              (run_id, stage_id, work_item_id, stale_class,
-               projection_generation, projection_updated_at, projection_integrity,
-               readback_json, updated_at)
-            VALUES (?1, ?2, ?3, ?4, 1, ?5, 'valid', ?6, ?7)
-            ON CONFLICT(run_id, stage_id, work_item_id, stale_class) DO UPDATE SET
-              projection_generation = projection_generation + 1,
-              projection_updated_at = excluded.projection_updated_at,
-              projection_integrity  = 'valid',
-              readback_json         = excluded.readback_json,
-              updated_at            = excluded.updated_at
-            "#,
+        upsert_heartbeat_query(
+            &run_id,
+            &stage_id,
+            &work_item_id,
+            stale_class,
+            &now_str,
+            &readback_json_str,
         )
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(&work_item_id)
-        .bind(stale_class)
-        .bind(&now_str)
-        .bind(readback_json_str)
-        .bind(&now_str)
         .execute(pool)
         .await
         .with_context(|| format!("p080 upsert readback work_item_id={work_item_id}"))?;
@@ -487,7 +505,7 @@ pub async fn retire_terminal_heartbeats(pool: &SqlitePool) -> Result<usize> {
 }
 
 /// One row from `p080_readback_heartbeats_v1`, augmented with epoch and last event metadata.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReadbackHeartbeatRow {
     pub run_id: String,
     pub stage_id: String,
@@ -541,31 +559,13 @@ pub async fn list_readback_page_with_offset(
     let offset = offset as i64;
     let include_recent_repaired = filter.include_recent_repaired as i64;
 
-    let rows: Vec<(String, String, String, String, i64, String, String, String, i64, Option<String>)> = sqlx::query_as(
-        r#"
-        SELECT h.run_id, h.stage_id, h.work_item_id, h.stale_class,
-               h.projection_generation, h.projection_updated_at,
-               h.projection_integrity, h.readback_json,
-               COALESCE(re.epoch, 0) AS recurrence_epoch,
-               (SELECT ev.id FROM p080_reconciliation_events_v1 ev
-                WHERE ev.run_id = h.run_id AND ev.stage_id = h.stage_id
-                  AND ev.work_item_id = h.work_item_id AND ev.stale_class = h.stale_class
-                ORDER BY ev.created_at DESC LIMIT 1) AS last_repair_event_id
-        FROM   p080_readback_heartbeats_v1 h
-        LEFT JOIN p080_recurrence_epoch_v1 re
-            ON re.run_id = h.run_id AND re.stage_id = h.stage_id
-           AND re.work_item_id = h.work_item_id AND re.stale_class = h.stale_class
-        WHERE  (?1 IS NULL OR h.run_id      = ?1)
-          AND  (?2 IS NULL OR h.stage_id    = ?2)
-          AND  (?3 IS NULL OR h.work_item_id = ?3)
-          AND  (?4 IS NULL OR h.stale_class = ?4)
-          AND  (?5 IS NULL OR json_extract(h.readback_json, '$.hold_reason') = ?5)
-          AND  (?6 = 1 OR COALESCE(json_extract(h.readback_json, '$.repair_outcome'), '') != 'success')
-        ORDER  BY h.projection_updated_at DESC, h.run_id ASC, h.stage_id ASC, h.work_item_id ASC
+    sqlx::query_as::<_, ReadbackHeartbeatRow>(concat!(
+        include_str!("p080/readback_select.sql"),
+        include_str!("p080/readback_filter.sql"),
+        r#"ORDER  BY h.projection_updated_at DESC, h.run_id ASC, h.stage_id ASC, h.work_item_id ASC
         LIMIT  ?7
-        OFFSET ?8
-        "#,
-    )
+        OFFSET ?8"#
+    ))
     .bind(filter.run_id.as_deref())
     .bind(filter.stage_id.as_deref())
     .bind(filter.work_item_id.as_deref())
@@ -576,36 +576,7 @@ pub async fn list_readback_page_with_offset(
     .bind(offset)
     .fetch_all(pool)
     .await
-    .context("p080 list_readback_page")?;
-
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                run_id,
-                stage_id,
-                work_item_id,
-                stale_class,
-                projection_generation,
-                projection_updated_at,
-                projection_integrity,
-                readback_json,
-                recurrence_epoch,
-                last_repair_event_id,
-            )| ReadbackHeartbeatRow {
-                run_id,
-                stage_id,
-                work_item_id,
-                stale_class,
-                projection_generation,
-                projection_updated_at,
-                projection_integrity,
-                readback_json,
-                recurrence_epoch,
-                last_repair_event_id,
-            },
-        )
-        .collect())
+    .context("p080 list_readback_page")
 }
 
 /// Keyset pagination anchor for the approved p080_cursor_v1 contract.
@@ -654,80 +625,34 @@ pub async fn list_readback_page_keyset(
     //     (ts_col = ts AND rid_col = rid AND sid_col > sid)  OR
     //     (ts_col = ts AND rid_col = rid AND sid_col = sid AND wid_col > wid)
     let include_recent_repaired = filter.include_recent_repaired as i64;
-    let rows: Vec<(String, String, String, String, i64, String, String, String, i64, Option<String>)> =
-        sqlx::query_as(
-            r#"
-        SELECT h.run_id, h.stage_id, h.work_item_id, h.stale_class,
-               h.projection_generation, h.projection_updated_at,
-               h.projection_integrity, h.readback_json,
-               COALESCE(re.epoch, 0) AS recurrence_epoch,
-               (SELECT ev.id FROM p080_reconciliation_events_v1 ev
-                WHERE ev.run_id = h.run_id AND ev.stage_id = h.stage_id
-                  AND ev.work_item_id = h.work_item_id AND ev.stale_class = h.stale_class
-                ORDER BY ev.created_at DESC LIMIT 1) AS last_repair_event_id
-        FROM   p080_readback_heartbeats_v1 h
-        LEFT JOIN p080_recurrence_epoch_v1 re
-            ON re.run_id = h.run_id AND re.stage_id = h.stage_id
-           AND re.work_item_id = h.work_item_id AND re.stale_class = h.stale_class
-        WHERE  (?1 IS NULL OR h.run_id       = ?1)
-          AND  (?2 IS NULL OR h.stage_id     = ?2)
-          AND  (?3 IS NULL OR h.work_item_id = ?3)
-          AND  (?4 IS NULL OR h.stale_class  = ?4)
-          AND  (?5 IS NULL OR json_extract(h.readback_json, '$.hold_reason') = ?5)
-          AND  (?6 = 1 OR COALESCE(json_extract(h.readback_json, '$.repair_outcome'), '') != 'success')
-          AND  (?7 IS NULL OR (
+    sqlx::query_as::<_, ReadbackHeartbeatRow>(
+        concat!(
+            include_str!("p080/readback_select.sql"),
+            include_str!("p080/readback_filter.sql"),
+            r#"AND  (?7 IS NULL OR (
                    h.projection_updated_at < ?7
                    OR (h.projection_updated_at = ?7 AND h.run_id > ?8)
                    OR (h.projection_updated_at = ?7 AND h.run_id = ?8 AND h.stage_id > ?9)
                    OR (h.projection_updated_at = ?7 AND h.run_id = ?8 AND h.stage_id = ?9 AND h.work_item_id > ?10)
                ))
         ORDER  BY h.projection_updated_at DESC, h.run_id ASC, h.stage_id ASC, h.work_item_id ASC
-        LIMIT  ?11
-        "#,
-        )
-        .bind(filter.run_id.as_deref())
-        .bind(filter.stage_id.as_deref())
-        .bind(filter.work_item_id.as_deref())
-        .bind(filter.stale_class.as_deref())
-        .bind(filter.hold_reason.as_deref())
-        .bind(include_recent_repaired)
-        .bind(after_ts)
-        .bind(after_rid)
-        .bind(after_sid)
-        .bind(after_wid)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-        .context("p080 list_readback_page_keyset")?;
-
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                run_id,
-                stage_id,
-                work_item_id,
-                stale_class,
-                projection_generation,
-                projection_updated_at,
-                projection_integrity,
-                readback_json,
-                recurrence_epoch,
-                last_repair_event_id,
-            )| ReadbackHeartbeatRow {
-                run_id,
-                stage_id,
-                work_item_id,
-                stale_class,
-                projection_generation,
-                projection_updated_at,
-                projection_integrity,
-                readback_json,
-                recurrence_epoch,
-                last_repair_event_id,
-            },
-        )
-        .collect())
+        LIMIT  ?11"#
+        ),
+    )
+    .bind(filter.run_id.as_deref())
+    .bind(filter.stage_id.as_deref())
+    .bind(filter.work_item_id.as_deref())
+    .bind(filter.stale_class.as_deref())
+    .bind(filter.hold_reason.as_deref())
+    .bind(include_recent_repaired)
+    .bind(after_ts)
+    .bind(after_rid)
+    .bind(after_sid)
+    .bind(after_wid)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .context("p080 list_readback_page_keyset")
 }
 
 /// Look up a single readback heartbeat row by the 4-tuple key.
@@ -738,70 +663,20 @@ pub async fn get_readback(
     work_item_id: &str,
     stale_class: &str,
 ) -> Result<Option<ReadbackHeartbeatRow>> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        String,
-        i64,
-        String,
-        String,
-        String,
-        i64,
-        Option<String>,
-    )> = sqlx::query_as(
-        r#"
-            SELECT h.run_id, h.stage_id, h.work_item_id, h.stale_class,
-                   h.projection_generation, h.projection_updated_at,
-                   h.projection_integrity, h.readback_json,
-                   COALESCE(re.epoch, 0) AS recurrence_epoch,
-                   (SELECT ev.id FROM p080_reconciliation_events_v1 ev
-                    WHERE ev.run_id = h.run_id AND ev.stage_id = h.stage_id
-                      AND ev.work_item_id = h.work_item_id AND ev.stale_class = h.stale_class
-                    ORDER BY ev.created_at DESC LIMIT 1) AS last_repair_event_id
-            FROM   p080_readback_heartbeats_v1 h
-            LEFT JOIN p080_recurrence_epoch_v1 re
-                ON re.run_id = h.run_id AND re.stage_id = h.stage_id
-               AND re.work_item_id = h.work_item_id AND re.stale_class = h.stale_class
-            WHERE  h.run_id      = ?1
+    sqlx::query_as::<_, ReadbackHeartbeatRow>(concat!(
+        include_str!("p080/readback_select.sql"),
+        r#"WHERE h.run_id      = ?1
               AND  h.stage_id    = ?2
               AND  h.work_item_id = ?3
-              AND  h.stale_class = ?4
-            "#,
-    )
+              AND  h.stale_class = ?4"#
+    ))
     .bind(run_id)
     .bind(stage_id)
     .bind(work_item_id)
     .bind(stale_class)
     .fetch_optional(pool)
     .await
-    .context("p080 get_readback")?;
-
-    Ok(row.map(
-        |(
-            run_id,
-            stage_id,
-            work_item_id,
-            stale_class,
-            projection_generation,
-            projection_updated_at,
-            projection_integrity,
-            readback_json,
-            recurrence_epoch,
-            last_repair_event_id,
-        )| ReadbackHeartbeatRow {
-            run_id,
-            stage_id,
-            work_item_id,
-            stale_class,
-            projection_generation,
-            projection_updated_at,
-            projection_integrity,
-            readback_json,
-            recurrence_epoch,
-            last_repair_event_id,
-        },
-    ))
+    .context("p080 get_readback")
 }
 
 /// Return the current global max `projection_generation` across all heartbeat rows
@@ -978,21 +853,11 @@ pub async fn count_readback_matching_budgeted(
 ) -> Result<Option<i64>> {
     let budget = COUNT_BUDGET;
     let include_recent_repaired = filter.include_recent_repaired as i64;
-    let row: (i64,) = sqlx::query_as(
-        r#"
-        SELECT COUNT(*) FROM (
-            SELECT 1
-            FROM   p080_readback_heartbeats_v1
-            WHERE  (?1 IS NULL OR run_id       = ?1)
-              AND  (?2 IS NULL OR stage_id     = ?2)
-              AND  (?3 IS NULL OR work_item_id = ?3)
-              AND  (?4 IS NULL OR stale_class  = ?4)
-              AND  (?5 IS NULL OR json_extract(readback_json, '$.hold_reason') = ?5)
-              AND  (?6 = 1 OR COALESCE(json_extract(readback_json, '$.repair_outcome'), '') != 'success')
-            LIMIT ?7
-        )
-        "#,
-    )
+    let row: (i64,) = sqlx::query_as(concat!(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM p080_readback_heartbeats_v1 h ",
+        include_str!("p080/readback_filter.sql"),
+        "LIMIT ?7)"
+    ))
     .bind(filter.run_id.as_deref())
     .bind(filter.stage_id.as_deref())
     .bind(filter.work_item_id.as_deref())
@@ -1027,6 +892,41 @@ pub async fn is_rollout_readable(pool: &SqlitePool) -> bool {
             false
         }
     }
+}
+
+async fn report_rollout_state(
+    pool: &SqlitePool,
+    run_id: &str,
+    section: &str,
+    any_query_failed: &mut bool,
+) -> (serde_json::Value, bool) {
+    let projection_generation: serde_json::Value = match sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(MAX(projection_generation), 0) FROM p080_readback_heartbeats_v1 WHERE run_id = ?1",
+    )
+    .bind(run_id)
+    .fetch_one(pool)
+    .await
+    {
+        Ok(n) => serde_json::json!(n),
+        Err(err) => {
+            warn!(error = %err, "{section}: projection_generation query failed");
+            *any_query_failed = true;
+            serde_json::Value::Null
+        }
+    };
+
+    // Query detection_only rollout gate to determine rollout_contract_status.
+    let detection_enabled = match get_rollout_control(pool, "detection_only").await {
+        Ok(Some(row)) => row.enabled,
+        Ok(None) => false,
+        Err(err) => {
+            warn!(error = %err, "{section}: detection_only gate query failed");
+            *any_query_failed = true;
+            false
+        }
+    };
+
+    (projection_generation, detection_enabled)
 }
 
 /// Build a `p080_run_report_section_v1` object for the run-report artifact lane.
@@ -1123,31 +1023,13 @@ pub async fn p080_run_report_section_for_report(
         };
 
     // Max projection_generation for this run only.
-    let projection_generation: serde_json::Value = match sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(MAX(projection_generation), 0) FROM p080_readback_heartbeats_v1 WHERE run_id = ?1",
+    let (projection_generation, detection_enabled) = report_rollout_state(
+        pool,
+        run_id,
+        "p080_run_report_section",
+        &mut any_query_failed,
     )
-    .bind(run_id)
-    .fetch_one(pool)
-    .await
-    {
-        Ok(n) => serde_json::json!(n),
-        Err(err) => {
-            warn!(error = %err, "p080_run_report_section: projection_generation query failed");
-            any_query_failed = true;
-            serde_json::Value::Null
-        }
-    };
-
-    // Query detection_only rollout gate to determine rollout_contract_status.
-    let detection_enabled = match get_rollout_control(pool, "detection_only").await {
-        Ok(Some(row)) => row.enabled,
-        Ok(None) => false,
-        Err(err) => {
-            warn!(error = %err, "p080_run_report_section: detection_only gate query failed");
-            any_query_failed = true;
-            false
-        }
-    };
+    .await;
 
     let (rollout_contract_status, rollout_contract_decision, rollout_contract_failure_reasons) =
         if any_query_failed {
@@ -1243,30 +1125,13 @@ pub async fn p080_release_receipt_section(pool: &SqlitePool, run_id: &str) -> se
         }
     }
 
-    let projection_generation: serde_json::Value = match sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(MAX(projection_generation), 0) FROM p080_readback_heartbeats_v1 WHERE run_id = ?1",
+    let (projection_generation, detection_enabled) = report_rollout_state(
+        pool,
+        run_id,
+        "p080_release_receipt_section",
+        &mut any_query_failed,
     )
-    .bind(run_id)
-    .fetch_one(pool)
-    .await
-    {
-        Ok(n) => serde_json::json!(n),
-        Err(err) => {
-            warn!(error = %err, "p080_release_receipt_section: projection_generation query failed");
-            any_query_failed = true;
-            serde_json::Value::Null
-        }
-    };
-
-    let detection_enabled = match get_rollout_control(pool, "detection_only").await {
-        Ok(Some(row)) => row.enabled,
-        Ok(None) => false,
-        Err(err) => {
-            warn!(error = %err, "p080_release_receipt_section: detection_only gate query failed");
-            any_query_failed = true;
-            false
-        }
-    };
+    .await;
 
     let (rollout_contract_status, rollout_contract_decision) = if any_query_failed {
         ("stale", "not_applicable")
@@ -1644,41 +1509,71 @@ pub async fn insert_reconciliation_event(
 pub fn is_valid_p080_repair_idempotency_key(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null => true,
-        serde_json::Value::String(s) => {
-            const PREFIX: &str = "p080-rik-";
-            s.len() == PREFIX.len() + 24
-                && s.starts_with(PREFIX)
-                && s[PREFIX.len()..]
-                    .chars()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        }
+        serde_json::Value::String(s) => is_valid_p080_repair_idempotency_key_str(s),
         _ => false,
     }
 }
 
-/// Closed allow-list of top-level keys permitted in a p080_readback_v1 JSON object.
-/// Matches the egress allow-list in mcp-server/src/tools/p080.rs. Enforced at the
-/// durable write boundary (SEC-MED-002) so forbidden keys never reach storage.
-const READBACK_WRITE_ALLOWED_KEYS: &[&str] = &[
-    "schema_version",
-    "run_id",
-    "stage_id",
-    "work_item_id",
-    "stale_class",
-    "running_truth",
-    "repair_action",
-    "hold_reason",
-    "hold_age_seconds",
-    "next_retry_or_backoff_time",
-    "projection_updated_at",
-    "projection_integrity",
-    "executor_reregistration_state",
-    "rollout_disablement",
-    "side_effect_status",
-    "operator_message",
-    "evidence_marker_hash",
-    "repair_idempotency_key",
-];
+fn is_valid_p080_repair_idempotency_key_str(s: &str) -> bool {
+    const PREFIX: &str = "p080-rik-";
+    s.len() == PREFIX.len() + 24
+        && s.starts_with(PREFIX)
+        && s[PREFIX.len()..]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+// Readback enum spellings are shared by every persistence and egress boundary.
+fn valid_readback_enum(field: &str, value: &str) -> bool {
+    let allowed: &[&str] = match field {
+        "stale_class" => &[
+            "warmup_pending",
+            "acp_startup_stale",
+            "scheduler_ownership_drift",
+            "acp_prompt_stale",
+            "helper_orphan_drift",
+            "release_side_effect_drift",
+            "ambiguous_owner",
+            "useful",
+            "unknown",
+        ],
+        "running_truth" => &[
+            "useful",
+            "warmup_pending",
+            "stale_suspected",
+            "needs_operator",
+            "needs_effect_reconciliation",
+            "stale_repaired",
+            "unknown",
+        ],
+        "hold_reason" => &[
+            "none",
+            "cooldown_active",
+            "permanent_hold_active",
+            "ambiguous_owner",
+            "side_effect_drift_unsafe",
+            "dependency_read_failure",
+            "gateway_saturated",
+            "live_disable",
+            "warmup_pending",
+            "rollout_disabled",
+            "unknown",
+        ],
+        "side_effect_status" => &["not_applicable", "retry_safe", "unsafe", "unknown"],
+        "repair_outcome" => &[
+            "success",
+            "failed",
+            "skipped",
+            "not_attempted",
+            "cooldown_active",
+            "hold_active",
+            "class_disabled",
+            "rollout_disabled",
+        ],
+        _ => return true,
+    };
+    allowed.contains(&value)
+}
 
 /// Validate a p080_readback_v1 JSON string before persisting.
 ///
@@ -1702,7 +1597,7 @@ fn validate_readback_json_for_write(readback_json: &str) -> Result<()> {
         }
     };
     for key in obj.keys() {
-        if !READBACK_WRITE_ALLOWED_KEYS.contains(&key.as_str()) {
+        if !READBACK_EGRESS_ALLOWED_KEYS.contains(&key.as_str()) {
             return Err(anyhow::anyhow!(
                 "p080 readback_json contains forbidden key: {key:?}"
             ));
@@ -1747,92 +1642,8 @@ fn validate_readback_json_for_write(readback_json: &str) -> Result<()> {
         // This prevents arbitrary operator/provider text from being persisted and emitted on
         // diagnostics, run-report, and release-receipt egress lanes.
         if let serde_json::Value::String(s) = val {
-            match key.as_str() {
-                "stale_class" => {
-                    const ALLOWED: &[&str] = &[
-                        "warmup_pending",
-                        "acp_startup_stale",
-                        "scheduler_ownership_drift",
-                        "acp_prompt_stale",
-                        "helper_orphan_drift",
-                        "release_side_effect_drift",
-                        "ambiguous_owner",
-                        "useful",
-                        "unknown",
-                    ];
-                    if !ALLOWED.contains(&s.as_str()) {
-                        return Err(anyhow::anyhow!(
-                            "p080 readback_json stale_class {:?} is not in the allowed vocabulary; rejected at write time",
-                            s
-                        ));
-                    }
-                }
-                "running_truth" => {
-                    const ALLOWED: &[&str] = &[
-                        "useful",
-                        "warmup_pending",
-                        "stale_suspected",
-                        "needs_operator",
-                        "needs_effect_reconciliation",
-                        "stale_repaired",
-                        "unknown",
-                    ];
-                    if !ALLOWED.contains(&s.as_str()) {
-                        return Err(anyhow::anyhow!(
-                            "p080 readback_json running_truth {:?} is not in the allowed vocabulary; rejected at write time",
-                            s
-                        ));
-                    }
-                }
-                "hold_reason" => {
-                    const ALLOWED: &[&str] = &[
-                        "none",
-                        "cooldown_active",
-                        "permanent_hold_active",
-                        "ambiguous_owner",
-                        "side_effect_drift_unsafe",
-                        "dependency_read_failure",
-                        "gateway_saturated",
-                        "live_disable",
-                        "warmup_pending",
-                        "rollout_disabled",
-                        "unknown",
-                    ];
-                    if !ALLOWED.contains(&s.as_str()) {
-                        return Err(anyhow::anyhow!(
-                            "p080 readback_json hold_reason {:?} is not in the allowed vocabulary; rejected at write time",
-                            s
-                        ));
-                    }
-                }
-                "side_effect_status" => {
-                    const ALLOWED: &[&str] = &["not_applicable", "retry_safe", "unsafe", "unknown"];
-                    if !ALLOWED.contains(&s.as_str()) {
-                        return Err(anyhow::anyhow!(
-                            "p080 readback_json side_effect_status {:?} is not in the allowed vocabulary; rejected at write time",
-                            s
-                        ));
-                    }
-                }
-                "repair_outcome" => {
-                    const ALLOWED: &[&str] = &[
-                        "success",
-                        "failed",
-                        "skipped",
-                        "not_attempted",
-                        "cooldown_active",
-                        "hold_active",
-                        "class_disabled",
-                        "rollout_disabled",
-                    ];
-                    if !ALLOWED.contains(&s.as_str()) {
-                        return Err(anyhow::anyhow!(
-                            "p080 readback_json repair_outcome {:?} is not in the allowed vocabulary; rejected at write time",
-                            s
-                        ));
-                    }
-                }
-                _ => {}
+            if !valid_readback_enum(key, s) {
+                return Err(anyhow::anyhow!("p080 readback_json {key} {s:?} is not in the allowed vocabulary; rejected at write time"));
             }
         }
     }
@@ -1868,28 +1679,14 @@ pub async fn upsert_readback_stale_repaired(
     // SEC-MED-002: validate at the durable write boundary before any SQL.
     validate_readback_json_for_write(readback_json)
         .context("p080 upsert_readback_stale_repaired: readback_json validation failed")?;
-    sqlx::query(
-        r#"
-        INSERT INTO p080_readback_heartbeats_v1
-          (run_id, stage_id, work_item_id, stale_class,
-           projection_generation, projection_updated_at, projection_integrity,
-           readback_json, updated_at)
-        VALUES (?1, ?2, ?3, ?4, 1, ?5, 'valid', ?6, ?7)
-        ON CONFLICT(run_id, stage_id, work_item_id, stale_class) DO UPDATE SET
-          projection_generation = projection_generation + 1,
-          projection_updated_at = excluded.projection_updated_at,
-          projection_integrity  = 'valid',
-          readback_json         = excluded.readback_json,
-          updated_at            = excluded.updated_at
-        "#,
+    upsert_heartbeat_query(
+        run_id,
+        stage_id,
+        work_item_id,
+        stale_class,
+        now_str,
+        readback_json,
     )
-    .bind(run_id)
-    .bind(stage_id)
-    .bind(work_item_id)
-    .bind(stale_class)
-    .bind(now_str)
-    .bind(readback_json)
-    .bind(now_str)
     .execute(pool)
     .await
     .context("p080 upsert_readback_stale_repaired")?;
@@ -1964,28 +1761,14 @@ pub async fn insert_event_and_upsert_readback_atomic(
     .await
     .context("p080 atomic write: insert reconciliation event")?;
 
-    sqlx::query(
-        r#"
-        INSERT INTO p080_readback_heartbeats_v1
-          (run_id, stage_id, work_item_id, stale_class,
-           projection_generation, projection_updated_at, projection_integrity,
-           readback_json, updated_at)
-        VALUES (?1, ?2, ?3, ?4, 1, ?5, 'valid', ?6, ?7)
-        ON CONFLICT(run_id, stage_id, work_item_id, stale_class) DO UPDATE SET
-          projection_generation = projection_generation + 1,
-          projection_updated_at = excluded.projection_updated_at,
-          projection_integrity  = 'valid',
-          readback_json         = excluded.readback_json,
-          updated_at            = excluded.updated_at
-        "#,
+    upsert_heartbeat_query(
+        run_id,
+        stage_id,
+        work_item_id,
+        stale_class,
+        now_str,
+        readback_json,
     )
-    .bind(run_id)
-    .bind(stage_id)
-    .bind(work_item_id)
-    .bind(stale_class)
-    .bind(now_str)
-    .bind(readback_json)
-    .bind(now_str)
     .execute(&mut *tx)
     .await
     .context("p080 atomic write: upsert readback heartbeat")?;
@@ -2684,28 +2467,14 @@ async fn repair_stale_invoke_agent_checked(
     .await
     .with_context(|| format!("p080 repair_{stale_class}: insert repair event"))?;
 
-    sqlx::query(
-        r#"
-        INSERT INTO p080_readback_heartbeats_v1
-          (run_id, stage_id, work_item_id, stale_class,
-           projection_generation, projection_updated_at, projection_integrity,
-           readback_json, updated_at)
-        VALUES (?1, ?2, ?3, ?4, 1, ?5, 'valid', ?6, ?7)
-        ON CONFLICT(run_id, stage_id, work_item_id, stale_class) DO UPDATE SET
-          projection_generation = projection_generation + 1,
-          projection_updated_at = excluded.projection_updated_at,
-          projection_integrity  = 'valid',
-          readback_json         = excluded.readback_json,
-          updated_at            = excluded.updated_at
-        "#,
+    upsert_heartbeat_query(
+        run_id,
+        stage_id,
+        work_item_id,
+        stale_class,
+        &now_str,
+        &readback_json,
     )
-    .bind(run_id)
-    .bind(stage_id)
-    .bind(work_item_id)
-    .bind(stale_class)
-    .bind(&now_str)
-    .bind(&readback_json)
-    .bind(&now_str)
     .execute(&mut *tx)
     .await
     .with_context(|| format!("p080 repair_{stale_class}: upsert repaired readback"))?;
@@ -2892,9 +2661,8 @@ fn lower_hex_sha256(input: &str) -> String {
 
 // ── Egress sanitization (HIGH-003): shared across all read lanes ─────────────
 
-/// Closed allow-list of keys emitted from `p080_readback_v1` objects on any
-/// output lane (MCP, GraphQL, run-report).  Keys not in this list are stripped
-/// before returning data to callers.
+/// Closed allow-list for durable and public `p080_readback_v1` fields.
+/// Output lanes strip keys outside this list before returning data.
 pub const READBACK_EGRESS_ALLOWED_KEYS: &[&str] = &[
     "schema_version",
     "run_id",
@@ -2927,8 +2695,18 @@ pub const READBACK_EGRESS_ALLOWED_KEYS: &[&str] = &[
 /// SEC-P080-HIGH-001: uses embedded (`contains`) matching so diagnostic
 /// operator_message values like "error: Authorization: Bearer sk-..." or
 /// "provider stderr: sk-..." are caught, not just strings that start with
-/// the secret prefix.  Aligned with the MCP `looks_like_secret` implementation.
+/// the secret prefix.
 pub fn looks_like_secret(s: &str) -> bool {
+    looks_like_readback_secret(s, ReadbackEgress::Shared)
+}
+
+#[derive(Clone, Copy)]
+enum ReadbackEgress {
+    Shared,
+    Mcp,
+}
+
+fn looks_like_readback_secret(s: &str, egress: ReadbackEgress) -> bool {
     let lower = s.to_ascii_lowercase();
 
     // HTTP authorization header patterns — match anywhere in the string.
@@ -2992,7 +2770,10 @@ pub fn looks_like_secret(s: &str) -> bool {
     }
 
     // GitHub and Slack token prefixes — embedded anywhere.
-    if lower.contains("ghp_") || lower.contains("ghs_") || lower.contains("github_pat_") {
+    if lower.contains("ghp_")
+        || lower.contains("github_pat_")
+        || (matches!(egress, ReadbackEgress::Shared) && lower.contains("ghs_"))
+    {
         return true;
     }
     if lower.contains("xoxb-")
@@ -3046,6 +2827,10 @@ pub fn looks_like_secret(s: &str) -> bool {
         }
     }
 
+    if matches!(egress, ReadbackEgress::Mcp) {
+        return mcp_message_has_high_token_density(s);
+    }
+
     // High-entropy base64/hex token (non-UUID, >=32 chars). Evaluate contiguous
     // token-like fragments only; whole prose strings contain many alphabetic
     // characters and would otherwise false-positive as base64-ish.
@@ -3079,8 +2864,27 @@ pub fn looks_like_secret(s: &str) -> bool {
     false
 }
 
+// The MCP compatibility contract evaluates density across the entire message.
+fn mcp_message_has_high_token_density(s: &str) -> bool {
+    if s.len() < 32 {
+        return false;
+    }
+    let base64_count = s
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '+' | '/' | '=' | '_' | '-'))
+        .count();
+    let is_uuid_like = s.len() == 36
+        && s.chars().enumerate().all(|(i, c)| {
+            if i == 8 || i == 13 || i == 18 || i == 23 {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+    !is_uuid_like && base64_count >= 32 && base64_count * 100 / s.len() > 80
+}
+
 /// Maximum byte length for P080 identifier fields supplied by callers.
-/// Mirrors `MAX_IDENTIFIER_BYTES` in `mcp-server::tools::p080`.
 pub const MAX_P080_IDENTIFIER_BYTES: usize = 256;
 
 /// Validate and sanitize a caller-supplied identifier (run_id, stage_id,
@@ -3180,6 +2984,10 @@ pub fn strip_control_and_truncate(s: &str, max_bytes: usize) -> String {
 /// or bidi chars inserted in front of secret prefixes) from escaping redaction
 /// after normalization.  `operator_message` is truncated to 240 bytes.
 pub fn sanitize_readback_string(key: &str, s: &str) -> String {
+    sanitize_readback_string_for_egress(key, s, ReadbackEgress::Shared)
+}
+
+fn sanitize_readback_string_for_egress(key: &str, s: &str, egress: ReadbackEgress) -> String {
     let max_bytes = if key == "operator_message" { 240 } else { 4096 };
     let stripped = strip_control_and_truncate(s, max_bytes);
     // SEC-MED-002: field-aware exemption so public-safe hash fields are not redacted.
@@ -3187,12 +2995,10 @@ pub fn sanitize_readback_string(key: &str, s: &str) -> String {
     // format-validated before reaching this path (tamper-sentinel returned if invalid).
     let is_public_safe = match key {
         "evidence_marker_hash" => is_valid_sha256_hex_hash(&stripped),
-        "repair_idempotency_key" => {
-            is_valid_p080_repair_idempotency_key(&serde_json::Value::String(stripped.clone()))
-        }
+        "repair_idempotency_key" => is_valid_p080_repair_idempotency_key_str(&stripped),
         _ => false,
     };
-    if !is_public_safe && looks_like_secret(&stripped) {
+    if !is_public_safe && looks_like_readback_secret(&stripped, egress) {
         return "[redacted]".to_string();
     }
     stripped
@@ -3205,6 +3011,25 @@ pub fn sanitize_readback_string(key: &str, s: &str) -> String {
 /// row is replaced with a tamper-detected sentinel rather than exposing nested
 /// structure.  Non-object input returns an empty object.
 pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
+    redact_readback_for_egress(v, ReadbackEgress::Shared)
+}
+
+// boundary-no-op: DB and MCP retain their existing redactions, denial messages and caller checks.
+/// Apply the shared readback contract with MCP's established diagnostics and
+/// message-level token-density heuristic.
+pub fn redact_mcp_readback_json(v: serde_json::Value) -> serde_json::Value {
+    redact_readback_for_egress(v, ReadbackEgress::Mcp)
+}
+
+fn tamper_detected_readback(message: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": "p080_readback_v1",
+        "projection_integrity": "tamper_detected",
+        "operator_message": message
+    })
+}
+
+fn redact_readback_for_egress(v: serde_json::Value, egress: ReadbackEgress) -> serde_json::Value {
     let obj = match v {
         serde_json::Value::Object(m) => m,
         _ => return serde_json::json!({}),
@@ -3216,10 +3041,11 @@ pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
     match obj.get("schema_version") {
         Some(sv) if sv.as_str() == Some("p080_readback_v1") => {}
         _ => {
-            return serde_json::json!({
-                "schema_version": "p080_readback_v1",
-                "projection_integrity": "tamper_detected",
-                "operator_message": "[tamper_detected: unsupported or absent schema_version in readback payload]"
+            return tamper_detected_readback(match egress {
+                ReadbackEgress::Shared => {
+                    "[tamper_detected: unsupported or absent schema_version in readback payload]"
+                }
+                ReadbackEgress::Mcp => "[tamper_detected: unrecognised or absent schema_version]",
             });
         }
     }
@@ -3230,11 +3056,9 @@ pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
                 val,
                 serde_json::Value::Object(_) | serde_json::Value::Array(_)
             ) {
-                return serde_json::json!({
-                    "schema_version": "p080_readback_v1",
-                    "projection_integrity": "tamper_detected",
-                    "operator_message": "[tamper_detected: non-scalar value in allowed readback field]"
-                });
+                return tamper_detected_readback(
+                    "[tamper_detected: non-scalar value in allowed readback field]",
+                );
             }
         }
     }
@@ -3244,97 +3068,32 @@ pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
     // so a future/corrupted writer cannot leak operator dedup material on shared lanes.
     if let Some(val) = obj.get("repair_idempotency_key") {
         if !is_valid_p080_repair_idempotency_key(val) {
-            return serde_json::json!({
-                "schema_version": "p080_readback_v1",
-                "projection_integrity": "tamper_detected",
-                "operator_message": "[tamper_detected: invalid repair_idempotency_key format]"
-            });
+            let message = if matches!(egress, ReadbackEgress::Mcp) && !val.is_string() {
+                "[tamper_detected: repair_idempotency_key must be a string or null]"
+            } else {
+                "[tamper_detected: invalid repair_idempotency_key format]"
+            };
+            return tamper_detected_readback(message);
         }
     }
     // SEC-HIGH-001: fail closed on invalid enum vocabularies at every egress lane.
     // A stored row whose enum field does not match the closed vocabulary is replaced
     // with a tamper sentinel rather than emitting unvalidated text on MCP/GraphQL/
     // run-report/release-receipt lanes.
+    if obj
+        .iter()
+        .any(|(key, value)| value.as_str().is_some_and(|s| !valid_readback_enum(key, s)))
     {
-        let enum_checks: &[(&str, &[&str])] = &[
-            (
-                "stale_class",
-                &[
-                    "warmup_pending",
-                    "acp_startup_stale",
-                    "scheduler_ownership_drift",
-                    "acp_prompt_stale",
-                    "helper_orphan_drift",
-                    "release_side_effect_drift",
-                    "ambiguous_owner",
-                    "useful",
-                    "unknown",
-                ],
-            ),
-            (
-                "running_truth",
-                &[
-                    "useful",
-                    "warmup_pending",
-                    "stale_suspected",
-                    "needs_operator",
-                    "needs_effect_reconciliation",
-                    "stale_repaired",
-                    "unknown",
-                ],
-            ),
-            (
-                "hold_reason",
-                &[
-                    "none",
-                    "cooldown_active",
-                    "permanent_hold_active",
-                    "ambiguous_owner",
-                    "side_effect_drift_unsafe",
-                    "dependency_read_failure",
-                    "gateway_saturated",
-                    "live_disable",
-                    "warmup_pending",
-                    "rollout_disabled",
-                    "unknown",
-                ],
-            ),
-            (
-                "side_effect_status",
-                &["not_applicable", "retry_safe", "unsafe", "unknown"],
-            ),
-            (
-                "repair_outcome",
-                &[
-                    "success",
-                    "failed",
-                    "skipped",
-                    "not_attempted",
-                    "cooldown_active",
-                    "hold_active",
-                    "class_disabled",
-                    "rollout_disabled",
-                ],
-            ),
-        ];
-        for (field, allowed) in enum_checks {
-            if let Some(serde_json::Value::String(s)) = obj.get(*field) {
-                if !allowed.contains(&s.as_str()) {
-                    return serde_json::json!({
-                        "schema_version": "p080_readback_v1",
-                        "projection_integrity": "tamper_detected",
-                        "operator_message": "[tamper_detected: enum field outside closed vocabulary in readback payload]"
-                    });
-                }
-            }
-        }
+        return tamper_detected_readback(
+            "[tamper_detected: enum field outside closed vocabulary in readback payload]",
+        );
     }
     let mut out = serde_json::Map::new();
     for key in READBACK_EGRESS_ALLOWED_KEYS {
         if let Some(val) = obj.get(*key) {
             let sanitized = match val {
                 serde_json::Value::String(s) => {
-                    serde_json::Value::String(sanitize_readback_string(key, s))
+                    serde_json::Value::String(sanitize_readback_string_for_egress(key, s, egress))
                 }
                 other => other.clone(), // number, bool, null — pass through as-is
             };
@@ -3348,16 +3107,65 @@ pub fn redact_readback_json(v: serde_json::Value) -> serde_json::Value {
 mod tests {
     use super::*;
 
-    async fn setup_db() -> SqlitePool {
-        let pool = crate::pool::create_pool("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
-        crate::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register writer");
-        pool
+    #[test]
+    fn p080_mcp_readback_preserves_egress_diagnostics() {
+        let missing_schema = serde_json::json!({});
+        let bad_key = serde_json::json!({
+            "schema_version": "p080_readback_v1",
+            "repair_idempotency_key": false
+        });
+        for (payload, shared_message, mcp_message) in [
+            (
+                missing_schema,
+                "[tamper_detected: unsupported or absent schema_version in readback payload]",
+                "[tamper_detected: unrecognised or absent schema_version]",
+            ),
+            (
+                bad_key,
+                "[tamper_detected: invalid repair_idempotency_key format]",
+                "[tamper_detected: repair_idempotency_key must be a string or null]",
+            ),
+        ] {
+            assert_eq!(
+                redact_readback_json(payload.clone())["operator_message"],
+                shared_message
+            );
+            assert_eq!(
+                redact_mcp_readback_json(payload)["operator_message"],
+                mcp_message
+            );
+        }
     }
+
+    #[test]
+    fn p080_readback_preserves_egress_token_heuristics() {
+        let token_in_prose = format!("Agent output: {} ... ... ... ... ... ...", "A".repeat(32));
+        let dense_message = format!("{} {} {}", "X".repeat(16), "Y".repeat(16), "Z".repeat(16));
+        let payload = |message: &str| {
+            serde_json::json!({
+                "schema_version": "p080_readback_v1",
+                "operator_message": message
+            })
+        };
+        assert_eq!(
+            redact_readback_json(payload(&token_in_prose))["operator_message"],
+            "[redacted]"
+        );
+        assert_eq!(
+            redact_mcp_readback_json(payload(&token_in_prose))["operator_message"],
+            token_in_prose
+        );
+        assert_eq!(
+            redact_readback_json(payload(&dense_message))["operator_message"],
+            dense_message
+        );
+        assert_eq!(
+            redact_mcp_readback_json(payload(&dense_message))["operator_message"],
+            "[redacted]"
+        );
+    }
+
+    use crate::pool_fixture::registered_pool as setup_db;
 
     #[tokio::test]
     async fn p080_seed_rollout_control_inserts_all_classes() {
@@ -3404,14 +3212,12 @@ mod tests {
         let pool = setup_db().await;
         // Insert one row manually to simulate partial corruption.
         // Use a valid reason value ('startup_seed') — the table has a CHECK constraint.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_rollout_control_v1
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason)
              VALUES ('live_disable', 0, 'phase_0', 1, '2026-01-01T00:00:00Z', 'system', 'startup_seed')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
         // seed must return Err when partial rows exist.
         let result = seed_rollout_control_if_absent(&pool).await;
         assert!(
@@ -3469,62 +3275,52 @@ mod tests {
         let agent_execution_id = format!("agent-exec-p080-classifier-{suffix}");
         let work_item_id = format!("work-p080-classifier-{suffix}");
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO ideas (id, title, body, status, created_at)
              VALUES (?1, ?2, 'body', 'draft', ?3)",
-        )
-        .bind(&idea_id)
-        .bind(format!("P080 classifier {suffix}"))
-        .bind(started_at)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &idea_id,
+            format!("P080 classifier {suffix}"),
+            started_at,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO runs
              (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
              VALUES (?1, ?2, 'running', 'wf', 'Workflow', '/tmp/ws', '/tmp/artifacts', ?3)",
-        )
-        .bind(&run_id)
-        .bind(&idea_id)
-        .bind(started_at)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &run_id,
+            &idea_id,
+            started_at,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO stage_executions
              (id, run_id, stage_id, label, status, started_at)
              VALUES (?1, ?2, ?3, 'Stage', 'running', ?4)",
-        )
-        .bind(&stage_execution_id)
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(started_at)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &stage_execution_id,
+            &run_id,
+            &stage_id,
+            started_at,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO agent_executions
              (id, stage_execution_id, agent_id, provider, model, status, started_at)
              VALUES (?1, ?2, 'agent', 'codex', 'model', 'running', ?3)",
-        )
-        .bind(&agent_execution_id)
-        .bind(&stage_execution_id)
-        .bind(started_at)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &agent_execution_id,
+            &stage_execution_id,
+            started_at,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO work_items
              (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at)
              VALUES (?1, 'invoke_agent', '{}', 'running', ?2, ?3, ?4, ?4, ?4)",
-        )
-        .bind(&work_item_id)
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(started_at)
-        .execute(pool)
-        .await
-        .unwrap();
+            &work_item_id,
+            &run_id,
+            &stage_id,
+            started_at,
+        );
 
         (
             run_id,
@@ -3542,16 +3338,14 @@ mod tests {
         let (run_id, stage_id, _, agent_execution_id, work_item_id) =
             insert_running_classifier_fixture(&pool, "prompt", &started_at).await;
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO agent_execution_runtime_facts
              (agent_execution_id, supervision_classification, created_at, updated_at)
              VALUES (?1, 'acp_prompt_stale', ?2, ?2)",
-        )
-        .bind(&agent_execution_id)
-        .bind(&started_at)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &agent_execution_id,
+            &started_at,
+        );
 
         let counts = classify_and_upsert_running_executions(&pool).await.unwrap();
         assert_eq!(counts.acp_prompt_stale, 1);
@@ -3572,21 +3366,20 @@ mod tests {
         let (run_id, stage_id, stage_execution_id, agent_execution_id, work_item_id) =
             insert_running_classifier_fixture(&pool, "se", &started_at).await;
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO side_effects
              (id, run_id, stage_execution_id, agent_execution_id, effect_kind, target_key,
               idempotency_key, request_fingerprint, status, created_at, updated_at)
              VALUES ('side-effect-p080-classifier', ?1, ?2, NULL, 'git_push', 'target-p080-side-effect',
                      'idem-p080-side-effect', 'fingerprint-p080-side-effect', 'needs_reconciliation', ?3, ?3)",
-        )
-        .bind(&run_id)
-        .bind(&stage_execution_id)
-        .bind(&started_at)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &run_id,
+            &stage_execution_id,
+            &started_at,
+        );
 
-        let visible_to_classifier: i64 = sqlx::query_scalar(
+        let visible_to_classifier: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*)
              FROM side_effects side
              JOIN stage_executions se ON side.stage_execution_id = se.id
@@ -3598,12 +3391,9 @@ mod tests {
                     'needs_reconciliation','conflict','unrecoverable'
                )
                AND (side.agent_execution_id IS NULL OR side.agent_execution_id = ae.id)",
-        )
-        .bind(&stage_execution_id)
-        .bind(&agent_execution_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            &stage_execution_id,
+            &agent_execution_id,
+        );
         assert_eq!(
             visible_to_classifier, 1,
             "unresolved side-effect fixture must be visible to the classifier ownership join"
@@ -3636,23 +3426,21 @@ mod tests {
         let (run_id, stage_id, _, agent_execution_id, work_item_id) =
             insert_running_classifier_fixture(&pool, "helper", &started_at).await;
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_helper_leases_v1
              (id, run_id, stage_id, work_item_id, helper_kind, process_group_id,
               owner_process_id, process_start_boottime_nanos, acquired_at, created_at, updated_at,
               agent_execution_id, expires_at)
              VALUES ('helper-lease-p080-classifier', ?1, ?2, ?3, 'provider_helper', 4242,
                      4242, 100, ?4, ?4, ?4, ?5, ?6)",
-        )
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(&work_item_id)
-        .bind(&started_at)
-        .bind(&agent_execution_id)
-        .bind(&expired_at)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &run_id,
+            &stage_id,
+            &work_item_id,
+            &started_at,
+            &agent_execution_id,
+            &expired_at,
+        );
 
         let counts = classify_and_upsert_running_executions(&pool).await.unwrap();
         assert_eq!(counts.helper_orphan_drift, 1);
@@ -3885,57 +3673,47 @@ mod tests {
         seed_rollout_control_if_absent(&pool).await.unwrap();
 
         let now = Utc::now().to_rfc3339();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO ideas (id, title, body, status, created_at)
              VALUES ('idea-p080-repair', 'P080 repair', 'body', 'draft', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO runs
              (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
              VALUES ('run-p080-repair', 'idea-p080-repair', 'running', 'wf', 'Workflow', '/tmp/ws', '/tmp/artifacts', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO stage_executions
              (id, run_id, stage_id, label, status, started_at)
              VALUES ('stage-exec-p080-repair', 'run-p080-repair', 'stage-p080-repair', 'Stage', 'running', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &now,
+        );
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO agent_executions
              (id, stage_execution_id, agent_id, provider, model, status, started_at)
              VALUES ('agent-exec-p080-repair', 'stage-exec-p080-repair', 'agent', 'codex', 'model', 'running', ?1)",
-        )
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now,
+        );
         let payload = serde_json::json!({
             "stage_execution_id": "stage-exec-p080-repair",
             "p058_claimed": {
                 "agent_execution_id": "agent-exec-p080-repair"
             }
         });
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO work_items
              (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at)
              VALUES ('work-p080-repair', 'invoke_agent', ?1, 'running', 'run-p080-repair', 'stage-p080-repair', ?2, ?2, ?2)",
-        )
-        .bind(payload.to_string())
-        .bind(&now)
-        .execute(&pool)
-        .await
-        .unwrap();
+            payload.to_string(),
+            &now,
+        );
         let stale_json = serde_json::json!({
             "schema_version": "p080_readback_v1",
             "run_id": "run-p080-repair",
@@ -3946,18 +3724,16 @@ mod tests {
             "repair_action": "diagnose_only",
             "hold_reason": "rollout_disabled"
         });
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES ('run-p080-repair', 'stage-p080-repair', 'work-p080-repair',
                      'acp_startup_stale', 1, ?1, 'valid', ?2, ?1)",
-        )
-        .bind(&now)
-        .bind(stale_json.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now,
+            stale_json.to_string(),
+        );
 
         let outcome = repair_acp_startup_stale_requeue_invoke_agent(
             &pool,
@@ -3992,20 +3768,16 @@ mod tests {
             "acp_startup_stale"
         );
 
-        let agent_status: String = sqlx::query_scalar(
+        let agent_status: String = sqlite_fixture::scalar!(
+            &pool,
             "SELECT status FROM agent_executions WHERE id = 'agent-exec-p080-repair'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(agent_status, "cancelled");
 
-        let repaired_events: i64 = sqlx::query_scalar(
+        let repaired_events: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p080_reconciliation_events_v1 WHERE decision = 'repaired'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(repaired_events, 1);
     }
 
@@ -4022,69 +3794,59 @@ mod tests {
         let agent_execution_id = format!("agent-exec-p080-auto-{suffix}");
         let work_item_id = format!("work-p080-auto-{suffix}");
 
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO ideas (id, title, body, status, created_at)
              VALUES (?1, ?2, 'body', 'draft', ?3)",
-        )
-        .bind(&idea_id)
-        .bind(format!("P080 auto {suffix}"))
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &idea_id,
+            format!("P080 auto {suffix}"),
+            &now,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO runs
              (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
              VALUES (?1, ?2, 'running', 'wf', 'Workflow', '/tmp/ws', '/tmp/artifacts', ?3)",
-        )
-        .bind(&run_id)
-        .bind(&idea_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &run_id,
+            &idea_id,
+            &now,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO stage_executions
              (id, run_id, stage_id, label, status, started_at)
              VALUES (?1, ?2, ?3, 'Stage', 'running', ?4)",
-        )
-        .bind(&stage_execution_id)
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
+            &stage_execution_id,
+            &run_id,
+            &stage_id,
+            &now,
+        );
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO agent_executions
              (id, stage_execution_id, agent_id, provider, model, status, started_at)
              VALUES (?1, ?2, 'agent', 'codex', 'model', 'running', ?3)",
-        )
-        .bind(&agent_execution_id)
-        .bind(&stage_execution_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
+            &agent_execution_id,
+            &stage_execution_id,
+            &now,
+        );
         let payload = serde_json::json!({
             "stage_execution_id": stage_execution_id,
             "p058_claimed": {
                 "agent_execution_id": agent_execution_id
             }
         });
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO work_items
              (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at)
              VALUES (?1, 'invoke_agent', ?2, 'running', ?3, ?4, ?5, ?5, ?5)",
-        )
-        .bind(&work_item_id)
-        .bind(payload.to_string())
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .unwrap();
+            &work_item_id,
+            payload.to_string(),
+            &run_id,
+            &stage_id,
+            &now,
+        );
         let stale_json = serde_json::json!({
             "schema_version": "p080_readback_v1",
             "run_id": run_id,
@@ -4095,21 +3857,19 @@ mod tests {
             "repair_action": "diagnose_only",
             "hold_reason": "rollout_disabled"
         });
-        sqlx::query(
+        sqlite_fixture::execute!(
+            pool,
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES (?1, ?2, ?3, ?4, 1, ?5, 'valid', ?6, ?5)",
-        )
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(&work_item_id)
-        .bind(stale_class)
-        .bind(&now)
-        .bind(stale_json.to_string())
-        .execute(pool)
-        .await
-        .unwrap();
+            &run_id,
+            &stage_id,
+            &work_item_id,
+            stale_class,
+            &now,
+            stale_json.to_string(),
+        );
 
         (run_id, stage_id, work_item_id)
     }
@@ -4149,12 +3909,10 @@ mod tests {
         )
         .await
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "UPDATE p080_rollout_control_v1 SET phase = 'phase_3' WHERE class = 'scheduler_ownership_drift'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         let acp = insert_running_repair_fixture(&pool, "acp", "acp_startup_stale").await;
         let scheduler =
@@ -4168,13 +3926,11 @@ mod tests {
         assert_eq!(counts.race_aborted, 0);
         assert_eq!(counts.failed, 0);
 
-        let live_loop_events: i64 = sqlx::query_scalar(
+        let live_loop_events: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p080_reconciliation_events_v1
              WHERE event_source = 'live_loop' AND decision = 'repaired'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(live_loop_events, 2);
 
         let acp_readback = get_readback(&pool, &acp.0, &acp.1, &acp.2, "acp_startup_stale")
@@ -4241,14 +3997,12 @@ mod tests {
         let pool = setup_db().await;
 
         // Enable acp_startup_stale class.
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT OR REPLACE INTO p080_rollout_control_v1
              (class, enabled, phase, generation, updated_at, updated_by_principal_id, reason)
              VALUES ('acp_startup_stale', 1, 'phase_2', 1, '2026-01-01T00:00:00Z', 'system', 'operator_change')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        );
 
         // Insert a stale_suspected readback row.
         let now_str = Utc::now().to_rfc3339();
@@ -4259,19 +4013,17 @@ mod tests {
             "repair_action": "diagnose_only", "hold_reason": "rollout_disabled",
         }))
         .unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             "INSERT INTO p080_readback_heartbeats_v1
              (run_id, stage_id, work_item_id, stale_class, projection_generation,
               projection_updated_at, projection_integrity, readback_json, updated_at)
              VALUES ('run-ll-01', 'stage-ll-01', 'wi-ll-01', 'acp_startup_stale', 1,
                      ?1, 'valid', ?2, ?3)",
-        )
-        .bind(&now_str)
-        .bind(&stale_json)
-        .bind(&now_str)
-        .execute(&pool)
-        .await
-        .unwrap();
+            &now_str,
+            &stale_json,
+            &now_str,
+        );
 
         // Confirm rollout is enabled.
         let rollout = get_rollout_control(&pool, "acp_startup_stale")
@@ -4347,12 +4099,10 @@ mod tests {
         .unwrap();
 
         // Assert reconciliation event recorded.
-        let event_count: i64 = sqlx::query_scalar(
+        let event_count: i64 = sqlite_fixture::scalar!(
+            &pool,
             "SELECT COUNT(*) FROM p080_reconciliation_events_v1 WHERE event_source = 'live_loop'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        );
         assert_eq!(
             event_count, 1,
             "live_loop reconciliation event must be recorded"
@@ -4398,10 +4148,7 @@ mod tests {
 
         // Capture seed audit row count (seed writes one row per class per proposal §5.7).
         let seed_audit_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM p080_rollout_control_audit_v1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM p080_rollout_control_audit_v1");
 
         let updated = set_rollout_control(
             &pool,
@@ -4420,10 +4167,7 @@ mod tests {
 
         // Exactly one new audit row written by set (seed rows are separate).
         let audit_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM p080_rollout_control_audit_v1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM p080_rollout_control_audit_v1");
         assert_eq!(
             audit_count - seed_audit_count,
             1,
@@ -4445,10 +4189,7 @@ mod tests {
 
         // Two set operations → two new audit rows beyond seed.
         let audit_count2: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM p080_rollout_control_audit_v1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM p080_rollout_control_audit_v1");
         assert_eq!(
             audit_count2 - seed_audit_count,
             2,
@@ -4549,17 +4290,15 @@ mod tests {
             "absolutePath": "/tmp/secret",
             "rawPayload": "token=should-not-leak"
         });
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &pool,
             r#"INSERT INTO p080_readback_heartbeats_v1
                (run_id, stage_id, work_item_id, stale_class, projection_generation,
                 projection_updated_at, projection_integrity, readback_json, updated_at)
                VALUES ('run-secret', 'stage-secret', 'work-secret', 'acp_startup_stale', 1,
                        '2026-01-01T00:00:00Z', 'valid', ?1, '2026-01-01T00:00:00Z')"#,
-        )
-        .bind(readback.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
+            readback.to_string(),
+        );
 
         let summary = p080_run_report_section_for_report(&pool, "run-secret").await;
         let row = &summary["rows"][0];

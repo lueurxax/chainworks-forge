@@ -243,24 +243,20 @@ async fn p066_t14_xcode_root_for_active_run_is_quarantined() {
 
     // Insert an active run into the DB.
     let idea_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO ideas (id, title, body, status, created_at) VALUES (?1, 'T', 'B', 'draft', ?2)",
-    )
-    .bind(&idea_id)
-    .bind(Utc::now().to_rfc3339())
-    .execute(&pool)
-    .await
-    .unwrap();
+        &idea_id,
+        Utc::now().to_rfc3339(),
+    );
     let run_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES (?1, ?2, 'running', 'wf-test', 'Test', '/workspace', '/artifacts', ?3)",
-    )
-    .bind(&run_id)
-    .bind(&idea_id)
-    .bind(Utc::now().to_rfc3339())
-    .execute(&pool)
-    .await
-    .unwrap();
+        &run_id,
+        &idea_id,
+        Utc::now().to_rfc3339(),
+    );
 
     // Create the Xcode run-scoped root.
     let xcode_root = toolchain_home
@@ -301,24 +297,20 @@ async fn p066_t14_xcode_root_for_terminal_run_is_not_quarantined() {
 
     // Insert a completed run.
     let idea_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO ideas (id, title, body, status, created_at) VALUES (?1, 'T', 'B', 'draft', ?2)",
-    )
-    .bind(&idea_id)
-    .bind(Utc::now().to_rfc3339())
-    .execute(&pool)
-    .await
-    .unwrap();
+        &idea_id,
+        Utc::now().to_rfc3339(),
+    );
     let run_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &pool,
         "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES (?1, ?2, 'completed', 'wf-test', 'Test', '/workspace', '/artifacts', ?3)",
-    )
-    .bind(&run_id)
-    .bind(&idea_id)
-    .bind(Utc::now().to_rfc3339())
-    .execute(&pool)
-    .await
-    .unwrap();
+        &run_id,
+        &idea_id,
+        Utc::now().to_rfc3339(),
+    );
 
     let xcode_root = toolchain_home
         .join("providers")

@@ -81,7 +81,6 @@ The current bounded brand lane includes:
 Approved integration points include:
 
 - shell/header branding in `ContentView`,
-- bounded foreground attention treatment in `ForegroundBannerView`,
 - app icon assets in the asset catalog,
 - symbol selection that still uses SF Symbols where semantic clarity is stronger than ornamental replacement.
 

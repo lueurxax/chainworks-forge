@@ -355,23 +355,6 @@ struct P031GraphQLReadRequest: Equatable, Sendable {
 }
 
 extension String {
-  nonisolated fileprivate func containsGraphQLFieldNamed(_ fieldName: String) -> Bool {
-    guard !fieldName.isEmpty else { return false }
-    var index = startIndex
-    while index < endIndex {
-      guard let range = self[index...].range(of: fieldName) else { return false }
-      let before = range.lowerBound > startIndex ? self[self.index(before: range.lowerBound)] : " "
-      let after = range.upperBound < endIndex ? self[range.upperBound] : " "
-      let beforeOK = !P031GraphQLReadRequest.isGraphQLNameContinue(before)
-      let afterOK = after == "(" || after == "{" || after.isWhitespace
-      if beforeOK && afterOK {
-        return true
-      }
-      index = range.upperBound
-    }
-    return false
-  }
-
   nonisolated fileprivate func maskingGraphQLIgnoredTextForP031OperationScan() -> String {
     var masked = ""
     masked.reserveCapacity(count)
@@ -1020,115 +1003,6 @@ struct P081OperatorAlertLifecycle: Decodable, Equatable, Sendable {
   let clearCondition: String
 }
 
-enum P081RedactionState: Equatable, Sendable {
-  case ordinaryNil(fieldDisplayName: String)
-  case redacted(fieldDisplayName: String, redaction: P081GraphQLRedaction)
-  case dropResource(fieldDisplayName: String, denialCopy: String, redaction: P081GraphQLRedaction)
-
-  var accessibilityLabel: String {
-    switch self {
-    case .ordinaryNil(let fieldDisplayName),
-      .redacted(let fieldDisplayName, _):
-      return fieldDisplayName
-    case .dropResource:
-      return "Restricted view"
-    }
-  }
-
-  var accessibilityValue: String {
-    switch self {
-    case .ordinaryNil:
-      return "No value"
-    case .redacted:
-      return "Restricted value"
-    case .dropResource(_, let denialCopy, _):
-      return denialCopy
-    }
-  }
-
-  var accessibilityHint: String? {
-    switch self {
-    case .ordinaryNil:
-      return nil
-    case .redacted:
-      return "Permissions hide this value. Copy diagnostics for the access rule."
-    case .dropResource:
-      return "Permissions hide this resource. Copy diagnostics for the access rule."
-    }
-  }
-}
-
-struct P081AccessibilityModePolicy: Equatable, Sendable {
-  let fullKeyboardAccessEnabled: Bool
-  let increaseContrastEnabled: Bool
-  let reduceMotionEnabled: Bool
-
-  func presentation(for state: P081RedactionState) -> P081RedactionPresentation {
-    let restricted: Bool
-    switch state {
-    case .ordinaryNil:
-      restricted = false
-    case .redacted, .dropResource:
-      restricted = true
-    }
-    return P081RedactionPresentation(
-      accessibilityLabel: state.accessibilityLabel,
-      accessibilityValue: state.accessibilityValue,
-      accessibilityHint: state.accessibilityHint,
-      isKeyboardFocusable: fullKeyboardAccessEnabled,
-      visualTreatment: restricted && increaseContrastEnabled ? .highContrastRestricted : .ordinary
-    )
-  }
-
-  func disabledApprovalPresentation(reason: String) -> P081DisabledApprovalPresentation {
-    P081DisabledApprovalPresentation(
-      isActionEnabled: false,
-      isKeyboardFocusable: fullKeyboardAccessEnabled,
-      accessibilityHint: "Approval action disabled. \(reason)"
-    )
-  }
-
-  func alertPresentation(for severity: String) -> P081AlertPresentation {
-    if reduceMotionEnabled {
-      return P081AlertPresentation(allowsMotion: false, attentionStyle: .staticCritical)
-    }
-    return P081AlertPresentation(
-      allowsMotion: true,
-      attentionStyle: severity.lowercased() == "critical" ? .animatedCritical : .staticInformational
-    )
-  }
-}
-
-struct P081RedactionPresentation: Equatable, Sendable {
-  let accessibilityLabel: String
-  let accessibilityValue: String
-  let accessibilityHint: String?
-  let isKeyboardFocusable: Bool
-  let visualTreatment: P081RedactionVisualTreatment
-}
-
-enum P081RedactionVisualTreatment: Equatable, Sendable {
-  case ordinary
-  case highContrastRestricted
-}
-
-struct P081DisabledApprovalPresentation: Equatable, Sendable {
-  let isActionEnabled: Bool
-  let isKeyboardFocusable: Bool
-  let accessibilityHint: String
-}
-
-struct P081AlertPresentation: Equatable, Sendable {
-  let allowsMotion: Bool
-  let attentionStyle: P081AlertAttentionStyle
-}
-
-enum P081AlertAttentionStyle: Equatable, Sendable {
-  case animatedCritical
-  case staticCritical
-  case staticInformational
-}
-
 enum P031GraphQLResponseDecoder {
   nonisolated static func decodeExtensions(from data: Data) throws -> P081GraphQLResponseExtensions {
     let envelope: P031GraphQLResponseEnvelope<P031EmptyGraphQLPayload>
@@ -1281,14 +1155,9 @@ enum P031PayloadUnavailableReasonCode: String, Codable, CaseIterable, Equatable,
 
 struct P031FreshnessSnapshot: Equatable, Sendable {
   let state: P031FreshnessState
-  let lastCheckedAt: Date?
-  let reason: String?
+  private(set) var lastCheckedAt: Date?
+  private(set) var reason: String?
 
-  nonisolated init(state: P031FreshnessState, lastCheckedAt: Date? = nil, reason: String? = nil) {
-    self.state = state
-    self.lastCheckedAt = lastCheckedAt
-    self.reason = reason
-  }
 }
 
 enum P031FreshnessEvent: Equatable, Sendable {
@@ -1349,180 +1218,6 @@ enum P031ReadRefreshPresenter {
   }
 }
 
-struct P031ReadRefreshOutcome<Value: Sendable>: Sendable {
-  let surface: P031ReadRefreshSurface
-  let feedbackText: String
-  let value: Value?
-  let freshness: P031FreshnessSnapshot
-  let errorDescription: String?
-
-  var succeeded: Bool {
-    value != nil && errorDescription == nil
-  }
-}
-
-struct P031TargetedReadRefreshCoordinator<Store: P031WorkflowReadStore>: Sendable {
-  let store: Store
-
-  func refreshRuns(
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date = Date()
-  ) async -> P031ReadRefreshOutcome<[P031RunRowReadModel]> {
-    await refresh(
-      surface: .runsHome,
-      currentFreshness: currentFreshness,
-      checkedAt: checkedAt,
-      read: { try await store.fetchRuns() },
-      serverStates: { $0.map(\.freshnessState) }
-    )
-  }
-
-  func refreshRunDetail(
-    runID: String,
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date = Date()
-  ) async -> P031ReadRefreshOutcome<P031RunDetailReadModel> {
-    await refresh(
-      surface: .runDetail,
-      currentFreshness: currentFreshness,
-      checkedAt: checkedAt,
-      read: { try await store.fetchRunDetail(runID: runID) },
-      serverStates: { $0.freshnessStates }
-    )
-  }
-
-  func refreshStages(
-    runID: String,
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date = Date()
-  ) async -> P031ReadRefreshOutcome<[P031StageReadModel]> {
-    await refresh(
-      surface: .stages,
-      currentFreshness: currentFreshness,
-      checkedAt: checkedAt,
-      read: { try await store.fetchStages(runID: runID) },
-      serverStates: { $0.map(\.freshnessState) }
-    )
-  }
-
-  func refreshStageDetail(
-    stageExecutionID: String,
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date = Date()
-  ) async -> P031ReadRefreshOutcome<P031StageDetailReadModel> {
-    await refresh(
-      surface: .stageDetail,
-      currentFreshness: currentFreshness,
-      checkedAt: checkedAt,
-      read: { try await store.fetchStageDetail(stageExecutionID: stageExecutionID) },
-      serverStates: { $0.freshnessStates }
-    )
-  }
-
-  func refreshApprovalInbox(
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date = Date()
-  ) async -> P031ReadRefreshOutcome<[P031ApprovalReadModel]> {
-    await refresh(
-      surface: .approvalsQueue,
-      currentFreshness: currentFreshness,
-      checkedAt: checkedAt,
-      read: { try await store.fetchApprovalInbox() },
-      serverStates: { $0.map(\.freshnessState) }
-    )
-  }
-
-  func refreshArtifacts(
-    runID: String,
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date = Date()
-  ) async -> P031ReadRefreshOutcome<[P031ArtifactReadModel]> {
-    await refresh(
-      surface: .artifacts,
-      currentFreshness: currentFreshness,
-      checkedAt: checkedAt,
-      read: { try await store.fetchArtifacts(runID: runID) },
-      serverStates: { $0.map(\.freshnessState) }
-    )
-  }
-
-  func refreshReportMetadata(
-    runID: String,
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date = Date()
-  ) async -> P031ReadRefreshOutcome<[P031ReportMetadataReadModel]> {
-    await refresh(
-      surface: .reportMetadata,
-      currentFreshness: currentFreshness,
-      checkedAt: checkedAt,
-      read: { try await store.fetchReportMetadata(runID: runID) },
-      serverStates: { $0.map(\.freshnessState) }
-    )
-  }
-
-  func refreshDaemonStatus(
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date = Date()
-  ) async -> P031ReadRefreshOutcome<P031DaemonStatusReadModel> {
-    await refresh(
-      surface: .daemonLifecycle,
-      currentFreshness: currentFreshness,
-      checkedAt: checkedAt,
-      read: { try await store.fetchDaemonStatus() },
-      serverStates: { _ in [.live] }
-    )
-  }
-
-  private func refresh<Value: Sendable>(
-    surface: P031ReadRefreshSurface,
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date,
-    read: @Sendable () async throws -> Value,
-    serverStates: @Sendable (Value) -> [P031FreshnessState]
-  ) async -> P031ReadRefreshOutcome<Value> {
-    let feedbackText = P031ReadRefreshPresenter.feedbackText(for: surface)
-
-    do {
-      let value = try await read()
-      let states = serverStates(value)
-      let freshness: P031FreshnessSnapshot
-      if let serverState = P031FreshnessAggregator.mostConservativeState(from: states) {
-        freshness = WorkflowFreshnessReducer.reduce(
-          currentFreshness,
-          event: .serverStateReceived(serverState, checkedAt: checkedAt, reason: nil)
-        )
-      } else {
-        freshness = WorkflowFreshnessReducer.reduce(
-          currentFreshness,
-          event: .refreshCompletedWithoutNewProjection(
-            checkedAt: checkedAt,
-            reason: "No newer projection returned"
-          )
-        )
-      }
-
-      return P031ReadRefreshOutcome(
-        surface: surface,
-        feedbackText: feedbackText,
-        value: value,
-        freshness: freshness,
-        errorDescription: nil
-      )
-    } catch {
-      return P031ReadRefreshOutcome(
-        surface: surface,
-        feedbackText: feedbackText,
-        value: nil,
-        freshness: WorkflowFreshnessReducer.reduce(
-          currentFreshness,
-          event: .refreshFailed(checkedAt: checkedAt, reason: P031ReadErrorPresenter.description(for: error))
-        ),
-        errorDescription: P031ReadErrorPresenter.description(for: error)
-      )
-    }
-  }
-}
-
 enum P031FreshnessAggregator {
   nonisolated static func mostConservativeState(from states: [P031FreshnessState])
     -> P031FreshnessState?
@@ -1544,8 +1239,8 @@ struct P031ApprovalReadModel: Decodable, Equatable, Sendable {
   let writePathState: P031WritePathState
   let diagnosticID: String?
   let serverDebugDetail: String?
-  let availableActions: [String]
-  let disabledReason: String?
+  private(set) var availableActions: [String] = []
+  private(set) var disabledReason: String?
 
   enum CodingKeys: String, CodingKey {
     case id
@@ -1561,32 +1256,20 @@ struct P031ApprovalReadModel: Decodable, Equatable, Sendable {
     case disabledReason
   }
 
-  init(
-    id: String,
-    runID: String,
-    stageID: String,
-    decision: String?,
-    freshnessState: P031FreshnessState,
-    disabledReasonCode: P031DisabledReasonCode?,
-    writePathState: P031WritePathState,
-    diagnosticID: String?,
-    serverDebugDetail: String?,
-    availableActions: [String] = [],
-    disabledReason: String? = nil
-  ) {
-    self.id = id
-    self.runID = runID
-    self.stageID = stageID
-    self.decision = decision
-    self.freshnessState = freshnessState
-    self.disabledReasonCode = disabledReasonCode
-    self.writePathState = writePathState
-    self.diagnosticID = diagnosticID
-    self.serverDebugDetail = serverDebugDetail
-    self.availableActions = availableActions
-    self.disabledReason = disabledReason
+  nonisolated var canApprove: Bool {
+    isActionableDecision && availableActions.contains("approve") && writePathState == .available
   }
 
+  nonisolated var canReject: Bool {
+    isActionableDecision && availableActions.contains("reject") && writePathState == .available
+  }
+
+  private nonisolated var isActionableDecision: Bool {
+    decision == nil || decision == "pending" || decision == "requested"
+  }
+}
+
+extension P031ApprovalReadModel {
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     id = try container.decode(String.self, forKey: .id)
@@ -1604,18 +1287,6 @@ struct P031ApprovalReadModel: Decodable, Equatable, Sendable {
     availableActions =
       try container.decodeIfPresent([String].self, forKey: .availableActions) ?? []
     disabledReason = try container.decodeIfPresent(String.self, forKey: .disabledReason)
-  }
-
-  nonisolated var canApprove: Bool {
-    isActionableDecision && availableActions.contains("approve") && writePathState == .available
-  }
-
-  nonisolated var canReject: Bool {
-    isActionableDecision && availableActions.contains("reject") && writePathState == .available
-  }
-
-  private nonisolated var isActionableDecision: Bool {
-    decision == nil || decision == "pending" || decision == "requested"
   }
 }
 
@@ -1653,14 +1324,8 @@ struct P031ReportMetadataReadModel: Decodable, Equatable, Sendable {
 
 struct P088PublicEnumReadback: Decodable, Equatable, Sendable {
   let value: String
-  let raw: String?
+  private(set) var raw: String?
   let known: Bool
-
-  nonisolated init(value: String, raw: String? = nil, known: Bool) {
-    self.value = value
-    self.raw = raw
-    self.known = known
-  }
 
   nonisolated static func known(value: String) -> P088PublicEnumReadback {
     P088PublicEnumReadback(value: value, raw: value, known: true)
@@ -1701,41 +1366,6 @@ struct P088ImplementationCompletionReadModel: Decodable, Equatable, Sendable {
   let failedStageEvidencePath: String?
   let nextOperatorAction: P088PublicEnumReadback
 
-  nonisolated init(
-    status: P088PublicEnumReadback,
-    failureClass: String?,
-    workChangeKind: String?,
-    activationSource: String?,
-    ingestionBoundaryFailure: P088PublicEnumReadback,
-    completionTurnAttempted: Bool,
-    completionTurnResult: P088PublicEnumReadback,
-    terminalResponseStatus: String?,
-    completionTextCaptures: [P088ImplementationCompletionTextCaptureReadModel],
-    freshRequiredOutputCount: Int,
-    staleRequiredOutputCount: Int,
-    missingRequiredOutputCount: Int,
-    controlPlaneOutputCount: Int,
-    receiptArtifactPath: String?,
-    failedStageEvidencePath: String?,
-    nextOperatorAction: P088PublicEnumReadback
-  ) {
-    self.status = status
-    self.failureClass = failureClass
-    self.workChangeKind = workChangeKind
-    self.activationSource = activationSource
-    self.ingestionBoundaryFailure = ingestionBoundaryFailure
-    self.completionTurnAttempted = completionTurnAttempted
-    self.completionTurnResult = completionTurnResult
-    self.terminalResponseStatus = terminalResponseStatus
-    self.completionTextCaptures = completionTextCaptures
-    self.freshRequiredOutputCount = freshRequiredOutputCount
-    self.staleRequiredOutputCount = staleRequiredOutputCount
-    self.missingRequiredOutputCount = missingRequiredOutputCount
-    self.controlPlaneOutputCount = controlPlaneOutputCount
-    self.receiptArtifactPath = receiptArtifactPath
-    self.failedStageEvidencePath = failedStageEvidencePath
-    self.nextOperatorAction = nextOperatorAction
-  }
 }
 
 enum P088ImplementationCompletionVisualState: Equatable, Sendable {
@@ -1917,62 +1547,22 @@ enum P078SideEffectReadbackPresenter {
 struct P031RunRowReadModel: Decodable, Equatable, Sendable {
   let id: String
   let status: String
-  let ideaID: String?
-  let ideaTitle: String?
-  let projectKey: String?
+  private(set) var ideaID: String?
+  private(set) var ideaTitle: String?
+  private(set) var projectKey: String?
   let workflowTitle: String
-  let workflowID: String?
-  let workflowSnapshotHash: String?
-  let catalogSnapshotHash: String?
+  private(set) var workflowID: String?
+  private(set) var workflowSnapshotHash: String?
+  private(set) var catalogSnapshotHash: String?
   let freshnessState: P031FreshnessState
   let totalStages: Int?
   let completedStages: Int?
   let failedStages: Int?
   let pendingApprovals: Int?
-  let closeoutReadinessSummary: P077CloseoutReadinessSummaryReadModel?
-  let rolloutDecisionSummary: RolloutDecisionSummary?
-  let implementationCompletion: P088ImplementationCompletionReadModel?
-  let sideEffectReadback: SideEffectReadbackSummary?
-
-  nonisolated init(
-    id: String,
-    status: String,
-    ideaID: String? = nil,
-    ideaTitle: String? = nil,
-    projectKey: String? = nil,
-    workflowTitle: String,
-    workflowID: String? = nil,
-    workflowSnapshotHash: String? = nil,
-    catalogSnapshotHash: String? = nil,
-    freshnessState: P031FreshnessState,
-    totalStages: Int?,
-    completedStages: Int?,
-    failedStages: Int?,
-    pendingApprovals: Int?,
-    closeoutReadinessSummary: P077CloseoutReadinessSummaryReadModel? = nil,
-    rolloutDecisionSummary: RolloutDecisionSummary? = nil,
-    implementationCompletion: P088ImplementationCompletionReadModel? = nil,
-    sideEffectReadback: SideEffectReadbackSummary? = nil
-  ) {
-    self.id = id
-    self.status = status
-    self.ideaID = ideaID
-    self.ideaTitle = ideaTitle
-    self.projectKey = projectKey
-    self.workflowTitle = workflowTitle
-    self.workflowID = workflowID
-    self.workflowSnapshotHash = workflowSnapshotHash
-    self.catalogSnapshotHash = catalogSnapshotHash
-    self.freshnessState = freshnessState
-    self.totalStages = totalStages
-    self.completedStages = completedStages
-    self.failedStages = failedStages
-    self.pendingApprovals = pendingApprovals
-    self.closeoutReadinessSummary = closeoutReadinessSummary
-    self.rolloutDecisionSummary = rolloutDecisionSummary
-    self.implementationCompletion = implementationCompletion
-    self.sideEffectReadback = sideEffectReadback
-  }
+  private(set) var closeoutReadinessSummary: P077CloseoutReadinessSummaryReadModel?
+  private(set) var rolloutDecisionSummary: RolloutDecisionSummary?
+  private(set) var implementationCompletion: P088ImplementationCompletionReadModel?
+  private(set) var sideEffectReadback: SideEffectReadbackSummary?
 
   enum CodingKeys: String, CodingKey {
     case id
@@ -1996,6 +1586,26 @@ struct P031RunRowReadModel: Decodable, Equatable, Sendable {
     case sideEffectReadback = "sideEffectReadbackJson"
   }
 
+  nonisolated func withIdeaTitle(_ title: String?) -> P031RunRowReadModel {
+    var copy = self
+    copy.ideaTitle = title ?? ideaTitle
+    return copy
+  }
+
+  /// P036: canonical lane classification. Fails to .deferred for any status not in the
+  /// typed RunStatus vocabulary — never guesses terminality or blockage from string heuristics.
+  nonisolated var lane: P036RunLane {
+    if (pendingApprovals ?? 0) > 0 { return .waiting }
+    guard let bucket = RunStatus.from(serverValue: status) else { return .deferred }
+    switch bucket {
+    case .failed, .blocked: return .blocked
+    case .running, .cancelling, .pending, .ready, .waitingApproval: return .running
+    case .completed, .cancelled: return .completed
+    }
+  }
+}
+
+extension P031RunRowReadModel {
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.init(
@@ -2035,72 +1645,18 @@ struct P031RunRowReadModel: Decodable, Equatable, Sendable {
       )
     )
   }
-
-  nonisolated func withIdeaTitle(_ title: String?) -> P031RunRowReadModel {
-    P031RunRowReadModel(
-      id: id,
-      status: status,
-      ideaID: ideaID,
-      ideaTitle: title ?? ideaTitle,
-      projectKey: projectKey,
-      workflowTitle: workflowTitle,
-      workflowID: workflowID,
-      workflowSnapshotHash: workflowSnapshotHash,
-      catalogSnapshotHash: catalogSnapshotHash,
-      freshnessState: freshnessState,
-      totalStages: totalStages,
-      completedStages: completedStages,
-      failedStages: failedStages,
-      pendingApprovals: pendingApprovals,
-      closeoutReadinessSummary: closeoutReadinessSummary,
-      rolloutDecisionSummary: rolloutDecisionSummary,
-      implementationCompletion: implementationCompletion,
-      sideEffectReadback: sideEffectReadback
-    )
-  }
-
-  /// P036: canonical lane classification. Fails to .deferred for any status not in the
-  /// typed RunStatus vocabulary — never guesses terminality or blockage from string heuristics.
-  nonisolated var lane: P036RunLane {
-    if (pendingApprovals ?? 0) > 0 { return .waiting }
-    guard let bucket = RunStatus.from(serverValue: status) else { return .deferred }
-    switch bucket {
-    case .failed, .blocked: return .blocked
-    case .running, .cancelling, .pending, .ready, .waitingApproval: return .running
-    case .completed, .cancelled: return .completed
-    }
-  }
 }
 
 struct P031IdeaReadModel: Decodable, Equatable, Sendable {
   let id: String
   let title: String
-  let body: String?
-  let workspaceRootPath: String?
-  let projectKey: String?
-  let status: String?
-  let createdAt: String?
-  let archivedAt: String?
+  private(set) var body: String?
+  private(set) var workspaceRootPath: String?
+  private(set) var projectKey: String?
+  private(set) var status: String?
+  private(set) var createdAt: String?
+  private(set) var archivedAt: String?
 
-  nonisolated init(
-    id: String,
-    title: String,
-    body: String? = nil,
-    workspaceRootPath: String? = nil,
-    projectKey: String? = nil,
-    status: String? = nil,
-    createdAt: String? = nil,
-    archivedAt: String? = nil
-  ) {
-    self.id = id
-    self.title = title
-    self.body = body
-    self.workspaceRootPath = workspaceRootPath
-    self.projectKey = projectKey
-    self.status = status
-    self.createdAt = createdAt
-    self.archivedAt = archivedAt
-  }
 }
 
 struct P031RunStatusChangedReadModel: Decodable, Equatable, Sendable {
@@ -2112,32 +1668,32 @@ struct P031RunStatusChangedReadModel: Decodable, Equatable, Sendable {
 }
 
 struct P031RuntimeTimelineEventReadModel: Decodable, Equatable, Sendable {
-  let id: String?
+  private(set) var id: String?
   let runID: String
   let stageID: String
   let agentID: String
   let provider: String
   let eventKind: String
-  let title: String?
-  let detail: String?
-  let surfaceLabel: String?
-  let sessionGenerationID: String?
+  private(set) var title: String?
+  private(set) var detail: String?
+  private(set) var surfaceLabel: String?
+  private(set) var sessionGenerationID: String?
   let timestamp: String
-  let rawDetail: String?
-  let rawDetailBytes: Int?
-  let rawDetailTruncated: Bool?
-  let rawDetailHandle: String?
-  let rawDetailDigest: String?
-  let fullRawAvailable: Bool?
-  let detailDigest: String?
-  let detailCharCount: Int?
-  let chunkCount: Int?
-  let isStreaming: Bool?
-  let isTerminal: Bool?
-  let stateLabel: String?
-  let terminalOutcome: String?
-  let gapDetected: Bool?
-  let requiresFullRefetch: Bool?
+  private(set) var rawDetail: String?
+  private(set) var rawDetailBytes: Int?
+  private(set) var rawDetailTruncated: Bool?
+  private(set) var rawDetailHandle: String?
+  private(set) var rawDetailDigest: String?
+  private(set) var fullRawAvailable: Bool?
+  private(set) var detailDigest: String?
+  private(set) var detailCharCount: Int?
+  private(set) var chunkCount: Int?
+  private(set) var isStreaming: Bool?
+  private(set) var isTerminal: Bool?
+  private(set) var stateLabel: String?
+  private(set) var terminalOutcome: String?
+  private(set) var gapDetected: Bool?
+  private(set) var requiresFullRefetch: Bool?
 
   enum CodingKeys: String, CodingKey {
     case id
@@ -2168,92 +1724,6 @@ struct P031RuntimeTimelineEventReadModel: Decodable, Equatable, Sendable {
     case requiresFullRefetch
   }
 
-  nonisolated init(
-    id: String? = nil,
-    runID: String,
-    stageID: String,
-    agentID: String,
-    provider: String,
-    eventKind: String,
-    title: String? = nil,
-    detail: String? = nil,
-    surfaceLabel: String? = nil,
-    sessionGenerationID: String? = nil,
-    timestamp: String,
-    rawDetail: String? = nil,
-    rawDetailBytes: Int? = nil,
-    rawDetailTruncated: Bool? = nil,
-    rawDetailHandle: String? = nil,
-    rawDetailDigest: String? = nil,
-    fullRawAvailable: Bool? = nil,
-    detailDigest: String? = nil,
-    detailCharCount: Int? = nil,
-    chunkCount: Int? = nil,
-    isStreaming: Bool? = nil,
-    isTerminal: Bool? = nil,
-    stateLabel: String? = nil,
-    terminalOutcome: String? = nil,
-    gapDetected: Bool? = nil,
-    requiresFullRefetch: Bool? = nil
-  ) {
-    self.id = id
-    self.runID = runID
-    self.stageID = stageID
-    self.agentID = agentID
-    self.provider = provider
-    self.eventKind = eventKind
-    self.title = title
-    self.detail = detail
-    self.surfaceLabel = surfaceLabel
-    self.sessionGenerationID = sessionGenerationID
-    self.timestamp = timestamp
-    self.rawDetail = rawDetail
-    self.rawDetailBytes = rawDetailBytes
-    self.rawDetailTruncated = rawDetailTruncated
-    self.rawDetailHandle = rawDetailHandle
-    self.rawDetailDigest = rawDetailDigest
-    self.fullRawAvailable = fullRawAvailable
-    self.detailDigest = detailDigest
-    self.detailCharCount = detailCharCount
-    self.chunkCount = chunkCount
-    self.isStreaming = isStreaming
-    self.isTerminal = isTerminal
-    self.stateLabel = stateLabel
-    self.terminalOutcome = terminalOutcome
-    self.gapDetected = gapDetected
-    self.requiresFullRefetch = requiresFullRefetch
-  }
-
-  nonisolated init(from decoder: Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    self.id = try container.decodeIfPresent(String.self, forKey: .id)
-    self.runID = try container.decode(String.self, forKey: .runID)
-    self.stageID = try container.decode(String.self, forKey: .stageID)
-    self.agentID = try container.decode(String.self, forKey: .agentID)
-    self.provider = try container.decode(String.self, forKey: .provider)
-    self.eventKind = try container.decode(String.self, forKey: .eventKind)
-    self.title = try container.decodeIfPresent(String.self, forKey: .title)
-    self.detail = try container.decodeIfPresent(String.self, forKey: .detail)
-    self.surfaceLabel = try container.decodeIfPresent(String.self, forKey: .surfaceLabel)
-    self.sessionGenerationID = try container.decodeIfPresent(String.self, forKey: .sessionGenerationID)
-    self.timestamp = try container.decode(String.self, forKey: .timestamp)
-    self.rawDetail = try container.decodeIfPresent(String.self, forKey: .rawDetail)
-    self.rawDetailBytes = try container.decodeIfPresent(Int.self, forKey: .rawDetailBytes)
-    self.rawDetailTruncated = try container.decodeIfPresent(Bool.self, forKey: .rawDetailTruncated)
-    self.rawDetailHandle = try container.decodeIfPresent(String.self, forKey: .rawDetailHandle)
-    self.rawDetailDigest = try container.decodeIfPresent(String.self, forKey: .rawDetailDigest)
-    self.fullRawAvailable = try container.decodeIfPresent(Bool.self, forKey: .fullRawAvailable)
-    self.detailDigest = try container.decodeIfPresent(String.self, forKey: .detailDigest)
-    self.detailCharCount = try container.decodeIfPresent(Int.self, forKey: .detailCharCount)
-    self.chunkCount = try container.decodeIfPresent(Int.self, forKey: .chunkCount)
-    self.isStreaming = try container.decodeIfPresent(Bool.self, forKey: .isStreaming)
-    self.isTerminal = try container.decodeIfPresent(Bool.self, forKey: .isTerminal)
-    self.stateLabel = try container.decodeIfPresent(String.self, forKey: .stateLabel)
-    self.terminalOutcome = try container.decodeIfPresent(String.self, forKey: .terminalOutcome)
-    self.gapDetected = try container.decodeIfPresent(Bool.self, forKey: .gapDetected)
-    self.requiresFullRefetch = try container.decodeIfPresent(Bool.self, forKey: .requiresFullRefetch)
-  }
-
   func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encodeIfPresent(id, forKey: .id)
@@ -2282,6 +1752,38 @@ struct P031RuntimeTimelineEventReadModel: Decodable, Equatable, Sendable {
     try container.encodeIfPresent(terminalOutcome, forKey: .terminalOutcome)
     try container.encodeIfPresent(gapDetected, forKey: .gapDetected)
     try container.encodeIfPresent(requiresFullRefetch, forKey: .requiresFullRefetch)
+  }
+}
+
+extension P031RuntimeTimelineEventReadModel {
+  nonisolated init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.id = try container.decodeIfPresent(String.self, forKey: .id)
+    self.runID = try container.decode(String.self, forKey: .runID)
+    self.stageID = try container.decode(String.self, forKey: .stageID)
+    self.agentID = try container.decode(String.self, forKey: .agentID)
+    self.provider = try container.decode(String.self, forKey: .provider)
+    self.eventKind = try container.decode(String.self, forKey: .eventKind)
+    self.title = try container.decodeIfPresent(String.self, forKey: .title)
+    self.detail = try container.decodeIfPresent(String.self, forKey: .detail)
+    self.surfaceLabel = try container.decodeIfPresent(String.self, forKey: .surfaceLabel)
+    self.sessionGenerationID = try container.decodeIfPresent(String.self, forKey: .sessionGenerationID)
+    self.timestamp = try container.decode(String.self, forKey: .timestamp)
+    self.rawDetail = try container.decodeIfPresent(String.self, forKey: .rawDetail)
+    self.rawDetailBytes = try container.decodeIfPresent(Int.self, forKey: .rawDetailBytes)
+    self.rawDetailTruncated = try container.decodeIfPresent(Bool.self, forKey: .rawDetailTruncated)
+    self.rawDetailHandle = try container.decodeIfPresent(String.self, forKey: .rawDetailHandle)
+    self.rawDetailDigest = try container.decodeIfPresent(String.self, forKey: .rawDetailDigest)
+    self.fullRawAvailable = try container.decodeIfPresent(Bool.self, forKey: .fullRawAvailable)
+    self.detailDigest = try container.decodeIfPresent(String.self, forKey: .detailDigest)
+    self.detailCharCount = try container.decodeIfPresent(Int.self, forKey: .detailCharCount)
+    self.chunkCount = try container.decodeIfPresent(Int.self, forKey: .chunkCount)
+    self.isStreaming = try container.decodeIfPresent(Bool.self, forKey: .isStreaming)
+    self.isTerminal = try container.decodeIfPresent(Bool.self, forKey: .isTerminal)
+    self.stateLabel = try container.decodeIfPresent(String.self, forKey: .stateLabel)
+    self.terminalOutcome = try container.decodeIfPresent(String.self, forKey: .terminalOutcome)
+    self.gapDetected = try container.decodeIfPresent(Bool.self, forKey: .gapDetected)
+    self.requiresFullRefetch = try container.decodeIfPresent(Bool.self, forKey: .requiresFullRefetch)
   }
 }
 
@@ -2501,8 +2003,8 @@ struct P031StageReadModel: Decodable, Equatable, Sendable {
   let status: String
   let iteration: Int?
   let attemptNumber: Int?
-  let startedAt: String?
-  let completedAt: String?
+  private(set) var startedAt: String?
+  private(set) var completedAt: String?
   let settlementKind: String?
   let hasArtifacts: Bool?
   let hasPendingApproval: Bool?
@@ -2511,47 +2013,7 @@ struct P031StageReadModel: Decodable, Equatable, Sendable {
   let projectionUpdatedAt: String?
   let projectionLag: Bool
   let freshnessState: P031FreshnessState
-  let executions: [P031StageAgentExecutionReadModel]
-
-  nonisolated init(
-    id: String,
-    runID: String,
-    stageID: String,
-    label: String,
-    status: String,
-    iteration: Int?,
-    attemptNumber: Int?,
-    startedAt: String? = nil,
-    completedAt: String? = nil,
-    settlementKind: String?,
-    hasArtifacts: Bool?,
-    hasPendingApproval: Bool?,
-    hasValidationFailure: Bool?,
-    projectionPresent: Bool,
-    projectionUpdatedAt: String?,
-    projectionLag: Bool,
-    freshnessState: P031FreshnessState,
-    executions: [P031StageAgentExecutionReadModel] = []
-  ) {
-    self.id = id
-    self.runID = runID
-    self.stageID = stageID
-    self.label = label
-    self.status = status
-    self.iteration = iteration
-    self.attemptNumber = attemptNumber
-    self.startedAt = startedAt
-    self.completedAt = completedAt
-    self.settlementKind = settlementKind
-    self.hasArtifacts = hasArtifacts
-    self.hasPendingApproval = hasPendingApproval
-    self.hasValidationFailure = hasValidationFailure
-    self.projectionPresent = projectionPresent
-    self.projectionUpdatedAt = projectionUpdatedAt
-    self.projectionLag = projectionLag
-    self.freshnessState = freshnessState
-    self.executions = executions
-  }
+  private(set) var executions: [P031StageAgentExecutionReadModel] = []
 
   enum CodingKeys: String, CodingKey {
     case id
@@ -2574,6 +2036,9 @@ struct P031StageReadModel: Decodable, Equatable, Sendable {
     case executions
   }
 
+}
+
+extension P031StageReadModel {
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.init(
@@ -2604,9 +2069,9 @@ struct P031StageReadModel: Decodable, Equatable, Sendable {
 
 struct P031StageAgentExecutionReadModel: Decodable, Equatable, Sendable {
   let id: String
-  let agentID: String?
-  let status: String?
-  let outputContractRepair: OutputContractRepairEvidence?
+  private(set) var agentID: String?
+  private(set) var status: String?
+  private(set) var outputContractRepair: OutputContractRepairEvidence?
 
   enum CodingKeys: String, CodingKey {
     case id
@@ -2615,87 +2080,30 @@ struct P031StageAgentExecutionReadModel: Decodable, Equatable, Sendable {
     case outputContractRepair = "output_contract_repair"
   }
 
-  nonisolated init(
-    id: String,
-    agentID: String? = nil,
-    status: String? = nil,
-    outputContractRepair: OutputContractRepairEvidence? = nil
-  ) {
-    self.id = id
-    self.agentID = agentID
-    self.status = status
-    self.outputContractRepair = outputContractRepair
-  }
 }
 
 struct P031ArtifactReadModel: Decodable, Equatable, Sendable {
   let id: String
   let runID: String
   let stageID: String
-  let sourceStageExecutionID: String?
-  let sourceAgentExecutionID: String?
-  let createdAt: String?
-  let agentID: String?
+  private(set) var sourceStageExecutionID: String?
+  private(set) var sourceAgentExecutionID: String?
+  private(set) var createdAt: String?
+  private(set) var agentID: String?
   let name: String
   let contractID: String
   let format: String
-  let isPinned: Bool?
-  let reportKind: String?
-  let reportVersion: Int?
-  let outputSettlement: String?
-  let sourceGenerationVerified: Bool?
+  private(set) var isPinned: Bool?
+  private(set) var reportKind: String?
+  private(set) var reportVersion: Int?
+  private(set) var outputSettlement: String?
+  private(set) var sourceGenerationVerified: Bool?
   let freshnessState: P031FreshnessState
   let payloadAvailabilityState: P031PayloadAvailabilityState
-  let payloadUnavailableReasonCode: P031PayloadUnavailableReasonCode?
-  let payloadText: String?
-  let diagnosticID: String?
-  let serverDebugDetail: String?
-
-  nonisolated init(
-    id: String,
-    runID: String,
-    stageID: String,
-    sourceStageExecutionID: String? = nil,
-    sourceAgentExecutionID: String? = nil,
-    createdAt: String? = nil,
-    agentID: String? = nil,
-    name: String,
-    contractID: String,
-    format: String,
-    isPinned: Bool? = nil,
-    reportKind: String? = nil,
-    reportVersion: Int? = nil,
-    outputSettlement: String? = nil,
-    sourceGenerationVerified: Bool? = nil,
-    freshnessState: P031FreshnessState,
-    payloadAvailabilityState: P031PayloadAvailabilityState,
-    payloadUnavailableReasonCode: P031PayloadUnavailableReasonCode? = nil,
-    payloadText: String? = nil,
-    diagnosticID: String? = nil,
-    serverDebugDetail: String? = nil
-  ) {
-    self.id = id
-    self.runID = runID
-    self.stageID = stageID
-    self.sourceStageExecutionID = sourceStageExecutionID
-    self.sourceAgentExecutionID = sourceAgentExecutionID
-    self.createdAt = createdAt
-    self.agentID = agentID
-    self.name = name
-    self.contractID = contractID
-    self.format = format
-    self.isPinned = isPinned
-    self.reportKind = reportKind
-    self.reportVersion = reportVersion
-    self.outputSettlement = outputSettlement
-    self.sourceGenerationVerified = sourceGenerationVerified
-    self.freshnessState = freshnessState
-    self.payloadAvailabilityState = payloadAvailabilityState
-    self.payloadUnavailableReasonCode = payloadUnavailableReasonCode
-    self.payloadText = payloadText
-    self.diagnosticID = diagnosticID
-    self.serverDebugDetail = serverDebugDetail
-  }
+  private(set) var payloadUnavailableReasonCode: P031PayloadUnavailableReasonCode?
+  private(set) var payloadText: String?
+  private(set) var diagnosticID: String?
+  private(set) var serverDebugDetail: String?
 
   nonisolated var isReportMetadata: Bool {
     let normalizedFormat = format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -2747,58 +2155,20 @@ struct P031ActiveAgentExecutionReadModel: Decodable, Equatable, Sendable {
   let id: String
   let stageExecutionID: String
   let agentID: String
-  let agentTitle: String?
+  private(set) var agentTitle: String?
   let provider: String
-  let model: String?
+  private(set) var model: String?
   let status: String
-  let startedAt: String?
-  let completedAt: String?
-  let stageLabel: String?
-  let taskLabel: String?
-  let lastEventAt: String?
-  let eventCount: Int?
-  let selectionOrder: Int?
-  let selectionUnavailableReason: String?
-  let sessionLineageID: String?
-  let sessionGenerationID: String?
-
-  nonisolated init(
-    id: String,
-    stageExecutionID: String,
-    agentID: String,
-    agentTitle: String? = nil,
-    provider: String,
-    model: String? = nil,
-    status: String,
-    startedAt: String? = nil,
-    completedAt: String? = nil,
-    stageLabel: String? = nil,
-    taskLabel: String? = nil,
-    lastEventAt: String? = nil,
-    eventCount: Int? = nil,
-    selectionOrder: Int? = nil,
-    selectionUnavailableReason: String? = nil,
-    sessionLineageID: String? = nil,
-    sessionGenerationID: String? = nil
-  ) {
-    self.id = id
-    self.stageExecutionID = stageExecutionID
-    self.agentID = agentID
-    self.agentTitle = agentTitle
-    self.provider = provider
-    self.model = model
-    self.status = status
-    self.startedAt = startedAt
-    self.completedAt = completedAt
-    self.stageLabel = stageLabel
-    self.taskLabel = taskLabel
-    self.lastEventAt = lastEventAt
-    self.eventCount = eventCount
-    self.selectionOrder = selectionOrder
-    self.selectionUnavailableReason = selectionUnavailableReason
-    self.sessionLineageID = sessionLineageID
-    self.sessionGenerationID = sessionGenerationID
-  }
+  private(set) var startedAt: String?
+  private(set) var completedAt: String?
+  private(set) var stageLabel: String?
+  private(set) var taskLabel: String?
+  private(set) var lastEventAt: String?
+  private(set) var eventCount: Int?
+  private(set) var selectionOrder: Int?
+  private(set) var selectionUnavailableReason: String?
+  private(set) var sessionLineageID: String?
+  private(set) var sessionGenerationID: String?
 
   enum CodingKeys: String, CodingKey {
     case id
@@ -2895,39 +2265,15 @@ struct P031RunStageTopologyReadModel: Decodable, Equatable, Sendable {
 
 struct P031RunDetailReadModel: Decodable, Equatable, Sendable {
   let run: P031RunRowReadModel?
-  let idea: P031IdeaReadModel?
+  private(set) var idea: P031IdeaReadModel?
   let stages: [P031StageReadModel]
   let artifacts: [P031ArtifactReadModel]
-  let approvalInbox: [P031ApprovalReadModel]
-  let activeAgentExecutions: [P031ActiveAgentExecutionReadModel]
-  let runStageTopology: [P031RunStageTopologyReadModel]
-  let continuations: [P086ContinuationRecordReadModel]
-  let continuationMetricsSummary: P086ContinuationMetricsSummaryReadModel?
-  let runEscalationReadback: P058EscalationRunReadbackReadModel?
-
-  nonisolated init(
-    run: P031RunRowReadModel?,
-    idea: P031IdeaReadModel? = nil,
-    stages: [P031StageReadModel],
-    artifacts: [P031ArtifactReadModel],
-    approvalInbox: [P031ApprovalReadModel] = [],
-    activeAgentExecutions: [P031ActiveAgentExecutionReadModel] = [],
-    runStageTopology: [P031RunStageTopologyReadModel] = [],
-    continuations: [P086ContinuationRecordReadModel] = [],
-    continuationMetricsSummary: P086ContinuationMetricsSummaryReadModel? = nil,
-    runEscalationReadback: P058EscalationRunReadbackReadModel? = nil
-  ) {
-    self.run = run
-    self.idea = idea
-    self.stages = stages
-    self.artifacts = artifacts
-    self.approvalInbox = approvalInbox
-    self.activeAgentExecutions = activeAgentExecutions
-    self.runStageTopology = runStageTopology
-    self.continuations = continuations
-    self.continuationMetricsSummary = continuationMetricsSummary
-    self.runEscalationReadback = runEscalationReadback
-  }
+  private(set) var approvalInbox: [P031ApprovalReadModel] = []
+  private(set) var activeAgentExecutions: [P031ActiveAgentExecutionReadModel] = []
+  private(set) var runStageTopology: [P031RunStageTopologyReadModel] = []
+  private(set) var continuations: [P086ContinuationRecordReadModel] = []
+  private(set) var continuationMetricsSummary: P086ContinuationMetricsSummaryReadModel?
+  private(set) var runEscalationReadback: P058EscalationRunReadbackReadModel?
 
   nonisolated var freshnessStates: [P031FreshnessState] {
     [run?.freshnessState].compactMap { $0 }
@@ -2965,6 +2311,9 @@ struct P031RunDetailReadModel: Decodable, Equatable, Sendable {
     case runEscalationReadback
   }
 
+}
+
+extension P031RunDetailReadModel {
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.run = try container.decodeIfPresent(P031RunRowReadModel.self, forKey: .run)
@@ -3224,17 +2573,126 @@ struct P031GraphQLDocumentSet: Equatable, Sendable {
 }
 
 enum P031GraphQLDocuments {
+  nonisolated private static func selection(_ fields: String, indent: String = "    ") -> String {
+    fields.replacingOccurrences(of: "\n", with: "\n" + indent)
+  }
+
+  nonisolated private static let ideaFields = """
+    id
+    title
+    body
+    workspaceRootPath
+    projectKey
+    status
+    createdAt
+    archivedAt
+    """
+
+  nonisolated private static let runSummaryFields = """
+    id
+    status
+    ideaId
+    projectKey
+    workflowId
+    workflowTitle
+    workflowSnapshotHash
+    catalogSnapshotHash
+    freshnessState
+    totalStages
+    completedStages
+    failedStages
+    pendingApprovals
+    implementationCompletion {
+      status { value raw known }
+      failureClass
+      workChangeKind
+      activationSource
+      ingestionBoundaryFailure { value raw known }
+      completionTurnAttempted
+      completionTurnResult { value raw known }
+      terminalResponseStatus
+      completionTextCaptures {
+        promptKind
+        turnIndex
+        terminalResponseStatus
+        completionTextStatus
+        completionTextCaptureSource
+        completionTextRawByteLimit
+        completionTextCapturedByteCount
+        completionTextTruncated
+        extractionInputTruncated
+        extractionInputSha256
+        redactedTextArtifactPath
+        textAbsenceReason
+        createdAt
+      }
+      freshRequiredOutputCount
+      staleRequiredOutputCount
+      missingRequiredOutputCount
+      controlPlaneOutputCount
+      receiptArtifactPath
+      failedStageEvidencePath
+      nextOperatorAction { value raw known }
+    }
+    implementationCloseoutReadinessSummary: closeoutReadinessSummaryJson
+    rolloutContractReadbackJson
+    sideEffectReadbackJson
+    """
+
+  nonisolated private static let stageFields = """
+    id
+    runId
+    stageId
+    label
+    status
+    iteration
+    attemptNumber
+    startedAt
+    completedAt
+    settlementKind
+    hasArtifacts
+    hasPendingApproval
+    hasValidationFailure
+    projectionPresent
+    projectionUpdatedAt
+    projectionLag
+    freshnessState
+    """
+
+  nonisolated private static let approvalFields = """
+    id
+    runId
+    stageId
+    decision
+    freshnessState
+    disabledReasonCode
+    writePathState
+    availableActions
+    disabledReason
+    diagnosticId
+    serverDebugDetail
+    """
+
+  nonisolated private static let artifactMetadataFields = """
+    createdAt
+    agentId
+    name
+    contractId
+    format
+    isPinned
+    reportKind
+    reportVersion
+    outputSettlement
+    sourceGenerationVerified
+    freshnessState
+    payloadAvailabilityState
+    payloadUnavailableReasonCode
+    """
+
   nonisolated static let ideas = """
     query P031Ideas($includeArchived: Boolean) {
       ideas(includeArchived: $includeArchived) {
-        id
-        title
-        body
-        workspaceRootPath
-        projectKey
-        status
-        createdAt
-        archivedAt
+        \(selection(ideaFields))
       }
     }
     """
@@ -3242,54 +2700,7 @@ enum P031GraphQLDocuments {
   nonisolated static let runsHome = """
     query P031RunsHome {
       runs(includeTerminal: true) {
-        id
-        status
-        ideaId
-        projectKey
-        workflowId
-        workflowTitle
-        workflowSnapshotHash
-        catalogSnapshotHash
-        freshnessState
-        totalStages
-        completedStages
-        failedStages
-        pendingApprovals
-        implementationCompletion {
-          status { value raw known }
-          failureClass
-          workChangeKind
-          activationSource
-          ingestionBoundaryFailure { value raw known }
-          completionTurnAttempted
-          completionTurnResult { value raw known }
-          terminalResponseStatus
-          completionTextCaptures {
-            promptKind
-            turnIndex
-            terminalResponseStatus
-            completionTextStatus
-            completionTextCaptureSource
-            completionTextRawByteLimit
-            completionTextCapturedByteCount
-            completionTextTruncated
-            extractionInputTruncated
-            extractionInputSha256
-            redactedTextArtifactPath
-            textAbsenceReason
-            createdAt
-          }
-          freshRequiredOutputCount
-          staleRequiredOutputCount
-          missingRequiredOutputCount
-          controlPlaneOutputCount
-          receiptArtifactPath
-          failedStageEvidencePath
-          nextOperatorAction { value raw known }
-        }
-        implementationCloseoutReadinessSummary: closeoutReadinessSummaryJson
-        rolloutContractReadbackJson
-        sideEffectReadbackJson
+        \(selection(runSummaryFields))
       }
     }
     """
@@ -3297,73 +2708,10 @@ enum P031GraphQLDocuments {
   nonisolated static let runDetail = """
     query P031RunDetail($runId: ID!) {
       run(id: $runId) {
-        id
-        status
-        ideaId
-        projectKey
-        workflowId
-        workflowTitle
-        workflowSnapshotHash
-        catalogSnapshotHash
-        freshnessState
-        totalStages
-        completedStages
-        failedStages
-        pendingApprovals
-        implementationCompletion {
-          status { value raw known }
-          failureClass
-          workChangeKind
-          activationSource
-          ingestionBoundaryFailure { value raw known }
-          completionTurnAttempted
-          completionTurnResult { value raw known }
-          terminalResponseStatus
-          completionTextCaptures {
-            promptKind
-            turnIndex
-            terminalResponseStatus
-            completionTextStatus
-            completionTextCaptureSource
-            completionTextRawByteLimit
-            completionTextCapturedByteCount
-            completionTextTruncated
-            extractionInputTruncated
-            extractionInputSha256
-            redactedTextArtifactPath
-            textAbsenceReason
-            createdAt
-          }
-          freshRequiredOutputCount
-          staleRequiredOutputCount
-          missingRequiredOutputCount
-          controlPlaneOutputCount
-          receiptArtifactPath
-          failedStageEvidencePath
-          nextOperatorAction { value raw known }
-        }
-        implementationCloseoutReadinessSummary: closeoutReadinessSummaryJson
-        rolloutContractReadbackJson
-        sideEffectReadbackJson
+        \(selection(runSummaryFields))
       }
       stages(runId: $runId) {
-        id
-        runId
-        stageId
-        label
-        status
-        iteration
-        attemptNumber
-        startedAt
-        completedAt
-        settlementKind
-        hasArtifacts
-        hasPendingApproval
-        hasValidationFailure
-        projectionPresent
-        projectionUpdatedAt
-        projectionLag
-        freshnessState
+        \(selection(stageFields))
         executions {
           id
           agentId
@@ -3630,34 +2978,12 @@ enum P031GraphQLDocuments {
         stageId
         sourceStageExecutionId
         sourceAgentExecutionId
-        createdAt
-        agentId
-        name
-        contractId
-        format
-        isPinned
-        reportKind
-        reportVersion
-        outputSettlement
-        sourceGenerationVerified
-        freshnessState
-        payloadAvailabilityState
-        payloadUnavailableReasonCode
+        \(selection(artifactMetadataFields))
         diagnosticId
         serverDebugDetail
       }
       approvalInbox(runId: $runId) {
-        id
-        runId
-        stageId
-        decision
-        freshnessState
-        disabledReasonCode
-        writePathState
-        availableActions
-        disabledReason
-        diagnosticId
-        serverDebugDetail
+        \(selection(approvalFields))
       }
     }
     """
@@ -3665,23 +2991,7 @@ enum P031GraphQLDocuments {
   nonisolated static let stageDetail = """
     query P031StageDetail($stageExecutionId: ID!) {
       stage(id: $stageExecutionId) {
-        id
-        runId
-        stageId
-        label
-        status
-        iteration
-        attemptNumber
-        startedAt
-        completedAt
-        settlementKind
-        hasArtifacts
-        hasPendingApproval
-        hasValidationFailure
-        projectionPresent
-        projectionUpdatedAt
-        projectionLag
-        freshnessState
+        \(selection(stageFields))
       }
     }
     """
@@ -3689,23 +2999,7 @@ enum P031GraphQLDocuments {
   nonisolated static let stages = """
     query P031Stages($runId: ID!) {
       stages(runId: $runId) {
-        id
-        runId
-        stageId
-        label
-        status
-        iteration
-        attemptNumber
-        startedAt
-        completedAt
-        settlementKind
-        hasArtifacts
-        hasPendingApproval
-        hasValidationFailure
-        projectionPresent
-        projectionUpdatedAt
-        projectionLag
-        freshnessState
+        \(selection(stageFields))
       }
     }
     """
@@ -3713,17 +3007,7 @@ enum P031GraphQLDocuments {
   nonisolated static let approvalInbox = """
     query P031ApprovalInbox {
       approvalInbox {
-        id
-        runId
-        stageId
-        decision
-        freshnessState
-        disabledReasonCode
-        writePathState
-        availableActions
-        disabledReason
-        diagnosticId
-        serverDebugDetail
+        \(selection(approvalFields))
       }
     }
     """
@@ -3732,17 +3016,7 @@ enum P031GraphQLDocuments {
     mutation P072ApproveApproval($approvalId: ID!, $requestId: String!) {
       approveApproval(approvalId: $approvalId, requestId: $requestId) {
         approval {
-          id
-          runId
-          stageId
-          decision
-          freshnessState
-          disabledReasonCode
-          writePathState
-          availableActions
-          disabledReason
-          diagnosticId
-          serverDebugDetail
+          \(selection(approvalFields, indent: "      "))
         }
         journalId
         conflictResultCode
@@ -3754,17 +3028,7 @@ enum P031GraphQLDocuments {
     mutation P072RejectApproval($approvalId: ID!, $reason: String!, $requestId: String!) {
       rejectApproval(approvalId: $approvalId, reason: $reason, requestId: $requestId) {
         approval {
-          id
-          runId
-          stageId
-          decision
-          freshnessState
-          disabledReasonCode
-          writePathState
-          availableActions
-          disabledReason
-          diagnosticId
-          serverDebugDetail
+          \(selection(approvalFields, indent: "      "))
         }
         journalId
         conflictResultCode
@@ -3779,19 +3043,7 @@ enum P031GraphQLDocuments {
         runId
         stageId
         sourceStageExecutionId
-        createdAt
-        agentId
-        name
-        contractId
-        format
-        isPinned
-        reportKind
-        reportVersion
-        outputSettlement
-        sourceGenerationVerified
-        freshnessState
-        payloadAvailabilityState
-        payloadUnavailableReasonCode
+        \(selection(artifactMetadataFields))
         diagnosticId
         serverDebugDetail
       }
@@ -3805,19 +3057,7 @@ enum P031GraphQLDocuments {
         runId
         stageId
         sourceStageExecutionId
-        createdAt
-        agentId
-        name
-        contractId
-        format
-        isPinned
-        reportKind
-        reportVersion
-        outputSettlement
-        sourceGenerationVerified
-        freshnessState
-        payloadAvailabilityState
-        payloadUnavailableReasonCode
+        \(selection(artifactMetadataFields))
         payloadText
         diagnosticId
         serverDebugDetail
@@ -3909,14 +3149,7 @@ enum P031GraphQLDocuments {
   nonisolated static let ideaTitle = """
     query P031IdeaTitle($ideaId: ID!) {
       idea(id: $ideaId) {
-        id
-        title
-        body
-        workspaceRootPath
-        projectKey
-        status
-        createdAt
-        archivedAt
+        \(selection(ideaFields))
       }
     }
     """
@@ -4303,192 +3536,6 @@ struct P031GraphQLWorkflowReadStore<
   }
 }
 
-struct P031InMemoryWorkflowReadStore: P031WorkflowReadStore {
-  let runs: [P031RunRowReadModel]
-  let ideasByID: [String: P031IdeaReadModel]
-  let runDetailsByRunID: [String: P031RunDetailReadModel]
-  let stageDetailsByStageExecutionID: [String: P031StageDetailReadModel]
-  let stagesByRunID: [String: [P031StageReadModel]]
-  let approvalInbox: [P031ApprovalReadModel]
-  let artifactsByRunID: [String: [P031ArtifactReadModel]]
-  let timelineRawDetailsByHandle: [String: P031TimelineRawDetailReadModel]
-  let reportsByRunID: [String: [P031ReportMetadataReadModel]]
-  let daemonStatus: P031DaemonStatusReadModel?
-  let runStatusEvents: [String: [P031RunStatusChangedReadModel]]
-  let runtimeTimelineEvents: [String: [P031RuntimeTimelineEventReadModel]]
-  let daemonStatusEvents: [P031DaemonStatusReadModel]
-
-  init(
-    runs: [P031RunRowReadModel] = [],
-    ideasByID: [String: P031IdeaReadModel] = [:],
-    runDetailsByRunID: [String: P031RunDetailReadModel] = [:],
-    stageDetailsByStageExecutionID: [String: P031StageDetailReadModel] = [:],
-    stagesByRunID: [String: [P031StageReadModel]] = [:],
-    approvalInbox: [P031ApprovalReadModel] = [],
-    artifactsByRunID: [String: [P031ArtifactReadModel]] = [:],
-    timelineRawDetailsByHandle: [String: P031TimelineRawDetailReadModel] = [:],
-    reportsByRunID: [String: [P031ReportMetadataReadModel]] = [:],
-    daemonStatus: P031DaemonStatusReadModel? = nil,
-    runStatusEvents: [String: [P031RunStatusChangedReadModel]] = [:],
-    runtimeTimelineEvents: [String: [P031RuntimeTimelineEventReadModel]] = [:],
-    daemonStatusEvents: [P031DaemonStatusReadModel] = []
-  ) {
-    self.runs = runs
-    self.ideasByID = ideasByID
-    self.runDetailsByRunID = runDetailsByRunID
-    self.stageDetailsByStageExecutionID = stageDetailsByStageExecutionID
-    self.stagesByRunID = stagesByRunID
-    self.approvalInbox = approvalInbox
-    self.artifactsByRunID = artifactsByRunID
-    self.timelineRawDetailsByHandle = timelineRawDetailsByHandle
-    self.reportsByRunID = reportsByRunID
-    self.daemonStatus = daemonStatus
-    self.runStatusEvents = runStatusEvents
-    self.runtimeTimelineEvents = runtimeTimelineEvents
-    self.daemonStatusEvents = daemonStatusEvents
-  }
-
-  func fetchRuns() async throws -> [P031RunRowReadModel] {
-    runs
-  }
-
-  func fetchIdeas(includeArchived: Bool = false) async throws -> [P031IdeaReadModel] {
-    Array(ideasByID.values)
-      .filter { includeArchived || $0.archivedAt == nil }
-      .sorted { lhs, rhs in
-        switch (lhs.createdAt, rhs.createdAt) {
-        case let (lhs?, rhs?):
-          return lhs > rhs
-        case (_?, nil):
-          return true
-        case (nil, _?):
-          return false
-        case (nil, nil):
-          return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
-        }
-      }
-  }
-
-  func fetchRunDetail(runID: String) async throws -> P031RunDetailReadModel {
-    runDetailsByRunID[runID] ?? P031RunDetailReadModel(run: nil, stages: [], artifacts: [])
-  }
-
-  func fetchIdea(id: String) async throws -> P031IdeaReadModel? {
-    ideasByID[id]
-  }
-
-  func fetchStageDetail(stageExecutionID: String) async throws -> P031StageDetailReadModel {
-    stageDetailsByStageExecutionID[stageExecutionID] ?? P031StageDetailReadModel(stage: nil)
-  }
-
-  func fetchStages(runID: String) async throws -> [P031StageReadModel] {
-    stagesByRunID[runID, default: []]
-  }
-
-  func fetchApprovalInbox() async throws -> [P031ApprovalReadModel] {
-    approvalInbox
-  }
-
-  func fetchArtifacts(runID: String) async throws -> [P031ArtifactReadModel] {
-    artifactsByRunID[runID, default: []]
-  }
-
-  func fetchArtifactPayload(artifactID: String) async throws -> P031ArtifactReadModel {
-    if let artifact = artifactsByRunID.values.lazy.flatMap({ $0 }).first(where: {
-      $0.id == artifactID
-    }) {
-      return artifact
-    }
-    if let artifact = runDetailsByRunID.values.lazy.flatMap({ $0.artifacts }).first(where: {
-      $0.id == artifactID
-    }) {
-      return artifact
-    }
-    throw P031GraphQLReadBoundaryError.missingData("P031ArtifactPayload")
-  }
-
-  func fetchTimelineRawDetail(handle: String) async throws -> P031TimelineRawDetailReadModel {
-    timelineRawDetailsByHandle[handle] ?? P031TimelineRawDetailReadModel(
-      status: .missing,
-      rawDetail: nil,
-      rawDetailBytes: nil,
-      rawDetailDigest: nil,
-      errorReason: .handleNotFound
-    )
-  }
-
-  func fetchReportMetadata(runID: String) async throws -> [P031ReportMetadataReadModel] {
-    reportsByRunID[runID, default: []]
-  }
-
-  func fetchDaemonStatus() async throws -> P031DaemonStatusReadModel {
-    guard let daemonStatus else {
-      throw P031GraphQLReadBoundaryError.missingData("P031DaemonStatus")
-    }
-    return daemonStatus
-  }
-
-  nonisolated func subscribeToRunStatus(runID: String) throws -> AsyncThrowingStream<
-    P031RunStatusChangedReadModel, Error
-  > {
-    return try subscribeToRunStatusChanges(runID: runID)
-  }
-
-  nonisolated func subscribeToRunStatusChanges(runID: String?) throws -> AsyncThrowingStream<
-    P031RunStatusChangedReadModel, Error
-  > {
-    let events: [P031RunStatusChangedReadModel]
-    if let runID {
-      events = runStatusEvents[runID, default: []]
-    } else {
-      events = runStatusEvents.keys.sorted().flatMap { runStatusEvents[$0, default: []] }
-    }
-    return AsyncThrowingStream { continuation in
-      for event in events {
-        continuation.yield(event)
-      }
-      continuation.finish()
-    }
-  }
-
-  nonisolated func subscribeToRuntimeTimeline(runID: String) throws -> AsyncThrowingStream<
-    P031RuntimeTimelineEventReadModel, Error
-  > {
-    let events = runtimeTimelineEvents[runID, default: []]
-    return AsyncThrowingStream { continuation in
-      for event in events {
-        continuation.yield(event)
-      }
-      continuation.finish()
-    }
-  }
-
-  nonisolated func subscribeToRuntimeTimelineStream(runID: String) throws -> AsyncThrowingStream<
-    P031RuntimeTimelineStreamItem, Error
-  > {
-    let events = runtimeTimelineEvents[runID, default: []]
-    return AsyncThrowingStream { continuation in
-      continuation.yield(.ready)
-      for event in events {
-        if let presentation = P031RuntimeTimelineEventPresenter.presentation(for: event) {
-          continuation.yield(.event(presentation))
-        }
-      }
-      continuation.finish()
-    }
-  }
-
-  nonisolated func subscribeToDaemonStatus() throws -> AsyncThrowingStream<P031DaemonStatusReadModel, Error> {
-    let events = daemonStatusEvents
-    return AsyncThrowingStream { continuation in
-      for event in events {
-        continuation.yield(event)
-      }
-      continuation.finish()
-    }
-  }
-}
-
 // MARK: - P046 session observability store conformance
 
 // Placed in this file so the private readClient/subscriptionClient members are accessible.
@@ -4560,42 +3607,6 @@ extension P031GraphQLWorkflowReadStore: P046SessionStore {
       variables: ["runId": .string(runID)]
     )
     .map { payload in payload.sessionStatusChanged }
-  }
-}
-
-// P031InMemoryWorkflowReadStore stub: returns disabled-schema error so
-// tests that inject the in-memory store confirm P046 documents are not issued.
-extension P031InMemoryWorkflowReadStore: P046SessionStore {
-  func checkP046SchemaAvailability() async throws -> Bool {
-    throw P031GraphQLReadBoundaryError.graphqlErrors(
-      ["Cannot query field 'sessionObservabilityAvailable' on type 'QueryRoot'. (p046 schema disabled in fixture)"]
-    )
-  }
-
-  func fetchP046SessionLineages(runID: String) async throws -> P046SessionLineageConnectionReadModel {
-    throw P031GraphQLReadBoundaryError.graphqlErrors(
-      ["Cannot query field 'sessionLineages' on type 'QueryRoot'. (p046 schema disabled in fixture)"]
-    )
-  }
-
-  func fetchP046SessionKpiSummary(runID: String) async throws -> P046SessionKpiSummaryReadModel {
-    throw P031GraphQLReadBoundaryError.graphqlErrors(
-      ["Cannot query field 'sessionKpiSummary' on type 'QueryRoot'. (p046 schema disabled in fixture)"]
-    )
-  }
-
-  func fetchP046SessionHealth(runID: String) async throws -> P046SessionHealthReadModel {
-    throw P031GraphQLReadBoundaryError.graphqlErrors(
-      ["Cannot query field 'sessionHealth' on type 'QueryRoot'. (p046 schema disabled in fixture)"]
-    )
-  }
-
-  nonisolated func subscribeP046SessionStatusChanged(
-    runID: String
-  ) throws -> AsyncThrowingStream<P046SessionStatusChangedReadModel, Error> {
-    throw P031GraphQLReadBoundaryError.graphqlErrors(
-      ["Cannot query field 'sessionStatusChanged' on type 'SubscriptionRoot'. (p046 schema disabled in fixture)"]
-    )
   }
 }
 
@@ -5579,161 +4590,40 @@ struct P031RuntimeTimelineEventPresentation: Identifiable, Equatable, Sendable {
   let surfaceLabel: String
   let sessionGenerationID: String?
   let timestamp: Date
-  let rawDetail: String?
-  let rawDetailBytes: Int?
-  let rawDetailTruncated: Bool
-  let rawDetailHandle: String?
-  let rawDetailDigest: String?
-  let fullRawAvailable: Bool
-  let detailDigest: String?
-  let detailCharCount: Int?
-  let chunkCount: Int?
-  let isStreaming: Bool
-  let isTerminal: Bool
-  let stateLabel: String?
-  let terminalOutcome: String?
-  let attemptIndex: Int?
-  let agentExecutionID: String?
-  let stageExecutionID: String?
-  let receivedAt: Date
-  let gapDetected: Bool
-  let requiresFullRefetch: Bool
-
-  nonisolated init(
-    id: String,
-    runID: String,
-    stageID: String?,
-    agentID: String,
-    provider: String,
-    eventKind: String,
-    title: String,
-    detail: String,
-    surfaceLabel: String,
-    sessionGenerationID: String?,
-    timestamp: Date,
-    rawDetail: String? = nil,
-    rawDetailBytes: Int? = nil,
-    rawDetailTruncated: Bool = false,
-    rawDetailHandle: String? = nil,
-    rawDetailDigest: String? = nil,
-    fullRawAvailable: Bool = true,
-    detailDigest: String? = nil,
-    detailCharCount: Int? = nil,
-    chunkCount: Int? = nil,
-    isStreaming: Bool = false,
-    isTerminal: Bool = false,
-    stateLabel: String? = nil,
-    terminalOutcome: String? = nil,
-    attemptIndex: Int? = nil,
-    agentExecutionID: String? = nil,
-    stageExecutionID: String? = nil,
-    receivedAt: Date = Date(),
-    gapDetected: Bool = false,
-    requiresFullRefetch: Bool = false
-  ) {
-    self.id = id
-    self.runID = runID
-    self.stageID = stageID
-    self.agentID = agentID
-    self.provider = provider
-    self.eventKind = eventKind
-    self.title = title
-    self.detail = detail
-    self.surfaceLabel = surfaceLabel
-    self.sessionGenerationID = sessionGenerationID
-    self.timestamp = timestamp
-    self.rawDetail = rawDetail
-    self.rawDetailBytes = rawDetailBytes
-    self.rawDetailTruncated = rawDetailTruncated
-    self.rawDetailHandle = rawDetailHandle
-    self.rawDetailDigest = rawDetailDigest
-    self.fullRawAvailable = fullRawAvailable
-    self.detailDigest = detailDigest
-    self.detailCharCount = detailCharCount
-    self.chunkCount = chunkCount
-    self.isStreaming = isStreaming
-    self.isTerminal = isTerminal
-    self.stateLabel = stateLabel
-    self.terminalOutcome = terminalOutcome
-    self.attemptIndex = attemptIndex
-    self.agentExecutionID = agentExecutionID
-    self.stageExecutionID = stageExecutionID
-    self.receivedAt = receivedAt
-    self.gapDetected = gapDetected
-    self.requiresFullRefetch = requiresFullRefetch
-  }
+  private(set) var rawDetail: String?
+  private(set) var rawDetailBytes: Int?
+  private(set) var rawDetailTruncated: Bool = false
+  private(set) var rawDetailHandle: String?
+  private(set) var rawDetailDigest: String?
+  private(set) var fullRawAvailable: Bool = true
+  private(set) var detailDigest: String?
+  private(set) var detailCharCount: Int?
+  private(set) var chunkCount: Int?
+  private(set) var isStreaming: Bool = false
+  private(set) var isTerminal: Bool = false
+  private(set) var stateLabel: String?
+  private(set) var terminalOutcome: String?
+  private(set) var attemptIndex: Int?
+  private(set) var agentExecutionID: String?
+  private(set) var stageExecutionID: String?
+  private(set) var receivedAt: Date = Date()
+  private(set) var gapDetected: Bool = false
+  private(set) var requiresFullRefetch: Bool = false
 
   func withAttemptIndex(_ attempt: Int?) -> P031RuntimeTimelineEventPresentation {
-    P031RuntimeTimelineEventPresentation(
-      id: id,
-      runID: runID,
-      stageID: stageID,
-      agentID: agentID,
-      provider: provider,
-      eventKind: eventKind,
-      title: title,
-      detail: detail,
-      surfaceLabel: surfaceLabel,
-      sessionGenerationID: sessionGenerationID,
-      timestamp: timestamp,
-      rawDetail: rawDetail,
-      rawDetailBytes: rawDetailBytes,
-      rawDetailTruncated: rawDetailTruncated,
-      rawDetailHandle: rawDetailHandle,
-      rawDetailDigest: rawDetailDigest,
-      fullRawAvailable: fullRawAvailable,
-      detailDigest: detailDigest,
-      detailCharCount: detailCharCount,
-      chunkCount: chunkCount,
-      isStreaming: isStreaming,
-      isTerminal: isTerminal,
-      stateLabel: stateLabel,
-      terminalOutcome: terminalOutcome,
-      attemptIndex: attempt,
-      agentExecutionID: agentExecutionID,
-      stageExecutionID: stageExecutionID,
-      receivedAt: receivedAt,
-      gapDetected: gapDetected,
-      requiresFullRefetch: requiresFullRefetch
-    )
+    var copy = self
+    copy.attemptIndex = attempt
+    return copy
   }
 
   func withExecutionLineage(
     stageExecutionID: String?,
     agentExecutionID: String?
   ) -> P031RuntimeTimelineEventPresentation {
-    P031RuntimeTimelineEventPresentation(
-      id: id,
-      runID: runID,
-      stageID: stageID,
-      agentID: agentID,
-      provider: provider,
-      eventKind: eventKind,
-      title: title,
-      detail: detail,
-      surfaceLabel: surfaceLabel,
-      sessionGenerationID: sessionGenerationID,
-      timestamp: timestamp,
-      rawDetail: rawDetail,
-      rawDetailBytes: rawDetailBytes,
-      rawDetailTruncated: rawDetailTruncated,
-      rawDetailHandle: rawDetailHandle,
-      rawDetailDigest: rawDetailDigest,
-      fullRawAvailable: fullRawAvailable,
-      detailDigest: detailDigest,
-      detailCharCount: detailCharCount,
-      chunkCount: chunkCount,
-      isStreaming: isStreaming,
-      isTerminal: isTerminal,
-      stateLabel: stateLabel,
-      terminalOutcome: terminalOutcome,
-      attemptIndex: attemptIndex,
-      agentExecutionID: agentExecutionID ?? self.agentExecutionID,
-      stageExecutionID: stageExecutionID ?? self.stageExecutionID,
-      receivedAt: receivedAt,
-      gapDetected: gapDetected,
-      requiresFullRefetch: requiresFullRefetch
-    )
+    var copy = self
+    copy.agentExecutionID = agentExecutionID ?? self.agentExecutionID
+    copy.stageExecutionID = stageExecutionID ?? self.stageExecutionID
+    return copy
   }
 }
 
@@ -5839,7 +4729,7 @@ struct P031ArtifactViewerPresentation: Equatable, Sendable {
   let iteration: Int?
   let attemptNumber: Int?
   let agentID: String?
-  let sourceAgentExecutionID: String?
+  private(set) var sourceAgentExecutionID: String?
   let contractID: String
   let format: String
   let title: String
@@ -5851,45 +4741,6 @@ struct P031ArtifactViewerPresentation: Equatable, Sendable {
   let freshnessState: P031FreshnessState
   let accessibilityLabel: String
 
-  nonisolated init(
-    artifactID: String,
-    stageID: String,
-    stageExecutionID: String?,
-    stageLabel: String?,
-    iteration: Int?,
-    attemptNumber: Int?,
-    agentID: String?,
-    sourceAgentExecutionID: String? = nil,
-    contractID: String,
-    format: String,
-    title: String,
-    subtitle: String,
-    renderMode: P031ArtifactRenderMode,
-    payloadState: P031PayloadAvailabilityState,
-    preparedPreview: ArtifactPreparedPreview?,
-    unavailableReason: String?,
-    freshnessState: P031FreshnessState,
-    accessibilityLabel: String
-  ) {
-    self.artifactID = artifactID
-    self.stageID = stageID
-    self.stageExecutionID = stageExecutionID
-    self.stageLabel = stageLabel
-    self.iteration = iteration
-    self.attemptNumber = attemptNumber
-    self.agentID = agentID
-    self.sourceAgentExecutionID = sourceAgentExecutionID
-    self.contractID = contractID
-    self.format = format
-    self.title = title
-    self.subtitle = subtitle
-    self.renderMode = renderMode
-    self.payloadState = payloadState
-    self.preparedPreview = preparedPreview
-    self.unavailableReason = unavailableReason
-    self.freshnessState = freshnessState
-    self.accessibilityLabel = accessibilityLabel
-  }
 }
 
 struct P031CatalogContextPresentation: Equatable, Sendable {
@@ -5947,153 +4798,27 @@ struct P077CloseoutReadinessPresentation: Equatable, Sendable {
   let visualState: P077CloseoutReadinessVisualState
 }
 
-enum P077CloseoutReadinessAnnouncementPriority: String, Equatable, Sendable {
-  case polite
-  case assertive
-
-  nonisolated var accessibilityPriorityLabel: String {
-    switch self {
-    case .polite:
-      return "polite"
-    case .assertive:
-      return "assertive"
-    }
-  }
-}
-
-struct P077CloseoutReadinessAnnouncement: Equatable, Sendable {
-  let generationID: String
-  let text: String
-  let priority: P077CloseoutReadinessAnnouncementPriority
-}
-
-struct P077CloseoutReadinessAnnouncementState: Equatable, Sendable {
-  var lastGenerationID: String?
-  var lastFieldHash: String?
-  var lastAnnouncementAt: Date?
-}
-
-enum P077CloseoutReadinessAnnouncementPolicy {
-  nonisolated static let coalescingWindow: TimeInterval = 3
-
-  nonisolated static func announcement(
-    for presentation: P077CloseoutReadinessPresentation,
-    previous state: inout P077CloseoutReadinessAnnouncementState,
-    now: Date,
-    sheetOwnsFocus: Bool
-  ) -> P077CloseoutReadinessAnnouncement? {
-    guard let generationID = presentation.generationCopyValue, !generationID.isEmpty else {
-      return nil
-    }
-    guard state.lastGenerationID != generationID else {
-      return nil
-    }
-
-    let fieldHash = [
-      presentation.statusLabel,
-      presentation.primaryUnblockText,
-      presentation.modeLabel,
-    ].joined(separator: "|")
-    if state.lastFieldHash == fieldHash,
-       let lastAnnouncementAt = state.lastAnnouncementAt,
-       now.timeIntervalSince(lastAnnouncementAt) < coalescingWindow {
-      return nil
-    }
-
-    let priority = announcementPriority(for: presentation)
-    if sheetOwnsFocus && priority == .polite {
-      return nil
-    }
-
-    state.lastGenerationID = generationID
-    state.lastFieldHash = fieldHash
-    state.lastAnnouncementAt = now
-    return P077CloseoutReadinessAnnouncement(
-      generationID: generationID,
-      text: presentation.compactActivationAccessibilityLabel,
-      priority: priority
-    )
-  }
-
-  private nonisolated static func announcementPriority(
-    for presentation: P077CloseoutReadinessPresentation
-  ) -> P077CloseoutReadinessAnnouncementPriority {
-    if presentation.visualState == .blocking,
-       presentation.modeLabel.localizedCaseInsensitiveContains("enforcement") {
-      return .assertive
-    }
-    if presentation.primaryUnblockText.localizedCaseInsensitiveContains("authority") {
-      return .assertive
-    }
-    return .polite
-  }
-}
-
 struct P031ActiveAgentTimelinePresentation: Equatable, Sendable {
   let id: String
   let title: String
   let detail: String
   let timestamp: Date
   let stageID: String?
-  let providerID: String?
-  let modelID: String?
-  let plannedAssignment: CodexPlannedAssignmentPresentation
-  let stageLabel: String?
-  let taskLabel: String?
-  let status: String
-  let eventCount: Int?
-  let selectionOrder: Int?
-  let selectionUnavailableReason: String?
+  private(set) var providerID: String?
+  private(set) var modelID: String?
+  private(set) var plannedAssignment: CodexPlannedAssignmentPresentation = .unavailable
+  private(set) var stageLabel: String?
+  private(set) var taskLabel: String?
+  private(set) var status: String = "running"
+  private(set) var eventCount: Int?
+  private(set) var selectionOrder: Int?
+  private(set) var selectionUnavailableReason: String?
   let agentID: String
   let sessionID: String?
-  let agentExecutionID: String?
-  let stageExecutionID: String?
-  let attemptIndex: Int?
-  var clientObservedAt: Date
-
-  nonisolated init(
-    id: String,
-    title: String,
-    detail: String,
-    timestamp: Date,
-    stageID: String?,
-    providerID: String? = nil,
-    modelID: String? = nil,
-    plannedAssignment: CodexPlannedAssignmentPresentation = .unavailable,
-    stageLabel: String? = nil,
-    taskLabel: String? = nil,
-    status: String = "running",
-    eventCount: Int? = nil,
-    selectionOrder: Int? = nil,
-    selectionUnavailableReason: String? = nil,
-    agentID: String,
-    sessionID: String?,
-    agentExecutionID: String? = nil,
-    stageExecutionID: String? = nil,
-    attemptIndex: Int? = nil,
-    clientObservedAt: Date = Date()
-  ) {
-    self.id = id
-    self.title = title
-    self.detail = detail
-    self.timestamp = timestamp
-    self.stageID = stageID
-    self.providerID = providerID
-    self.modelID = modelID
-    self.plannedAssignment = plannedAssignment
-    self.stageLabel = stageLabel
-    self.taskLabel = taskLabel
-    self.status = status
-    self.eventCount = eventCount
-    self.selectionOrder = selectionOrder
-    self.selectionUnavailableReason = selectionUnavailableReason
-    self.agentID = agentID
-    self.sessionID = sessionID
-    self.agentExecutionID = agentExecutionID
-    self.stageExecutionID = stageExecutionID
-    self.attemptIndex = attemptIndex
-    self.clientObservedAt = clientObservedAt
-  }
+  private(set) var agentExecutionID: String?
+  private(set) var stageExecutionID: String?
+  private(set) var attemptIndex: Int?
+  var clientObservedAt: Date = Date()
 
   func withClientObservedAt(_ date: Date) -> P031ActiveAgentTimelinePresentation {
     var copy = self
@@ -6127,86 +4852,45 @@ struct P031StageTopologyPresentation: Equatable, Sendable {
   let status: String
   let statusText: String
   let isCurrent: Bool
-  let iterationText: String?
-  let attemptText: String?
-  let attemptNumber: Int?
-  let startedLabel: String?
-  let completedLabel: String?
-  let durationLabel: String?
-  let approvalRequired: Bool
-  let artifactCount: Int
-  let communicationCount: Int
-  let occurrences: [P031StageTopologyOccurrencePresentation]
-  let transitions: [P031StageTopologyTransitionPresentation]
+  private(set) var iterationText: String?
+  private(set) var attemptText: String?
+  private(set) var attemptNumber: Int?
+  private(set) var startedLabel: String?
+  private(set) var completedLabel: String?
+  private(set) var durationLabel: String?
+  private(set) var approvalRequired: Bool = false
+  private(set) var artifactCount: Int = 0
+  private(set) var communicationCount: Int = 0
+  private(set) var occurrences: [P031StageTopologyOccurrencePresentation] = []
+  private(set) var transitions: [P031StageTopologyTransitionPresentation] = []
 
-  nonisolated init(
-    stageID: String,
-    ordinal: Int,
-    title: String,
-    ownerAgentID: String,
-    ownerAgentTitle: String,
-    status: String,
-    statusText: String,
-    isCurrent: Bool,
-    iterationText: String? = nil,
-    attemptText: String? = nil,
-    attemptNumber: Int? = nil,
-    startedLabel: String? = nil,
-    completedLabel: String? = nil,
-    durationLabel: String? = nil,
-    approvalRequired: Bool = false,
-    artifactCount: Int = 0,
-    communicationCount: Int = 0,
-    occurrences: [P031StageTopologyOccurrencePresentation] = [],
-    transitions: [P031StageTopologyTransitionPresentation] = []
-  ) {
-    self.stageID = stageID
-    self.ordinal = ordinal
-    self.title = title
-    self.ownerAgentID = ownerAgentID
-    self.ownerAgentTitle = ownerAgentTitle
-    self.status = status
-    self.statusText = statusText
-    self.isCurrent = isCurrent
-    self.iterationText = iterationText
-    self.attemptText = attemptText
-    self.attemptNumber = attemptNumber
-    self.startedLabel = startedLabel
-    self.completedLabel = completedLabel
-    self.durationLabel = durationLabel
-    self.approvalRequired = approvalRequired
-    self.artifactCount = artifactCount
-    self.communicationCount = communicationCount
-    self.occurrences = occurrences
-    self.transitions = transitions
-  }
 }
 
 struct P031RunDetailPresentation: Equatable, Sendable {
   let title: String
-  let runID: String?
+  private(set) var runID: String?
   let workflowLabel: String?
   let statusLabel: String
   let progressLabel: String?
   let pendingApprovalsLabel: String?
-  let rolloutDecisionSummary: RolloutDecisionSummary?
+  private(set) var rolloutDecisionSummary: RolloutDecisionSummary?
   let ideaContext: P031IdeaContextPresentation?
   let stageTransitions: [P031StageTransitionPresentation]
-  let stageTopology: [P031StageTopologyPresentation]
+  private(set) var stageTopology: [P031StageTopologyPresentation] = []
   let approvalRows: [P031ApprovalInboxRowPresentation]
   let artifactRows: [P031ArtifactSummaryPresentation]
   let artifactViewerRows: [P031ArtifactViewerPresentation]
   let reportRows: [P031ReportMetadataRowPresentation]
-  let activeAgentTimelineEntries: [P031ActiveAgentTimelinePresentation]
+  private(set) var activeAgentTimelineEntries: [P031ActiveAgentTimelinePresentation] = []
   let catalogContext: P031CatalogContextPresentation?
-  let closeoutReadiness: P077CloseoutReadinessPresentation?
-  let implementationCompletion: P088ImplementationCompletionPresentation?
-  let sideEffectReadback: P078SideEffectReadbackPresentation?
-  let continuationReadback: P086ContinuationReadbackPresentation?
-  let outputContractRepair: OutputContractRepairPresentation?
-  let escalationChains: [EscalationChainStateDTO]
-  let escalationTraceJSONRedacted: String?
-  let stageExecutions: [P031StageAgentExecutionReadModel]
+  private(set) var closeoutReadiness: P077CloseoutReadinessPresentation?
+  private(set) var implementationCompletion: P088ImplementationCompletionPresentation?
+  private(set) var sideEffectReadback: P078SideEffectReadbackPresentation?
+  private(set) var continuationReadback: P086ContinuationReadbackPresentation?
+  private(set) var outputContractRepair: OutputContractRepairPresentation?
+  private(set) var escalationChains: [EscalationChainStateDTO] = []
+  private(set) var escalationTraceJSONRedacted: String?
+  private(set) var stageExecutions: [P031StageAgentExecutionReadModel] = []
   let freshness: P031FreshnessSnapshot
   let refreshFeedbackText: String
   let emptyStateTitle: String?
@@ -6215,103 +4899,10 @@ struct P031RunDetailPresentation: Equatable, Sendable {
   let rawStatus: String
   let failedStages: Int
 
-  nonisolated init(
-    title: String,
-    runID: String? = nil,
-    workflowLabel: String?,
-    statusLabel: String,
-    progressLabel: String?,
-    pendingApprovalsLabel: String?,
-    rolloutDecisionSummary: RolloutDecisionSummary? = nil,
-    ideaContext: P031IdeaContextPresentation?,
-    stageTransitions: [P031StageTransitionPresentation],
-    stageTopology: [P031StageTopologyPresentation] = [],
-    approvalRows: [P031ApprovalInboxRowPresentation],
-    artifactRows: [P031ArtifactSummaryPresentation],
-    artifactViewerRows: [P031ArtifactViewerPresentation],
-    reportRows: [P031ReportMetadataRowPresentation],
-    activeAgentTimelineEntries: [P031ActiveAgentTimelinePresentation] = [],
-    catalogContext: P031CatalogContextPresentation?,
-    closeoutReadiness: P077CloseoutReadinessPresentation? = nil,
-    implementationCompletion: P088ImplementationCompletionPresentation? = nil,
-    sideEffectReadback: P078SideEffectReadbackPresentation? = nil,
-    continuationReadback: P086ContinuationReadbackPresentation? = nil,
-    outputContractRepair: OutputContractRepairPresentation? = nil,
-    escalationChains: [EscalationChainStateDTO] = [],
-    escalationTraceJSONRedacted: String? = nil,
-    stageExecutions: [P031StageAgentExecutionReadModel] = [],
-    freshness: P031FreshnessSnapshot,
-    refreshFeedbackText: String,
-    emptyStateTitle: String?,
-    errorDescription: String?,
-    rawStatus: String,
-    failedStages: Int
-  ) {
-    self.title = title
-    self.runID = runID
-    self.workflowLabel = workflowLabel
-    self.statusLabel = statusLabel
-    self.progressLabel = progressLabel
-    self.pendingApprovalsLabel = pendingApprovalsLabel
-    self.ideaContext = ideaContext
-    self.stageTransitions = stageTransitions
-    self.stageTopology = stageTopology
-    self.approvalRows = approvalRows
-    self.artifactRows = artifactRows
-    self.artifactViewerRows = artifactViewerRows
-    self.reportRows = reportRows
-    self.activeAgentTimelineEntries = activeAgentTimelineEntries
-    self.catalogContext = catalogContext
-    self.rolloutDecisionSummary = rolloutDecisionSummary
-    self.closeoutReadiness = closeoutReadiness
-    self.implementationCompletion = implementationCompletion
-    self.sideEffectReadback = sideEffectReadback
-    self.continuationReadback = continuationReadback
-    self.outputContractRepair = outputContractRepair
-    self.escalationChains = escalationChains
-    self.escalationTraceJSONRedacted = escalationTraceJSONRedacted
-    self.stageExecutions = stageExecutions
-    self.freshness = freshness
-    self.refreshFeedbackText = refreshFeedbackText
-    self.emptyStateTitle = emptyStateTitle
-    self.errorDescription = errorDescription
-    self.rawStatus = rawStatus
-    self.failedStages = failedStages
-  }
-
   func withActiveAgentTimelineEntries(_ entries: [P031ActiveAgentTimelinePresentation]) -> P031RunDetailPresentation {
-    P031RunDetailPresentation(
-      title: title,
-      runID: runID,
-      workflowLabel: workflowLabel,
-      statusLabel: statusLabel,
-      progressLabel: progressLabel,
-      pendingApprovalsLabel: pendingApprovalsLabel,
-      rolloutDecisionSummary: rolloutDecisionSummary,
-      ideaContext: ideaContext,
-      stageTransitions: stageTransitions,
-      stageTopology: stageTopology,
-      approvalRows: approvalRows,
-      artifactRows: artifactRows,
-      artifactViewerRows: artifactViewerRows,
-      reportRows: reportRows,
-      activeAgentTimelineEntries: entries,
-      catalogContext: catalogContext,
-      closeoutReadiness: closeoutReadiness,
-      implementationCompletion: implementationCompletion,
-      sideEffectReadback: sideEffectReadback,
-      continuationReadback: continuationReadback,
-      outputContractRepair: outputContractRepair,
-      escalationChains: escalationChains,
-      escalationTraceJSONRedacted: escalationTraceJSONRedacted,
-      stageExecutions: stageExecutions,
-      freshness: freshness,
-      refreshFeedbackText: refreshFeedbackText,
-      emptyStateTitle: emptyStateTitle,
-      errorDescription: errorDescription,
-      rawStatus: rawStatus,
-      failedStages: failedStages
-    )
+    var copy = self
+    copy.activeAgentTimelineEntries = entries
+    return copy
   }
 }
 

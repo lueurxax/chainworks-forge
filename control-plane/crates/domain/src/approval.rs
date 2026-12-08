@@ -3,23 +3,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{ApprovalId, RunId};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalDecision {
-    Pending,
-    Requested,
-    Granted,
-    Rejected,
-    Expired,
-}
-
 crate::enum_text::impl_text_codec! {
-    ApprovalDecision, "Unknown ApprovalDecision: ";
-    Pending => "pending",
-    Requested => "requested",
-    Granted => "granted",
-    Rejected => "rejected",
-    Expired => "expired",
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ApprovalDecision {
+        Pending => "pending",
+        Requested => "requested",
+        Granted => "granted",
+        Rejected => "rejected",
+        Expired => "expired",
+    }
+    parse_error("Unknown ApprovalDecision: ");
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

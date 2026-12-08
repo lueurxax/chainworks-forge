@@ -52,4 +52,19 @@ struct ProjectRootPolicyTests {
 
         #expect(workflow.workflow.execution.requiresProjectAccess)
     }
+
+    @Test("Bundled workflow providers match the bundled catalog", arguments: ["workflow", "full-mvp-live"])
+    func bundledWorkflowProviderCoverage(workflowName: String) throws {
+        let catalogURL = try #require(Bundle.main.url(forResource: "agents", withExtension: "yaml"))
+        let workflowURL = try #require(Bundle.main.url(forResource: workflowName, withExtension: "yaml"))
+        let catalog = try YAMLParser.loadAgentCatalog(from: catalogURL)
+        let workflow = try YAMLParser.loadWorkflow(from: workflowURL)
+        let expectedProviders: Set<String> = ["claude_acp", "codex_acp", "gemini_acp"]
+
+        #expect(Set(workflow.workflow.requiredProviders) == expectedProviders)
+        #expect(Set(catalog.app.requiredProviders) == expectedProviders)
+        #expect(Set(catalog.backendProfiles.values.map(\.provider)) == expectedProviders)
+        #expect(Set(catalog.runtimeProfiles.keys) == Set(catalog.backendProfiles.values.compactMap(\.runtimeProfile)))
+        #expect(YAMLValidator.validateProviderCoverage(workflow: workflow, catalog: catalog).isEmpty)
+    }
 }

@@ -194,36 +194,19 @@ impl ToolchainMappingDiagnosticsV1 {
 
 // ── Enums ──────────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagMappingState {
-    Active,
-    DisabledByPolicy,
-    PolicyAbsent,
-    UnsupportedFamily,
-    SetupFailed,
-    QueueTimeout,
-    LegacyRowUnavailable,
-}
-
-impl DiagMappingState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::DisabledByPolicy => "disabled_by_policy",
-            Self::PolicyAbsent => "policy_absent",
-            Self::UnsupportedFamily => "unsupported_family",
-            Self::SetupFailed => "setup_failed",
-            Self::QueueTimeout => "queue_timeout",
-            Self::LegacyRowUnavailable => "legacy_row_unavailable",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum DiagMappingState {
+        Active => "active",
+        DisabledByPolicy => "disabled_by_policy",
+        PolicyAbsent => "policy_absent",
+        UnsupportedFamily => "unsupported_family",
+        SetupFailed => "setup_failed",
+        QueueTimeout => "queue_timeout",
+        LegacyRowUnavailable => "legacy_row_unavailable",
     }
-}
-
-impl std::fmt::Display for DiagMappingState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
+    as_str(self);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

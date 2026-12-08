@@ -57,3 +57,13 @@ pub mod validation;
 pub mod work_items;
 pub mod workflow_conflicts;
 pub mod xcode_effect_attempts;
+
+type WriteQuery<'q> = sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>;
+
+// These repositories treat schema/type disagreement as an invariant violation.
+fn decode_row<T>(row: sqlx::sqlite::SqliteRow) -> T
+where
+    for<'r> T: sqlx::FromRow<'r, sqlx::sqlite::SqliteRow>,
+{
+    T::from_row(&row).unwrap()
+}

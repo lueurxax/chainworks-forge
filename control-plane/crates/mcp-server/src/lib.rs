@@ -7,3 +7,11 @@ pub mod protocol;
 pub mod request_context;
 pub mod server;
 pub mod tools;
+
+#[cfg(test)]
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
+#[cfg(test)]
+#[path = "../../../test-support/northbound/mod.rs"]
+mod test_fixtures;

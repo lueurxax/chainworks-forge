@@ -1252,12 +1252,13 @@ fn targeted_retry_provider_authority(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let candidates = crate::orchestrator::run_local_health_fallback_profile_candidates(
-                &frozen_agent.agent_id,
-                &outputs,
-                frozen_agent.output_contract.as_deref(),
-                &source_profile.provider,
-            );
+            let candidates =
+                crate::provider_health_fallback::run_local_health_fallback_profile_candidates(
+                    &frozen_agent.agent_id,
+                    &outputs,
+                    frozen_agent.output_contract.as_deref(),
+                    &source_profile.provider,
+                );
             if !candidates.contains(&target.as_str())
                 || same_provider(&source_profile.provider, &profile.provider)
             {

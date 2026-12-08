@@ -1,7 +1,10 @@
+#[path = "p039_fixture/repository.rs"]
+#[allow(dead_code)]
+mod repository;
+
 use domain::{ids::RunId, run::DeliveryConfiguration, run_carry_forward::EntryRole};
 use engine::run_carry_forward::preview::{
-    preview, InputReference, PreviewError, PreviewInput, PreviewOutcome, PreviewSelection,
-    PreviewTarget,
+    self as preview_types, preview, InputReference, PreviewError, PreviewInput, PreviewOutcome,
 };
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -51,10 +54,7 @@ async fn legacy_unbound_approval_remains_unproven_historical_context() {
         "state_4_proposal_reviewed"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM approvals")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM approvals"),
         1
     );
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT (SELECT COUNT(*) FROM run_continuation_approval_bindings)+(SELECT COUNT(*) FROM run_continuations)").fetch_one(&f.pool).await.unwrap(),0);
@@ -101,17 +101,11 @@ async fn reserved_source_current_target_check_is_read_only_and_rejects_drift() {
         "files":[],"inputs":[],"input_provenance":[],"successor":source,"verified_at":"2026-09-20"
     })).unwrap();
     let before = tree(f.root.parent().unwrap());
-    let changes: i64 = sqlx::query_scalar("SELECT total_changes()")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+    let changes: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT total_changes()");
     verify_current_target(&f.pool, &manifest).await.unwrap();
     assert_eq!(
         changes,
-        sqlx::query_scalar::<_, i64>("SELECT total_changes()")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap()
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT total_changes()")
     );
     assert_eq!(before, tree(f.root.parent().unwrap()));
     let mut corrupt = manifest.clone();
@@ -158,18 +152,6 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
-fn copy_tree(source: &Path, target: &Path) {
-    fs::create_dir_all(target).unwrap();
-    for item in fs::read_dir(source).unwrap() {
-        let item = item.unwrap();
-        if item.file_type().unwrap().is_dir() {
-            copy_tree(&item.path(), &target.join(item.file_name()));
-        } else {
-            fs::copy(item.path(), target.join(item.file_name())).unwrap();
-        }
-    }
-}
-
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -186,27 +168,7 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(temp.path()).unwrap().join("repo");
         fs::create_dir(&root).unwrap();
-        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        copy_tree(&repo.join("examples/agents"), &root.join("examples/agents"));
-        fs::create_dir_all(root.join("examples/workflows")).unwrap();
-        let original = fs::read_to_string(repo.join("examples/workflows/workflow.yaml")).unwrap();
-        let workflow = root.join("examples/workflows/current.yaml");
-        fs::write(&workflow, &original).unwrap();
-        let catalog = root.join("examples/agents/agents.yaml");
-        let old = workflow::compiler::compile_for_new_run_v1(
-            workflow.to_str().unwrap(),
-            catalog.to_str().unwrap(),
-        )
-        .unwrap()
-        .into_plan();
-        let mut current: Value = serde_yaml::from_str(&original).unwrap();
-        current["blocked_run_continuation"] = json!({
-            "schema_version":"blocked_run_continuation_profile_v1", "profile":"implementation_restart_v1",
-            "review_state":"state_4_proposal_reviewed", "approval_state":"state_6_implementation_approval",
-            "preparation_state":PREPARE, "proposal_input":"proposal_current",
-            "preparation_task":"freeze_approved_proposal_and_prepare_worktree"
-        });
-        fs::write(&workflow, serde_yaml::to_string(&current).unwrap()).unwrap();
+        let (old, catalog) = repository::install_restart_workflow(&root);
         fs::write(root.join(".gitignore"), ".chainworks/\n").unwrap();
         fs::write(root.join("product.txt"), "base\n").unwrap();
         git(&root, &["init", "-q"]);
@@ -277,25 +239,12 @@ impl Fixture {
         sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_6_implementation_approval','granted','2026-09-19T00:00:00Z','2026-09-19T01:00:00Z')")
             .bind(uuid::Uuid::new_v4().to_string()).bind(run.to_string()).execute(&pool).await.unwrap();
         let proposal_id = uuid::Uuid::new_v4();
-        let input = PreviewInput {
-            source_run_id: run,
-            target: PreviewTarget {
-                workflow_yaml_path: "examples/workflows/current.yaml".into(),
-                agent_catalog_yaml_path: "examples/agents/agents.yaml".into(),
-                expected_workflow_snapshot_hash: None,
-                expected_catalog_snapshot_hash: None,
-                delivery_configuration_json: serde_json::to_string(&delivery).unwrap(),
-            },
-            selection: PreviewSelection {
-                proposal_input: InputReference::Artifact { id: proposal_id },
-                reference_inputs: vec![],
-                include_dirty_work: true,
-                excluded_workspace_paths: BTreeMap::new(),
-            },
-            profile: "implementation_restart_v1".into(),
-            cursor: None,
-            limit: Some(2),
-        };
+        let input = repository::preview_input(
+            run,
+            serde_json::to_string(&delivery).unwrap(),
+            InputReference::Artifact { id: proposal_id },
+            Some(2),
+        );
         let fixture = Self {
             _temp: temp,
             root,
@@ -413,14 +362,13 @@ impl Fixture {
         dynamic: Option<Value>,
     ) {
         let stage = if stage_id == PREPARE {
-            sqlx::query_scalar::<_, String>(
+            sqlite_fixture::scalar!(
+                String;
+                &self.pool,
                 "SELECT id FROM stage_executions WHERE run_id=? AND stage_id=?",
+                self.input.source_run_id.to_string(),
+                stage_id,
             )
-            .bind(self.input.source_run_id.to_string())
-            .bind(stage_id)
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
         } else {
             uuid::Uuid::new_v4().to_string()
         };
@@ -441,17 +389,15 @@ impl Fixture {
         }
         sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES (?,'invoke_agent',?,'completed',?,?,'2026-09-18','2026-09-18')")
             .bind(&work).bind(payload.to_string()).bind(self.input.source_run_id.to_string()).bind(stage_id).execute(&self.pool).await.unwrap();
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &self.pool,
             "UPDATE artifacts SET stage_id=?,agent_id=?,provider=?,agent_execution_id=? WHERE id=?",
-        )
-        .bind(stage_id)
-        .bind(agent)
-        .bind(provider)
-        .bind(execution)
-        .bind(id.to_string())
-        .execute(&self.pool)
-        .await
-        .unwrap();
+            stage_id,
+            agent,
+            provider,
+            execution,
+            id.to_string(),
+        );
     }
 }
 
@@ -459,10 +405,7 @@ impl Fixture {
 async fn plain_proposal_uses_frozen_producer_identity_with_or_without_historical_checksum() {
     for checksum in [true, false] {
         let mut f = Fixture::new().await;
-        sqlx::query("DELETE FROM artifacts")
-            .execute(&f.pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&f.pool, "DELETE FROM artifacts");
         let id = f
             .produced(
                 "proposal_current",
@@ -492,13 +435,12 @@ async fn plain_proposal_uses_frozen_producer_identity_with_or_without_historical
             }
         );
         assert_eq!(
-            sqlx::query_scalar::<_, Option<String>>(
-                "SELECT checksum_sha256 FROM artifacts WHERE id=?"
+            sqlite_fixture::scalar!(
+                Option<String>;
+                &f.pool,
+                "SELECT checksum_sha256 FROM artifacts WHERE id=?",
+                id.to_string(),
             )
-            .bind(id.to_string())
-            .fetch_one(&f.pool)
-            .await
-            .unwrap()
             .is_some(),
             checksum
         );
@@ -516,10 +458,7 @@ async fn plain_output_logical_alias_does_not_replace_execution_and_declared_outp
         "wrong_provider",
     ] {
         let mut f = Fixture::new().await;
-        sqlx::query("DELETE FROM artifacts")
-            .execute(&f.pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&f.pool, "DELETE FROM artifacts");
         let id = f
             .produced(
                 "proposal_current",
@@ -531,10 +470,7 @@ async fn plain_output_logical_alias_does_not_replace_execution_and_declared_outp
         f.input.selection.proposal_input = InputReference::Artifact { id };
         match tamper {
             "missing_execution" => {
-                sqlx::query("UPDATE artifacts SET agent_execution_id=NULL")
-                    .execute(&f.pool)
-                    .await
-                    .unwrap();
+                sqlite_fixture::execute!(&f.pool, "UPDATE artifacts SET agent_execution_id=NULL");
             }
             "wrong_task" => {
                 sqlx::query("UPDATE work_items SET payload_json=json_set(payload_json,'$.task_name','invented')").execute(&f.pool).await.unwrap();
@@ -549,10 +485,7 @@ async fn plain_output_logical_alias_does_not_replace_execution_and_declared_outp
                     .unwrap();
             }
             _ => {
-                sqlx::query("UPDATE artifacts SET provider='invented'")
-                    .execute(&f.pool)
-                    .await
-                    .unwrap();
+                sqlite_fixture::execute!(&f.pool, "UPDATE artifacts SET provider='invented'");
             }
         }
         assert!(
@@ -570,16 +503,9 @@ async fn historical_implementation_grant_is_required() {
     for decision in [None, Some("rejected"), Some("expired")] {
         let f = Fixture::new().await;
         if let Some(decision) = decision {
-            sqlx::query("UPDATE approvals SET decision=?")
-                .bind(decision)
-                .execute(&f.pool)
-                .await
-                .unwrap();
+            sqlite_fixture::execute!(&f.pool, "UPDATE approvals SET decision=?", decision);
         } else {
-            sqlx::query("DELETE FROM approvals")
-                .execute(&f.pool)
-                .await
-                .unwrap();
+            sqlite_fixture::execute!(&f.pool, "DELETE FROM approvals");
         }
         assert!(
             matches!(
@@ -655,10 +581,7 @@ async fn exact_human_and_decomposition_schemas_remain_mandatory_historical_refer
     );
     assert_eq!(before, tree(&f.root));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM active_artifact_contracts")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM active_artifact_contracts"),
         0
     );
 }
@@ -769,13 +692,12 @@ async fn p095_yaml_backlog_and_plan_are_reference_only_without_invented_frozen_c
                     && i.role == EntryRole::ReferenceOnly)
         );
         assert_eq!(
-            sqlx::query_scalar::<_, Option<String>>(
-                "SELECT checksum_sha256 FROM artifacts WHERE id=?"
-            )
-            .bind(id.to_string())
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+            sqlite_fixture::scalar!(
+                Option<String>;
+                &f.pool,
+                "SELECT checksum_sha256 FROM artifacts WHERE id=?",
+                id.to_string(),
+            ),
             None
         );
         assert_eq!(before, tree(&f.root));
@@ -921,10 +843,7 @@ async fn repeated_review_without_immutable_history_remains_held() {
 #[tokio::test]
 async fn multiple_plain_generations_cannot_rebind_old_checksumless_id_to_current_bytes() {
     let mut f = Fixture::new().await;
-    sqlx::query("DELETE FROM artifacts")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "DELETE FROM artifacts");
     let old = f
         .produced(
             "proposal_current",
@@ -1005,13 +924,11 @@ async fn mixed_task_structured_reference_uses_per_output_generation_without_glob
             }
         }
     }
-    sqlx::query(
+    sqlite_fixture::execute!(
+        &f.pool,
         "UPDATE work_items SET payload_json=json_set(payload_json,'$.declared_outputs',json(?))",
-    )
-    .bind(serde_json::to_string(&outputs).unwrap())
-    .execute(&f.pool)
-    .await
-    .unwrap();
+        serde_json::to_string(&outputs).unwrap(),
+    );
     sqlx::query("UPDATE agent_execution_runtime_facts SET valid_required_outputs=0")
         .execute(&f.pool)
         .await
@@ -1032,31 +949,21 @@ async fn mixed_task_structured_reference_uses_per_output_generation_without_glob
         bytes
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT valid_required_outputs FROM agent_execution_runtime_facts"
-        )
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        sqlite_fixture::scalar!(
+            i64;
+            &f.pool,
+            "SELECT valid_required_outputs FROM agent_execution_runtime_facts",
+        ),
         0
     );
-    sqlx::query("UPDATE artifact_contract_generations SET valid=0")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "UPDATE artifact_contract_generations SET valid=0");
     assert!(matches!(
         preview(&f.pool, f.input.clone()).await.unwrap(),
         PreviewOutcome::Held { .. }
     ));
-    sqlx::query("UPDATE artifact_contract_generations SET valid=1")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "UPDATE artifact_contract_generations SET valid=1");
     sqlx::query("UPDATE agent_execution_runtime_facts SET failure_kind='output_validation_failed',output_settlement='none'").execute(&f.pool).await.unwrap();
-    sqlx::query("UPDATE agent_executions SET status='failed'")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "UPDATE agent_executions SET status='failed'");
     assert!(
         matches!(
             preview(&f.pool, f.input.clone()).await.unwrap(),
@@ -1071,10 +978,7 @@ async fn historical_fallback_requires_exact_frozen_backend_and_claimed_dispatch(
     use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
     use domain::ids::AgentExecutionId;
     let mut f = Fixture::new().await;
-    sqlx::query("DELETE FROM artifacts")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "DELETE FROM artifacts");
     let plan = f.frozen_plan().await;
     let task = &plan.states["state_5_proposal_refined"].tasks[0];
     let catalog: Value = serde_json::from_str(&plan.catalog_snapshot_json).unwrap();
@@ -1338,10 +1242,7 @@ async fn strict_wire_page_uses_observed_witness_and_omits_excluded_hashes() {
 #[tokio::test]
 async fn missing_or_ambiguous_canonical_stage_is_not_replaced_with_an_invented_id() {
     let f = Fixture::new().await;
-    sqlx::query("DELETE FROM stage_executions")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "DELETE FROM stage_executions");
     assert!(
         matches!(preview(&f.pool, f.input).await.unwrap(), PreviewOutcome::Held { holds } if holds.iter().any(|h| h.code.as_str() == "unsupported_frontier"))
     );
@@ -1375,10 +1276,7 @@ async fn runtime_invocation_under_indirect_stage_owner_changes_semantic_witness(
     use engine::run_carry_forward::preview::source_semantic_witness;
     let f = Fixture::new().await;
     let execution = uuid::Uuid::new_v4().to_string();
-    let stage: String = sqlx::query_scalar("SELECT id FROM stage_executions")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+    let stage: String = sqlite_fixture::scalar!(&f.pool, "SELECT id FROM stage_executions");
     sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,owner_kind,owner_id) VALUES (?,?,'code_writer','fixture','completed','2026-09-20','stage_execution',?)")
         .bind(&execution).bind(&stage).bind(&stage).execute(&f.pool).await.unwrap();
     let before = source_semantic_witness(&f.pool, f.input.source_run_id)
@@ -1554,10 +1452,7 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
 async fn preview_compiles_current_target_without_filesystem_git_or_database_writes() {
     let f = Fixture::new().await;
     let before = tree(f.root.parent().unwrap());
-    let changes: i64 = sqlx::query_scalar("SELECT total_changes()")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+    let changes: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT total_changes()");
     let (page, prepared) = f.page().await;
     assert_eq!(page.schema_version, "run_carry_forward_preview_page_v1");
     assert_eq!(
@@ -1573,31 +1468,19 @@ async fn preview_compiles_current_target_without_filesystem_git_or_database_writ
         .iter()
         .any(|c| c == "worktree_base_writable"));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT total_changes()")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT total_changes()"),
         changes
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuations")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM command_journal")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM command_journal"),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items"),
         0
     );
     assert_eq!(tree(f.root.parent().unwrap()), before);
@@ -1633,18 +1516,12 @@ async fn database_semantic_changes_invalidate_cursor_but_informational_timestamp
     let mut f = Fixture::new().await;
     let (page, _) = f.page().await;
     f.input.cursor = page.next_cursor;
-    sqlx::query("UPDATE artifacts SET created_at='2026-09-21T00:00:00Z'")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "UPDATE artifacts SET created_at='2026-09-21T00:00:00Z'");
     assert!(matches!(
         preview(&f.pool, f.input.clone()).await.unwrap(),
         PreviewOutcome::Page { .. }
     ));
-    sqlx::query("UPDATE ideas SET body='changed scope'")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "UPDATE ideas SET body='changed scope'");
     assert!(matches!(
         preview(&f.pool, f.input).await.unwrap(),
         PreviewOutcome::Stale(_)
@@ -1696,10 +1573,7 @@ async fn exact_finding_contract_is_automatically_reference_only() {
 #[tokio::test]
 async fn familiar_legacy_ids_do_not_authorize_changed_gate_topology() {
     let f = Fixture::new().await;
-    let text: String = sqlx::query_scalar("SELECT workflow_snapshot_json FROM runs")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+    let text: String = sqlite_fixture::scalar!(&f.pool, "SELECT workflow_snapshot_json FROM runs");
     let mut value: Value = serde_json::from_str(&text).unwrap();
     value["states"]["state_6_implementation_approval"]["transitions"][0]["when"] = json!("true");
     let text = serde_json::to_string(&value).unwrap();
@@ -2001,10 +1875,7 @@ async fn installed_immediate_carried_seed_keeps_original_provenance_without_fabr
     assert_eq!(prepared.inputs()[0].ancestor_manifest_sha256.len(), 1);
     assert_eq!(page.plan_summary.source_run_id, f.input.source_run_id);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts"),
         1
     );
 }
@@ -2026,10 +1897,7 @@ async fn reference_only_input_cannot_be_presented_as_proposal_seed() {
 #[tokio::test]
 async fn installed_plain_seed_retains_fresh_binding_without_backfilling_historical_checksum() {
     let mut f = Fixture::new().await;
-    sqlx::query("DELETE FROM artifacts")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "DELETE FROM artifacts");
     let artifact = f
         .produced(
             "proposal_current",

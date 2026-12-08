@@ -1483,9 +1483,22 @@ mod tests {
             assert!(status_projects(&serde_json::to_vec(&changed).unwrap()).is_err());
         }
         assert!(status_projects(br#"{"enabled":true,"running":true,"unsafeAlwaysAllowAllAgents":false,"openWorkspaces":[]}"#).is_err());
-        let mut missing = status();
-        missing.as_object_mut().unwrap().remove("openWorkspaces");
-        assert!(status_projects(&serde_json::to_vec(&missing).unwrap()).is_err());
+        for field in ["permission", "running", "openWorkspaces"] {
+            let mut missing = status();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(status_projects(&serde_json::to_vec(&missing).unwrap()).is_err());
+        }
+        for permission in [
+            Value::Null,
+            json!("true"),
+            json!(1),
+            json!({"enabled":true}),
+            json!({"unsafeAlwaysAllowAllAgents":false}),
+        ] {
+            let mut changed = status();
+            changed["permission"] = permission;
+            assert!(status_projects(&serde_json::to_vec(&changed).unwrap()).is_err());
+        }
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("A.xcworkspace");
         std::fs::create_dir(&path).unwrap();

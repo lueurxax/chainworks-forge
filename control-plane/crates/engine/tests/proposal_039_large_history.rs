@@ -277,10 +277,7 @@ async fn expanded_history_over_512_holds_without_reservation_or_truncation() {
     assert!(matches!(preview(&f.pool, f.input.clone()).await.unwrap(),
         PreviewOutcome::Held { holds } if holds.iter().any(|h| h.code.as_str() == "continuation_budget_exceeded")));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_continuations")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap(),
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
 }

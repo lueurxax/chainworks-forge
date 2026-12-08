@@ -140,7 +140,7 @@ mod tests {
         let inputs = vec!["idea.md".to_string()];
         let mcp = vec!["filesystem".to_string()];
 
-        let a = binding_fingerprint(&BindingFingerprintInput {
+        let base_input = BindingFingerprintInput {
             agent_id: "proposal_writer",
             provider: "claude",
             model: Some("sonnet"),
@@ -165,32 +165,12 @@ mod tests {
             output_contract: Some("proposal_v1"),
             max_turns: Some(12),
             temperature: Some(0.2),
-        });
+        };
+        let a = binding_fingerprint(&base_input);
         let b = binding_fingerprint(&BindingFingerprintInput {
-            agent_id: "proposal_writer",
-            provider: "claude",
-            model: Some("sonnet"),
-            effort: Some("high"),
             prompt: "Draft the proposal carefully, then add a review summary.",
-            working_directory: "/tmp/ws",
-            workspace_mode: "read_only",
-            worktree_write_enabled: false,
-            worktree_strategy: None,
-            inputs: &inputs,
             outputs: &outputs_b,
-            backend_profile: Some("claude_orchestrator_high"),
-            permission_profile: Some("read_only"),
-            mcp_servers: &mcp,
-            xcode_broker_contract_hash: None,
-            xcode_broker_required: false,
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
-            skill_snapshot_hash: Some("skill-hash-1"),
-            skill_ref: Some("proposal_review_triad"),
-            skill_role: Some("writer"),
-            output_contract: Some("proposal_v1"),
-            max_turns: Some(12),
-            temperature: Some(0.2),
+            ..base_input
         });
         assert_ne!(a, b);
     }
@@ -201,7 +181,7 @@ mod tests {
         let outputs = Vec::new();
         let mcp = vec!["xcode".to_string()];
 
-        let base = binding_fingerprint(&BindingFingerprintInput {
+        let base_input = BindingFingerprintInput {
             agent_id: "xcode_reviewer",
             provider: "codex",
             model: Some("gpt-5"),
@@ -226,65 +206,16 @@ mod tests {
             output_contract: None,
             max_turns: None,
             temperature: None,
-        });
+        };
+        let base = binding_fingerprint(&base_input);
 
         let changed_contract = binding_fingerprint(&BindingFingerprintInput {
             xcode_broker_contract_hash: Some("broker-contract-b"),
-            ..BindingFingerprintInput {
-                agent_id: "xcode_reviewer",
-                provider: "codex",
-                model: Some("gpt-5"),
-                effort: Some("high"),
-                prompt: "Review the Xcode project.",
-                working_directory: "/tmp/ws",
-                workspace_mode: "write_enabled",
-                worktree_write_enabled: true,
-                worktree_strategy: Some("shared_implementation_worktree"),
-                inputs: &inputs,
-                outputs: &outputs,
-                backend_profile: Some("codex_xcode"),
-                permission_profile: Some("workspace_write"),
-                mcp_servers: &mcp,
-                xcode_broker_contract_hash: Some("broker-contract-a"),
-                xcode_broker_required: true,
-                xcode_shim_injection_signal: true,
-                requires_xcode_host_execution: true,
-                skill_snapshot_hash: None,
-                skill_ref: None,
-                skill_role: None,
-                output_contract: None,
-                max_turns: None,
-                temperature: None,
-            }
+            ..base_input
         });
         let changed_signal = binding_fingerprint(&BindingFingerprintInput {
             requires_xcode_host_execution: false,
-            ..BindingFingerprintInput {
-                agent_id: "xcode_reviewer",
-                provider: "codex",
-                model: Some("gpt-5"),
-                effort: Some("high"),
-                prompt: "Review the Xcode project.",
-                working_directory: "/tmp/ws",
-                workspace_mode: "write_enabled",
-                worktree_write_enabled: true,
-                worktree_strategy: Some("shared_implementation_worktree"),
-                inputs: &inputs,
-                outputs: &outputs,
-                backend_profile: Some("codex_xcode"),
-                permission_profile: Some("workspace_write"),
-                mcp_servers: &mcp,
-                xcode_broker_contract_hash: Some("broker-contract-a"),
-                xcode_broker_required: true,
-                xcode_shim_injection_signal: true,
-                requires_xcode_host_execution: true,
-                skill_snapshot_hash: None,
-                skill_ref: None,
-                skill_role: None,
-                output_contract: None,
-                max_turns: None,
-                temperature: None,
-            }
+            ..base_input
         });
 
         assert_ne!(base, changed_contract);

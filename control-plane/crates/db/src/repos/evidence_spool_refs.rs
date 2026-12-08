@@ -609,60 +609,7 @@ pub async fn insert_tx(
     tx: &mut Transaction<'_, Sqlite>,
     spool_ref: &EvidenceSpoolRef,
 ) -> Result<()> {
-    validate_relative_path(&spool_ref.relative_path).context("validate relative_path")?;
-    validate_spool_ref_fields(spool_ref).context("validate spool_ref fields")?;
-    let created_at = spool_ref.created_at.to_rfc3339();
-    let kind = spool_ref.kind.as_str();
-    let status = spool_ref.status.as_str();
-    let rel_path = normalize_path(&spool_ref.relative_path);
-    // P075-SEC-HIGH-001: persist the canonicalized (re-serialized) summary_json, not the
-    // raw producer string. canonicalize_summary_json validates and re-serializes the parsed
-    // Map, eliminating duplicate-key smuggling (e.g. {"k":1,"k":"<transcript>"}).
-    let canonical_summary = spool_ref
-        .summary_json
-        .as_deref()
-        .map(canonicalize_summary_json)
-        .transpose()
-        .context("canonicalize summary_json for insert_tx")?;
-
-    sqlx::query(
-        r#"
-        INSERT INTO evidence_spool_refs (
-            id, metadata_version, run_id,
-            stage_execution_id, stage_id, agent_execution_id, agent_id,
-            kind, relative_path, size_bytes,
-            checksum_algorithm, checksum, producer_operation,
-            content_type, summary_json, created_at, status
-        ) VALUES (
-            ?1, ?2, ?3,
-            ?4, ?5, ?6, ?7,
-            ?8, ?9, ?10,
-            ?11, ?12, ?13,
-            ?14, ?15, ?16, ?17
-        )
-        "#,
-    )
-    .bind(&spool_ref.id)
-    .bind(spool_ref.metadata_version)
-    .bind(&spool_ref.run_id)
-    .bind(&spool_ref.stage_execution_id)
-    .bind(&spool_ref.stage_id)
-    .bind(&spool_ref.agent_execution_id)
-    .bind(&spool_ref.agent_id)
-    .bind(kind)
-    .bind(&rel_path)
-    .bind(spool_ref.size_bytes)
-    .bind(&spool_ref.checksum_algorithm)
-    .bind(&spool_ref.checksum)
-    .bind(&spool_ref.producer_operation)
-    .bind(&spool_ref.content_type)
-    .bind(&canonical_summary)
-    .bind(created_at)
-    .bind(status)
-    .execute(&mut **tx)
-    .await
-    .context("insert evidence_spool_ref")?;
-    Ok(())
+    InsertMode::Strict.write(tx, spool_ref).await.map(|_| ())
 }
 
 /// Atomic idempotent insert — uses ON CONFLICT(run_id, relative_path) DO NOTHING to
@@ -693,95 +640,110 @@ async fn insert_idempotent_tx(
     tx: &mut Transaction<'_, Sqlite>,
     spool_ref: &EvidenceSpoolRef,
 ) -> Result<bool> {
-    validate_relative_path(&spool_ref.relative_path).context("validate relative_path")?;
-    validate_spool_ref_fields(spool_ref).context("validate spool_ref fields")?;
-    let rel_path = normalize_path(&spool_ref.relative_path);
-    let created_at = spool_ref.created_at.to_rfc3339();
-    let kind = spool_ref.kind.as_str();
-    let status = spool_ref.status.as_str();
-    // P075-SEC-HIGH-001: bind canonical re-serialized form, not the raw producer string.
-    let canonical_summary = spool_ref
-        .summary_json
-        .as_deref()
-        .map(canonicalize_summary_json)
-        .transpose()
-        .context("canonicalize summary_json for insert_idempotent")?;
+    InsertMode::Idempotent.write(tx, spool_ref).await
+}
 
-    // Single atomic statement: insert and skip silently on (run_id, relative_path) conflict.
-    let result = sqlx::query(
-        r#"
-        INSERT INTO evidence_spool_refs (
-            id, metadata_version, run_id,
-            stage_execution_id, stage_id, agent_execution_id, agent_id,
-            kind, relative_path, size_bytes,
-            checksum_algorithm, checksum, producer_operation,
-            content_type, summary_json, created_at, status
-        ) VALUES (
-            ?1, ?2, ?3,
-            ?4, ?5, ?6, ?7,
-            ?8, ?9, ?10,
-            ?11, ?12, ?13,
-            ?14, ?15, ?16, ?17
-        ) ON CONFLICT(run_id, relative_path) DO NOTHING
-        "#,
-    )
-    .bind(&spool_ref.id)
-    .bind(spool_ref.metadata_version)
-    .bind(&spool_ref.run_id)
-    .bind(&spool_ref.stage_execution_id)
-    .bind(&spool_ref.stage_id)
-    .bind(&spool_ref.agent_execution_id)
-    .bind(&spool_ref.agent_id)
-    .bind(kind)
-    .bind(&rel_path)
-    .bind(spool_ref.size_bytes)
-    .bind(&spool_ref.checksum_algorithm)
-    .bind(&spool_ref.checksum)
-    .bind(&spool_ref.producer_operation)
-    .bind(&spool_ref.content_type)
-    .bind(&canonical_summary)
-    .bind(created_at)
-    .bind(status)
-    .execute(&mut **tx)
-    .await
-    .context("insert_idempotent execute")?;
+#[derive(Clone, Copy)]
+enum InsertMode {
+    Strict,
+    Idempotent,
+}
 
-    if result.rows_affected() == 1 {
-        return Ok(true);
-    }
+impl InsertMode {
+    async fn write(
+        self,
+        tx: &mut Transaction<'_, Sqlite>,
+        spool_ref: &EvidenceSpoolRef,
+    ) -> Result<bool> {
+        validate_relative_path(&spool_ref.relative_path).context("validate relative_path")?;
+        validate_spool_ref_fields(spool_ref).context("validate spool_ref fields")?;
+        let created_at = spool_ref.created_at.to_rfc3339();
+        let kind = spool_ref.kind.as_str();
+        let status = spool_ref.status.as_str();
+        let rel_path = normalize_path(&spool_ref.relative_path);
+        // P075-SEC-HIGH-001: persist the canonicalized (re-serialized) summary_json, not the
+        // raw producer string. canonicalize_summary_json validates and re-serializes the parsed
+        // Map, eliminating duplicate-key smuggling (e.g. {"k":1,"k":"<transcript>"}).
+        let canonical_summary = spool_ref
+            .summary_json
+            .as_deref()
+            .map(canonicalize_summary_json)
+            .transpose()
+            .context(match self {
+                Self::Strict => "canonicalize summary_json for insert_tx",
+                Self::Idempotent => "canonicalize summary_json for insert_idempotent",
+            })?;
 
-    // rows_affected == 0: (run_id, relative_path) conflict — check the existing row.
-    let existing = sqlx::query(
-        r#"SELECT checksum, size_bytes FROM evidence_spool_refs
+        let statement = match self {
+            Self::Strict => include_str!("evidence_spool_refs/insert.sql"),
+            Self::Idempotent => concat!(
+                include_str!("evidence_spool_refs/insert.sql"),
+                " ON CONFLICT(run_id, relative_path) DO NOTHING"
+            ),
+        };
+        let result = sqlx::query(statement)
+            .bind(&spool_ref.id)
+            .bind(spool_ref.metadata_version)
+            .bind(&spool_ref.run_id)
+            .bind(&spool_ref.stage_execution_id)
+            .bind(&spool_ref.stage_id)
+            .bind(&spool_ref.agent_execution_id)
+            .bind(&spool_ref.agent_id)
+            .bind(kind)
+            .bind(&rel_path)
+            .bind(spool_ref.size_bytes)
+            .bind(&spool_ref.checksum_algorithm)
+            .bind(&spool_ref.checksum)
+            .bind(&spool_ref.producer_operation)
+            .bind(&spool_ref.content_type)
+            .bind(&canonical_summary)
+            .bind(created_at)
+            .bind(status)
+            .execute(&mut **tx)
+            .await
+            .context(match self {
+                Self::Strict => "insert evidence_spool_ref",
+                Self::Idempotent => "insert_idempotent execute",
+            })?;
+
+        if matches!(self, Self::Strict) || result.rows_affected() == 1 {
+            return Ok(true);
+        }
+
+        // rows_affected == 0: (run_id, relative_path) conflict — check the existing row.
+        let existing = sqlx::query(
+            r#"SELECT checksum, size_bytes FROM evidence_spool_refs
            WHERE run_id = ?1 AND relative_path = ?2"#,
-    )
-    .bind(&spool_ref.run_id)
-    .bind(&rel_path)
-    .fetch_one(&mut **tx)
-    .await
-    .context("fetch existing row after idempotent conflict")?;
+        )
+        .bind(&spool_ref.run_id)
+        .bind(&rel_path)
+        .fetch_one(&mut **tx)
+        .await
+        .context("fetch existing row after idempotent conflict")?;
 
-    let existing_checksum: String = existing.try_get("checksum").context("existing checksum")?;
-    let existing_size: i64 = existing
-        .try_get("size_bytes")
-        .context("existing size_bytes")?;
+        let existing_checksum: String =
+            existing.try_get("checksum").context("existing checksum")?;
+        let existing_size: i64 = existing
+            .try_get("size_bytes")
+            .context("existing size_bytes")?;
 
-    if existing_checksum == spool_ref.checksum && existing_size == spool_ref.size_bytes {
-        return Ok(false);
-    }
+        if existing_checksum == spool_ref.checksum && existing_size == spool_ref.size_bytes {
+            return Ok(false);
+        }
 
-    // Mismatch: hard error requiring manual reconcile (LIFT-REL-06, evidence_metadata_conflict_total).
-    // P075-SEC-MED-004: run_id is redacted to prevent producer-controlled content from entering
-    // error messages. Only the length is emitted for triage. Checksum prefix (12 of 64 hex chars)
-    // bounds fingerprinting exposure while retaining enough for incident correlation.
-    bail!(
-        "evidence_metadata_conflict: run_id_len={} relative_path={} \
+        // Mismatch: hard error requiring manual reconcile (LIFT-REL-06, evidence_metadata_conflict_total).
+        // P075-SEC-MED-004: run_id is redacted to prevent producer-controlled content from entering
+        // error messages. Only the length is emitted for triage. Checksum prefix (12 of 64 hex chars)
+        // bounds fingerprinting exposure while retaining enough for incident correlation.
+        bail!(
+            "evidence_metadata_conflict: run_id_len={} relative_path={} \
          existing checksum_prefix={} new checksum_prefix={}",
-        spool_ref.run_id.len(),
-        redact_path(&rel_path),
-        &existing_checksum[..existing_checksum.len().min(12)],
-        &spool_ref.checksum[..spool_ref.checksum.len().min(12)]
-    );
+            spool_ref.run_id.len(),
+            redact_path(&rel_path),
+            &existing_checksum[..existing_checksum.len().min(12)],
+            &spool_ref.checksum[..spool_ref.checksum.len().min(12)]
+        );
+    }
 }
 
 pub async fn find_by_id(pool: &SqlitePool, id: &str) -> Result<Option<EvidenceSpoolRef>> {
@@ -893,48 +855,7 @@ pub async fn update_status(
 /// Returns [`WriteResult::Committed`] on success. Validation failures return
 /// [`WriteResult::WriteFailed`] without entering the DbWriter queue.
 pub async fn insert_via_dbwriter(writer: &DbWriter, spool_ref: EvidenceSpoolRef) -> WriteResult {
-    if validate_relative_path(&spool_ref.relative_path).is_err() {
-        return WriteResult::WriteFailed;
-    }
-    if validate_spool_ref_fields(&spool_ref).is_err() {
-        return WriteResult::WriteFailed;
-    }
-    let idempotency_key = format!(
-        "{}/{}",
-        spool_ref.run_id,
-        normalize_path(&spool_ref.relative_path)
-    );
-    let op = WriteOperation {
-        class: WriteClass::C,
-        lane: WriteLane::EvidenceMetadata,
-        operation_name: "p075_evidence_spool_ref_insert",
-        expected_rows: 1,
-        batchable: false,
-        barrier: false,
-        deadline: WriteClass::C.default_deadline(),
-        deadline_reason: None,
-        idempotency_key,
-        replay_policy: ReplayPolicy::ChecksumIdempotent,
-        observed_at: None,
-    };
-    let mut tx = match writer
-        .begin_immediate_transaction(op, "p075_evidence_spool_ref_insert")
-        .await
-    {
-        Ok(tx) => tx,
-        Err(_) => return WriteResult::WriteFailed,
-    };
-    let result = insert_tx(&mut tx, &spool_ref).await;
-    match result {
-        Ok(()) => match tx.commit().await {
-            Ok(()) => WriteResult::Committed,
-            Err(_) => WriteResult::WriteFailed,
-        },
-        Err(_) => {
-            let _ = tx.rollback().await;
-            WriteResult::WriteFailed
-        }
-    }
+    InsertMode::Strict.submit(writer, spool_ref).await
 }
 
 /// Submit an idempotent Class C evidence spool metadata insert through [`DbWriter`].
@@ -947,46 +868,53 @@ pub async fn insert_idempotent_via_dbwriter(
     writer: &DbWriter,
     spool_ref: EvidenceSpoolRef,
 ) -> WriteResult {
-    if validate_relative_path(&spool_ref.relative_path).is_err() {
-        return WriteResult::WriteFailed;
-    }
-    if validate_spool_ref_fields(&spool_ref).is_err() {
-        return WriteResult::WriteFailed;
-    }
-    let idempotency_key = format!(
-        "{}/{}",
-        spool_ref.run_id,
-        normalize_path(&spool_ref.relative_path)
-    );
-    let op = WriteOperation {
-        class: WriteClass::C,
-        lane: WriteLane::EvidenceMetadata,
-        operation_name: "p075_evidence_spool_ref_insert_idempotent",
-        expected_rows: 1,
-        batchable: false,
-        barrier: false,
-        deadline: WriteClass::C.default_deadline(),
-        deadline_reason: None,
-        idempotency_key,
-        replay_policy: ReplayPolicy::ChecksumIdempotent,
-        observed_at: None,
-    };
-    let mut tx = match writer
-        .begin_immediate_transaction(op, "p075_evidence_spool_ref_insert_idempotent")
-        .await
-    {
-        Ok(tx) => tx,
-        Err(_) => return WriteResult::WriteFailed,
-    };
-    let result = insert_idempotent_tx(&mut tx, &spool_ref).await;
-    match result {
-        Ok(_) => match tx.commit().await {
-            Ok(()) => WriteResult::Committed,
-            Err(_) => WriteResult::WriteFailed,
-        },
-        Err(_) => {
-            let _ = tx.rollback().await;
-            WriteResult::WriteFailed
+    InsertMode::Idempotent.submit(writer, spool_ref).await
+}
+
+impl InsertMode {
+    async fn submit(self, writer: &DbWriter, spool_ref: EvidenceSpoolRef) -> WriteResult {
+        if validate_relative_path(&spool_ref.relative_path).is_err() {
+            return WriteResult::WriteFailed;
+        }
+        if validate_spool_ref_fields(&spool_ref).is_err() {
+            return WriteResult::WriteFailed;
+        }
+        let idempotency_key = format!(
+            "{}/{}",
+            spool_ref.run_id,
+            normalize_path(&spool_ref.relative_path)
+        );
+        let operation_name = match self {
+            Self::Strict => "p075_evidence_spool_ref_insert",
+            Self::Idempotent => "p075_evidence_spool_ref_insert_idempotent",
+        };
+        let op = WriteOperation {
+            class: WriteClass::C,
+            lane: WriteLane::EvidenceMetadata,
+            operation_name,
+            expected_rows: 1,
+            batchable: false,
+            barrier: false,
+            deadline: WriteClass::C.default_deadline(),
+            deadline_reason: None,
+            idempotency_key,
+            replay_policy: ReplayPolicy::ChecksumIdempotent,
+            observed_at: None,
+        };
+        let mut tx = match writer.begin_immediate_transaction(op, operation_name).await {
+            Ok(tx) => tx,
+            Err(_) => return WriteResult::WriteFailed,
+        };
+        let result = self.write(&mut tx, &spool_ref).await;
+        match result {
+            Ok(_) => match tx.commit().await {
+                Ok(()) => WriteResult::Committed,
+                Err(_) => WriteResult::WriteFailed,
+            },
+            Err(_) => {
+                let _ = tx.rollback().await;
+                WriteResult::WriteFailed
+            }
         }
     }
 }
@@ -1042,65 +970,24 @@ pub async fn update_status_via_dbwriter(
     }
 }
 
-fn parse_row(row: sqlx::sqlite::SqliteRow) -> Result<EvidenceSpoolRef> {
-    let kind_str: String = row.try_get("kind").context("kind")?;
-    let kind = EvidenceKind::from_str(&kind_str)
-        .ok_or_else(|| anyhow::anyhow!("unknown evidence kind: {kind_str}"))?;
-
-    let status_str: String = row.try_get("status").context("status")?;
-    let status = EvidenceSpoolRefStatus::from_str(&status_str)
-        .ok_or_else(|| anyhow::anyhow!("unknown evidence status: {status_str}"))?;
-
-    let created_at_str: String = row.try_get("created_at").context("created_at")?;
-    let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-        .context("parse created_at")?
-        .with_timezone(&Utc);
-
-    Ok(EvidenceSpoolRef {
-        id: row.try_get("id").context("id")?,
-        metadata_version: row
-            .try_get("metadata_version")
-            .context("metadata_version")?,
-        run_id: row.try_get("run_id").context("run_id")?,
-        stage_execution_id: row
-            .try_get("stage_execution_id")
-            .context("stage_execution_id")?,
-        stage_id: row.try_get("stage_id").context("stage_id")?,
-        agent_execution_id: row
-            .try_get("agent_execution_id")
-            .context("agent_execution_id")?,
-        agent_id: row.try_get("agent_id").context("agent_id")?,
-        kind,
-        relative_path: row.try_get("relative_path").context("relative_path")?,
-        size_bytes: row.try_get("size_bytes").context("size_bytes")?,
-        checksum_algorithm: row
-            .try_get("checksum_algorithm")
-            .context("checksum_algorithm")?,
-        checksum: row.try_get("checksum").context("checksum")?,
-        producer_operation: row
-            .try_get("producer_operation")
-            .context("producer_operation")?,
-        content_type: row.try_get("content_type").context("content_type")?,
-        summary_json: row.try_get("summary_json").context("summary_json")?,
-        created_at,
-        status,
-    })
+fn decode_evidence_kind(value: String) -> Result<EvidenceKind> {
+    EvidenceKind::from_str(&value).ok_or_else(|| anyhow::anyhow!("unknown evidence kind: {value}"))
 }
+fn decode_evidence_status(value: String) -> Result<EvidenceSpoolRefStatus> {
+    EvidenceSpoolRefStatus::from_str(&value)
+        .ok_or_else(|| anyhow::anyhow!("unknown evidence status: {value}"))
+}
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/evidence_spool_refs.rs"
+));
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pool::create_pool;
     use chrono::Utc;
 
-    async fn test_pool() -> SqlitePool {
-        let pool = create_pool("sqlite::memory:").await.unwrap();
-        let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
-        crate::writer::register_shared_writer(&pool, writer)
-            .await
-            .unwrap();
-        pool
-    }
+    use crate::pool_fixture::registered_pool as test_pool;
 
     // Valid 64-char lowercase hex sha256 checksum for test fixtures.
     // P075-SEC-MED-004: test fixtures use the correct format so that Rust-side

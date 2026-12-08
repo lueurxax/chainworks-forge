@@ -25,13 +25,11 @@ impl Fixture {
         let source = RunId::new();
         let other = RunId::new();
         for run in [source, other] {
-            sqlx::query(
+            sqlite_fixture::execute!(
+                &pool,
                 "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','now')",
-            )
-            .bind(run.to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
+                run.to_string(),
+            );
             sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,worktree_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow',?,?,'/meta','now')")
                 .bind(run.to_string()).bind(run.to_string()).bind(format!("/repo/{run}"))
                 .bind(format!("/repo/{run}")).execute(&pool).await.unwrap();
@@ -233,10 +231,7 @@ async fn removed_owner_progress(non_invoke: bool) {
     )
     .await;
     let before = f.row("stale").await;
-    sqlx::query("DELETE FROM agent_work_continuations WHERE id='removed'")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlite_fixture::execute!(&f.pool, "DELETE FROM agent_work_continuations WHERE id='removed'");
     let protected = f.protected_state().await;
     f.valid("valid").await;
     assert_eq!(f.claim(non_invoke).await.unwrap().unwrap().id, "valid");
@@ -374,10 +369,7 @@ async fn ordinary_sql_errors_roll_back_quarantine_and_are_not_fence_denials() {
         );
         assert_eq!(f.row("unowned").await, before);
         assert_eq!(f.row("valid").await, valid_before);
-        sqlx::query("DROP TRIGGER fixture_claim_error")
-            .execute(&f.pool)
-            .await
-            .unwrap();
+        sqlite_fixture::execute!(&f.pool, "DROP TRIGGER fixture_claim_error");
         assert_eq!(f.claim(non_invoke).await.unwrap().unwrap().id, "valid");
         f.assert_quarantined("unowned", &before).await;
         f.pool.close().await;
@@ -397,19 +389,15 @@ async fn claim_cursor_preserves_due_order_and_existing_kind_filters() {
         )
         .await;
         f.valid("later").await;
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &f.pool,
             "UPDATE work_items SET scheduled_at='2020-09-13T12:27:00+00:00' WHERE id='later'",
-        )
-        .execute(&f.pool)
-        .await
-        .unwrap();
+        );
         f.valid("future").await;
-        sqlx::query(
+        sqlite_fixture::execute!(
+            &f.pool,
             "UPDATE work_items SET scheduled_at='2099-01-01T00:00:00+00:00' WHERE id='future'",
-        )
-        .execute(&f.pool)
-        .await
-        .unwrap();
+        );
         f.enqueue(
             "invoke",
             WorkItemKind::InvokeAgent,

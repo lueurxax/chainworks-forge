@@ -10,7 +10,7 @@
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::SqlitePool;
 use tracing;
 use uuid::Uuid;
 
@@ -160,73 +160,6 @@ pub async fn record_overflow_latch(
     Ok(())
 }
 
-/// Transactional variant: insert or update a session-scope late-output overflow
-/// latch as part of the caller's open write transaction so the latch row commits
-/// atomically with the runtime facts and ignored-output decisions. Used by the
-/// executor to make P083 post_cancel_late_output_contract_v1 a durable invariant
-/// rather than a best-effort post-commit write.
-pub async fn record_overflow_latch_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-    scope: &str,
-    run_id: Option<&str>,
-    provider_session_id: Option<&str>,
-    cancellation_epoch: i64,
-    overflow_kind: &str,
-    dropped_message_count: i64,
-    dropped_byte_count: i64,
-) -> Result<()> {
-    let overflow_id = Uuid::new_v4().to_string();
-    let now = Utc::now().to_rfc3339();
-
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO cancel_late_output_overflow
-           (overflow_id, scope, run_id, provider_session_id, cancellation_epoch,
-            overflow_kind, dropped_message_count, dropped_byte_count,
-            projection_mutation_blocked, latched_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?9)"#,
-    )
-    .bind(&overflow_id)
-    .bind(scope)
-    .bind(run_id)
-    .bind(provider_session_id)
-    .bind(cancellation_epoch)
-    .bind(overflow_kind)
-    .bind(dropped_message_count)
-    .bind(dropped_byte_count)
-    .bind(&now)
-    .execute(&mut **tx)
-    .await
-    .context("cancel_late_output_overflow: INSERT OR IGNORE (tx)")?;
-
-    sqlx::query(
-        r#"UPDATE cancel_late_output_overflow
-           SET dropped_message_count = dropped_message_count + ?1,
-               dropped_byte_count    = dropped_byte_count    + ?2,
-               projection_mutation_blocked = 1,
-               updated_at = ?3
-           WHERE scope = ?4
-             AND LOWER(TRIM(COALESCE(run_id, ''))) = LOWER(TRIM(COALESCE(?5, '')))
-             AND LOWER(TRIM(COALESCE(provider_session_id, ''))) = LOWER(TRIM(COALESCE(?6, '')))
-             AND cancellation_epoch = ?7
-             AND overflow_kind = ?8
-             AND overflow_id <> ?9"#,
-    )
-    .bind(dropped_message_count)
-    .bind(dropped_byte_count)
-    .bind(&now)
-    .bind(scope)
-    .bind(run_id)
-    .bind(provider_session_id)
-    .bind(cancellation_epoch)
-    .bind(overflow_kind)
-    .bind(&overflow_id)
-    .execute(&mut **tx)
-    .await
-    .context("cancel_late_output_overflow: UPDATE counters (tx)")?;
-
-    Ok(())
-}
-
 /// Look up the most recent cancellation_epoch for a provider session.
 /// Returns 0 if no cancellation intent exists (treated as epoch 0 latch).
 pub async fn latest_cancellation_epoch(
@@ -247,25 +180,6 @@ pub async fn latest_cancellation_epoch(
     Ok(epoch.unwrap_or(0))
 }
 
-/// Transactional variant of `latest_cancellation_epoch` for in-transaction reads.
-pub async fn latest_cancellation_epoch_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-    provider_session_id: &str,
-) -> Result<i64> {
-    let epoch: Option<i64> = sqlx::query_scalar(
-        r#"SELECT cancellation_epoch
-             FROM provider_cancellation_intents
-            WHERE provider_session_id = ?1
-            ORDER BY cancellation_epoch DESC
-            LIMIT 1"#,
-    )
-    .bind(provider_session_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .context("cancel_late_output_overflow: latest_cancellation_epoch (tx)")?;
-    Ok(epoch.unwrap_or(0))
-}
-
 /// Look up the provider_session_id for a session generation.
 pub async fn provider_session_id_for_generation(
     pool: &SqlitePool,
@@ -280,23 +194,6 @@ pub async fn provider_session_id_for_generation(
     .fetch_optional(pool)
     .await
     .context("cancel_late_output_overflow: provider_session_id_for_generation")?;
-    Ok(id)
-}
-
-/// Transactional variant of `provider_session_id_for_generation` for atomic latch writes.
-pub async fn provider_session_id_for_generation_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-    session_generation_id: &str,
-) -> Result<Option<String>> {
-    let id: Option<String> = sqlx::query_scalar(
-        r#"SELECT provider_session_id
-             FROM session_generations
-            WHERE id = ?1"#,
-    )
-    .bind(session_generation_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .context("cancel_late_output_overflow: provider_session_id_for_generation (tx)")?;
     Ok(id)
 }
 
@@ -318,27 +215,6 @@ pub struct CancelLateOutputOverflowRow {
     pub normalized_run_id: String,
     pub normalized_provider_session_id: String,
     pub latched_at: String,
-}
-
-fn map_overflow_row(row: sqlx::sqlite::SqliteRow) -> CancelLateOutputOverflowRow {
-    use sqlx::Row;
-    let pmb: i64 = row.get("projection_mutation_blocked");
-    CancelLateOutputOverflowRow {
-        overflow_id: row.get("overflow_id"),
-        scope: row.get("scope"),
-        run_id: row.get("run_id"),
-        provider_session_id: row.get("provider_session_id"),
-        cancellation_epoch: row.get("cancellation_epoch"),
-        overflow_kind: row.get("overflow_kind"),
-        dropped_message_count: row.get("dropped_message_count"),
-        dropped_byte_count: row.get("dropped_byte_count"),
-        quarantine_uri: row.get("quarantine_uri"),
-        reservation_release_state: row.get("reservation_release_state"),
-        projection_mutation_blocked: pmb != 0,
-        normalized_run_id: row.get("normalized_run_id"),
-        normalized_provider_session_id: row.get("normalized_provider_session_id"),
-        latched_at: row.get("latched_at"),
-    }
 }
 
 /// Find all cancel_late_output_overflow rows for a run by run_id.
@@ -386,6 +262,11 @@ pub async fn find_by_provider_session_id(
     .context("cancel_late_output_overflow: find_by_provider_session_id")?;
     Ok(rows.into_iter().map(map_overflow_row).collect())
 }
+
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/cancel_late_output_overflow.rs"
+));
 
 #[cfg(test)]
 mod tests {
