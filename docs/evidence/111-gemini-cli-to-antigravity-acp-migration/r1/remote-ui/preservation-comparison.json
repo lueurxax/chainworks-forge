@@ -1,6 +1,0 @@
-{
-  "before_sha256": "941e3d6ec179b9bbc9ce293c7b8aa96767a4795c187cef036c0e999765f0d992",
-  "after_sha256": "941e3d6ec179b9bbc9ce293c7b8aa96767a4795c187cef036c0e999765f0d992",
-  "byte_identical": true,
-  "retained_snapshot": "preserved-state.txt"
-}

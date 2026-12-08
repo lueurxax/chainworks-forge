@@ -1,8 +1,0 @@
-{
-  "id": "fe2b6eff-ba5d-476a-8913-3efe830d1183",
-  "run_id": "c07bf416-205c-41ad-8cf8-c92ce2c9ecba",
-  "agent_id": "proposal_review_router",
-  "provider": "system.routing",
-  "contract_id": "agent_selection_plan_v1",
-  "size_bytes": 10200
-}
