@@ -119,62 +119,6 @@ const SELECT_COLS: &str = r#"
     created_at, updated_at
 "#;
 
-fn row_to_record(r: &sqlx::sqlite::SqliteRow) -> ContinuationRecord {
-    let resurrection_phase = r
-        .get::<Option<String>, _>("resurrection_phase")
-        .map(|phase| {
-            phase
-                .parse::<ResurrectionPhase>()
-                .expect("database resurrection_phase must match domain enum")
-        });
-    ContinuationRecord {
-        id: r.get("id"),
-        run_id: r.get("run_id"),
-        stage_execution_id: r.get("stage_execution_id"),
-        agent_execution_id: r.get("agent_execution_id"),
-        command_journal_id: r.get("command_journal_id"),
-        mode: r.get("mode"),
-        trigger_kind: r.get("trigger_kind"),
-        status: r.get("status"),
-        failure_reason: r.get("failure_reason"),
-        reconciliation_status: r.get("reconciliation_status"),
-        resurrection_phase,
-        idempotency_scope: r.get("idempotency_scope"),
-        idempotency_key: r.get("idempotency_key"),
-        request_fingerprint_sha256: r.get("request_fingerprint_sha256"),
-        canonical_request_artifact_id: r.get("canonical_request_artifact_id"),
-        attach_receipt_artifact_id: r.get("attach_receipt_artifact_id"),
-        evidence_bundle_artifact_id: r.get("evidence_bundle_artifact_id"),
-        worktree_readback_artifact_id: r.get("worktree_readback_artifact_id"),
-        continuation_report_artifact_id: r.get("continuation_report_artifact_id"),
-        response_fingerprint_sha256: r.get("response_fingerprint_sha256"),
-        response_artifact_id: r.get("response_artifact_id"),
-        result_or_no_progress_artifact_id: r.get("result_or_no_progress_artifact_id"),
-        conflict_count: r.get("conflict_count"),
-        lead_decision_artifact_id: r.get("lead_decision_artifact_id"),
-        lead_decision_artifact_sha256: r.get("lead_decision_artifact_sha256"),
-        continuation_instruction_sha256: r.get("continuation_instruction_sha256"),
-        budget_json: r.get("budget_json"),
-        created_at: r.get("created_at"),
-        updated_at: r.get("updated_at"),
-    }
-}
-
-fn row_to_metric_event(r: &sqlx::sqlite::SqliteRow) -> P086ContinuationMetricEvent {
-    let labels_raw: String = r.get("labels_json");
-    P086ContinuationMetricEvent {
-        id: r.get("id"),
-        run_id: r.get("run_id"),
-        stage_execution_id: r.get("stage_execution_id"),
-        agent_execution_id: r.get("agent_execution_id"),
-        continuation_id: r.get("continuation_id"),
-        metric_name: r.get("metric_name"),
-        labels_json: serde_json::from_str(&labels_raw).unwrap_or_else(|_| serde_json::json!({})),
-        value: r.get("value"),
-        occurred_at: r.get("occurred_at"),
-    }
-}
-
 fn bounded_p086_metric_labels(labels: serde_json::Value) -> serde_json::Value {
     let Some(object) = labels.as_object() else {
         return serde_json::json!({});
@@ -1777,6 +1721,21 @@ pub async fn mark_active_for_run_cancelling_tx(
     .context("mark active P086 continuations cancelling")?;
     Ok(rows.rows_affected())
 }
+
+fn decode_resurrection_phase(value: Option<String>) -> Option<ResurrectionPhase> {
+    value.map(|phase| {
+        phase
+            .parse()
+            .expect("database resurrection_phase must match domain enum")
+    })
+}
+fn decode_metric_labels(value: String) -> serde_json::Value {
+    serde_json::from_str(&value).unwrap_or_else(|_| serde_json::json!({}))
+}
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/agent_work_continuations.rs"
+));
 
 #[cfg(test)]
 mod tests {

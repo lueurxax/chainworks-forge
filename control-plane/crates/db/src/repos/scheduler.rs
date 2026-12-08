@@ -170,23 +170,10 @@ pub async fn upsert_service_state_tx(
     tx: &mut Transaction<'_, Sqlite>,
     state: &SchedulerServiceState,
 ) -> Result<()> {
-    sqlx::query(
-        r#"INSERT INTO scheduler_service_state
-           (scope, scope_id, last_served_at, last_claimed_work_item_id, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5)
-           ON CONFLICT(scope, scope_id) DO UPDATE SET
-             last_served_at = excluded.last_served_at,
-             last_claimed_work_item_id = excluded.last_claimed_work_item_id,
-             updated_at = excluded.updated_at"#,
-    )
-    .bind(&state.scope)
-    .bind(&state.scope_id)
-    .bind(state.last_served_at.map(|value| value.to_rfc3339()))
-    .bind(&state.last_claimed_work_item_id)
-    .bind(state.updated_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await
-    .context("upsert scheduler service state")?;
+    insert_scheduler_service_state_query(state)
+        .execute(&mut **tx)
+        .await
+        .context("upsert scheduler service state")?;
     Ok(())
 }
 
@@ -264,31 +251,7 @@ pub async fn upsert_queue_summary(
     crate::execute_repository_write!(
         pool,
         "scheduler.upsert_queue_summary",
-        sqlx::query(
-            r#"INSERT INTO scheduler_queue_summaries
-           (scope, scope_id, run_id, stage_execution_id, provider_family, top_reason,
-            queued_count, oldest_queued_age_ms, global_queue_depth, stale_after_ms, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-           ON CONFLICT(scope, scope_id, provider_family, top_reason) DO UPDATE SET
-             run_id = excluded.run_id,
-             stage_execution_id = excluded.stage_execution_id,
-             queued_count = excluded.queued_count,
-             oldest_queued_age_ms = excluded.oldest_queued_age_ms,
-             global_queue_depth = excluded.global_queue_depth,
-             stale_after_ms = excluded.stale_after_ms,
-             updated_at = excluded.updated_at"#,
-        )
-        .bind(&summary.scope)
-        .bind(&summary.scope_id)
-        .bind(&summary.run_id)
-        .bind(&summary.stage_execution_id)
-        .bind(provider_family)
-        .bind(&summary.top_reason)
-        .bind(summary.queued_count)
-        .bind(summary.oldest_queued_age_ms)
-        .bind(summary.global_queue_depth)
-        .bind(summary.stale_after_ms)
-        .bind(summary.updated_at.to_rfc3339())
+        insert_scheduler_queue_summary_query(summary)
     )
     .context("upsert scheduler queue summary")?;
     Ok(())
@@ -314,27 +277,7 @@ pub async fn list_queue_summaries_by_run(
 }
 
 fn health_snapshot_insert(snapshot: &SchedulerHealthSnapshot) -> super::WriteQuery<'_> {
-    sqlx::query(
-        r#"INSERT INTO scheduler_health_snapshots
-           (id, queued_count, oldest_queued_age_ms, global_queue_depth, active_agent_executions,
-            db_writer_wait_p95_ms, command_latency_p95_ms_json, last_host_interruption_epoch_id,
-            sustained_backpressure_state, fire_consecutive_snapshots, clear_consecutive_snapshots,
-            stale_after_ms, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"#,
-    )
-    .bind(&snapshot.id)
-    .bind(snapshot.queued_count)
-    .bind(snapshot.oldest_queued_age_ms)
-    .bind(snapshot.global_queue_depth)
-    .bind(snapshot.active_agent_executions)
-    .bind(snapshot.db_writer_wait_p95_ms)
-    .bind(&snapshot.command_latency_p95_ms_json)
-    .bind(&snapshot.last_host_interruption_epoch_id)
-    .bind(&snapshot.sustained_backpressure_state)
-    .bind(snapshot.fire_consecutive_snapshots)
-    .bind(snapshot.clear_consecutive_snapshots)
-    .bind(snapshot.stale_after_ms)
-    .bind(snapshot.updated_at.to_rfc3339())
+    insert_scheduler_health_snapshot_query(snapshot)
 }
 
 pub async fn insert_health_snapshot(
@@ -458,22 +401,10 @@ pub async fn insert_host_interruption_epoch_tx(
     tx: &mut Transaction<'_, Sqlite>,
     epoch: &HostInterruptionEpoch,
 ) -> Result<()> {
-    sqlx::query(
-        r#"INSERT INTO host_interruption_epochs
-           (id, kind, started_at, ended_at, monotonic_gap_ms, wall_clock_gap_ms, details_json, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
-    )
-    .bind(&epoch.id)
-    .bind(&epoch.kind)
-    .bind(epoch.started_at.to_rfc3339())
-    .bind(epoch.ended_at.map(|value| value.to_rfc3339()))
-    .bind(epoch.monotonic_gap_ms)
-    .bind(epoch.wall_clock_gap_ms)
-    .bind(&epoch.details_json)
-    .bind(epoch.created_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await
-    .context("insert host interruption epoch")?;
+    insert_host_interruption_epoch_query(epoch)
+        .execute(&mut **tx)
+        .await
+        .context("insert host interruption epoch")?;
     Ok(())
 }
 
@@ -495,28 +426,10 @@ pub async fn insert_host_interruption_affected_execution_tx(
     tx: &mut Transaction<'_, Sqlite>,
     affected: &HostInterruptionAffectedExecution,
 ) -> Result<()> {
-    sqlx::query(
-        r#"INSERT INTO host_interruption_affected_executions
-           (epoch_id, agent_execution_id, run_id, stage_execution_id, provider_family,
-            action, previous_status, settlement_status, cleanup_status, quota_budget_effect,
-            retry_enqueued_at, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"#,
-    )
-    .bind(&affected.epoch_id)
-    .bind(&affected.agent_execution_id)
-    .bind(&affected.run_id)
-    .bind(&affected.stage_execution_id)
-    .bind(&affected.provider_family)
-    .bind(&affected.action)
-    .bind(&affected.previous_status)
-    .bind(&affected.settlement_status)
-    .bind(&affected.cleanup_status)
-    .bind(&affected.quota_budget_effect)
-    .bind(affected.retry_enqueued_at.map(|value| value.to_rfc3339()))
-    .bind(affected.created_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await
-    .context("insert host interruption affected execution")?;
+    insert_host_interruption_affected_execution_query(affected)
+        .execute(&mut **tx)
+        .await
+        .context("insert host interruption affected execution")?;
     Ok(())
 }
 
@@ -797,25 +710,9 @@ async fn insert_queue_summary_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     summary: &SchedulerQueueSummary,
 ) -> Result<()> {
-    sqlx::query(
-        r#"INSERT INTO scheduler_queue_summaries
-           (scope, scope_id, run_id, stage_execution_id, provider_family, top_reason,
-            queued_count, oldest_queued_age_ms, global_queue_depth, stale_after_ms, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
-    )
-    .bind(&summary.scope)
-    .bind(&summary.scope_id)
-    .bind(&summary.run_id)
-    .bind(&summary.stage_execution_id)
-    .bind(summary.provider_family.as_deref().unwrap_or(""))
-    .bind(&summary.top_reason)
-    .bind(summary.queued_count)
-    .bind(summary.oldest_queued_age_ms)
-    .bind(summary.global_queue_depth)
-    .bind(summary.stale_after_ms)
-    .bind(summary.updated_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await?;
+    insert_scheduler_queue_summary_query_2(summary)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -1451,89 +1348,6 @@ fn invoke_payload_requires_xcode_mcp(payload: &serde_json::Value) -> bool {
             })
 }
 
-fn parse_service_state_row(row: sqlx::sqlite::SqliteRow) -> Result<SchedulerServiceState> {
-    Ok(SchedulerServiceState {
-        scope: row.get("scope"),
-        scope_id: row.get("scope_id"),
-        last_served_at: parse_optional_datetime(row.get("last_served_at"))?,
-        last_claimed_work_item_id: row.get("last_claimed_work_item_id"),
-        updated_at: parse_datetime(row.get("updated_at"))?,
-    })
-}
-
-fn parse_queue_summary_row(row: sqlx::sqlite::SqliteRow) -> Result<SchedulerQueueSummary> {
-    let provider_family: String = row.get("provider_family");
-    Ok(SchedulerQueueSummary {
-        scope: row.get("scope"),
-        scope_id: row.get("scope_id"),
-        run_id: row.get("run_id"),
-        stage_execution_id: row.get("stage_execution_id"),
-        provider_family: if provider_family.is_empty() {
-            None
-        } else {
-            Some(provider_family)
-        },
-        top_reason: row.get("top_reason"),
-        queued_count: row.get("queued_count"),
-        oldest_queued_age_ms: row.get("oldest_queued_age_ms"),
-        global_queue_depth: row.get("global_queue_depth"),
-        stale_after_ms: row.get("stale_after_ms"),
-        updated_at: parse_datetime(row.get("updated_at"))?,
-    })
-}
-
-fn parse_health_snapshot_row(row: sqlx::sqlite::SqliteRow) -> Result<SchedulerHealthSnapshot> {
-    Ok(SchedulerHealthSnapshot {
-        id: row.get("id"),
-        queued_count: row.get("queued_count"),
-        oldest_queued_age_ms: row.get("oldest_queued_age_ms"),
-        global_queue_depth: row.get("global_queue_depth"),
-        active_agent_executions: row.get("active_agent_executions"),
-        db_writer_wait_p95_ms: row.get("db_writer_wait_p95_ms"),
-        command_latency_p95_ms_json: row.get("command_latency_p95_ms_json"),
-        last_host_interruption_epoch_id: row.get("last_host_interruption_epoch_id"),
-        sustained_backpressure_state: row.get("sustained_backpressure_state"),
-        fire_consecutive_snapshots: row.get("fire_consecutive_snapshots"),
-        clear_consecutive_snapshots: row.get("clear_consecutive_snapshots"),
-        stale_after_ms: row.get("stale_after_ms"),
-        updated_at: parse_datetime(row.get("updated_at"))?,
-    })
-}
-
-fn parse_host_interruption_epoch_row(
-    row: sqlx::sqlite::SqliteRow,
-) -> Result<HostInterruptionEpoch> {
-    Ok(HostInterruptionEpoch {
-        id: row.get("id"),
-        kind: row.get("kind"),
-        started_at: parse_datetime(row.get("started_at"))?,
-        ended_at: parse_optional_datetime(row.get("ended_at"))?,
-        monotonic_gap_ms: row.get("monotonic_gap_ms"),
-        wall_clock_gap_ms: row.get("wall_clock_gap_ms"),
-        details_json: row.get("details_json"),
-        created_at: parse_datetime(row.get("created_at"))?,
-    })
-}
-
-fn parse_host_interruption_affected_execution_row(
-    row: sqlx::sqlite::SqliteRow,
-) -> Result<HostInterruptionAffectedExecution> {
-    Ok(HostInterruptionAffectedExecution {
-        epoch_id: row.get("epoch_id"),
-        agent_execution_id: row.get("agent_execution_id"),
-        run_id: row.get("run_id"),
-        stage_execution_id: row.get("stage_execution_id"),
-        provider_family: row.get("provider_family"),
-        action: row.get("action"),
-        previous_status: row.get("previous_status"),
-        settlement_status: row.get("settlement_status"),
-        cleanup_status: row.get("cleanup_status"),
-        quota_budget_effect: row.get("quota_budget_effect"),
-        retry_enqueued_at: parse_optional_datetime(row.get("retry_enqueued_at"))?,
-        created_at: parse_datetime(row.get("created_at"))?,
-    })
-}
-
 fn command_latency_json_from_rows(rows: Vec<sqlx::sqlite::SqliteRow>) -> Result<Option<String>> {
     let mut grouped: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     for row in rows {
@@ -1597,3 +1411,5 @@ fn parse_datetime(value: String) -> Result<DateTime<Utc>> {
         .context("parse scheduler datetime")?
         .with_timezone(&Utc))
 }
+
+include!(concat!(env!("OUT_DIR"), "/record-adapters/scheduler.rs"));

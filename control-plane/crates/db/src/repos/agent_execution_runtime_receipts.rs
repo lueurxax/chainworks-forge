@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+
 use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 
 use domain::agent::{AgentExecutionRuntimePromptReceiptRecord, AgentExecutionRuntimeReceiptRecord};
@@ -208,27 +208,6 @@ fn default_runtime_receipt_id(
     format!("{agent_execution_id}:{prompt_kind}:{turn_index}")
 }
 
-fn parse_row(row: &sqlx::sqlite::SqliteRow) -> Result<AgentExecutionRuntimeReceiptRecord> {
-    let created_at_raw: String = row.get("created_at");
-    let updated_at_raw: String = row.get("updated_at");
-    let agent_execution_id: String = row.get("agent_execution_id");
-    Ok(AgentExecutionRuntimeReceiptRecord {
-        agent_execution_id: agent_execution_id
-            .parse()
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
-        provider: row.get("provider"),
-        transport_family: row.get("transport_family"),
-        status: row.get("status"),
-        failure_phase: row.get("failure_phase"),
-        event_count: row.get("event_count"),
-        last_event_kind: row.get("last_event_kind"),
-        last_event_at_ms: row.get("last_event_at_ms"),
-        receipt_json: row.get("receipt_json"),
-        created_at: DateTime::parse_from_rfc3339(&created_at_raw)?.with_timezone(&Utc),
-        updated_at: DateTime::parse_from_rfc3339(&updated_at_raw)?.with_timezone(&Utc),
-    })
-}
-
 fn parse_prompt_row(
     row: &sqlx::sqlite::SqliteRow,
 ) -> Result<AgentExecutionRuntimePromptReceiptRecord> {
@@ -250,3 +229,8 @@ fn parse_prompt_row(
         runtime_receipt: runtime,
     })
 }
+
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/agent_execution_runtime_receipts.rs"
+));

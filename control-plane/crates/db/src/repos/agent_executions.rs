@@ -600,94 +600,6 @@ pub async fn list_running_across_interval_tx(
         .collect()
 }
 
-fn parse_running_agent_execution_row(
-    row: &sqlx::sqlite::SqliteRow,
-) -> Result<RunningAgentExecution> {
-    let id: String = row.get("id");
-    let run_id: String = row.get("run_id");
-    let stage_execution_id: String = row.get("stage_execution_id");
-    let raw_provider_family: Option<String> = row.get("provider_family");
-    Ok(RunningAgentExecution {
-        id: id.parse().map_err(|e| anyhow::anyhow!("{}", e))?,
-        run_id: run_id.parse().map_err(|e| anyhow::anyhow!("{}", e))?,
-        stage_id: row.get("stage_id"),
-        stage_execution_id: stage_execution_id
-            .parse()
-            .map_err(|e| anyhow::anyhow!("{}", e))?,
-        provider_family: raw_provider_family
-            .as_deref()
-            .and_then(ProviderFamily::canonicalize_known_alias),
-        session_generation_id: row.get("session_generation_id"),
-    })
-}
-
-fn parse_agent_execution_row(row: &sqlx::sqlite::SqliteRow) -> Result<AgentExecution> {
-    let id: String = row.get("id");
-    let seid: Option<String> = row.get("stage_execution_id");
-    let status_str: String = row.get("status");
-    let started_str: String = row.get("started_at");
-    let completed_str: Option<String> = row.get("completed_at");
-
-    Ok(AgentExecution {
-        id: id.parse().map_err(|e| anyhow::anyhow!("{}", e))?,
-        stage_execution_id: seid
-            .map(|id| id.parse().map_err(|e| anyhow::anyhow!("{}", e)))
-            .transpose()?,
-        agent_id: row.get("agent_id"),
-        provider: row.get("provider"),
-        model: row.get("model"),
-        status: status_str.parse().map_err(|e| anyhow::anyhow!("{}", e))?,
-        started_at: started_str.parse::<DateTime<Utc>>()?,
-        completed_at: completed_str
-            .map(|s| s.parse::<DateTime<Utc>>())
-            .transpose()?,
-        owner_execution_lineage_id: row.get("owner_execution_lineage_id"),
-        session_lineage_id: row.get("session_lineage_id"),
-        session_generation_id: row.get("session_generation_id"),
-        rehydrated_from_checkpoint_artifact_id: row.get("rehydrated_from_checkpoint_artifact_id"),
-        invocation_owner_key: row.get("invocation_owner_key"),
-        session_reuse_scope: row.get("session_reuse_scope"),
-        session_family_id: row.get("session_family_id"),
-        session_reuse_disposition: row.get("session_reuse_disposition"),
-        session_reset_reason: row.get("session_reset_reason"),
-        backend_profile_id: row.get("backend_profile_id"),
-        requested_mcp_extensions_json: row.get("requested_mcp_extensions_json"),
-        predicted_mcp_extensions_json: row.get("predicted_mcp_extensions_json"),
-        predicted_mcp_runtime_ids_json: row.get("predicted_mcp_runtime_ids_json"),
-        actual_mcp_extensions_json: row.get("actual_mcp_extensions_json"),
-        actual_mcp_runtime_ids_json: row.get("actual_mcp_runtime_ids_json"),
-        denied_mcp_extensions_json: row.get("denied_mcp_extensions_json"),
-        mcp_blocking_issues_json: row.get("mcp_blocking_issues_json"),
-        actual_mcp_observation_json: row.get("actual_mcp_observation_json"),
-        actual_xcode_runtime_observation_json: row.get("actual_xcode_runtime_observation_json"),
-        mcp_session_startup_latency_ms: row.get("mcp_session_startup_latency_ms"),
-        owner_kind: row.get("owner_kind"),
-        owner_id: row.get("owner_id"),
-        lead_mediation_record_id: row.get("lead_mediation_record_id"),
-        origin_stage_execution_id: row.get("origin_stage_execution_id"),
-        // P017 R4 / API-002: per-attempt cost & transcript attribution.
-        // Migration 031 added these columns NULLABLE so existing rows
-        // backfill as None and only freshly-completed attempts populate.
-        total_cost_cents: row.get("total_cost_cents"),
-        input_tokens: row.get("input_tokens"),
-        output_tokens: row.get("output_tokens"),
-        cached_input_tokens: row.get("cached_input_tokens"),
-        transcript_artifact_id: row.get("transcript_artifact_id"),
-        // P066: toolchain cache mapping diagnostics (nullable; legacy rows → None)
-        actual_toolchain_mapping_diagnostics_json: row
-            .try_get("actual_toolchain_mapping_diagnostics_json")
-            .unwrap_or(None),
-        // P058: escalation attribution (nullable; NULL for non-escalated executions)
-        escalation_policy_id: row.try_get("escalation_policy_id").unwrap_or(None),
-        escalation_policy_hash: row.try_get("escalation_policy_hash").unwrap_or(None),
-        escalation_tier_id: row.try_get("escalation_tier_id").unwrap_or(None),
-        escalation_tier_kind_raw: row.try_get("escalation_tier_kind_raw").unwrap_or(None),
-        escalation_trigger_raw: row.try_get("escalation_trigger_raw").unwrap_or(None),
-        escalation_digest_version: row.try_get("escalation_digest_version").unwrap_or(None),
-        escalation_ledger_id: row.try_get("escalation_ledger_id").unwrap_or(None),
-    })
-}
-
 /// P017 R4 / API-002: persist per-attempt cost and transcript attribution
 /// for a completed `agent_executions` row. Used by the executor's
 /// mediation-completion path so MCP/GraphQL `execution_attempts.cost`
@@ -773,4 +685,78 @@ pub async fn update_toolchain_mapping_diagnostics(
         .bind(id.to_string())
     )?;
     Ok(())
+}
+
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/agent_executions.rs"
+));
+
+fn decode_provider_family(value: Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .and_then(ProviderFamily::canonicalize_known_alias)
+}
+#[cfg(test)]
+mod record_adapter_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn canonical_decoder_preserves_legacy_columns_date_grammar_and_fault_order() {
+        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        sqlx::query("INSERT INTO agent_executions
+            (id, agent_id, provider, status, started_at, owner_kind, owner_id, lead_mediation_record_id)
+            VALUES ('00000000-0000-0000-0000-000000000001', 'fixture', 'codex', 'running',
+                    '2026-01-02T03:04:05Z', 'lead_conflict_mediation', 'fixture-owner', 'fixture-owner')")
+            .execute(&pool).await.unwrap();
+        let columns = sqlx::query("PRAGMA table_info(agent_executions)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("name"))
+            .filter(|name| {
+                !name.starts_with("escalation_")
+                    && name != "actual_toolchain_mapping_diagnostics_json"
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let query = format!("SELECT {columns} FROM agent_executions");
+        for (timestamp, status, failed_field) in [
+            ("2026-01-02 03:04:05+0000", "running", None),
+            ("invalid-date", "running", Some("started_at")),
+            ("2026-01-02T03:04:05Z", "invalid-status", Some("status")),
+            ("invalid-date", "invalid-status", Some("started_at")),
+        ] {
+            sqlx::query("UPDATE agent_executions SET started_at = ?, status = ?")
+                .bind(timestamp)
+                .bind(status)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            let result = parse_agent_execution_row(&row);
+            if let Some(field) = failed_field {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains(field), "{error:#}");
+                if field == "started_at" {
+                    assert!(error.downcast_ref::<chrono::ParseError>().is_some());
+                }
+            } else {
+                let execution = result.unwrap();
+                assert_eq!(
+                    execution.started_at.to_rfc3339(),
+                    "2026-01-02T03:04:05+00:00"
+                );
+                assert!(execution
+                    .actual_toolchain_mapping_diagnostics_json
+                    .is_none());
+                assert!(execution.escalation_ledger_id.is_none());
+            }
+        }
+        pool.close().await;
+    }
 }

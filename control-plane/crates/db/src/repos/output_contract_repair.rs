@@ -1,31 +1,13 @@
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/output_contract_repair.rs"
+));
 use anyhow::{bail, Result};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use domain::output_contract_repair::{
     LeaseState, OutputContractRepairEventRow, OutputContractRepairLeaseRow,
 };
-
-macro_rules! select_output_contract_repair_events {
-    ($clause:literal) => {
-        concat!(
-            "SELECT repair_attempt_id, schema_version,
-                 run_id, stage_execution_id, agent_execution_id, session_generation_id,
-                 role, provider_family, adapter_family, required_output_mode,
-                 initial_failure_class, initial_failure_subtype,
-                 status, presentation_category, recommended_next_action, final_output_settlement,
-                 same_session_repair_json, transcript_recovery_json, provider_fallback_json,
-                 provider_plan_evidence_json, required_outputs_json, permission_decisions_json,
-                 repair_budget_consumed, fallback_budget_consumed,
-                 repair_prompt_template_version, recovery_parser_version,
-                 policy_feature_flags_json, evidence_artifact_path, lease_id,
-                 evidence_version, projection_integrity, projection_stale_since,
-                 projection_schema_version, projection_rebuild_attempts,
-                 recorded_at, created_at, updated_at
-                 FROM output_contract_repair_events ",
-            $clause
-        )
-    };
-}
 
 fn record_transcript_recovery_metrics(transcript_recovery_json: Option<&str>) {
     let Some(raw) = transcript_recovery_json else {
@@ -53,76 +35,7 @@ fn record_transcript_recovery_metrics(transcript_recovery_json: Option<&str>) {
 // ---------------------------------------------------------------------------
 
 fn insert_event_query(row: &OutputContractRepairEventRow) -> super::WriteQuery<'_> {
-    sqlx::query(
-        r#"
-        INSERT INTO output_contract_repair_events (
-            repair_attempt_id, schema_version,
-            run_id, stage_execution_id, agent_execution_id, session_generation_id,
-            role, provider_family, adapter_family, required_output_mode,
-            initial_failure_class, initial_failure_subtype,
-            status, presentation_category, recommended_next_action, final_output_settlement,
-            same_session_repair_json, transcript_recovery_json, provider_fallback_json,
-            provider_plan_evidence_json, required_outputs_json, permission_decisions_json,
-            repair_budget_consumed, fallback_budget_consumed,
-            repair_prompt_template_version, recovery_parser_version,
-            policy_feature_flags_json, evidence_artifact_path, lease_id,
-            evidence_version, projection_integrity, projection_stale_since,
-            projection_schema_version, projection_rebuild_attempts,
-            recorded_at, created_at, updated_at
-        ) VALUES (
-            ?, ?,
-            ?, ?, ?, ?,
-            ?, ?, ?, ?,
-            ?, ?,
-            ?, ?, ?, ?,
-            ?, ?, ?,
-            ?, ?, ?,
-            ?, ?,
-            ?, ?,
-            ?, ?, ?,
-            ?, ?, ?,
-            ?, ?,
-            ?, ?, ?
-        )
-        "#,
-    )
-    .bind(&row.repair_attempt_id)
-    .bind(&row.schema_version)
-    .bind(&row.run_id)
-    .bind(&row.stage_execution_id)
-    .bind(&row.agent_execution_id)
-    .bind(&row.session_generation_id)
-    .bind(&row.role)
-    .bind(&row.provider_family)
-    .bind(&row.adapter_family)
-    .bind(&row.required_output_mode)
-    .bind(&row.initial_failure_class)
-    .bind(&row.initial_failure_subtype)
-    .bind(&row.status)
-    .bind(&row.presentation_category)
-    .bind(&row.recommended_next_action)
-    .bind(&row.final_output_settlement)
-    .bind(&row.same_session_repair_json)
-    .bind(&row.transcript_recovery_json)
-    .bind(&row.provider_fallback_json)
-    .bind(&row.provider_plan_evidence_json)
-    .bind(&row.required_outputs_json)
-    .bind(&row.permission_decisions_json)
-    .bind(row.repair_budget_consumed as i64)
-    .bind(row.fallback_budget_consumed as i64)
-    .bind(&row.repair_prompt_template_version)
-    .bind(&row.recovery_parser_version)
-    .bind(&row.policy_feature_flags_json)
-    .bind(&row.evidence_artifact_path)
-    .bind(&row.lease_id)
-    .bind(row.evidence_version)
-    .bind(&row.projection_integrity)
-    .bind(&row.projection_stale_since)
-    .bind(&row.projection_schema_version)
-    .bind(row.projection_rebuild_attempts)
-    .bind(&row.recorded_at)
-    .bind(&row.created_at)
-    .bind(&row.updated_at)
+    insert_output_contract_repair_event_row_query(row)
 }
 
 pub async fn insert_repair_event(
@@ -321,86 +234,12 @@ pub async fn list_repair_events_for_run(
     Ok(rows.into_iter().map(map_event_row).collect())
 }
 
-fn map_event_row(row: sqlx::sqlite::SqliteRow) -> OutputContractRepairEventRow {
-    OutputContractRepairEventRow {
-        repair_attempt_id: row.get("repair_attempt_id"),
-        schema_version: row.get("schema_version"),
-        run_id: row.get("run_id"),
-        stage_execution_id: row.get("stage_execution_id"),
-        agent_execution_id: row.get("agent_execution_id"),
-        session_generation_id: row.get("session_generation_id"),
-        role: row.get("role"),
-        provider_family: row.get("provider_family"),
-        adapter_family: row.get("adapter_family"),
-        required_output_mode: row.get("required_output_mode"),
-        initial_failure_class: row.get("initial_failure_class"),
-        initial_failure_subtype: row.get("initial_failure_subtype"),
-        status: row.get("status"),
-        presentation_category: row.get("presentation_category"),
-        recommended_next_action: row.get("recommended_next_action"),
-        final_output_settlement: row.get("final_output_settlement"),
-        same_session_repair_json: row.get("same_session_repair_json"),
-        transcript_recovery_json: row.get("transcript_recovery_json"),
-        provider_fallback_json: row.get("provider_fallback_json"),
-        provider_plan_evidence_json: row.get("provider_plan_evidence_json"),
-        required_outputs_json: row.get("required_outputs_json"),
-        permission_decisions_json: row.get("permission_decisions_json"),
-        repair_budget_consumed: row.get::<i64, _>("repair_budget_consumed") != 0,
-        fallback_budget_consumed: row.get::<i64, _>("fallback_budget_consumed") != 0,
-        repair_prompt_template_version: row.get("repair_prompt_template_version"),
-        recovery_parser_version: row.get("recovery_parser_version"),
-        policy_feature_flags_json: row.get("policy_feature_flags_json"),
-        evidence_artifact_path: row.get("evidence_artifact_path"),
-        lease_id: row.get("lease_id"),
-        evidence_version: row.get::<i64, _>("evidence_version"),
-        projection_integrity: row.get("projection_integrity"),
-        projection_stale_since: row.get("projection_stale_since"),
-        projection_schema_version: row.get("projection_schema_version"),
-        projection_rebuild_attempts: row.get::<i64, _>("projection_rebuild_attempts"),
-        recorded_at: row.get("recorded_at"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Leases
 // ---------------------------------------------------------------------------
 
 fn insert_reserved_lease_query(row: &OutputContractRepairLeaseRow) -> super::WriteQuery<'_> {
-    sqlx::query(
-        r#"
-        INSERT INTO output_contract_repair_leases (
-            lease_key, schema_version, repair_event_id, run_id, stage_execution_id,
-            parent_agent_execution_id,
-            lease_kind, lease_state, settled_result, reclamation_reason,
-            frozen_fallback_policy_hash, idempotency_token,
-            lease_owner_principal_id, lease_acquired_at, lease_expires_at, lease_seconds,
-            dispatch_committed_at, version, infra_retry_count, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        "#,
-    )
-    .bind(&row.lease_key)
-    .bind(&row.schema_version)
-    .bind(&row.repair_event_id)
-    .bind(&row.run_id)
-    .bind(&row.stage_execution_id)
-    .bind(&row.parent_agent_execution_id)
-    .bind(row.lease_kind.to_string())
-    .bind("reserved")
-    .bind(&row.settled_result)
-    .bind(&row.reclamation_reason)
-    .bind(&row.frozen_fallback_policy_hash)
-    .bind(&row.idempotency_token)
-    .bind(&row.lease_owner_principal_id)
-    .bind(&row.lease_acquired_at)
-    .bind(&row.lease_expires_at)
-    .bind(row.lease_seconds)
-    .bind(&row.dispatch_committed_at)
-    .bind(row.version)
-    .bind(row.infra_retry_count)
-    .bind(&row.created_at)
-    .bind(&row.updated_at)
+    insert_output_contract_repair_lease_row_query(row)
 }
 
 /// Insert a new lease in 'reserved' state.
@@ -689,40 +528,6 @@ pub async fn list_expired_active_leases(
     Ok(result)
 }
 
-fn map_lease_row(row: sqlx::sqlite::SqliteRow) -> Result<OutputContractRepairLeaseRow> {
-    let lease_kind_str: String = row.get("lease_kind");
-    let lease_state_str: String = row.get("lease_state");
-    let lease_state = lease_state_str
-        .parse::<LeaseState>()
-        .map_err(|e| anyhow::anyhow!("invalid lease_state in DB: {e}"))?;
-    Ok(OutputContractRepairLeaseRow {
-        lease_key: row.get("lease_key"),
-        schema_version: row.get("schema_version"),
-        repair_event_id: row.get("repair_event_id"),
-        run_id: row.get("run_id"),
-        stage_execution_id: row.get("stage_execution_id"),
-        parent_agent_execution_id: row.get("parent_agent_execution_id"),
-        lease_kind: match lease_kind_str.as_str() {
-            "fallback" => domain::output_contract_repair::LeaseKind::Fallback,
-            _ => domain::output_contract_repair::LeaseKind::Repair,
-        },
-        lease_state,
-        settled_result: row.get("settled_result"),
-        reclamation_reason: row.get("reclamation_reason"),
-        frozen_fallback_policy_hash: row.get("frozen_fallback_policy_hash"),
-        idempotency_token: row.get("idempotency_token"),
-        lease_owner_principal_id: row.get("lease_owner_principal_id"),
-        lease_acquired_at: row.get("lease_acquired_at"),
-        lease_expires_at: row.get("lease_expires_at"),
-        lease_seconds: row.get("lease_seconds"),
-        dispatch_committed_at: row.get("dispatch_committed_at"),
-        version: row.get::<i64, _>("version"),
-        infra_retry_count: row.get("infra_retry_count"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-    })
-}
-
 // ---------------------------------------------------------------------------
 // Fallback parent links
 // ---------------------------------------------------------------------------
@@ -819,6 +624,14 @@ pub async fn reclaim_expired_lease_and_event(
 // ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
+
+fn decode_lease_kind(value: String) -> domain::output_contract_repair::LeaseKind {
+    if value == "fallback" {
+        domain::output_contract_repair::LeaseKind::Fallback
+    } else {
+        domain::output_contract_repair::LeaseKind::Repair
+    }
+}
 
 #[cfg(test)]
 mod tests {

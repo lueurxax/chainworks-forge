@@ -1,33 +1,15 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 
-use domain::ids::{RoutingReceiptId, RunId, SystemExecutionId};
+use sqlx::{Sqlite, SqlitePool, Transaction};
+
+use domain::ids::{RunId, SystemExecutionId};
 use domain::routing::{SystemExecution, SystemExecutionStatus};
 
 pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, exec: &SystemExecution) -> Result<()> {
-    sqlx::query(
-        r#"
-        INSERT INTO system_executions (id, run_id, stage_id, attempt_id, task_id, task_type,
-                                       status, started_at, completed_at, receipt_id, plan_hash, failure_kind)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-        "#,
-    )
-    .bind(exec.id.to_string())
-    .bind(exec.run_id.to_string())
-    .bind(&exec.stage_id)
-    .bind(exec.attempt_id)
-    .bind(&exec.task_id)
-    .bind(&exec.task_type)
-    .bind(exec.status.to_string())
-    .bind(exec.started_at.to_rfc3339())
-    .bind(exec.completed_at.map(|t| t.to_rfc3339()))
-    .bind(exec.receipt_id.map(|r| r.to_string()))
-    .bind(&exec.plan_hash)
-    .bind(&exec.failure_kind)
-    .execute(&mut **tx)
-    .await
-    .context("insert system_execution")?;
+    insert_system_execution_query(exec)
+        .execute(&mut **tx)
+        .await
+        .context("insert system_execution")?;
     Ok(())
 }
 
@@ -100,51 +82,7 @@ pub async fn list_by_stage(
     rows.iter().map(parse_row).collect()
 }
 
-fn parse_row(r: &sqlx::sqlite::SqliteRow) -> Result<SystemExecution> {
-    let id_str: String = r.get("id");
-    let id: SystemExecutionId = id_str
-        .parse()
-        .map_err(|e| anyhow::anyhow!("parse system_execution id: {e}"))?;
-    let run_id_str: String = r.get("run_id");
-    let run_id: RunId = run_id_str
-        .parse()
-        .map_err(|e| anyhow::anyhow!("parse system_execution run_id: {e}"))?;
-    let status_str: String = r.get("status");
-    let status: SystemExecutionStatus = status_str
-        .parse()
-        .map_err(|e| anyhow::anyhow!("parse system_execution status: {e}"))?;
-    let started_at_str: String = r.get("started_at");
-    let started_at: DateTime<Utc> = DateTime::parse_from_rfc3339(&started_at_str)
-        .map_err(|e| anyhow::anyhow!("parse system_execution started_at: {e}"))?
-        .with_timezone(&Utc);
-    let completed_at: Option<DateTime<Utc>> = r
-        .get::<Option<String>, _>("completed_at")
-        .map(|s| {
-            DateTime::parse_from_rfc3339(&s)
-                .map(|dt| dt.with_timezone(&Utc))
-                .map_err(|e| anyhow::anyhow!("parse system_execution completed_at: {e}"))
-        })
-        .transpose()?;
-    let receipt_id: Option<RoutingReceiptId> = r
-        .get::<Option<String>, _>("receipt_id")
-        .map(|s| {
-            s.parse()
-                .map_err(|e| anyhow::anyhow!("parse system_execution receipt_id: {e}"))
-        })
-        .transpose()?;
-
-    Ok(SystemExecution {
-        id,
-        run_id,
-        stage_id: r.get("stage_id"),
-        attempt_id: r.get("attempt_id"),
-        task_id: r.get("task_id"),
-        task_type: r.get("task_type"),
-        status,
-        started_at,
-        completed_at,
-        receipt_id,
-        plan_hash: r.get("plan_hash"),
-        failure_kind: r.get("failure_kind"),
-    })
-}
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/system_executions.rs"
+));

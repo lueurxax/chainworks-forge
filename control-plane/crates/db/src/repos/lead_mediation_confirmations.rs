@@ -8,29 +8,7 @@ use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 use domain::mediation::{LeadMediationConfirmation, MediationConfirmationStatus};
 
 fn confirmation_insert(record: &LeadMediationConfirmation) -> super::WriteQuery<'_> {
-    sqlx::query(
-        r#"INSERT INTO lead_mediation_confirmations
-           (id, mediation_record_id, run_id, conflict_id, conflict_fingerprint,
-            status, suggested_action, requested_at, deadline_at, readback_ref,
-            idempotency_scope_key, resolved_at, resolved_by_principal_id,
-            resolution_decision, resolution_comment)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"#,
-    )
-    .bind(&record.id)
-    .bind(&record.mediation_record_id)
-    .bind(&record.run_id)
-    .bind(&record.conflict_id)
-    .bind(&record.conflict_fingerprint)
-    .bind(record.status.to_string())
-    .bind(&record.suggested_action)
-    .bind(record.requested_at.to_rfc3339())
-    .bind(record.deadline_at.map(|t| t.to_rfc3339()))
-    .bind(&record.readback_ref)
-    .bind(&record.idempotency_scope_key)
-    .bind(record.resolved_at.map(|t| t.to_rfc3339()))
-    .bind(&record.resolved_by_principal_id)
-    .bind(&record.resolution_decision)
-    .bind(&record.resolution_comment)
+    insert_lead_mediation_confirmation_query(record)
 }
 
 pub async fn insert(pool: &SqlitePool, record: &LeadMediationConfirmation) -> Result<()> {
@@ -187,45 +165,7 @@ pub struct PendingExpiredConfirmation {
     pub mediation_record_id: String,
 }
 
-fn parse_row(r: &sqlx::sqlite::SqliteRow) -> Result<LeadMediationConfirmation> {
-    let status_str: String = r.get("status");
-    let status: MediationConfirmationStatus =
-        status_str.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-    let requested_at = DateTime::parse_from_rfc3339(r.get::<String, _>("requested_at").as_str())
-        .context("parse requested_at")?
-        .with_timezone(&Utc);
-    let deadline_at = r
-        .get::<Option<String>, _>("deadline_at")
-        .map(|s| {
-            DateTime::parse_from_rfc3339(&s)
-                .context("parse deadline_at")
-                .map(|dt| dt.with_timezone(&Utc))
-        })
-        .transpose()?;
-    let resolved_at = r
-        .get::<Option<String>, _>("resolved_at")
-        .map(|s| {
-            DateTime::parse_from_rfc3339(&s)
-                .context("parse resolved_at")
-                .map(|dt| dt.with_timezone(&Utc))
-        })
-        .transpose()?;
-
-    Ok(LeadMediationConfirmation {
-        id: r.get("id"),
-        mediation_record_id: r.get("mediation_record_id"),
-        run_id: r.get("run_id"),
-        conflict_id: r.get("conflict_id"),
-        conflict_fingerprint: r.get("conflict_fingerprint"),
-        status,
-        suggested_action: r.get("suggested_action"),
-        requested_at,
-        deadline_at,
-        readback_ref: r.get("readback_ref"),
-        idempotency_scope_key: r.get("idempotency_scope_key"),
-        resolved_at,
-        resolved_by_principal_id: r.get("resolved_by_principal_id"),
-        resolution_decision: r.get("resolution_decision"),
-        resolution_comment: r.get("resolution_comment"),
-    })
-}
+include!(concat!(
+    env!("OUT_DIR"),
+    "/record-adapters/lead_mediation_confirmations.rs"
+));
