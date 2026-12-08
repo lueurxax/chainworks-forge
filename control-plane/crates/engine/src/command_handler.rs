@@ -3,6 +3,9 @@ use crate::provider_health_fallback::{
     is_health_fallback_source_provider, provider_health_fallback_failure, HealthFallbackRoute,
     HealthFallbackTask,
 };
+use crate::stage_retry::{
+    MissingBackendField, PreparedStageRetry, RetryProviderOverride as TargetedRetryProviderFallback,
+};
 use acp::AcpRuntimeManager;
 use anyhow::{anyhow, Context, Result};
 use auth;
@@ -26,9 +29,8 @@ use db::repos::{
     agent_retry_budget_ledger, approval_mutation_idempotency, approvals, artifact_contracts,
     audit_log, closeout, code_writer_completion_receipts, command_idempotency, command_journal,
     escalation as escalation_repo, ideas, legacy_discovery_overrides, mcp_command_idempotency,
-    projections, provider_sessions, retry_operator_instructions, retry_stage_execution_authorities,
-    runs, scheduler, sessions, side_effects as side_effects_repo, stages, work_items,
-    workflow_conflicts,
+    projections, provider_sessions, retry_operator_instructions, runs, scheduler, sessions,
+    side_effects as side_effects_repo, stages, work_items, workflow_conflicts,
 };
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use db::write_class::WriteLane;
@@ -54,8 +56,7 @@ use domain::proposal_gate_result::{
 };
 use domain::provider::{InvokeAgentCapacityConfig, ProviderFamily};
 use domain::retry_authority::{
-    sanitize_targeted_retry_invoke_payload, RetryAuthorityEntryKind, RetryAuthorityState,
-    RetryStageExecutionAuthority, TargetedRetryPayloadIdentity,
+    sanitize_targeted_retry_invoke_payload, TargetedRetryPayloadIdentity,
 };
 use domain::run::{Run, RunStatus};
 use domain::stage::{StageExecution, StageSettlementKind, StageStatus};
@@ -2135,19 +2136,6 @@ pub(crate) fn find_source_invoke_work_item<'a>(
         .max_by_key(|item| item.created_at)
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct TargetedRetryProviderFallback {
-    reason: &'static str,
-    from_backend_profile_id: Option<String>,
-    from_provider: String,
-    backend_profile_id: String,
-    provider: String,
-    model: Option<String>,
-    effort: Option<String>,
-    max_turns: Option<i64>,
-    temperature: Option<f64>,
-}
-
 async fn active_p058_escalation_context_for_targeted_retry(
     pool: &SqlitePool,
     run_id: RunId,
@@ -2255,29 +2243,13 @@ fn targeted_retry_catalog_profile_override(
         .get(current_backend_profile_id)?
         .as_object()?;
     let provider = profile.get("provider")?.as_str()?.to_string();
-    Some(TargetedRetryProviderFallback {
-        reason: "current_catalog_binding_changed",
-        from_backend_profile_id,
-        from_provider: retry_payload
-            .get("provider")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("unknown")
-            .to_string(),
-        backend_profile_id: current_backend_profile_id.to_string(),
+    Some(TargetedRetryProviderFallback::new(
+        "current_catalog_binding_changed",
+        retry_payload,
+        current_backend_profile_id,
         provider,
-        model: profile
-            .get("model")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-        effort: profile
-            .get("effort")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-        max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64),
-        temperature: profile
-            .get("temperature")
-            .and_then(serde_json::Value::as_f64),
-    })
+        profile,
+    ))
 }
 
 fn targeted_retry_provider_fallback(
@@ -2322,28 +2294,13 @@ fn targeted_retry_provider_fallback(
         return None;
     }
 
-    Some(TargetedRetryProviderFallback {
-        reason: "source_provider_failed_without_required_output",
-        from_backend_profile_id: retry_payload
-            .get("backend_profile_id")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-        from_provider,
-        backend_profile_id: fallback_id.to_string(),
+    Some(TargetedRetryProviderFallback::new(
+        "source_provider_failed_without_required_output",
+        retry_payload,
+        fallback_id,
         provider,
-        model: profile
-            .get("model")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-        effort: profile
-            .get("effort")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-        max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64),
-        temperature: profile
-            .get("temperature")
-            .and_then(serde_json::Value::as_f64),
-    })
+        profile,
+    ))
 }
 
 fn attach_p088_operator_retry_completion_recovery_payload(
@@ -4449,32 +4406,16 @@ impl CommandHandler {
                     return Err(error);
                 }
 
-                let next_attempt_number = matching_stages
-                    .iter()
-                    .map(|s| s.attempt_number)
-                    .max()
-                    .unwrap_or(old_stage.attempt_number)
-                    + 1;
-                let new_stage = StageExecution {
-                    id: domain::ids::StageExecutionId::new(),
-                    run_id: c.run_id,
-                    stage_id: old_stage.stage_id.clone(),
-                    label: old_stage.label.clone(),
-                    status: StageStatus::Pending,
-                    iteration: old_stage.iteration,
-                    attempt_number: next_attempt_number,
-                    settlement_kind: None,
-                    started_at: now,
-                    completed_at: None,
-                    owner_agent: old_stage.owner_agent.clone(),
-                    provider: old_stage.provider.clone(),
-                    model: old_stage.model.clone(),
-                    stage_type: old_stage.stage_type.clone(),
-                    validation_failure_json: None,
-                    evidence_packet_json: None,
-                    recovery_snapshot_json: None,
-                    retry_reason: Some("operator_retry".into()),
-                };
+                let retry = PreparedStageRetry::new(
+                    old_stage,
+                    matching_stages.iter().copied(),
+                    None,
+                    "operator_retry",
+                    "",
+                    now,
+                );
+                let new_stage = &retry.stage;
+                let next_attempt_number = new_stage.attempt_number;
                 let legacy_discovery_override_input = if let Some(requested_policy) =
                     c.legacy_discovery_override_policy
                 {
@@ -4499,9 +4440,7 @@ impl CommandHandler {
                 } else {
                     None
                 };
-                let retry_advance_work_item_id = new_stage.id.to_string();
                 let retry_invoke_work_item_id = format!("p058-invoke:{}:0", new_stage.id);
-                let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
                 apply_quota_retry_budget_for_stage_tx(
                     &mut retry_tx,
                     c.run_id,
@@ -4531,42 +4470,13 @@ impl CommandHandler {
                 )
                 .await?;
                 self.maybe_inject_retry_stage_failure("settle_old_stage")?;
-                stages::insert_tx(&mut retry_tx, &new_stage).await?;
+                stages::insert_tx(&mut retry_tx, new_stage).await?;
                 self.maybe_inject_retry_stage_failure("insert_new_stage")?;
-                retry_stage_execution_authorities::supersede_active_for_stage_tx(
-                    &mut retry_tx,
-                    c.run_id,
-                    &c.stage_id,
-                    now,
-                    "superseded_by_new_retry",
-                )
-                .await?;
-                retry_stage_execution_authorities::create_tx(
-                    &mut retry_tx,
-                    &RetryStageExecutionAuthority {
-                        id: retry_authority_id.clone(),
-                        run_id: c.run_id,
-                        stage_id: c.stage_id.clone(),
-                        target_stage_execution_id: new_stage.id,
-                        entry_kind: RetryAuthorityEntryKind::FullStageRetry,
-                        source_command_journal_id: Some(journal_id.to_string()),
-                        source_retry_work_item_id: Some(retry_advance_work_item_id.clone()),
-                        source_invoke_work_item_id: None,
-                        source_agent_execution_id: None,
-                        authority_state: RetryAuthorityState::Active,
-                        created_at: now,
-                        updated_at: now,
-                        terminal_reason: None,
-                    },
-                )
-                .await?;
-                self.maybe_inject_retry_stage_failure("create_retry_authority")?;
-                sqlx::query("UPDATE runs SET status = ?1, current_state = ?2 WHERE id = ?3")
-                    .bind(RunStatus::Running.to_string())
-                    .bind(c.stage_id.clone())
-                    .bind(c.run_id.to_string())
-                    .execute(&mut **retry_tx)
+                retry
+                    .record_authority_tx(&mut retry_tx, Some(journal_id))
                     .await?;
+                self.maybe_inject_retry_stage_failure("create_retry_authority")?;
+                retry.mark_run_running_tx(&mut retry_tx).await?;
                 self.maybe_inject_retry_stage_failure("update_run_for_retry")?;
                 supersede_current_workflow_conflict_for_stage_retry_tx(
                     &mut retry_tx,
@@ -4643,29 +4553,7 @@ impl CommandHandler {
                 self.maybe_inject_retry_stage_failure("supersede_artifact_claims")?;
                 work_items::enqueue_tx(
                     &mut retry_tx,
-                    &WorkItem {
-                        id: retry_advance_work_item_id.clone(),
-                        kind: WorkItemKind::AdvanceRun,
-                        payload_json: serde_json::json!({
-                            "schema_version": "advance_run_payload.v1",
-                            "run_id": c.run_id.to_string(),
-                            "stage_id": c.stage_id.clone(),
-                            "target_stage_execution_id": new_stage.id.to_string(),
-                            "retry_authority_id": retry_authority_id,
-                            "source_stage_execution_id": old_stage.id.to_string(),
-                            "source_work_item_id": retry_advance_work_item_id,
-                            "enqueue_reason": "retry_stage",
-                            "reason": "operator_full_stage_retry"
-                        })
-                        .to_string(),
-                        status: WorkItemStatus::Pending,
-                        run_id: Some(c.run_id),
-                        stage_id: Some(c.stage_id.clone()),
-                        created_at: now,
-                        scheduled_at: now,
-                        attempt_count: 0,
-                        last_error: None,
-                    },
+                    &retry.advance_work_item(old_stage.id, "operator_full_stage_retry")?,
                 )
                 .await?;
                 self.maybe_inject_retry_stage_failure("enqueue_retry_wake")?;
@@ -7144,37 +7032,18 @@ impl CommandHandler {
                 old_stage.status
             ));
         }
-        let next_attempt_number = matching_stages
-            .iter()
-            .map(|s| s.attempt_number)
-            .max()
-            .unwrap_or(old_stage.attempt_number)
-            + 1;
-
         let now = Utc::now();
-        let new_stage = StageExecution {
-            id: domain::ids::StageExecutionId::new(),
-            run_id,
-            stage_id: old_stage.stage_id.clone(),
-            label: old_stage.label.clone(),
-            status: StageStatus::Pending,
-            iteration: old_stage.iteration,
-            attempt_number: next_attempt_number,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: old_stage.owner_agent.clone(),
-            provider: old_stage.provider.clone(),
-            model: old_stage.model.clone(),
-            stage_type: old_stage.stage_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: Some(retry_reason.into()),
-        };
-        let retry_advance_work_item_id = new_stage.id.to_string();
+        let retry = PreparedStageRetry::new(
+            old_stage,
+            matching_stages.iter().copied(),
+            None,
+            retry_reason,
+            "",
+            now,
+        );
+        let new_stage = &retry.stage;
+        let next_attempt_number = new_stage.attempt_number;
         let retry_invoke_work_item_id = format!("p058-invoke:{}:0", new_stage.id);
-        let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
         let retry_tx_started = Instant::now();
         let mut retry_tx = self
             .begin_command_transaction("command.RetryStage", journal.id.clone())
@@ -7195,34 +7064,10 @@ impl CommandHandler {
             now,
         )
         .await?;
-        stages::insert_tx(&mut retry_tx, &new_stage).await?;
-        retry_stage_execution_authorities::supersede_active_for_stage_tx(
-            &mut retry_tx,
-            run_id,
-            stage_id,
-            now,
-            "superseded_by_new_retry",
-        )
-        .await?;
-        retry_stage_execution_authorities::create_tx(
-            &mut retry_tx,
-            &RetryStageExecutionAuthority {
-                id: retry_authority_id.clone(),
-                run_id,
-                stage_id: stage_id.to_string(),
-                target_stage_execution_id: new_stage.id,
-                entry_kind: RetryAuthorityEntryKind::FullStageRetry,
-                source_command_journal_id: Some(journal_id.to_string()),
-                source_retry_work_item_id: Some(retry_advance_work_item_id.clone()),
-                source_invoke_work_item_id: None,
-                source_agent_execution_id: None,
-                authority_state: RetryAuthorityState::Active,
-                created_at: now,
-                updated_at: now,
-                terminal_reason: None,
-            },
-        )
-        .await?;
+        stages::insert_tx(&mut retry_tx, new_stage).await?;
+        retry
+            .record_authority_tx(&mut retry_tx, Some(journal_id))
+            .await?;
         artifact_contracts::mark_active_claims_superseded_pending_retry_for_stage_tx(
             &mut retry_tx,
             run_id,
@@ -7231,12 +7076,7 @@ impl CommandHandler {
             journal_id,
         )
         .await?;
-        sqlx::query("UPDATE runs SET status = ?1, current_state = ?2 WHERE id = ?3")
-            .bind(RunStatus::Running.to_string())
-            .bind(stage_id)
-            .bind(run_id.to_string())
-            .execute(&mut **retry_tx)
-            .await?;
+        retry.mark_run_running_tx(&mut retry_tx).await?;
         supersede_current_workflow_conflict_for_stage_retry_tx(
             &mut retry_tx,
             run_id,
@@ -7275,29 +7115,7 @@ impl CommandHandler {
         };
         work_items::enqueue_tx(
             &mut retry_tx,
-            &WorkItem {
-                id: retry_advance_work_item_id.clone(),
-                kind: WorkItemKind::AdvanceRun,
-                payload_json: serde_json::json!({
-                    "schema_version": "advance_run_payload.v1",
-                    "run_id": run_id.to_string(),
-                    "stage_id": stage_id,
-                    "target_stage_execution_id": new_stage.id.to_string(),
-                    "retry_authority_id": retry_authority_id,
-                    "source_stage_execution_id": old_stage.id.to_string(),
-                    "source_work_item_id": retry_advance_work_item_id,
-                    "enqueue_reason": "retry_stage",
-                    "reason": retry_reason
-                })
-                .to_string(),
-                status: WorkItemStatus::Pending,
-                run_id: Some(run_id),
-                stage_id: Some(stage_id.to_string()),
-                created_at: now,
-                scheduled_at: now,
-                attempt_count: 0,
-                last_error: None,
-            },
+            &retry.advance_work_item(old_stage.id, retry_reason)?,
         )
         .await?;
         command_journal::complete_entry_tx(&mut retry_tx, &journal.id, Utc::now()).await?;
@@ -7652,38 +7470,19 @@ impl CommandHandler {
                         runtime_facts.as_ref(),
                     )
                 });
-        let next_attempt_number = matching_stages
-            .iter()
-            .map(|s| s.attempt_number)
-            .max()
-            .unwrap_or(old_stage.attempt_number)
-            + 1;
         let now = Utc::now();
-        let new_stage = StageExecution {
-            id: domain::ids::StageExecutionId::new(),
-            run_id,
-            stage_id: old_stage.stage_id.clone(),
-            label: old_stage.label.clone(),
-            status: StageStatus::Running,
-            iteration: old_stage.iteration,
-            attempt_number: next_attempt_number,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: old_stage.owner_agent.clone(),
-            provider: old_stage.provider.clone(),
-            model: old_stage.model.clone(),
-            stage_type: old_stage.stage_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: Some(format!("operator_targeted_retry:{}", target_exec.agent_id)),
-        };
-        let retry_work_item_id = format!(
-            "p058-targeted-retry:{}:{}",
-            new_stage.id, agent_execution_id
+        let retry = PreparedStageRetry::new(
+            &old_stage,
+            matching_stages.iter().copied(),
+            Some(agent_execution_id),
+            &format!("operator_targeted_retry:{}", target_exec.agent_id),
+            "p058-targeted-retry",
+            now,
         );
-        let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
+        let new_stage = &retry.stage;
+        let next_attempt_number = new_stage.attempt_number;
+        let retry_work_item_id = retry.work_item_id.clone();
+        let retry_authority_id = retry.authority_id.clone();
         if retry_payload.as_object().is_some() {
             sanitize_targeted_retry_invoke_payload(
                 &mut retry_payload,
@@ -7719,38 +7518,12 @@ impl CommandHandler {
                 );
             }
             if let Some(fallback) = provider_fallback {
-                object.insert(
-                    "backend_profile_id".into(),
-                    serde_json::json!(fallback.backend_profile_id.clone()),
-                );
-                object.insert(
-                    "provider".into(),
-                    serde_json::json!(fallback.provider.clone()),
-                );
-                object.insert("model".into(), serde_json::json!(fallback.model.clone()));
-                if let Some(effort) = fallback.effort.clone() {
-                    object.insert("effort".into(), serde_json::json!(effort));
-                }
-                if let Some(max_turns) = fallback.max_turns {
-                    object.insert("max_turns".into(), serde_json::json!(max_turns));
-                }
-                if let Some(temperature) = fallback.temperature {
-                    object.insert("temperature".into(), serde_json::json!(temperature));
-                }
+                fallback.apply_binding(object, MissingBackendField::KeepSource);
                 if let Some(targeted_retry) = object
                     .get_mut("targeted_retry")
                     .and_then(serde_json::Value::as_object_mut)
                 {
-                    targeted_retry.insert(
-                        "provider_fallback".into(),
-                        serde_json::json!({
-                            "reason": fallback.reason,
-                            "from_backend_profile_id": fallback.from_backend_profile_id,
-                            "from_provider": fallback.from_provider,
-                            "to_backend_profile_id": fallback.backend_profile_id,
-                            "to_provider": fallback.provider,
-                        }),
-                    );
+                    targeted_retry.insert("provider_fallback".into(), fallback.provenance());
                 }
             }
 
@@ -7861,33 +7634,10 @@ impl CommandHandler {
             journal_id,
         )
         .await?;
-        stages::settle_tx(
-            &mut retry_tx,
-            old_stage.id,
-            StageSettlementKind::Skipped,
-            now,
-        )
-        .await?;
-        stages::insert_tx(&mut retry_tx, &new_stage).await?;
-        let authority = retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
-            &mut retry_tx,
-            run_id,
-            stage_id,
-            new_stage.id,
-            Some(journal_id.to_string()),
-            None,
-            retry_work_item_id.clone(),
-            Some(agent_execution_id.to_string()),
-            now,
-        )
-        .await?;
-        debug_assert_eq!(authority.id, retry_authority_id);
-        sqlx::query("UPDATE runs SET status = ?1, current_state = ?2 WHERE id = ?3")
-            .bind(RunStatus::Running.to_string())
-            .bind(stage_id)
-            .bind(run_id.to_string())
-            .execute(&mut **retry_tx)
+        retry
+            .start_targeted_tx(&mut retry_tx, old_stage.id, Some(journal_id))
             .await?;
+        retry.mark_run_running_tx(&mut retry_tx).await?;
         // P065: create parent binding + child delivery for targeted retry
         let retry_instruction_binding_id = if let Some(instruction_text) = validated_instruction {
             let binding = retry_operator_instructions::create_for_retry_attempt_tx(
@@ -7934,18 +7684,7 @@ impl CommandHandler {
         };
         work_items::enqueue_tx(
             &mut retry_tx,
-            &WorkItem {
-                id: retry_work_item_id,
-                kind: WorkItemKind::InvokeAgent,
-                payload_json: serde_json::to_string(&retry_payload)?,
-                status: WorkItemStatus::Pending,
-                run_id: Some(run_id),
-                stage_id: Some(stage_id.to_string()),
-                created_at: now,
-                scheduled_at: now,
-                attempt_count: 0,
-                last_error: None,
-            },
+            &retry.work_item(WorkItemKind::InvokeAgent, &retry_payload)?,
         )
         .await?;
         // This compact scheduler projection is part of the retry transaction and
