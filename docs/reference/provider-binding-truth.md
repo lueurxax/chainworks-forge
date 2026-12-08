@@ -114,150 +114,46 @@ The same fixture is an explicit app resource.
 unreadable, truncated, malformed, digest-mismatched, or undecodable resource
 bytes produce unavailable presentation; Swift contains no fallback matrix.
 
-### 2026-09-29 Sol refresh
+### Current catalog admission
 
-Six Sol profiles now select `gpt-6.1-sol`, preserving explicit `high` effort.
-Luna, critical Astra, Claude, Gemini, profile identifiers, agent assignments,
-prompts, permissions, MCP lists, and escalation order are unchanged by this
-refresh. GPT-6 Sol remains available for historical presentation and dispatch;
-verified frozen snapshots replay their original model without re-admission.
+The default catalog requires Antigravity alongside Codex and Claude. Its five
+Antigravity profiles contain explicit model and effort values. The shared ACP
+configuration path selects the model and then applies `thought_level`.
+[Account and launch contract](acp-runtime-transport.md#antigravity-account-and-launch)
 
-The [Codex model guide](https://learn.chatgpt.com/docs/models) recommends
-GPT-6.1 Sol for complex coding and agentic work. The
-[migration guide](https://developers.openai.com/api/docs/guides/latest-model)
-advises preserving effective reasoning effort during migration. Codex and API
-effort vocabularies are not identical: this ACP policy uses the Codex catalog,
-not the Responses API effort table. The local Codex cache fetched at
-2026-09-29T18:56:56Z by client 0.159.0 lists `gpt-6.1-sol` with `low`, `medium`,
-`high`, `xhigh`, `max`, and `ultra`. Its default does not override our explicit
-`high` assignment.
+| Backend profile | Model | Effort | Assignment |
+| --- | --- | --- | --- |
+| `antigravity_review` | `gemini-4-hydrogen` | `high` | UX, UI, and macOS proposal review |
+| `antigravity_docs` | `gemini-4-hydrogen` | `medium` | Docs Guardian |
+| `antigravity_prepush` | `gemini-4-hydrogen` | `high` | Pre-push review |
+| `antigravity_builder` | `gemini-4-hydrogen` | `high` | Three implementation escalation chains |
+| `antigravity_ops` | `gemini-4-hydrogen` | `low` | Release agents and the catalog binding for the deterministic router |
 
-Availability metadata and provider-free admission/serialization tests do not
-prove authenticated provider acceptance. The installed Codex ACP 1.13.1 uses
-Codex 0.156.1, independently of the desktop cache version; it was not upgraded
-or exercised against the provider as part of this refresh. Deploy the catalog,
-matrix, rebuilt daemon, and rebuilt app together because the byte pin changed.
-This source update does not restart services or rewrite existing Run snapshots.
+The review, docs, and pre-push chains with Antigravity primaries pause after
+their single configured attempt. The Claude and Codex reviewer chains and
+the implementation chains also pause immediately after their Antigravity
+tier. Implementation escalation uses the original invocation's frozen MCP
+request. The default `claude_builder_high` code-writer invocation requests
+only Xcode. Proposal selection still runs in the daemon as a deterministic
+system task. Release tasks run after human approval.
 
-### 2026-10-05 OpenAI revalidation
+The retained historical gate alias `p111-catalog` checks production admission,
+frozen bindings and policy order without starting providers. See the
+[provider gates](test-gates.md#p111-settings-and-p111-swift).
 
-The [OpenAI changelog](https://developers.openai.com/api/docs/changelog) and
-[Codex model guide](https://learn.chatgpt.com/docs/models) still identify
-`gpt-6.1-sol` as the current balanced coding model, with `gpt-6-luna` for
-focused work and `gpt-6-astra` for the most demanding work. The existing six
-Sol, one Luna, and three critical Astra profiles already use these model IDs;
-no further model replacement is required by the documented releases.
+### Claude configuration boundary
 
-The latest documented coding-model release is GPT-6.1 Sol on September 29;
-the [September 28-October 2 update](https://learn.chatgpt.com/docs/whats-new/september-28-october-2-2026)
-announces that same model, not a newer model ID. The
-[October 1 Codex release](https://learn.chatgpt.com/docs/changelog)
-updates CLI 0.160.0; it does not require another model migration.
+The three profiles `claude_builder_high`, `claude_docs_medium` and
+`claude_retrospective_medium` select `claude-sonnet-5-5`. The other active
+Claude profiles select `claude-opus-5-5`. These assignments coexist with the
+pinned Sol 6.1 matrix above and the Antigravity profiles.
 
-The local Codex cache fetched at `2026-10-04T21:14:27.924287Z` by client
-`0.160.0` advertises all ten configured model/`high` pairs. The cache also
-advertises Astra `ultra`, but the local pinned policy remains intentionally
-narrower; this revalidation does not expand effort admission or change
-configured effort, profile IDs, prompts, permissions, or other providers.
-The matrix bytes and Rust/Swift digest pins are unchanged. Catalog metadata
-does not prove authenticated ACP execution or deployed daemon/app bindings;
-no provider request, snapshot rewrite, or service restart is part of this
-revalidation.
-
-### 2026-09-29 Sonnet refresh
-
-The three Sonnet profiles (`claude_builder_high`, `claude_docs_medium`, and
-`claude_retrospective_medium`) now select `claude-sonnet-5-5`, released on
-September 28. Opus 5.5, Codex, Gemini, profile identifiers, agent assignments,
-permissions, prompts, and escalation order are unchanged. This catalog-only
-update does not alter the pinned Codex matrix or existing frozen Run snapshots.
-See the [Sonnet 5.5 release](https://www.anthropic.com/claude-sonnet-5-5) and
-[model ID](https://platform.claude.com/docs/en/models/sonnet-5-5/overview).
-
-The Chainworks Claude adapter forwards the explicit model ID without a local
-model allowlist. It still does not forward effort, thinking, or sampling
-overrides; a profile's `high` suffix is not evidence of the provider's effort.
-Claude Code requires version 2.1.284 or newer for Sonnet 5.5. Verify the runtime
-actually used by ACP, not only a standalone `claude` binary. The September 29
-operator-authorized upgrade installed ACP 0.84.0 with Claude Agent SDK 0.3.284;
-its bundled CLI and standalone Claude Code both report 2.1.284. The previous
-ACP 0.81.2 embedded CLI was only 2.1.280. Both isolated and installed-adapter
-initialize-only probes passed. This satisfies the documented version minimum,
-not authenticated Sonnet 5.5 acceptance or a successful workload.
-See [Claude Code model configuration](https://code.claude.com/docs/en/model-config)
-and the [migration guide](https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide).
-See [upgrade evidence](../evidence/claude-acp-upgrade-2026-09-29.md).
-No authenticated provider request, run retry, or daemon restart was performed.
-
-### 2026-09-27 catalog refresh
-
-Seven Codex profiles move from GPT-5.6 Sol/Terra/Luna to GPT-6 Sol/Luna;
-seven Claude profiles move from Opus 5 to `claude-opus-5-5`. The three
-critical Astra profiles, three Sonnet 5 profiles, and six Gemini profiles
-are unchanged. Profile identifiers, agent assignments, prompts, permissions,
-MCP lists, escalation order, and configured Codex `high` effort are preserved.
-
-OpenAI released GPT-6 Sol and Luna on September 22 and recommends Sol for
-complex coding and Luna for focused repeatable work. Sol replaces both
-previous general-purpose Sol and Terra allocations; critical Astra remains
-a separate tier. See the [OpenAI changelog](https://developers.openai.com/api/docs/changelog)
-and [Codex models](https://learn.chatgpt.com/docs/models).
-
-Anthropic released Opus 5.5 on September 22, including Claude Code access.
-Sonnet 5 was current at that refresh. Fable is a separate higher-cost tier, not a routine
-replacement for these profiles. See [Claude models](https://platform.claude.com/docs/en/models/overview)
-and the [Opus 5.5 release](https://www.anthropic.com/claude-opus-5-5).
-Opus 5.5 always uses adaptive thinking and defaults to medium effort. The
-Chainworks Claude adapter passes the model but does not pass effort, thinking,
-or sampling overrides; profile names ending in `high` do not enforce high
-reasoning. Compatibility of the installed external ACP/Claude SDK still needs
-provider-access testing; local gates cannot prove it. See the
-[migration guide](https://platform.claude.com/docs/en/models/opus-5-5/migration-guide).
-
-Gemini 3.8 Flash and 3.5 Flash-Lite remain the relevant text models. September
-Live/TTS releases are not replacements for these ACP tasks. See the
-[Gemini changelog](https://ai.google.dev/gemini-api/docs/changelog).
-
-The local Codex model cache fetched on 2026-09-27 advertised both new model
-IDs and `high` effort; Luna did not advertise `ultra`. This is availability
-metadata, not an observed provider execution. Deploy the YAML, matrix, rebuilt
-daemon, and rebuilt app together: an older binary rejects the new digest.
-This source refresh does not restart services or modify any frozen Run.
-
-### Previous refresh (2026-09-07)
-
-That refresh selected Sol/high for orchestration, architecture and audit,
-Terra/high for proposal writing, Sonnet 5 for code writing, Opus 5 for selected
-deep review/security roles, and Gemini 3.8 Flash for fast review/docs work.
-Astra/high is a final critical fallback, not the default for every task.
-Gemini 3.5 Flash Lite handles routing and release operations.
-The retained Luna profile stays at `high`, including its historical
-`codex_ops_low` identifier. Unused Junie/Auggie profiles and the Junie startup
-requirement are removed from this catalog, not from provider support.
-
-All 25 agents retain their prompts, skills, contracts, permissions, and
-session/approval boundaries. Twelve P058 policies now have three
-single-attempt backend tiers followed by human pause, with the existing
-7,200-second ceiling and trigger vocabulary. The first tier matches the
-assigned role. Stage 7 selects separate lead and code-writer policies;
-stage 10 narrows the code-writer selector so docs keep the docs chain.
-Pre-push review has its own chain; side-effecting release agents have none.
-
-Claude/Gemini `effort` and all `temperature` overrides are omitted because
-the current adapters do not forward them. Retained `max_turns` is catalog
-metadata, not proof of an enforced provider-call budget. This is a model
-allocation change: it does not change quota pools, implement provider
-entitlements, or fix unrelated lifecycle/output-contract failures.
-
-Model IDs were checked against official
-[Codex models](https://learn.chatgpt.com/docs/models),
-[Claude models](https://platform.claude.com/docs/en/models/overview),
-[Gemini 3.8 Flash](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash),
-and [Gemini 3.5 Flash Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite).
-Deployment requires matching rebuilt app/daemon artifacts and a separately
-authorized provider-access smoke test. Provider-free gates below prove local
-admission, role selection, serialization, and replay, not remote acceptance.
-Existing frozen snapshots and live sessions must not be rewritten.
+The Claude adapter passes the configured model through the shared ACP
+configuration path. It does not forward effort, thinking or sampling overrides.
+A profile name ending in `high` does not enforce that reasoning level. The
+[Claude installation evidence](../evidence/claude-acp-upgrade-2026-09-29.md)
+records the earlier version and initialize-only probes; it does not establish
+acceptance of an authenticated workload.
 
 ## New-Run admission
 
@@ -421,6 +317,8 @@ This applies to:
 - latest run summary.
 
 ## Historical truth after drift
+
+Completed attempts retain their literal stored provider identity after removal. Continue affected work through a new Run using the current catalog. Repair readback carries typed `UNKNOWN` and the separate raw provider and adapter strings. The Swift Run inspector shows the raw strings alongside the unknown label, for example `Provider family: Unknown (gemini)` and `Adapter family: Unknown (gemini)`. See [repair readback](output-contracts-failure-evidence-and-recovery.md#p079-graphql-and-mcp-readback).
 
 Current machine settings may change after a run completes.
 

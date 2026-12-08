@@ -53,6 +53,12 @@ nonisolated enum OutputContractRepairPresenter {
             : nil
 
         var diagnosticRows: [String] = []
+        if case .unknownDiagnostic(let raw) = evidence.providerFamily {
+            diagnosticRows.append("Provider family: Unknown (\(raw))")
+        }
+        if case .unknownDiagnostic(let raw) = evidence.adapterFamily {
+            diagnosticRows.append("Adapter family: Unknown (\(raw))")
+        }
         diagnosticRows.append("Failure: \(evidence.initialFailureClass.rawValue)")
         if let subtype = evidence.initialFailureSubtype {
             diagnosticRows.append("Subtype: \(subtype)")

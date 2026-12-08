@@ -61,7 +61,7 @@ not an enforceable sandbox.
 Current status:
 
 - `fixture`: enabled for deterministic tests,
-- `codex`, `claude`, `gemini`, `junie`, `auggie`: fail-closed for production
+- `codex`, `claude`, `junie`, `auggie`, `antigravity`: fail-closed for production
   same-session repair until a real permission boundary is available.
 
 The environment variable `CHAINWORKS_P079_ACCEPT_ADVISORY_REPAIR_POSTURE` is

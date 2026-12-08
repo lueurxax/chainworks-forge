@@ -1,0 +1,47 @@
+[
+  {
+    "case": "ui",
+    "run_id": "4221b2d8-73a5-4840-9258-ac5df280020b",
+    "expected_agent_id": "proposal_reviewer_ui",
+    "body_agent_id": "proposal_reviewer_ui",
+    "body_role": "ui_designer",
+    "sha256": "5fe3273179a3ac4662107ada8c476b213405f5bbb6b2fad809ab949b445e2ac8",
+    "matches_assigned_reviewer": true
+  },
+  {
+    "case": "macos",
+    "run_id": "7b5a00a0-1da8-422c-93a9-ec213e7a908b",
+    "expected_agent_id": "proposal_reviewer_macos",
+    "body_agent_id": "proposal_reviewer_macos",
+    "body_role": "macos",
+    "sha256": "b79dff9ba535c48da9e5420cba12460ead3c075fc4605164780f03edc7bcc5b9",
+    "matches_assigned_reviewer": true
+  },
+  {
+    "case": "ops-config",
+    "run_id": "43a2705d-a8d4-4a47-89a5-79fa43d4f302",
+    "expected_agent_id": "proposal_reviewer_ui",
+    "body_agent_id": "proposal_reviewer_ui",
+    "body_role": "ui",
+    "sha256": "4027aec05f15a2c4a1fdf24adf60ce1bf30f743578b067905eee7ed2f7d2acf9",
+    "matches_assigned_reviewer": true
+  },
+  {
+    "case": "ux",
+    "run_id": "371885ea-a7a7-4d94-b4cc-859d4914c891",
+    "expected_agent_id": "proposal_reviewer_ux",
+    "body_agent_id": "proposal_reviewer_ux",
+    "body_role": "ux_designer",
+    "sha256": "700a0f8a93bd61633a4ec37593ab7d01b5f13f3460d994b310fa0717acd97c52",
+    "matches_assigned_reviewer": true
+  },
+  {
+    "case": "context7",
+    "run_id": "67566e3e-9de1-42a0-b683-54625797b916",
+    "expected_agent_id": "proposal_reviewer_ux",
+    "body_agent_id": "proposal_reviewer_ux",
+    "body_role": "ux_designer",
+    "sha256": "e80bff1bd1efff6a222b37a53b7089b9d8b9047274ca271b6d154c171459680b",
+    "matches_assigned_reviewer": true
+  }
+]

@@ -712,7 +712,7 @@ pub fn redact_event_details(
     // value set; values outside the set fail closed rather than passing through
     // as arbitrary identifier strings (which could carry high-entropy tokens).
     const PROVIDER_KIND_VOCAB: &[&str] = &[
-        "claude", "codex", "gemini", "auggie", "junie", "goose", "unknown",
+        "claude", "codex", "gemini", "antigravity", "auggie", "junie", "goose", "unknown",
     ];
     const REUSE_DISPOSITION_VOCAB: &[&str] = &["new", "reused", "reset", "invalidated", "unknown"];
     const RESET_REASON_VOCAB: &[&str] = &[
@@ -959,7 +959,7 @@ pub fn extract_typed_details(details_json: Option<&str>) -> Option<GqlSessionEve
         "claude", "gpt", "gemini", "codex", "llama", "mistral", "palm", "unknown",
     ];
     const PROVIDER_KIND_VOCAB: &[&str] = &[
-        "claude", "codex", "gemini", "auggie", "junie", "goose", "unknown",
+        "claude", "codex", "gemini", "antigravity", "auggie", "junie", "goose", "unknown",
     ];
     const REUSE_DISPOSITION_VOCAB: &[&str] = &["new", "reused", "reset", "invalidated", "unknown"];
     const RESET_REASON_VOCAB: &[&str] = &[

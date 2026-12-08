@@ -1,0 +1,12 @@
+{
+  "run_id": "c069565b-965b-4f21-bb87-028e1b647491",
+  "configured_cap": 0,
+  "unexpected_provider_launch": true,
+  "daemon_sha256": "436bb22ede491081a76197d599537f6921e4a723a0d4e39d4b2fe9338fa23d61",
+  "build": "c6af9087f",
+  "agent_execution_id": "1fe348ad-25fa-43cd-8256-c0d288aab54f",
+  "failure_kind": "missing_required_outputs",
+  "start_utc": "2026-12-07T18:51:58.000132Z",
+  "session_new_utc": "2026-12-07T18:52:17.657065Z",
+  "prompt_completed_utc": "2026-12-07T18:52:50.973756Z"
+}

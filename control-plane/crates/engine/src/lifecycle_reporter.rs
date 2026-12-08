@@ -47,6 +47,11 @@ impl LifecycleReporter {
         self.inner.lock().expect("lifecycle reporter lock").clone()
     }
 
+    /// Installation diagnostic for the authenticated lifecycle readback only.
+    pub fn antigravity_installation(&self) -> acp::adapters::antigravity::AntigravityInstallation {
+        acp::adapters::antigravity::AntigravityAdapter::installation()
+    }
+
     /// Transition to a new state, updating `last_state_change_at` and
     /// broadcasting the new snapshot. Validates the failure invariant
     /// (§4.1) before broadcast; emits a warning and still broadcasts if

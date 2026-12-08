@@ -34,7 +34,7 @@ flowchart TB
     end
 
     subgraph World["External world"]
-        Providers["AI providers\nClaude, Codex, Gemini, etc."]
+        Providers["AI providers\nClaude, Codex, Antigravity, Auggie, Junie"]
         LocalTools["Local tools\nXcode, Go, shell"]
         Repo["Project repo"]
         Release["Git remote / PR / release targets"]

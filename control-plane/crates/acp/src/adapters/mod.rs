@@ -1,7 +1,7 @@
+pub mod antigravity;
 pub mod auggie;
 pub mod claude;
 pub mod codex;
-pub mod gemini;
 pub mod junie;
 
 #[cfg(all(test, unix))]
@@ -139,6 +139,7 @@ pub struct AcpLaunchSpec {
     pub binary_path: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    removed_env: Vec<&'static str>,
     pub cleanup_paths: Vec<CleanupPathSpec>,
     pub current_dir_override: Option<PathBuf>,
     pub runtime_tool_path_preflight_json: Option<String>,
@@ -154,6 +155,7 @@ impl std::fmt::Debug for AcpLaunchSpec {
             .field("binary_path", &self.binary_path)
             .field("args", &self.args)
             .field("env", &self.env)
+            .field("removed_env", &self.removed_env)
             .field("cleanup_paths", &self.cleanup_paths)
             .field("current_dir_override", &self.current_dir_override)
             .field(
@@ -228,6 +230,7 @@ impl AcpLaunchSpec {
             binary_path,
             args: Vec::new(),
             env: vec![("PATH".to_string(), default_provider_path_value())],
+            removed_env: Vec::new(),
             cleanup_paths: Vec::new(),
             current_dir_override: None,
             runtime_tool_path_preflight_json: None,
@@ -247,6 +250,18 @@ impl AcpLaunchSpec {
         self.env = env;
         ensure_default_path_env(&mut self.env);
         self
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.binary_path);
+        command.args(&self.args).envs(self.env.iter().cloned());
+        for &name in &self.removed_env {
+            command.env_remove(name);
+        }
+        if let Some(cwd) = &self.current_dir_override {
+            command.current_dir(cwd);
+        }
+        command
     }
 
     pub fn with_provider_runtime_home(mut self, path: impl Into<PathBuf>) -> Self {
@@ -570,7 +585,14 @@ impl CapabilitySliceFingerprint {
         let ordered_launch_args_sha256 = sha256_json(&launch_spec.args);
         let mut env = capability_env(&launch_spec.env);
         env.sort();
-        let capability_env_sha256 = sha256_json(&env);
+        let capability_env_sha256 = if launch_spec.removed_env.is_empty() {
+            sha256_json(&env)
+        } else {
+            let mut removed = launch_spec.removed_env.clone();
+            removed.sort_unstable();
+            env.retain(|(name, _)| !removed.contains(&name.as_str()));
+            sha256_json(&(env, removed))
+        };
         let adapter_settings_sha256 = adapter_settings_fingerprint
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| sha256_json(&serde_json::json!({})));
@@ -639,6 +661,8 @@ pub struct ProbeKey {
     pub ordered_launch_args_sha256: String,
     pub capability_env_sha256: String,
     pub adapter_settings_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_dir: Option<PathBuf>,
 }
 
 impl ProbeKey {
@@ -657,6 +681,7 @@ impl ProbeKey {
             ordered_launch_args_sha256: fingerprint.ordered_launch_args_sha256,
             capability_env_sha256: fingerprint.capability_env_sha256,
             adapter_settings_sha256: fingerprint.adapter_settings_sha256,
+            current_dir: launch_spec.current_dir_override.clone(),
         }
     }
 }
@@ -758,6 +783,8 @@ pub struct AcpSessionNewSpec {
     pub exact_best_effort_config_options: Vec<(String, String)>,
     pub config_options: Vec<(String, String)>,
     pub required_config_options: Vec<(String, String)>,
+    pub required_config_options_are_exact: bool,
+    pub include_model_and_mode_in_session_new: bool,
     pub set_mode_after_session_new: bool,
     pub permission_grant_debounce: Duration,
 }
@@ -771,6 +798,8 @@ impl AcpSessionNewSpec {
             exact_best_effort_config_options: Vec::new(),
             config_options: Vec::new(),
             required_config_options: Vec::new(),
+            required_config_options_are_exact: false,
+            include_model_and_mode_in_session_new: true,
             set_mode_after_session_new: false,
             permission_grant_debounce: Duration::ZERO,
         }
@@ -784,6 +813,8 @@ impl AcpSessionNewSpec {
             exact_best_effort_config_options: config.exact_best_effort_config_options,
             config_options: config.config_options,
             required_config_options: config.required_config_options,
+            required_config_options_are_exact: config.required_config_options_are_exact,
+            include_model_and_mode_in_session_new: config.include_model_and_mode_in_session_new,
             set_mode_after_session_new: config.set_mode_after_session_new,
             permission_grant_debounce: config.permission_grant_debounce,
         }
@@ -797,6 +828,8 @@ impl AcpSessionNewSpec {
             exact_best_effort_config_options: self.exact_best_effort_config_options.clone(),
             config_options: self.config_options.clone(),
             required_config_options: self.required_config_options.clone(),
+            required_config_options_are_exact: self.required_config_options_are_exact,
+            include_model_and_mode_in_session_new: self.include_model_and_mode_in_session_new,
             set_mode_after_session_new: self.set_mode_after_session_new,
             permission_grant_debounce: self.permission_grant_debounce,
         }
@@ -913,7 +946,7 @@ pub trait AcpAdapter: Send + Sync {
     }
 
     fn capability_probe_timeout(&self) -> Duration {
-        crate::transport::handshake_timeout_for_provider(self.provider_name())
+        crate::transport::HANDSHAKE_TIMEOUT
     }
 
     async fn probe_capabilities_from_launch_spec(
@@ -921,10 +954,8 @@ pub trait AcpAdapter: Send + Sync {
         launch_spec: &AcpLaunchSpec,
     ) -> Result<ProviderCapabilities> {
         launch_spec.verify_capability_fingerprint()?;
-        let mut command = Command::new(&launch_spec.binary_path);
+        let mut command = launch_spec.command();
         command
-            .args(&launch_spec.args)
-            .envs(launch_spec.env.clone())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -1043,7 +1074,6 @@ pub trait AcpAdapter: Send + Sync {
         } else {
             req
         };
-        let mut command = Command::new(&launch_spec.binary_path);
         if !launch_spec.has_recorded_capability_fingerprint() {
             launch_spec.apply_chainworks_meta_root_env(req);
             launch_spec.apply_chainworks_rust_cache_env();
@@ -1063,9 +1093,8 @@ pub trait AcpAdapter: Send + Sync {
         };
         ensure_provider_execution_root(&execution_root)?;
         launch_spec.verify_capability_fingerprint()?;
+        let mut command = launch_spec.command();
         command
-            .args(&launch_spec.args)
-            .envs(launch_spec.env.drain(..))
             .current_dir(&execution_root)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1760,11 +1789,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_probe_timeout_uses_provider_specific_handshake_budget() {
-        assert_eq!(
-            ProbeTimeoutAdapter("gemini").capability_probe_timeout(),
-            Duration::from_secs(120)
-        );
+    fn capability_probe_timeout_uses_shared_handshake_budget() {
         assert_eq!(
             ProbeTimeoutAdapter("claude").capability_probe_timeout(),
             Duration::from_secs(90)
@@ -1783,7 +1808,7 @@ mod tests {
         assert!(provider_session_resurrection_supported_for_provider(Some(
             "claude_code"
         )));
-        for provider in ["codex", "gemini", "auggie", "junie", "unknown"] {
+        for provider in ["codex", "auggie", "junie", "unknown"] {
             assert!(
                 !provider_session_resurrection_supported_for_provider(Some(provider)),
                 "{provider} must fail closed until its ACP adapter exposes attach identity proof"
@@ -1819,11 +1844,11 @@ mod tests {
 
         let mut first_spec = AcpLaunchSpec::new(binary.to_string_lossy());
         first_spec.args.push("--acp".to_string());
-        let first_key = ProbeKey::from_launch_spec("gemini", None, &first_spec, None);
+        let first_key = ProbeKey::from_launch_spec("auggie", None, &first_spec, None);
 
         let mut second_spec = first_spec.clone();
         second_spec.args.push("--debug".to_string());
-        let second_key = ProbeKey::from_launch_spec("gemini", None, &second_spec, None);
+        let second_key = ProbeKey::from_launch_spec("auggie", None, &second_spec, None);
 
         let cache = ProviderCapabilityCache::default();
         cache.insert(
@@ -1856,6 +1881,21 @@ mod tests {
                 .contains("provider_launch_spec_capability_drift"),
             "unexpected error: {err:#}"
         );
+    }
+
+    #[test]
+    fn p111_capability_fingerprint_tracks_effective_environment_removals() {
+        let mut launch = AcpLaunchSpec::new("/usr/bin/true");
+        launch.env.push(("AGY_ADC_AUTH".into(), "true".into()));
+        let initial_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
+
+        launch.removed_env.push("AGY_ADC_AUTH");
+        let account_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
+        assert!(initial_key != account_key);
+
+        launch.env.retain(|(name, _)| name != "AGY_ADC_AUTH");
+        let same_account_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
+        assert!(same_account_key == account_key);
     }
 
     #[test]
@@ -2061,7 +2101,7 @@ mod tests {
             stage_id: "stage_meta".to_string(),
             attempt_number: 1,
             agent_id: "agent_meta".to_string(),
-            provider: "gemini".to_string(),
+            provider: "auggie".to_string(),
             model: None,
             effort: None,
             workspace_root: workspace_root.to_string_lossy().into_owned(),

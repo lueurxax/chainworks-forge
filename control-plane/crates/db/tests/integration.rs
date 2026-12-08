@@ -2434,3 +2434,48 @@ async fn test_approval_inbox_projection_parity_vs_canonical() {
         );
     }
 }
+
+#[tokio::test]
+async fn p111_run_cancellation_retires_pending_provider_work_before_capacity_is_freed() {
+    let pool = test_pool().await;
+    let cancelled_run = insert_p017_run(&pool).await;
+    let unrelated_run = insert_p017_run(&pool).await;
+    let now = Utc::now().to_rfc3339();
+    for (id, run, kind, status) in [
+        ("pending-invoke", cancelled_run, "invoke_agent", "pending"),
+        ("running-invoke", cancelled_run, "invoke_agent", "running"),
+        (
+            "completed-invoke",
+            cancelled_run,
+            "invoke_agent",
+            "completed",
+        ),
+        ("unrelated-invoke", unrelated_run, "invoke_agent", "pending"),
+        ("pending-control", cancelled_run, "advance_run", "pending"),
+    ] {
+        sqlx::query("INSERT INTO work_items (id,run_id,kind,status,payload_json,created_at,scheduled_at,attempt_count) VALUES (?,?,?,?, '{}',?,?,0)")
+            .bind(id).bind(run.to_string()).bind(kind).bind(status).bind(&now).bind(&now)
+            .execute(&pool).await.unwrap();
+    }
+    let mut tx = pool.begin().await.unwrap();
+    let changed =
+        db::repos::work_items::cancel_execution_work_by_run_tx(&mut tx, cancelled_run, Utc::now())
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(changed, 2);
+    for (id, expected) in [
+        ("pending-invoke", "cancelled"),
+        ("running-invoke", "cancelled"),
+        ("completed-invoke", "completed"),
+        ("unrelated-invoke", "pending"),
+        ("pending-control", "pending"),
+    ] {
+        let actual: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id = ?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(actual, expected, "{id}");
+    }
+}

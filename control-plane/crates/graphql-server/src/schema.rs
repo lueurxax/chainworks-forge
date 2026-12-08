@@ -4462,6 +4462,7 @@ fn p080_invalid_cursor_error(cursor_reason: &'static str) -> async_graphql::Erro
 /// the canonical snake-case serialization (matching `/health` wire
 /// format) without re-serializing the typed fields.
 #[derive(SimpleObject, Clone)]
+#[graphql(complex)]
 pub struct GqlDaemonStatus {
     pub state: GqlDaemonLifecycleState,
     pub schema_version: i32,
@@ -4482,6 +4483,25 @@ pub struct GqlDaemonStatus {
     /// degraded?, failure?}`). Kept for clients that prefer the
     /// snake-case wire shape identical to `/health`.
     pub json: String,
+}
+
+#[derive(SimpleObject)]
+struct GqlAntigravityInstallation {
+    path: Option<String>,
+    available: bool,
+}
+
+#[ComplexObject]
+impl GqlDaemonStatus {
+    /// Executable selected in the daemon environment. Kept out of public probe JSON.
+    async fn antigravity_installation(&self, ctx: &Context<'_>) -> Result<GqlAntigravityInstallation> {
+        let reporter = ctx.data::<LifecycleReporter>()?;
+        let installation = reporter.antigravity_installation();
+        Ok(GqlAntigravityInstallation {
+            path: installation.path,
+            available: installation.available,
+        })
+    }
 }
 
 /// GraphQL mirror of [`domain::lifecycle::DaemonLifecycleState`]. Names
@@ -9222,7 +9242,7 @@ mod tests {
         let earlier_started = started - chrono::Duration::seconds(30);
         let zeta = make_agent_execution(stage_id, "zeta_writer", "claude", started);
         let alpha = make_agent_execution(stage_id, "alpha_writer", "codex", started);
-        let beta = make_agent_execution(stage_id, "beta_writer", "gemini", earlier_started);
+        let beta = make_agent_execution(stage_id, "beta_writer", "auggie", earlier_started);
         db::repos::agent_executions::insert(&pool, &zeta)
             .await
             .unwrap();
@@ -9249,7 +9269,7 @@ mod tests {
         insert_runtime_receipt(
             &pool,
             beta.id.to_string(),
-            "gemini",
+            "auggie",
             3,
             last_event_at_ms - 10_000,
         )
@@ -10783,6 +10803,118 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p079_repair_readback_preserves_historical_families() {
+        let pool = test_pool().await;
+        let idea_id = IdeaId::new();
+        let run_id = RunId::new();
+        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
+        let started_at = Utc::now();
+        let mut run = make_run(run_id, idea_id);
+        run.status = domain::run::RunStatus::Completed;
+        run.completed_at = Some(started_at);
+        runs::insert(&pool, &run).await.unwrap();
+        let mut stage =
+            make_stage_execution(run_id, "repair_readback", "Repair readback", started_at);
+        stage.status = domain::stage::StageStatus::Completed;
+        stage.completed_at = Some(started_at);
+        stages::insert(&pool, &stage).await.unwrap();
+
+        let cases = [
+            ("historical", "gemini", "gemini", "UNKNOWN", "UNKNOWN"),
+            ("test-fixture", "fixture", "fixture", "FIXTURE", "FIXTURE"),
+            ("distinct-families", "codex", "junie", "CODEX", "JUNIE"),
+            (
+                "antigravity",
+                "antigravity",
+                "antigravity",
+                "ANTIGRAVITY",
+                "ANTIGRAVITY",
+            ),
+        ];
+        for (role, provider, adapter, _, _) in cases {
+            let mut execution = make_agent_execution(stage.id, role, provider, started_at);
+            execution.status = domain::agent::AgentStatus::Completed;
+            execution.completed_at = Some(started_at);
+            db::repos::agent_executions::insert(&pool, &execution)
+                .await
+                .unwrap();
+            sqlx::query(
+                r#"
+                INSERT INTO output_contract_repair_events (
+                    repair_attempt_id, run_id, stage_execution_id, agent_execution_id,
+                    session_generation_id, role, provider_family, adapter_family,
+                    required_output_mode, initial_failure_class, status, presentation_category,
+                    final_output_settlement, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'session', ?, ?, ?, 'strict_structured',
+                          'missing_required_outputs', 'recovered', 'recovered',
+                          'valid_outputs_from_repair', ?, ?)
+                "#,
+            )
+            .bind(format!("repair-{role}"))
+            .bind(run_id.to_string())
+            .bind(stage.id.to_string())
+            .bind(execution.id.to_string())
+            .bind(role)
+            .bind(provider)
+            .bind(adapter)
+            .bind(started_at.to_rfc3339())
+            .bind(started_at.to_rfc3339())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        projections::rebuild_all_for_run(&pool, run_id)
+            .await
+            .unwrap();
+
+        let schema = build_schema(
+            pool.clone(),
+            make_command_handler(pool.clone()),
+            event_bus::new_bus(64),
+            auth::PrincipalTable::test_fixture(),
+            test_reporter(),
+        );
+        let response = schema
+            .execute(
+                Request::new(format!(
+                    r#"
+                    query {{
+                      stages(runId: "{run_id}") {{
+                        executions {{
+                          outputContractRepair {{
+                            role
+                            providerFamily
+                            provider_family: providerFamilyRaw
+                            adapterFamily
+                            adapter_family: adapterFamilyRaw
+                          }}
+                        }}
+                      }}
+                    }}
+                    "#
+                ))
+                .data(test_principal()),
+            )
+            .await;
+
+        assert!(response.errors.is_empty(), "query failed: {response:?}");
+        let json = response.data.into_json().unwrap();
+        let executions = json["stages"][0]["executions"].as_array().unwrap();
+        for (role, provider, adapter, classified_provider, classified_adapter) in cases {
+            let repair = executions
+                .iter()
+                .map(|execution| &execution["outputContractRepair"])
+                .find(|repair| repair["role"] == role)
+                .expect("repair evidence for role");
+            assert_eq!(repair["providerFamily"], classified_provider);
+            assert_eq!(repair["adapterFamily"], classified_adapter);
+            assert_eq!(repair["provider_family"], provider);
+            assert_eq!(repair["adapter_family"], adapter);
+        }
+    }
+
+    #[tokio::test]
     async fn execution_mcp_truth_contract_tests() {
         let pool = p043_test_pool().await;
         let idea_id = IdeaId::new();
@@ -11279,6 +11411,7 @@ mod tests {
         "claude_acp",
         "claude_agent",
         "claude_agent_acp",
+        // Historical provider identifiers must remain opaque in timeline readback.
         "gemini",
         "gemini_acp",
         "gemini_cli",
@@ -16273,6 +16406,49 @@ mod tests {
             false
         );
         assert_eq!(parsed["xcode_broker_health"]["stale_lease_count"], 1);
+    }
+
+    #[test]
+    fn p111_daemon_installation_reads_its_own_override() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let executable = root.join("daemon-agy");
+        fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "schema::tests::p111_daemon_installation_fixture", "--ignored"])
+            .current_dir(&root)
+            .env("CHAINWORKS_ANTIGRAVITY_ACP_BINARY", "./daemon-agy")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[tokio::test]
+    #[ignore = "fixture entry point dispatched with its own daemon environment"]
+    async fn p111_daemon_installation_fixture() {
+        let schema = Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
+            .data(auth::PrincipalTable::test_fixture())
+            .data(test_reporter())
+            .finish();
+        let query = "{ daemonStatus { json antigravityInstallation { path available } } }";
+        let denied = schema.execute(Request::new(query).data(observer_principal())).await;
+        assert!(denied.errors.iter().any(|error| error.message.contains("forbidden")), "{denied:?}");
+
+        let path = std::env::current_dir().unwrap().join("daemon-agy");
+        for (permissions, available) in [(0o700, true), (0o600, false)] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(permissions)).unwrap();
+            let response = schema.execute(Request::new(query).data(operator_principal())).await;
+            assert!(response.errors.is_empty(), "{response:?}");
+            let json = response.data.into_json().unwrap();
+            assert_eq!(json["daemonStatus"]["antigravityInstallation"], serde_json::json!({
+                "path": path,
+                "available": available,
+            }));
+            assert!(!json["daemonStatus"]["json"].as_str().unwrap().contains("daemon-agy"));
+        }
     }
 
     #[tokio::test]

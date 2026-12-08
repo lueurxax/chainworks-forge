@@ -96,7 +96,7 @@ Command:
 
 ### `build`
 
-Compile-only gate.
+Compile-only gate. It defaults to Debug and accepts `./scripts/test-gate.sh build Release` for packaging builds.
 
 Scope:
 
@@ -2359,6 +2359,19 @@ Important:
 - required evidence write failures must surface as `completion_receipt_partial_write` / `storage_write_failed`, not clean missing fields
 - partial-write startup recovery is enabled by default and bounded by the P088 directory-entry scan limit
 
+### `p111-settings` and `p111-swift`
+
+The retained identifiers are historical gate names. `p111-catalog` checks default catalog admission, every replacement binding and terminal escalation tier order without starting providers. Provider setup tests use daemon-owned installation readback; they do not prove live account expiry or effective model state.
+
+Run `p111-settings` for provider settings schema migration. The tests cover local files and imported packages, retained preferences and secrets, startup before daemon registration, saved-copy recovery, and failure preserving the original data while keeping the operator shell available. `p111-swift` runs those tests together with the P079 Swift repair readback suite, including preservation of raw historical provider and adapter identities.
+
+```bash
+./scripts/test-gate.sh p111-settings
+./scripts/test-gate.sh p111-swift
+```
+
+Both gates run local Swift tests using Xcode. Provider CLIs and accounts are unnecessary.
+
 ### `proposal-089|p089`
 
 Retained historical alias for the Junie structured-output capability and ACP
@@ -2924,3 +2937,17 @@ Important:
 
 - fails closed while the fixture contains a `placeholder` key, has `rollout_contract_status` other than `pass`, or omits any required operator field
 - distinct from `p086-continuation-preflight` and `p086-continuation-readback` — operator-report coverage is its own `rollout_contract_v1` decision surface
+
+### `p111-ownership` and `p111-ui`
+
+`p111-ownership` exercises production dynamic reviewer selection and artifact settlement with two selected reviewers and a local ACP child. Its seven cases cover the sibling's own output name, the sibling's bytes at the UX path and in a UX envelope, incomplete foreign output, sibling output missing `agent_id`, unchanged pre-prompt UX bytes, and the current UX output. It requires exactly one pass for `p111_selected_reviewers_settle_only_their_current_declared_output` with zero failures and zero ignored. The test allocates its own 8 MiB thread stack for both managed Cargo and the gate.
+
+`p111-ui` is remote-only and requires exactly two passing tests with zero failures, skips, or expected failures. It opens a captured, sanitized historical repair through the production Swift GraphQL reader and inspector, checks unrelated completed history, and observes Antigravity installation diagnostics and the nonblocking protected-settings startup warning. Provision an isolated matched `MODE=test` daemon with a fresh migrated DB, then seed `scripts/tests/fixtures/p111-historical-repair.sql`. Keep its temporary support root and DB separate from the packaged installation. The installation-health executable is a marker and this gate makes no provider calls.
+
+Stage readable version-1 provider settings in a private directory under the GUI user's `getconf DARWIN_USER_TEMP_DIR`. Set the directory mode to `0500` and the file mode to `0600` so migration can read the legacy data and the atomic replacement fails. Give `TEST_RUNNER_CHAINWORKS_P111_UI_FIXTURE_PATH` the absolute path of a mode-0600 JSON descriptor containing `port`, `operatorToken`, `antigravityPath`, and `protectedSettingsPath`. Use a disposable operator principal, a loopback port, and absolute executable and settings paths. The Debug app reads the fixture descriptor by path and checks the settings path against its own temporary directory. After the run, compare the protected settings bytes, stop the owned daemon, remove its credentials and fixture, and retain sanitized receipts and screenshots.
+
+```bash
+./scripts/test-gate.sh p111-ownership
+# On test@SMacBook.local, with the isolated fixture prepared:
+./scripts/test-gate.sh p111-ui
+```

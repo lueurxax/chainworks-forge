@@ -1342,7 +1342,14 @@ fn p079_bounded_label(value: &str, allowed: &[&str]) -> String {
 pub fn record_p079_output_repair_attempt(provider_family: &str, initial_failure_class: &str) {
     let provider = p079_bounded_label(
         provider_family,
-        &["codex", "claude", "gemini", "junie", "auggie", "fixture"],
+        &[
+            "codex",
+            "claude",
+            "junie",
+            "auggie",
+            "fixture",
+            "antigravity",
+        ],
     );
     let failure_class = p079_bounded_label(
         initial_failure_class,
@@ -1853,7 +1860,7 @@ const FAILURE_REASON_DOMAIN: &[&str] = &[
 
 // Provider names from the allowlisted ACP provider registry.
 // Per metric_labels_contract_v1.bounded_label_domains.provider — "claude" not "claude_code".
-const PROVIDER_DOMAIN: &[&str] = &["codex", "claude", "gemini", "auggie", "junie"];
+const PROVIDER_DOMAIN: &[&str] = &["codex", "claude", "auggie", "junie", "antigravity"];
 
 // Provider session lifecycle states — must match provider_sessions.lifecycle_state CHECK values.
 // Per metric_labels_contract_v1.bounded_label_domains.lifecycle_state.

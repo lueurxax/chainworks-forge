@@ -14,7 +14,6 @@ It describes the current fixture-backed live runtime contract, the app surfaces 
 Current repo-backed ACP families in this slice are:
 
 - `claude_agent_acp`
-- `gemini_cli_acp`
 
 ## Related Docs
 

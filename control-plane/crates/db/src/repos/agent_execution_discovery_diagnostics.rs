@@ -2,7 +2,9 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 
-use domain::discovery::{AgentExecutionDiscoveryDiagnostics, DiscoveryDiagnosticsV1};
+use domain::discovery::{
+    AgentExecutionDiscoveryDiagnostics, DiscoveryDiagnosticsV1, ExpectedOutputRole,
+};
 use domain::ids::{AgentExecutionId, RunId};
 
 #[derive(Clone, Debug)]
@@ -197,6 +199,21 @@ async fn readback_for_diagnostics(
         .iter()
         .filter(|decision| decision.is_accepted())
         .count();
+    let valid_output_settlement = matches!(
+        runtime_output_settlement.as_deref(),
+        Some(
+            "valid_outputs_from_completed_execution"
+                | "valid_outputs_from_failed_execution"
+                | "valid_outputs_from_repair"
+        )
+    );
+    let missing_generation_truth = matching_active_artifact_generation_count == 0
+        && accepted_decision_count > 0
+        && (runtime_valid_required_outputs || valid_output_settlement)
+        && !(runtime_valid_required_outputs
+            && valid_output_settlement
+            && has_owned_proposal_review_artifact(pool, &diagnostics).await?);
+
     let mut reconciliation_warnings = Vec::new();
     if !runtime_facts_present {
         reconciliation_warnings.push(
@@ -210,21 +227,13 @@ async fn readback_for_diagnostics(
                 .to_string(),
         );
     }
-    if accepted_decision_count > 0
-        && runtime_valid_required_outputs
-        && matching_active_artifact_generation_count == 0
-    {
+    if missing_generation_truth && runtime_valid_required_outputs {
         reconciliation_warnings.push(
             "reconciliation_pending: runtime facts mark required outputs valid without matching active artifact generation truth"
                 .to_string(),
         );
     }
-    if matches!(
-        runtime_output_settlement.as_deref(),
-        Some("valid_outputs_from_completed_execution" | "valid_outputs_from_failed_execution")
-    ) && matching_active_artifact_generation_count == 0
-        && accepted_decision_count > 0
-    {
+    if missing_generation_truth && valid_output_settlement {
         reconciliation_warnings.push(
             "reconciliation_pending: valid output settlement has no matching active artifact generation truth"
                 .to_string(),
@@ -241,6 +250,71 @@ async fn readback_for_diagnostics(
         runtime_facts_present,
         matching_active_artifact_generation_count,
     })
+}
+
+// Individual reviews share a contract ID and can settle in parallel. Each
+// published review is tied to its source execution and closed generation.
+async fn has_owned_proposal_review_artifact(
+    pool: &SqlitePool,
+    diagnostics: &AgentExecutionDiscoveryDiagnostics,
+) -> Result<bool> {
+    let [decision] = diagnostics.payload.decisions.as_slice() else {
+        return Ok(false);
+    };
+    let [baseline] = diagnostics.payload.pre_prompt_expected_outputs.as_slice() else {
+        return Ok(false);
+    };
+    let Some(digest) = decision
+        .accepted_bytes_sha256
+        .as_deref()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+    else {
+        return Ok(false);
+    };
+    if !decision.is_accepted()
+        || decision.output_role != ExpectedOutputRole::Machine
+        || baseline.agent_execution_id != diagnostics.agent_execution_id
+        || baseline.output_name != decision.output_name
+        || baseline.target_path != decision.target_path
+    {
+        return Ok(false);
+    }
+
+    let owned_artifact: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM artifacts artifact
+               JOIN agent_executions execution
+                 ON execution.id = artifact.agent_execution_id
+                AND execution.agent_id = artifact.agent_id
+                AND execution.stage_execution_id = ?4
+                AND execution.session_generation_id = ?5
+               JOIN stage_executions stage
+                 ON stage.id = execution.stage_execution_id
+                AND stage.run_id = artifact.run_id
+                AND stage.stage_id = artifact.stage_id
+               JOIN artifact_source_generation_claims claim
+                 ON claim.run_id = artifact.run_id
+                AND claim.owner_kind = 'stage_execution'
+                AND claim.owner_id = execution.owner_id
+                AND claim.stage_execution_id = stage.id
+                AND claim.agent_execution_id = execution.id
+                AND claim.current_session_generation_id = execution.session_generation_id
+                AND claim.claim_state = 'closed'
+               WHERE artifact.agent_execution_id = ?1
+                 AND artifact.contract_id = 'proposal_review_v1'
+                 AND artifact.file_path = ?2
+                 AND artifact.checksum_sha256 = ?3
+           )"#,
+    )
+    .bind(&diagnostics.agent_execution_id)
+    .bind(&decision.target_path)
+    .bind(digest)
+    .bind(&baseline.stage_execution_id)
+    .bind(&baseline.session_generation_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(owned_artifact)
 }
 
 fn parse_discovery_diagnostics_row(

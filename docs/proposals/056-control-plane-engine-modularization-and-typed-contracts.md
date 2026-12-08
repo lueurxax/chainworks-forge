@@ -94,7 +94,7 @@ Every place that enqueues an `InvokeAgent` hand-builds the JSON with `serde_json
 
 ### 4.3 ACP session-new + adapter drift
 
-`acp::transport::build_session_new_params` builds the `session/new` wire message with `serde_json::json!({ … })`. Each adapter (`claude.rs`, `codex.rs`, `gemini.rs`, `auggie.rs`, `junie.rs`) adds its own defaults through `config_options: Vec<Value>` and an ad-hoc `extra: Option<Value>`. Adding a sixth adapter today involves copying an existing file and adjusting ~12 hand-written keys. A typed `AcpAdapterConfig` with `#[derive(Default)]` per adapter would make the configuration surface uniform and auto-completable.
+`acp::transport::build_session_new_params` builds the `session/new` wire message with `serde_json::json!({ … })`. Each adapter (`claude.rs`, `codex.rs`, `auggie.rs`, `junie.rs`) adds its own defaults through `config_options: Vec<Value>` and an ad-hoc `extra: Option<Value>`. Adding an adapter today involves copying an existing file and adjusting ~12 hand-written keys. A typed `AcpAdapterConfig` with `#[derive(Default)]` per adapter would make the configuration surface uniform and auto-completable.
 
 ### 4.4 schema.rs monolith
 
@@ -210,7 +210,6 @@ pub struct AcpAdapterConfig {
 impl AcpAdapterConfig {
     pub fn claude() -> Self { … }
     pub fn codex() -> Self { … }
-    pub fn gemini_cli() -> Self { … }
     pub fn auggie() -> Self { … }
     pub fn junie() -> Self { … }
 }

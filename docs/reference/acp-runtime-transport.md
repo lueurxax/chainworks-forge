@@ -215,7 +215,6 @@ Current repo-backed runtime profiles are:
 | Runtime profile | Adapter family | Capability class | Transport kind | MCP realization |
 |---|---|---|---|---|
 | `claude_agent_acp` | `claude_agent_acp` | `operator_grade` | `acp_stdio` | `acp_native` |
-| `gemini_cli_acp` | `gemini_cli_acp` | `control_capable` | `acp_stdio` | `acp_native` |
 | `codex_acp` | `codex_acp` | `operator_grade` | `acp_stdio` | `acp_native` |
 | `auggie_cli_acp` | `auggie_cli_acp` | `control_capable` | `acp_stdio` | `acp_native` |
 | `junie_cli_acp` | `junie_cli_acp` | `control_capable` | `acp_stdio` | `acp_native` |
@@ -239,8 +238,8 @@ This keeps runtime selection attached to the same binding lane that already owns
 In the current catalog:
 
 - Claude-backed operator and writer profiles bind to `claude_agent_acp`
-- Gemini review profiles bind to `gemini_cli_acp`
 - Codex-backed implementation and authoring profiles bind to `codex_acp`
+- Antigravity review, docs, pre-push, builder, and ops profiles bind to `antigravity_cli_acp`
 - Auggie and Junie remain ACP-only families where configured
 
 The current resolver path is:
@@ -258,18 +257,37 @@ backend_profile
 ### ACP-native adapters
 
 The Rust control plane owns live ACP subprocess execution. Provider adapters
-are normalized into canonical provider families (`claude`, `gemini`, `codex`,
-`auggie`, `junie`) for consistent capacity management and backpressure:
+are normalized into canonical provider families (`claude`, `codex`,
+`auggie`, `junie`, `antigravity`) for consistent capacity management and backpressure:
 
 - `ClaudeAgentAdapter` (canonical: `claude`)
-- `GeminiCliAdapter` (canonical: `gemini`)
 - `CodexAdapter` (canonical: `codex`)
 - `AuggieAdapter` (canonical: `auggie`)
 - `JunieAdapter` (canonical: `junie`)
+- `AntigravityAdapter` (canonical: `antigravity`)
 
 Shared ACP plumbing lives in `control-plane/crates/acp/src/transport.rs`.
 Junie must be launched in explicit ACP mode with `--acp true`; plain `junie`
 does not enter the JSON-RPC ACP handshake.
+
+### Antigravity account and launch
+
+Catalog provider `antigravity_acp` selects runtime profile `antigravity_cli_acp`: `control_capable`, `acp_stdio`, `acp_native`, with streaming and tools required. The daemon resolves `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` or `agy` before changing to the execution root. Bare names select the first executable regular file in inherited PATH, user local/Cargo bin directories, then standard directories. Explicit paths resolve directly. Health, fingerprinting, HTTP capability probing and launch use the same absolute selection.
+
+The daemon user's interactive setup is `agy acp --login`. Runtime launches use `agy acp` in the assigned execution
+root and pass the resolved metadata directory using `--add-dir` when it lies
+outside that root. HTTP MCP uses `--process-per-session`. The Xcode broker
+checks that the same launch specification advertises HTTP before acquiring a lease.
+
+The adapter uses the daemon user's normal account state. It reads
+`~/.gemini/antigravity-cli/settings.json`. It rejects `modelProvider: gemini`
+and requires `useG1Credits` to be absent or false. It removes `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and
+`AGY_ADC_AUTH` from the process environment. The operator signs in with the
+approved subscription. The adapter sends the configured model and
+`thought_level` in that order after `session/new`. A rejection fails the
+assignment before the prompt. Active Antigravity executions share a
+family cap of four by default, configurable via
+`CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_ANTIGRAVITY`.
 
 ### Bounded Tool Output And Safe Search
 
@@ -399,7 +417,7 @@ Broad filesystem discovery is not part of the pre-`initialize` path. Instead of 
 
 `DefaultRuntimeTransportFactory` is app-local only. It accepts fixture transport
 injection for tests and fails closed for non-empty live adapter families such as
-`claude_agent_acp`, `gemini_cli_acp`, `codex_acp`, `auggie_cli_acp`, and
+`claude_agent_acp`, `codex_acp`, `auggie_cli_acp`, and
 `junie_cli_acp`.
 
 ## Persisted runtime truth
@@ -455,7 +473,7 @@ The implemented ACP baseline currently guarantees:
 2. runtime profile choice is frozen into run-start binding truth,
 3. operator/report/recovery surfaces read persisted Forge truth rather than adapter-local heuristics,
 4. unknown adapter families fail closed,
-5. repo-owned catalog data can target Claude, Gemini, Codex, Auggie, and Junie ACP families,
+5. repo-owned catalog data can target Claude, Codex, Auggie, Junie, and Antigravity ACP families,
 6. Junie has a retained structured-output canary gate that validates native structured-output capability and the ACP `code_writer` settlement/materialization handoff on current proof-critical files.
 7. Junie `code_writer` preflight rows do not consume provider capacity until the post-preflight launch lease is persisted.
 
@@ -469,7 +487,6 @@ The implemented ACP baseline currently guarantees:
 - `control-plane/crates/acp/src/manager.rs`
 - `control-plane/crates/acp/src/transport.rs`
 - `control-plane/crates/acp/src/adapters/claude.rs`
-- `control-plane/crates/acp/src/adapters/gemini.rs`
 - `control-plane/crates/acp/src/adapters/codex.rs`
 - `control-plane/crates/acp/src/adapters/auggie.rs`
 - `control-plane/crates/acp/src/adapters/junie.rs`

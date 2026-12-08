@@ -294,7 +294,7 @@ The workflow compiler at `crates/workflow/src/compiler.rs` transforms a workflow
 
 Each agent reference is resolved against backend profiles in the catalog to produce a `ResolvedAgent` with provider, model, effort, and system prompt. Unknown agent references — a state `owner` or a task `agent` that does not appear in the catalog — fail the compile rather than resolving to a placeholder binding, so a typo or stale reference cannot silently bypass catalog-defined provider, permission, and output-contract settings.
 
-Provider names are normalized: `claude_acp` becomes `claude`, `codex_acp` becomes `codex`, `gemini_cli_acp` becomes `gemini`.
+Provider names are normalized: `claude_acp` becomes `claude`, `codex_acp` becomes `codex`.
 
 ### State machine
 
@@ -388,11 +388,11 @@ Legacy recursive broad discovery is post-prompt only, disabled by default, and r
 
 Each provider adapter specifies an `AcpSessionConfig` with:
 
-| Field | Claude | Codex | Gemini / Auggie / Junie |
-|---|---|---|---|
-| `model` | `"default"` | `"o4-mini"` | varies |
-| `mode` | `"bypassPermissions"` | `"full-access"` | `"bypassPermissions"` |
-| `extra` | `_meta.claudeCode.options` | `None` | `None` |
+| Field | Claude | Codex | Auggie / Junie | Antigravity |
+|---|---|---|---|---|
+| `model` | `"default"` | `"o4-mini"` | varies | Configured through the ACP `model` option |
+| `mode` | `"bypassPermissions"` | `"full-access"` | `"bypassPermissions"` | CLI default |
+| `extra` | `_meta.claudeCode.options` | `None` | `None` | `None` |
 
 ### Registered adapters
 
@@ -402,7 +402,7 @@ The `AcpRuntimeManager` (`crates/acp/src/manager.rs`) pre-registers five adapter
 |---|---|---|
 | `ClaudeAgentAdapter` | `claude` | `CHAINWORKS_CLAUDE_ACP_BINARY` |
 | `CodexAdapter` | `codex` | `CHAINWORKS_CODEX_ACP_BINARY` |
-| `GeminiCliAdapter` | `gemini` | `CHAINWORKS_GEMINI_ACP_BINARY` |
+| `AntigravityAdapter` | `antigravity` | `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` |
 | `AuggieAdapter` | `auggie` | `CHAINWORKS_AUGGIE_ACP_BINARY` |
 | `JunieAdapter` | `junie` | `CHAINWORKS_JUNIE_ACP_BINARY` |
 
@@ -425,7 +425,7 @@ the canonical `junie` provider cap.
 
 ### Timeouts
 
-- Handshake: 90 seconds by default; 120 seconds for Gemini
+- Handshake: 90 seconds
 - Idle (no message): 300 seconds (reset on every received line)
 - Shutdown wait: 5 seconds
 
@@ -473,8 +473,8 @@ work rather than by adding external infrastructure:
 - 10 active runs are allowed only when executor backpressure keeps active agent executions bounded.
 - Active run count is not active agent execution count; surplus agent work remains queued.
 - Active execution target: 20 total.
-- Default provider caps: Gemini 4, Codex 10, Claude 8, Auggie 1, Junie 1.
-- Provider aliases are normalized to canonical families: `claude`, `gemini`, `codex`, `auggie`, `junie`.
+- Default provider caps are Codex 10, Claude 8, Antigravity 4, Auggie 1, and Junie 1.
+- Provider aliases are normalized to canonical families `claude`, `codex`, `antigravity`, `auggie`, and `junie`.
 - Capacity pressure leaves work pending/backpressured; capacity alone must not mark work failed.
 - Capacity state is durable, visible to operators, and supports backpressure alerts via GraphQL subscriptions and MCP notifications.
 
@@ -788,11 +788,13 @@ Each startup repair pass writes `p091_orphan_repair_passes` with mode, kill-swit
 
 ## Capacity-aware Scheduling
 
+The daemon loads capacity overrides once at startup and supplies one configuration to queue admission, execution, command handling and host interruption. `CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_ANTIGRAVITY=0` queues Antigravity work without dispatch; its default is four. Global and per-Run limits continue to apply.
+
 The executor uses a capacity-aware claim/start gate for `InvokeAgent`: it checks global,
 provider, and per-run active execution caps before mutating ownership, and leaves
 capacity-blocked work pending.
 
-- **Default Caps**: Global 20, per-run 4, Claude 8, Gemini 4, Codex 10, Auggie 1, Junie 1.
+- **Default caps** are 20 globally and 4 per Run. Provider caps are Claude 8, Codex 10, Antigravity 4, Auggie 1, and Junie 1.
 - **Junie Preflight Boundary**: Junie `code_writer` rows with
   `runtime_preflight_provider_launched=false` do not consume provider capacity;
   the ACP provider launch gate persists launch state after preflight and before
@@ -870,14 +872,14 @@ The service returns a `RecoverySummary` with counts of inspected runs, repaired 
 | `MODE` | `daemon` | `daemon` for HTTP server, `mcp` for stdio MCP server |
 | `CHAINWORKS_INVOKE_AGENT_GLOBAL_CAP` | `20` | Global active agent execution cap |
 | `CHAINWORKS_INVOKE_AGENT_PER_RUN_CAP` | `4` | Per-run active agent execution cap |
-| `CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_{PROVIDER}` | varies | Provider-specific active execution caps (e.g. `_CLAUDE`, `_GEMINI`, `_CODEX`) |
+| `CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_{PROVIDER}` | varies | Provider-specific active execution caps (e.g. `_CLAUDE`, `_CODEX`) |
 | `CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE` | `disabled` | `disabled\|hidden_readback\|operator_visible` for the read-only temporary artifact inventory. `disabled` scans nothing. Root-discovery and diagnostic-allowlist overrides (`CHAINWORKS_TEMP_ARTIFACT_*`) are documented in [managed-temporary-artifact-inventory.md](managed-temporary-artifact-inventory.md#33-scan-root-discovery) |
 
 Provider binary paths (required when executing agents):
 
 - `CHAINWORKS_CLAUDE_ACP_BINARY` -- path to Claude Agent ACP binary
 - `CHAINWORKS_CODEX_ACP_BINARY` -- path to Codex ACP binary
-- `CHAINWORKS_GEMINI_ACP_BINARY` -- path to Gemini CLI ACP binary
+- `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` overrides the Antigravity executable. The default is `agy`.
 - `CHAINWORKS_AUGGIE_ACP_BINARY` -- path to Auggie ACP binary
 - `CHAINWORKS_JUNIE_ACP_BINARY` -- path to Junie ACP binary
 

@@ -197,7 +197,7 @@ pub struct CompiledSystemTask {
 pub struct ResolvedAgent {
     pub agent_id: String,
     pub backend_profile_id: Option<String>,
-    /// Bare ACP provider name: "claude", "codex", "gemini", "auggie", "junie".
+    /// Bare ACP provider name: "claude", "codex", "auggie", "junie".
     pub provider: String,
     pub model: Option<String>,
     /// Effort level from backend_profile (e.g. "high", "medium", "low").

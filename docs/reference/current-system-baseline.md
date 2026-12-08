@@ -50,7 +50,7 @@ At the current baseline, the product includes:
   fallback. Packaged consent and production cutover are separate live evidence,
 - per-agent MCP policy resolution with persisted requested/predicted/actual/denied truth,
 - canonical execution-truth, recovery, and report-read behavior for settled attempts,
-- provider settings, diagnostics, and frozen provider bindings,
+- [provider settings and diagnostics](provider-platform.md), [current catalog and frozen provider bindings](provider-binding-truth.md),
 - an operator shell with consolidated Runs, Ideas, Definitions, and Settings surfaces; run progress, recovery, comparison, artifact inspection, and approvals,
 - [stage-grouped parallel agent Timeline lanes](macos-operator-navigation.md#timeline) with immutable attempt identity, honest quiet/stream-loss cues, execution-bound escalation and artifacts, and inspection/focus-protected live follow,
 - segmented run surfaces with deterministic pane routing, a focused timeline inspector, and shared hierarchical artifact browsing,
@@ -176,10 +176,10 @@ operator control off MCP.
 The current MVP provider families are:
 
 1. `claude`
-2. `gemini`
-3. `codex`
-4. `auggie`
-5. `junie`
+2. `codex`
+3. `auggie`
+4. `junie`
+5. `antigravity`
 
 That provider set is baseline truth across settings, run start, binding freeze, diagnostics, and sign-off.
 

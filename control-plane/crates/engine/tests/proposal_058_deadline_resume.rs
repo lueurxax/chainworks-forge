@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 const LEDGER_ID: &str = "ledger-p058-deadline-resume";
 const POLICY_ID: &str = "proposal-writer-escalation";
-const CURRENT_TIER_ID: &str = "gemini_reasoning_fallback";
+const CURRENT_TIER_ID: &str = "codex_reasoning_fallback";
 
 struct Fixture {
     pool: sqlx::SqlitePool,
@@ -84,9 +84,9 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
                 "effort": "high",
                 "max_turns": 12
             },
-            "gemini_reasoning": {
-                "provider": "gemini_acp",
-                "model": "gemini-3.1-pro-preview",
+            "codex_reasoning": {
+                "provider": "codex_acp",
+                "model": "gpt-6-sol",
                 "effort": "high",
                 "max_turns": 16
             },
@@ -128,7 +128,7 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
                 {
                     "tier_id": CURRENT_TIER_ID,
                     "kind": "backend_profile",
-                    "backend_profile_id": "gemini_reasoning",
+                    "backend_profile_id": "codex_reasoning",
                     "max_attempts": 2
                 },
                 {
@@ -496,11 +496,11 @@ async fn p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_pro
         .await
         .unwrap()
         .expect("claim should persist an agent execution");
-    assert_eq!(execution.provider, "gemini");
-    assert_eq!(execution.model.as_deref(), Some("gemini-3.1-pro-preview"));
+    assert_eq!(execution.provider, "codex");
+    assert_eq!(execution.model.as_deref(), Some("gpt-6-sol"));
     assert_eq!(
         execution.backend_profile_id.as_deref(),
-        Some("gemini_reasoning")
+        Some("codex_reasoning")
     );
 }
 
@@ -588,7 +588,7 @@ async fn setup_exhausted_chain_fixture() -> Fixture {
 }
 
 #[tokio::test]
-async fn p058_operator_resume_creates_linked_window_and_queues_gemini() {
+async fn p058_operator_resume_creates_linked_window_and_queues_codex() {
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
     let idempotency_key = uuid::Uuid::now_v7().to_string();
 
@@ -598,7 +598,7 @@ async fn p058_operator_resume_creates_linked_window_and_queues_gemini() {
             Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd {
                 run_id: fixture.run_id,
                 escalation_ledger_id: LEDGER_ID.into(),
-                reason: "Resume the frozen Gemini fallback after operator validation".into(),
+                reason: "Resume the frozen Codex fallback after operator validation".into(),
                 idempotency_key: idempotency_key.clone(),
             }),
             operator_caller(),
@@ -616,7 +616,7 @@ async fn p058_operator_resume_creates_linked_window_and_queues_gemini() {
             replayed,
             ..
         } => {
-            assert_eq!(provider, "gemini_acp");
+            assert_eq!(provider, "codex_acp");
             assert_eq!(tier_id, CURRENT_TIER_ID);
             assert!(!replayed);
             (deadline_window_id, retry_stage_execution_id, work_item_id)
@@ -675,8 +675,8 @@ async fn p058_operator_resume_creates_linked_window_and_queues_gemini() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, work_item_id);
     let payload: serde_json::Value = serde_json::from_str(&pending[0].payload_json).unwrap();
-    assert_eq!(payload["provider"], "gemini_acp");
-    assert_eq!(payload["backend_profile_id"], "gemini_reasoning");
+    assert_eq!(payload["provider"], "codex_acp");
+    assert_eq!(payload["backend_profile_id"], "codex_reasoning");
     assert_eq!(
         payload.pointer("/targeted_retry/escalation/deadline_window_id"),
         Some(&serde_json::json!(deadline_window_id))
@@ -706,7 +706,7 @@ async fn p058_operator_resume_creates_linked_window_and_queues_gemini() {
             Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd {
                 run_id: fixture.run_id,
                 escalation_ledger_id: LEDGER_ID.into(),
-                reason: "Resume the frozen Gemini fallback after operator validation".into(),
+                reason: "Resume the frozen Codex fallback after operator validation".into(),
                 idempotency_key,
             }),
             operator_caller(),
@@ -858,7 +858,7 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
             replayed,
             ..
         } => {
-            assert_eq!(provider, "gemini_acp");
+            assert_eq!(provider, "codex_acp");
             assert_eq!(tier_id, CURRENT_TIER_ID);
             assert!(!replayed);
             (deadline_window_id, retry_stage_execution_id, work_item_id)
@@ -922,8 +922,8 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, work_item_id);
     let payload: serde_json::Value = serde_json::from_str(&pending[0].payload_json).unwrap();
-    assert_eq!(payload["provider"], "gemini_acp");
-    assert_eq!(payload["backend_profile_id"], "gemini_reasoning");
+    assert_eq!(payload["provider"], "codex_acp");
+    assert_eq!(payload["backend_profile_id"], "codex_reasoning");
     assert_eq!(
         payload.pointer("/operator_retry_instruction/instruction"),
         Some(&serde_json::json!(

@@ -155,9 +155,9 @@ pub enum ProviderModeMismatchSubtype {
 pub enum AdapterFamily {
     Codex,
     Claude,
-    Gemini,
     Junie,
     Auggie,
+    Antigravity,
     Fixture,
 }
 
@@ -166,9 +166,9 @@ impl std::fmt::Display for AdapterFamily {
         let s = match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
-            Self::Gemini => "gemini",
             Self::Junie => "junie",
             Self::Auggie => "auggie",
+            Self::Antigravity => "antigravity",
             Self::Fixture => "fixture",
         };
         write!(f, "{s}")
@@ -180,9 +180,9 @@ impl std::fmt::Display for AdapterFamily {
 pub enum ProviderFamily {
     Codex,
     Claude,
-    Gemini,
     Junie,
     Auggie,
+    Antigravity,
     Fixture,
 }
 

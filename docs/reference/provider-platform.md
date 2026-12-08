@@ -1,6 +1,6 @@
 # Provider Platform
 
-Stable reference for the multi-provider, settings, diagnostics, and pilot-readiness baseline.
+Stable reference for provider settings, setup, and diagnostics.
 
 ## Purpose
 
@@ -17,30 +17,30 @@ Related stable docs:
 
 ## Supported MVP provider families
 
-The current MVP provider set is normalized into five canonical families for 
+The current MVP provider set is normalized into five canonical families for
 consistent capacity management and scheduling:
 
 1. `claude` (aliases: `claude_acp`, `claude_agent`, `claude_agent_acp`)
-2. `gemini` (aliases: `gemini_acp`, `gemini_cli`, `gemini_cli_acp`)
-3. `codex` (aliases: `codex_acp`, `codex_cli`, `codex_cli_acp`, `openai_codex`)
-4. `auggie` (aliases: `auggie_acp`)
-5. `junie` (aliases: `junie_acp`)
+2. `codex` (aliases: `codex_acp`, `codex_cli`, `codex_cli_acp`, `openai_codex`)
+3. `auggie` (aliases: `auggie_acp`)
+4. `junie` (alias `junie_acp`)
+5. `antigravity` (aliases `antigravity_acp` and `antigravity_cli_acp`)
 
 ### Capacity Caps
 
-The control-plane daemon enforces default active-execution caps per provider family to 
+The control-plane daemon enforces default active-execution caps per provider family to
 prevent saturation and ensure scheduling fairness:
 
 | Family | Default Cap |
 |---|---|
 | `claude` | 8 |
-| `gemini` | 4 |
 | `codex` | 10 |
 | `auggie` | 1 |
 | `junie` | 1 |
+| `antigravity` | 4 |
 
-System-wide, the daemon enforces a global cap of **20 active agent executions** and 
-a per-run cap of **4 active agent executions**. Surplus work remains queued 
+System-wide, the daemon enforces a global cap of **20 active agent executions** and
+a per-run cap of **4 active agent executions**. Surplus work remains queued
 (backpressured) rather than failing.
 
 The operator should reason about provider family, configured installation/account, model, effort, capabilities, and current health without needing to care about transport internals.
@@ -50,6 +50,22 @@ Runtime transport selection and per-agent MCP policy are adjacent contracts, but
 - transport-family and ACP adapter truth live in [acp-runtime-transport.md](acp-runtime-transport.md),
 - per-agent MCP policy and requested/predicted/actual runtime truth live in [per-agent-mcp-policy-and-runtime-validation.md](per-agent-mcp-policy-and-runtime-validation.md).
 
+## Antigravity account setup
+
+Install `agy` for the user who runs the Chainworks daemon, then run
+`agy acp --login` as that user. The login command exits after sign-in.
+The daemon starts ACP sessions using that account. Credentials remain in the
+Antigravity account store.
+
+Set `CHAINWORKS_ANTIGRAVITY_ACP_BINARY` to an absolute executable path
+when the daemon needs a specific installation. Otherwise it searches for
+`agy` in its inherited PATH, then in `~/.local/bin`, `~/.cargo/bin`, and
+standard system and package-manager directories. Relative paths resolve
+against the daemon's working directory before it starts a provider
+session. System Readiness reads executable availability and the selected
+path from the authenticated daemon status. ACP session startup verifies
+account access and model selection. [ACP transport](acp-runtime-transport.md) · [Catalog assignments](provider-binding-truth.md#current-catalog-admission)
+
 ## Core components
 
 | Component | Responsibility |
@@ -58,6 +74,37 @@ Runtime transport selection and per-agent MCP policy are adjacent contracts, but
 | ACP adapters | Launch provider sessions and interpret runtime evidence |
 | Engine scheduler | Enforce provider capacity and persist execution state |
 | Settings | Show provider and scheduler health from control-plane readback |
+
+## Retained provider settings compatibility
+
+The Swift app retains the data and migration boundary needed to read existing
+`provider-settings.json` and settings packages. These settings preserve local
+preferences; the Rust daemon owns live provider selection, launch, capacity and
+usage. The removed Swift provider execution stack, provider wizard and provider
+health registry are not runtime authorities.
+
+The settings package API remains programmatic. The current Settings surface does
+not expose an import/export workflow. Package exports omit secret values and
+retain credential placeholders for validation on import.
+
+Standard app startup opens `provider-settings.json` in Application Support before
+daemon registration. Raw version-0 and version-1 JSON is migrated before family
+decoding: retired Gemini rows, dangling preferences and obsolete imported
+credential placeholders are removed while other providers and UUIDs survive.
+Validated cleanup atomically persists version 2; later saves and exports retain
+the marker. Imported compatibility packages apply the same cleanup to nested
+provider settings before secret validation. Failures preserve the original bytes
+and show a persistent diagnostic alongside the operator shell. Daemon
+registration, Runs and history remain available.
+
+## Installation health
+
+Settings → System Readiness reads
+`daemonStatus.antigravityInstallation { path available }` from the authenticated
+daemon. Diagnostic detail shows the selected executable. An unavailable status
+read renders Unknown. The daemon shares that resolver between health and
+dispatch. [ACP launch](acp-runtime-transport.md#antigravity-account-and-launch)
+owns launch and account validation.
 
 ## Immutable provider bindings
 

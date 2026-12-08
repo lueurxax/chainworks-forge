@@ -14,10 +14,10 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
+use crate::adapters::antigravity::AntigravityAdapter;
 use crate::adapters::auggie::AuggieAdapter;
 use crate::adapters::claude::ClaudeAgentAdapter;
 use crate::adapters::codex::CodexAdapter;
-use crate::adapters::gemini::GeminiCliAdapter;
 use crate::adapters::junie::JunieAdapter;
 use crate::adapters::{
     AcpAdapter, AcpLaunchObserver, AcpProviderLaunchGate, LaunchResourceGuard,
@@ -168,22 +168,21 @@ fn canonical_acp_provider(provider: &str) -> String {
 
 impl AcpRuntimeManager {
     /// Create a new manager with all ACP adapters pre-registered.
-    /// Each adapter reads its binary path from an env var at construction time;
-    /// execution fails fast if the env var is unset when `execute` is called.
+    /// Adapters read their provider binary overrides at construction time.
     pub fn new() -> Self {
         let mut adapters: HashMap<String, Arc<dyn AcpAdapter>> = HashMap::new();
 
         let claude = Arc::new(ClaudeAgentAdapter::new()) as Arc<dyn AcpAdapter>;
         let codex = Arc::new(CodexAdapter::new()) as Arc<dyn AcpAdapter>;
-        let gemini = Arc::new(GeminiCliAdapter::new()) as Arc<dyn AcpAdapter>;
         let auggie = Arc::new(AuggieAdapter::new()) as Arc<dyn AcpAdapter>;
         let junie = Arc::new(JunieAdapter::new()) as Arc<dyn AcpAdapter>;
+        let antigravity = Arc::new(AntigravityAdapter::new()) as Arc<dyn AcpAdapter>;
 
         adapters.insert(claude.provider_name().to_string(), claude);
         adapters.insert(codex.provider_name().to_string(), codex);
-        adapters.insert(gemini.provider_name().to_string(), gemini);
         adapters.insert(auggie.provider_name().to_string(), auggie);
         adapters.insert(junie.provider_name().to_string(), junie);
+        adapters.insert(antigravity.provider_name().to_string(), antigravity);
 
         info!(
             registered_providers = ?adapters.keys().collect::<Vec<_>>(),
@@ -2103,7 +2102,12 @@ mod tests {
         let manager = AcpRuntimeManager::new();
 
         assert!(manager.get_adapter("claude_acp").is_some());
-        assert!(manager.get_adapter("gemini_acp").is_some());
         assert!(manager.get_adapter("codex_acp").is_some());
+        for retired_alias in ["gemini", "gemini_acp", "gemini_cli", "gemini_cli_acp"] {
+            assert!(
+                manager.get_adapter(retired_alias).is_none(),
+                "{retired_alias}"
+            );
+        }
     }
 }

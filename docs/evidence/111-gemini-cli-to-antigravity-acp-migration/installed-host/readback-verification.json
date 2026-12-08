@@ -1,0 +1,18 @@
+{
+  "cutover_script_sha256": "fa356b2326d062f0372be6da309de47bb3aa553e87ca810faf71192b93f45723",
+  "installed_readback_script_sha256": "736e2ba86b6de0e77899b545fdd738b997dee5e385254a9848c1a68b896111c4",
+  "historical_compared_fields": [
+    "repair_attempt_id",
+    "run_id",
+    "agent_execution_id",
+    "provider_family",
+    "adapter_family",
+    "lease_id",
+    "status"
+  ],
+  "rows_equal_before_after": true,
+  "historical_gemini_repair_count": 10,
+  "migration_095_checksum_equal": true,
+  "database_integrity_check": "ok",
+  "readback_database_access": "Read-only SQLite and API operations; the normal daemon owns startup migration"
+}

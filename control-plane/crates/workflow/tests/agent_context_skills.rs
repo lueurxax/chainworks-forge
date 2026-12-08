@@ -362,7 +362,7 @@ fn current_review_skill_surface(root: &Path) -> serde_json::Value {
         "backend_profiles": selected_object_entries(
             &catalog,
             "backend_profiles",
-            &["claude_security_high", "claude_prepush_medium", "gemini_prepush_flash"],
+            &["claude_security_high", "claude_prepush_medium", "antigravity_prepush"],
         ),
         "permission_profiles": selected_object_entries(
             &catalog,
@@ -418,14 +418,15 @@ fn expected_review_skill_surface_after_model_refresh(
         profile.remove("temperature");
     }
     migrated["agents"]["prepush_code_reviewer"]["backend_profile"] =
-        serde_json::json!("gemini_prepush_flash");
-    migrated["backend_profiles"]["gemini_prepush_flash"] = serde_json::json!({
-        "provider": "gemini_acp",
-        "model": "gemini-3.8-flash",
+        serde_json::json!("antigravity_prepush");
+    migrated["backend_profiles"]["antigravity_prepush"] = serde_json::json!({
+        "provider": "antigravity_acp",
+        "model": "gemini-4-hydrogen",
+        "effort": "high",
         "max_turns": 12,
         "structured_output": "required",
         "mcp": [],
-        "runtime_profile": "gemini_cli_acp",
+        "runtime_profile": "antigravity_cli_acp",
     });
     migrated
 }
@@ -513,10 +514,10 @@ fn security_and_prepush_migration_preserves_complete_before_state() {
         "/backend_profiles/claude_prepush_medium/provider",
         "/backend_profiles/claude_prepush_medium/model",
         "/backend_profiles/claude_prepush_medium/mcp",
-        "/backend_profiles/gemini_prepush_flash/provider",
-        "/backend_profiles/gemini_prepush_flash/model",
-        "/backend_profiles/gemini_prepush_flash/mcp",
-        "/backend_profiles/gemini_prepush_flash/runtime_profile",
+        "/backend_profiles/antigravity_prepush/provider",
+        "/backend_profiles/antigravity_prepush/model",
+        "/backend_profiles/antigravity_prepush/effort",
+        "/backend_profiles/antigravity_prepush/mcp",
         "/permission_profiles/RO_VERIFY/git/status",
         "/permission_profiles/RO_VERIFY/filesystem/write/0",
         "/permission_profiles/RO_VERIFY/xcode_headless/read",
@@ -551,11 +552,7 @@ fn security_and_prepush_migration_preserves_complete_before_state() {
         );
     }
 
-    for profile_id in [
-        "claude_security_high",
-        "claude_prepush_medium",
-        "gemini_prepush_flash",
-    ] {
+    for profile_id in ["claude_security_high", "claude_prepush_medium"] {
         for field in ["effort", "temperature"] {
             let mut mutated = expected.clone();
             mutated["backend_profiles"][profile_id][field] = serde_json::json!("unsupported");
