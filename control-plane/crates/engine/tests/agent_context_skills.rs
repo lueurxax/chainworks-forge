@@ -1257,6 +1257,7 @@ fn pre_migration_v2_inline_snapshot_survives_external_bundle_migration() {
     assert_eq!(prepush_prompt.as_bytes(), golden.prepush_prompt.as_bytes());
 }
 
+// boundary-no-op: test-only fixture authoring preserves historical bytes and API authorization.
 #[test]
 #[ignore = "fixture regeneration requires explicit historical source paths"]
 fn regenerate_security_prepush_compatibility_fixtures() {
@@ -1280,11 +1281,7 @@ fn regenerate_security_prepush_compatibility_fixtures() {
         "security_prompt": security_prompt,
         "prepush_prompt": prepush_prompt,
     });
-    std::fs::write(
-        fixture_dir.join("security_prepush_catalog_v2.json"),
-        serde_json::to_vec_pretty(&snapshot).unwrap(),
-    )
-    .unwrap();
+    frozen_fixtures::record_legacy(&root, &serde_json::to_vec_pretty(&snapshot).unwrap()).unwrap();
     std::fs::write(
         fixture_dir.join("security_prepush_golden_prompts.json"),
         serde_json::to_vec_pretty(&golden).unwrap(),

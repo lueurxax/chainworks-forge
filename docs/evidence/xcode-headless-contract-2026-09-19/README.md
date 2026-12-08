@@ -23,14 +23,16 @@ or proof that Apple's implementation lacks enforcement.
 
 | Artifact | Contents |
 | --- | --- |
-| [mcp-2025-06-18.json](mcp-2025-06-18.json) | Exact initialize and tools/list exchanges; request offered 2025-11-25 and server selected 2025-06-18 |
+| [Complete 2025 capture source](../../../control-plane/test-support/frozen-fixtures/sources/mcp-2025-06-18.yaml) | Restores `mcp-2025-06-18.json`: exact initialize and tools/list exchanges; request offered 2025-11-25 and server selected 2025-06-18 |
 | [Original mcp-2024-11-05.json](https://github.com/lueurxax/chainworks-forge/blob/82b1d72581e6503e5e19a40e5a1164b2b9f2ae3b/docs/evidence/xcode-headless-contract-2026-09-19/mcp-2024-11-05.json) | Exact metadata exchanges offering the previously used 2024-11-05 protocol; reproducible locally with the command below |
 | [Archived schema index](https://github.com/lueurxax/chainworks-forge/blob/82b1d72581e6503e5e19a40e5a1164b2b9f2ae3b/docs/evidence/xcode-headless-contract-2026-09-19/schema-index.json) | Derived per-tool fields, requirements, source pointers and inventory counts for these two unchanged captures |
 
-Reconstruct the original `mcp-2024-11-05.json` at this directory from the checked-in
-2025 capture and its four recorded differences. Run from the repository root.
-The script verifies the original source and destination SHA-256 values below
-before writing and preserves all raw exchange bytes.
+The complete 2025 capture is stored as readable YAML with shared schema anchors
+in [`frozen-fixtures/sources/mcp-2025-06-18.yaml`](../../../control-plane/test-support/frozen-fixtures/sources/mcp-2025-06-18.yaml).
+Cargo test dependencies restore its byte-exact JSON at the original path.
+The command below also restores it in a fresh checkout, then reconstructs the
+original `mcp-2024-11-05.json` from its four recorded differences. Run from the
+repository root. Both original SHA-256 values below are verified before writing.
 
 ```sh
 python3 scripts/materialize-xcode-historical-capture.py

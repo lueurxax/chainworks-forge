@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -15,6 +16,8 @@ DESTINATION_SHA256 = "8f6c31fbccae1cac96e10f6018724bf57534b4cbae7226fcc9c7e0d530
 
 
 def main():
+    if not SOURCE.exists():
+        subprocess.run([str(Path(__file__).with_name("materialize-frozen-fixtures"))], check=True)
     source = SOURCE.read_bytes()
     if hashlib.sha256(source).hexdigest() != SOURCE_SHA256:
         raise ValueError(f"Source capture differs from the original {SOURCE.name}")

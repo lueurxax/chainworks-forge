@@ -14,5 +14,6 @@ sha2 = "0.10"
 libc = "0.2"
 
 [dev-dependencies]
+frozen-fixtures = { path = "../../test-support/frozen-fixtures" }
 tokio = { version = "1", features = ["full", "test-util"] }
 tempfile = "3"

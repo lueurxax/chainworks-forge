@@ -722,6 +722,7 @@ name = "domain"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "frozen-fixtures",
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
@@ -766,6 +767,7 @@ dependencies = [
  "db",
  "dirs",
  "domain",
+ "frozen-fixtures",
  "libc",
  "md-5 0.10.6",
  "proc-macro2",
@@ -882,6 +884,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "frozen-fixtures"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -3011,6 +3023,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "domain",
+ "frozen-fixtures",
  "libc",
  "serde",
  "serde_json",
