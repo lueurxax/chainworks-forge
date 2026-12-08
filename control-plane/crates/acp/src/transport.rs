@@ -2894,10 +2894,6 @@ async fn diagnose_late_handshake_response(
     }
 }
 
-pub async fn probe_initialize(child: Child) -> Result<Value> {
-    probe_initialize_with_timeout(child, HANDSHAKE_TIMEOUT).await
-}
-
 pub(crate) async fn probe_initialize_with_timeout(
     mut child: Child,
     handshake_timeout: Duration,

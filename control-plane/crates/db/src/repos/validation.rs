@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use sqlx::{Row, SqlitePool};
 
 use domain::ids::{ArtifactId, RunId};
@@ -85,10 +84,4 @@ fn validation_failure_class_to_str(class: &ValidationFailureClass) -> &'static s
         ValidationFailureClass::InvalidRequiredOutputs => "invalid_required_outputs",
         ValidationFailureClass::ProviderModeMismatch => "provider_mode_mismatch",
     }
-}
-
-pub fn parse_timestamp(raw: &str) -> Result<DateTime<Utc>> {
-    Ok(DateTime::parse_from_rfc3339(raw)
-        .context("parse validation timestamp")?
-        .with_timezone(&Utc))
 }

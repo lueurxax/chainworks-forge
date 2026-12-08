@@ -90,18 +90,6 @@ pub async fn latest_by_authority_for_run(
     Ok(by_authority)
 }
 
-pub async fn latest_by_invoke_for_run(
-    pool: &SqlitePool,
-    run_id: RunId,
-) -> Result<std::collections::HashMap<String, RetryPayloadRecoveryEvent>> {
-    let events = list_by_run(pool, run_id).await?;
-    let mut by_invoke = std::collections::HashMap::new();
-    for event in events {
-        by_invoke.insert(event.invoke_work_item_id.clone(), event);
-    }
-    Ok(by_invoke)
-}
-
 fn select_sql(where_clause: &str) -> String {
     format!(
         r#"SELECT idempotency_key, run_id, invoke_work_item_id, retry_authority_id,

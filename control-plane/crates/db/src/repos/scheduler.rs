@@ -78,20 +78,6 @@ pub struct SchedulerProviderActiveCount {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SchedulerQueuePositionHint {
-    pub scope: String,
-    pub scope_id: String,
-    pub run_id: Option<String>,
-    pub stage_execution_id: Option<String>,
-    pub queue_position: i64,
-    pub global_queue_depth: i64,
-    pub queued_ahead_count: i64,
-    pub scoped_queued_count: i64,
-    pub oldest_queued_age_ms: i64,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostInterruptionEpoch {
     pub id: String,
     pub kind: String,
@@ -367,20 +353,6 @@ pub async fn command_latency_p95_ms_json(pool: &SqlitePool) -> Result<Option<Str
     .context("load command latency observations")?;
 
     command_latency_json_from_rows(rows)
-}
-
-pub async fn queue_position_hint_by_run(
-    pool: &SqlitePool,
-    run_id: &str,
-) -> Result<Option<SchedulerQueuePositionHint>> {
-    queue_position_hint_by_scope(pool, QueuePositionScope::Run(run_id)).await
-}
-
-pub async fn queue_position_hint_by_stage(
-    pool: &SqlitePool,
-    stage_execution_id: &str,
-) -> Result<Option<SchedulerQueuePositionHint>> {
-    queue_position_hint_by_scope(pool, QueuePositionScope::Stage(stage_execution_id)).await
 }
 
 pub async fn insert_host_interruption_epoch(
@@ -793,44 +765,6 @@ struct PendingInvokeAgentWork {
     startup_recovery_requeued: bool,
 }
 
-#[derive(Clone, Debug)]
-struct QueuePositionCandidate {
-    run_id: Option<String>,
-    stage_execution_id: Option<String>,
-    scheduled_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum QueuePositionScope<'a> {
-    Run(&'a str),
-    Stage(&'a str),
-}
-
-impl QueuePositionScope<'_> {
-    fn scope_name(&self) -> &'static str {
-        match self {
-            Self::Run(_) => "run",
-            Self::Stage(_) => "stage",
-        }
-    }
-
-    fn scope_id(&self) -> &str {
-        match self {
-            Self::Run(run_id) => run_id,
-            Self::Stage(stage_execution_id) => stage_execution_id,
-        }
-    }
-
-    fn matches(&self, candidate: &QueuePositionCandidate) -> bool {
-        match self {
-            Self::Run(run_id) => candidate.run_id.as_deref() == Some(*run_id),
-            Self::Stage(stage_execution_id) => {
-                candidate.stage_execution_id.as_deref() == Some(*stage_execution_id)
-            }
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct SummaryKey {
     scope: String,
@@ -1216,61 +1150,6 @@ async fn load_pending_invoke_agent_work_tx(
     rows.into_iter().map(parse_invoke_agent_work_row).collect()
 }
 
-async fn queue_position_hint_by_scope(
-    pool: &SqlitePool,
-    scope: QueuePositionScope<'_>,
-) -> Result<Option<SchedulerQueuePositionHint>> {
-    let now = Utc::now();
-    let rows = sqlx::query(
-        r#"SELECT payload_json, run_id, scheduled_at
-           FROM work_items
-           WHERE kind = 'invoke_agent' AND status = 'pending' AND scheduled_at <= ?1
-           ORDER BY scheduled_at ASC, rowid ASC"#,
-    )
-    .bind(now.to_rfc3339())
-    .fetch_all(pool)
-    .await
-    .context("load pending InvokeAgent queue for position hint")?;
-
-    let global_queue_depth = rows.len() as i64;
-    let mut first_position = None;
-    let mut scoped_queued_count = 0_i64;
-    let mut oldest_queued_age_ms = 0_i64;
-    let mut run_id = None;
-    let mut stage_execution_id = None;
-
-    for (index, row) in rows.into_iter().enumerate() {
-        let candidate = parse_queue_position_candidate_row(row)?;
-        if !scope.matches(&candidate) {
-            continue;
-        }
-
-        let age_ms = (now - candidate.scheduled_at).num_milliseconds().max(0);
-        oldest_queued_age_ms = oldest_queued_age_ms.max(age_ms);
-        scoped_queued_count += 1;
-        run_id = run_id.or(candidate.run_id.clone());
-        stage_execution_id = stage_execution_id.or(candidate.stage_execution_id.clone());
-        first_position.get_or_insert(index as i64 + 1);
-    }
-
-    let Some(queue_position) = first_position else {
-        return Ok(None);
-    };
-
-    Ok(Some(SchedulerQueuePositionHint {
-        scope: scope.scope_name().to_string(),
-        scope_id: scope.scope_id().to_string(),
-        run_id,
-        stage_execution_id,
-        queue_position,
-        global_queue_depth,
-        queued_ahead_count: queue_position - 1,
-        scoped_queued_count,
-        oldest_queued_age_ms,
-        updated_at: now,
-    }))
-}
-
 async fn load_running_invoke_agent_work_tx(
     tx: &mut Transaction<'_, Sqlite>,
 ) -> Result<Vec<PendingInvokeAgentWork>> {
@@ -1284,22 +1163,6 @@ async fn load_running_invoke_agent_work_tx(
     .context("load running InvokeAgent work for scheduler active counts")?;
 
     rows.into_iter().map(parse_invoke_agent_work_row).collect()
-}
-
-fn parse_queue_position_candidate_row(
-    row: sqlx::sqlite::SqliteRow,
-) -> Result<QueuePositionCandidate> {
-    let payload_json: String = row.get("payload_json");
-    let payload: serde_json::Value =
-        serde_json::from_str(&payload_json).context("parse InvokeAgent work payload")?;
-    let stage_execution_id = payload["stage_execution_id"].as_str().map(String::from);
-    let scheduled_at = parse_datetime(row.get("scheduled_at"))?;
-
-    Ok(QueuePositionCandidate {
-        run_id: row.get("run_id"),
-        stage_execution_id,
-        scheduled_at,
-    })
 }
 
 fn parse_invoke_agent_work_row(row: sqlx::sqlite::SqliteRow) -> Result<PendingInvokeAgentWork> {

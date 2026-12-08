@@ -70,16 +70,6 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown InitialFailureClass: ");
 }
 
-/// Provider-mode mismatch subtypes (closed for v1).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderModeMismatchSubtype {
-    PlanEventInsteadOfOutput,
-    EmptySubmitAfterPlan,
-    FilePlanWrittenInsteadOfPayload,
-    RepairRepeatedPlanBehavior,
-}
-
 // ---------------------------------------------------------------------------
 // Adapter and provider family
 // ---------------------------------------------------------------------------
@@ -491,22 +481,6 @@ pub struct OutputContractRepairLeaseRow {
 // ---------------------------------------------------------------------------
 // Fallback parent link record for DB layer
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug)]
-pub struct FallbackParentLink {
-    /// PK: the fallback child agent execution id (approved sqlite_migration_appendix naming).
-    pub fallback_agent_execution_id: String,
-    /// The parent agent execution that failed output validation and triggered fallback.
-    pub parent_failed_agent_execution_id: String,
-    pub repair_event_id: String,
-    pub lease_key: String,
-    pub fallback_packet_hash: String,
-    pub fallback_principal_id: String,
-    pub fallback_principal_capability_hash: String,
-    pub fallback_result: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
 
 // ---------------------------------------------------------------------------
 // Repair event row for DB layer (PK = repair_attempt_id per sqlite appendix)

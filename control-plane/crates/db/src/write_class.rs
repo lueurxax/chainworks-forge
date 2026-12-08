@@ -104,16 +104,6 @@ impl WriteLane {
         }
     }
 
-    /// Warn threshold depth (50% of capacity) per initial storageHealth thresholds.
-    pub const fn warn_depth(self) -> usize {
-        self.capacity() / 2
-    }
-
-    /// Critical threshold depth (80% of capacity).
-    pub const fn critical_depth(self) -> usize {
-        self.capacity() * 4 / 5
-    }
-
     /// Index of this lane in [`crate::writer::LANE_DRAIN_ORDER`].
     ///
     /// Used by `DbWriterHeartbeat` to index per-lane state arrays.

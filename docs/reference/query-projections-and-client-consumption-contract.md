@@ -90,15 +90,15 @@ The client must not infer:
 | Approval inbox | `approvalInbox` | `db::repos::projections::list_pending_inbox_projection` | Implemented | Render pending approvals from projection truth. Resolution is supported via governed GraphQL mutations or operator-side MCP action (`approvals.resolve`). |
 | Artifact viewer | `artifacts(runId:)` | artifact index projection / `db::repos::projections::list_artifacts_projection` | Implemented | Browse the server artifact hierarchy only; direct file open/export may happen only after server selection. |
 | Side-effect ledger | `unresolvedSideEffects` | `db::repos::side_effects::list_unresolved` | Implemented | Render unresolved side effects from projection truth. Resolution is MCP-only. |
-| Scheduler health | `schedulerHealthSummary` | `scheduler_health_snapshots` projection | Implemented | Render system-wide capacity, pressure, and latency health. |
+| Scheduler health | `schedulerHealthSummary` | `scheduler_health_snapshots` projection | Deferred; client contract gap | Swift requests this field, but no resolver is exposed. Future readback must provide capacity, pressure, latency, and freshness. |
 | Startup recovery | `startupRecoverySummary` | `startup_recovery_readbacks` projection | Implemented | Render startup recovery progress, counts, and backpressure state. |
-| Command latency | `commandLatencySummary` | `scheduler_health_snapshots` projection | Implemented | Render p95 latency for operator commands (approve, retry, cancel). |
-| DB contention | `dbWriterContentionSummary` | `scheduler_health_snapshots` projection | Implemented | Render SQLite write wait p95 and transaction contention. |
-| Provider capacity | `activeExecutionCountsByProvider` | `agent_executions` active counts | Implemented | Render active execution counts per canonical provider family. |
-| Global queue depth | `oldestQueuedAge` and `queuedBackpressuredCountsByProviderAndReason` | `scheduler_queue_summaries` | Implemented | Render system-wide oldest queued item age and counts by reason. |
-| Run/Stage queue | `runQueueSummary(runId:)` and `stageQueueSummary(stageExecutionId:)` | `scheduler_queue_summaries` projection | Implemented | Render queued/backpressured work counts and reasons. |
-| Queue position | `queuePositionHint` | `scheduler_queue_summaries` | Implemented | Render non-ETA position hint for queued work. |
-| Host interruption | `hostInterruptionEpochs` and `hostInterruptionAffectedExecutions` | `host_interruption_epochs` / `affected_executions` | Implemented | Render host sleep/wake and network migration history and impact. |
+| Command latency | `commandLatencySummary` | `scheduler_health_snapshots` projection | Deferred; not exposed | Future dedicated p95 latency readback for operator commands (approve, retry, cancel); existing latency metrics remain available. |
+| DB contention | `dbWriterContentionSummary` | `scheduler_health_snapshots` projection | Deferred; not exposed | Future dedicated SQLite write-wait p95 and contention readback; current `storageHealth` diagnostics remain available. |
+| Provider capacity | `activeExecutionCountsByProvider` | `agent_executions` active counts | Deferred; client contract gap | Swift requests this field, but no resolver is exposed. Future readback must provide active counts per canonical provider family. |
+| Global queue depth | `oldestQueuedAge` and `queuedBackpressuredCountsByProviderAndReason` | `scheduler_queue_summaries` | Deferred; not exposed | Future readback must provide oldest queued item age and counts by provider/reason. Swift requests the counts field, but no resolver is exposed. |
+| Run/Stage queue | `runQueueSummary(runId:)` and `stageQueueSummary(stageExecutionId:)` | `work_items` status counts | Implemented | Render pending, running, completed, failed, cancelled, and total counts; provider/reason summaries remain deferred. |
+| Queue position | `queuePositionHint` | `scheduler_queue_summaries` | Deferred; not exposed | Future non-ETA position hint for queued work. Current clients consume `runQueueSummary` and `stageQueueSummary`. |
+| Host interruption | `hostInterruptionEpochs` and `hostInterruptionAffectedExecutions` | `host_interruption_epochs` / `affected_executions` | Deferred; not exposed | Future GraphQL readback must provide host interruption history and affected executions. The storage and recovery contracts remain implemented. |
 | Report viewer | report metadata through `artifacts(runId:)`; dedicated report payload query remains future work | artifact/report projection and future payload owner | Partial | Report metadata can render; payload rendering stays disabled unless a server-owned GraphQL payload path exists. |
 | Daemon lifecycle | `daemonStatus` and `daemonStatusChanged` | [local-daemon-lifecycle-supervision-and-packaging.md](local-daemon-lifecycle-supervision-and-packaging.md) | Implemented | Render daemon live/degraded/failed/unavailable state from the lifecycle read model; do not infer lifecycle state from arbitrary request failures. |
 | Storage health | `storageHealth` | `db::repos::storage_health::storage_health_with_writer` | Implemented | Render current health state of the storage subsystem, including DbWriter, WAL, projections, evidence spool, and freshness details. |
@@ -222,7 +222,7 @@ Recognized subscription names for this contract:
 | `stageStatusChanged(runId:)` | Projection-enriched `GqlStageExecution` via `list_stages_projection`, including `projectionPresent`, `projectionUpdatedAt`, and `projectionLag`. | May patch stage decision flags; controls remain disabled during `projection_lag`. |
 | `approvalRequested` | Emits current approval row for the requested approval. | May update approval inbox; command completion refresh still required after decisions. |
 | `approvalResolved` | Emits current approval row for the resolved approval. | May remove/update approval row; bounded refresh fallback remains valid if subscription is unavailable. |
-| `schedulerBackpressureChanged` | Emits sustained-backpressure events when thresholds are crossed. | May trigger UI health alerts or banner changes. |
+| `schedulerBackpressureChanged` | No dedicated GraphQL subscription is exposed. Future payload must describe sustained-backpressure threshold crossings; current domain events can refresh `runStatusChanged` and feed MCP notifications. | Deferred; retain bounded refresh fallback. |
 | `runtimeStatusChanged` | Broader runtime/adapter health event stream remains future work beyond the implemented daemon lifecycle stream. | Deferred for adapter-health UI until a server-owned runtime-health contract is accepted. |
 
 Missing subscription support is not a reason for the client to infer truth locally. It only changes the refresh strategy to bounded visible-surface polling.
@@ -256,14 +256,14 @@ The control-plane read contract owns server-published facts. The thin macOS UI o
 | Approval resolved subscription | `approvalResolved` emits current resolved approval rows. | Sufficient for P031 event patching. |
 | Approval inbox | `approvalInbox` is projection-backed. | Sufficient for thin UI consumption. |
 | Artifact viewer | `artifacts(runId:)` | is projection-backed. | Sufficient for thin UI consumption. |
-| Scheduler health | `schedulerHealthSummary` returns global capacity, active counts, oldest queued age, and sustained backpressure state. | Sufficient for thin UI health alerts. |
+| Scheduler health | No `schedulerHealthSummary` resolver is exposed. Swift still requests its expected capacity, count, age, backpressure, latency, and freshness fields. | Deferred; client contract gap. |
 | Startup recovery | `startupRecoverySummary` returns recovered items, backpressured recovery counts, and affected runs. | Sufficient for thin UI recovery UI. |
-| Command latency | `commandLatencySummary` returns p95 latency for approve, retry, and cancel. | Sufficient for thin UI diagnostics. |
-| DB contention | `dbWriterContentionSummary` returns write wait p95 and transaction contention. | Sufficient for thin UI diagnostics. |
-| Provider capacity | `activeExecutionCountsByProvider` returns active execution counts per canonical family. | Sufficient for thin UI capacity UI. |
-| Queue summaries | `runQueueSummary`, `stageQueueSummary`, and `queuedBackpressuredCountsByProviderAndReason` are projection-backed. | Sufficient for thin UI backpressure UI. |
-| Queue position | `queuePositionHint` returns non-ETA position hint from projection truth. | Sufficient for thin UI queue UI. |
-| Host interruption | `hostInterruptionEpochs` and `hostInterruptionAffectedExecutions` are canonical readbacks. | Sufficient for thin UI recovery UI. |
+| Command latency | No `commandLatencySummary` resolver is exposed. A future query must return p95 latency for approve, retry, and cancel. | Deferred; existing latency metrics remain available. |
+| DB contention | No `dbWriterContentionSummary` resolver is exposed. A future query must return write-wait p95 and transaction contention. | Deferred; current clients can use `storageHealth`. |
+| Provider capacity | No `activeExecutionCountsByProvider` resolver is exposed. Swift still requests counts by canonical provider family. | Deferred; client contract gap. |
+| Queue summaries | `runQueueSummary` and `stageQueueSummary` expose work-item status counts. No `queuedBackpressuredCountsByProviderAndReason` resolver is exposed. | Status-count queries are implemented; provider/reason readback remains a client contract gap. |
+| Queue position | No `queuePositionHint` resolver or registered GraphQL type is exposed. A future implementation must provide a non-ETA hint from projection truth. | Deferred; current queue UI uses `runQueueSummary` and `stageQueueSummary`. |
+| Host interruption | No `hostInterruptionEpochs` or `hostInterruptionAffectedExecutions` resolver is exposed. Future queries must read the canonical interruption history and affected-execution records. | Deferred; no GraphQL proof. |
 | Report viewer | Metadata-backed only; dedicated report payload path is not complete. | Partial proof only. |
 | Runtime health | No P043-owned GraphQL health proof for thin-client use. | Deferred. |
 | Experiment comparison | No current GraphQL query proof. | Deferred. |

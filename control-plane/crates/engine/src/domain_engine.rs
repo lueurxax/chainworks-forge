@@ -93,19 +93,6 @@ impl DomainEngine {
         }
     }
 
-    /// Determine if a run is complete (all stages terminal)
-    pub fn is_run_complete(stages: &[StageExecution]) -> bool {
-        if stages.is_empty() {
-            return false;
-        }
-        stages.iter().all(|s| {
-            matches!(
-                s.status,
-                StageStatus::Completed | StageStatus::Skipped | StageStatus::Failed
-            )
-        }) && stages.iter().any(|s| s.status == StageStatus::Completed)
-    }
-
     /// Determine if a run is blocked (any stage blocked, no pending work)
     pub fn is_run_blocked(stages: &[StageExecution]) -> bool {
         stages.iter().any(|s| s.status == StageStatus::Blocked)

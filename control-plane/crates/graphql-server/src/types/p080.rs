@@ -258,16 +258,6 @@ pub enum GqlP080DiagnosticsEventType {
     AuthorizationLost,
 }
 
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "P080CursorInvalidReason")]
-pub enum GqlP080CursorInvalidReason {
-    Expired,
-    VersionMismatch,
-    Malformed,
-    FilterChanged,
-    ProjectionGenerationMismatch,
-}
-
 // ── GraphQL Object Types ──────────────────────────────────────────────────────
 
 /// Canonical p080_readback_v1 shape on the GraphQL surface.

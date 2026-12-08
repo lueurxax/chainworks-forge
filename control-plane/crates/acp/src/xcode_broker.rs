@@ -666,19 +666,6 @@ impl XcodeMcpBridgePool {
         Self::new_with_optional_backend(config, observation_sink, Some(backend))
     }
 
-    pub fn new_with_sink_and_process_backend(
-        config: XcodeMcpBridgePoolConfig,
-        observation_sink: Arc<dyn XcodeRuntimeObservationSink>,
-    ) -> Self {
-        Self::new_with_sink_and_backend(
-            config,
-            observation_sink,
-            Arc::new(XcodeMcpProcessBackend::new(
-                XcodeMcpProcessBackendConfig::default(),
-            )),
-        )
-    }
-
     fn new_with_optional_backend(
         config: XcodeMcpBridgePoolConfig,
         observation_sink: Arc<dyn XcodeRuntimeObservationSink>,

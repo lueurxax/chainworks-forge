@@ -1068,20 +1068,6 @@ pub async fn list_watchdog_recovery_candidates(
     rows.into_iter().map(parse_side_effect).collect()
 }
 
-/// Backward-compatible test/helper entry point for the original stale-executing
-/// watchdog query.
-pub async fn list_expired_executing(
-    pool: &SqlitePool,
-    now: DateTime<Utc>,
-    limit: i64,
-) -> Result<Vec<SideEffect>> {
-    let candidates = list_watchdog_recovery_candidates(pool, now, limit).await?;
-    Ok(candidates
-        .into_iter()
-        .filter(|effect| effect.status == SideEffectStatus::Executing)
-        .collect())
-}
-
 /// Mark a previously settled side effect as needing operator reconciliation
 /// because its evidence manifest or referenced files failed startup verification.
 pub async fn mark_settled_evidence_failed(

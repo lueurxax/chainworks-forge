@@ -789,14 +789,6 @@ async fn prune_old_backups(latest: &Path) -> Result<(), MigrationError> {
     Ok(())
 }
 
-impl MigrationOutcome {
-    /// Convenience: construct a thin wrapper the daemon can reuse as the
-    /// initial `DaemonStatus.schema_version`.
-    pub fn schema_version_u32(&self) -> u32 {
-        self.schema_version
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

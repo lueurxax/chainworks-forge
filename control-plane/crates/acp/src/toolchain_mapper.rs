@@ -105,21 +105,6 @@ impl ToolchainMappingResult {
             setup_failure_reason: None,
         }
     }
-
-    /// Path to DerivedData under the Xcode mapping root.
-    pub fn xcode_derived_data_path(&self) -> PathBuf {
-        self.root.join("DerivedData")
-    }
-
-    /// Path to SourcePackages under the Xcode mapping root.
-    pub fn xcode_source_packages_path(&self) -> PathBuf {
-        self.root.join("SourcePackages")
-    }
-
-    /// Path to tmp under the mapping root (used as TMPDIR for Xcode).
-    pub fn tmpdir_path(&self) -> PathBuf {
-        self.root.join("tmp")
-    }
 }
 
 // ── Path validation ──────────────────────────────────────────────────────────

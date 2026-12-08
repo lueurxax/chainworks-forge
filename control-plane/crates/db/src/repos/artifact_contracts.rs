@@ -256,15 +256,6 @@ pub async fn upsert_generation_and_rebuild_tx(
     rebuild_run_state_projection_tx(tx, input.run_id).await
 }
 
-pub async fn repair_contract_status_normalization_and_rebuild(
-    pool: &SqlitePool,
-    run_id: RunId,
-) -> Result<u64> {
-    let repaired = repair_contract_status_normalization(pool, run_id).await?;
-    export_projection_files(pool, run_id).await?;
-    Ok(repaired)
-}
-
 /// Repairs the canonical contract rows and their database projection without
 /// touching the derived filesystem exports. Startup recovery uses this form so
 /// an unavailable artifact root cannot keep the daemon from becoming ready.
