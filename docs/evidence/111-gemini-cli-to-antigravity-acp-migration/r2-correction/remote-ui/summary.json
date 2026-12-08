@@ -1,0 +1,35 @@
+{
+  "devicesAndConfigurations": [
+    {
+      "device": {
+        "architecture": "arm64",
+        "modelName": "MacBook Air",
+        "osBuildNumber": "26B131",
+        "osVersion": "27.2.1",
+        "platform": "macOS"
+      },
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "passedTests": 2,
+      "skippedTests": 0,
+      "testPlanConfiguration": {
+        "configurationId": "1",
+        "configurationName": "Configuration 1"
+      }
+    }
+  ],
+  "environmentDescription": "FullGate \u00b7 Built with macOS 27.2.1",
+  "expectedFailures": 0,
+  "failedTests": 0,
+  "finishTime": 1796738079.928,
+  "passedTests": 2,
+  "result": "Passed",
+  "runtimeWarnings": [],
+  "skippedTests": 0,
+  "startTime": 1796738006.819,
+  "statistics": [],
+  "testFailures": [],
+  "title": "Test - Chainworks Forge",
+  "topInsights": [],
+  "totalTestCount": 2
+}

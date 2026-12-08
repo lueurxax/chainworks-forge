@@ -1,0 +1,8 @@
+{
+  "candidate": "2291f08cab669370ccf678660a3b9a91fefacf13",
+  "started_at": "2026-12-08T13:49:47.317544+00:00",
+  "finished_at": "2026-12-08T13:52:15.432470+00:00",
+  "exit_code": 0,
+  "binary": "/private/tmp/p111-r1/control-plane",
+  "sha256": "1d6afe52f2ee28cd2751a8e332aa5005a63d552dd5c30d3b46eece28f647cdd7"
+}

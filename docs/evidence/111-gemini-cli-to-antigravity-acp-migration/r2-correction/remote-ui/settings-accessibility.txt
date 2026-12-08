@@ -1,0 +1,3 @@
+Failed to load or migrate provider settings: You don’t have permission to save the file “provider-settings.json” in the folder “p111-protected-settings-zle4xsnj”.
+Available
+/Users/test/p111-r1-proof-2291f08ca/fixture/fixture-agy
