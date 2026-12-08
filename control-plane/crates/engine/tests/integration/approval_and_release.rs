@@ -1168,8 +1168,6 @@ async fn test_simple_manual_gate_no_regression() {
 #[tokio::test]
 async fn test_state_11_to_state_12_happy_path() {
     use chrono::Utc;
-    use domain::artifact::{Artifact, ArtifactFormat};
-    use domain::ids::ArtifactId;
 
     let _meta_root_env_lock = META_ROOT_ENV_LOCK.lock().await;
     let pool = test_pool().await;

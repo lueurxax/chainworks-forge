@@ -81,6 +81,7 @@ mod tests {
         assert_eq!(config.per_run_active_agent_executions, 4);
         assert_eq!(config.xcode_mcp_active_invocations, 4);
         assert_eq!(config.provider_cap(ProviderFamily::Claude), 8);
+        assert_eq!(config.provider_cap(ProviderFamily::Antigravity), 4);
         assert_eq!(config.provider_cap(ProviderFamily::Codex), 10);
         assert!(!config.provider_caps.contains_key(&ProviderFamily::Auggie));
         assert!(!config.provider_caps.contains_key(&ProviderFamily::Junie));
@@ -92,7 +93,7 @@ mod tests {
             "CHAINWORKS_INVOKE_AGENT_GLOBAL_CAP" => Some("12".into()),
             "CHAINWORKS_INVOKE_AGENT_PER_RUN_CAP" => Some("3".into()),
             "CHAINWORKS_INVOKE_AGENT_XCODE_MCP_CAP" => Some("6".into()),
-            "CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_AUGGIE" => Some("2".into()),
+            "CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_ANTIGRAVITY" => Some("2".into()),
             "CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_CODEX" => Some("5".into()),
             "CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_AUGGIE"
             | "CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_JUNIE" => Some("3".into()),
@@ -103,9 +104,11 @@ mod tests {
         assert_eq!(config.per_run_active_agent_executions, 3);
         assert_eq!(config.xcode_mcp_active_invocations, 6);
         assert_eq!(config.provider_cap(ProviderFamily::Claude), 8);
-        assert_eq!(config.provider_cap(ProviderFamily::Auggie), 2);
+        assert_eq!(config.provider_cap(ProviderFamily::Antigravity), 2);
         assert_eq!(config.provider_cap(ProviderFamily::Codex), 5);
         assert_eq!(config.provider_caps.len(), 3);
+        assert!(!config.provider_caps.contains_key(&ProviderFamily::Auggie));
+        assert!(!config.provider_caps.contains_key(&ProviderFamily::Junie));
     }
 
     #[test]
