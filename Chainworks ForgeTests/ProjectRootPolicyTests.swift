@@ -59,7 +59,7 @@ struct ProjectRootPolicyTests {
         let workflowURL = try #require(Bundle.main.url(forResource: workflowName, withExtension: "yaml"))
         let catalog = try YAMLParser.loadAgentCatalog(from: catalogURL)
         let workflow = try YAMLParser.loadWorkflow(from: workflowURL)
-        let expectedProviders: Set<String> = ["claude_acp", "codex_acp", "gemini_acp"]
+        let expectedProviders: Set<String> = ["claude_acp", "codex_acp", "antigravity_acp"]
 
         #expect(Set(workflow.workflow.requiredProviders) == expectedProviders)
         #expect(Set(catalog.app.requiredProviders) == expectedProviders)
