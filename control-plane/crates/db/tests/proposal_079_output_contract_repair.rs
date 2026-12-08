@@ -467,23 +467,23 @@ async fn p111_assert_linked_history_survives_upgrade(use_production_preflight: b
         .await
         .unwrap();
     let child_id = AgentExecutionId::new().to_string();
-    ocr_repo::insert_fallback_parent_link(
+    sqlite_fixture::execute!(
         &pool,
-        &domain::output_contract_repair::FallbackParentLink {
-            fallback_agent_execution_id: child_id.clone(),
-            parent_failed_agent_execution_id: parent_id.to_string(),
-            repair_event_id: event.repair_attempt_id.clone(),
-            lease_key: lease.lease_key.clone(),
-            fallback_packet_hash: "original-packet-hash".into(),
-            fallback_principal_id: "original-principal".into(),
-            fallback_principal_capability_hash: "original-capability-hash".into(),
-            fallback_result: Some("accepted".into()),
-            created_at: event.created_at.clone(),
-            updated_at: event.updated_at.clone(),
-        },
-    )
-    .await
-    .unwrap();
+        "INSERT INTO output_contract_repair_fallback_parent_links \
+         (fallback_agent_execution_id, parent_failed_agent_execution_id, repair_event_id, lease_key, \
+          fallback_packet_hash, fallback_principal_id, fallback_principal_capability_hash, \
+          fallback_result, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        &child_id,
+        parent_id.to_string(),
+        &event.repair_attempt_id,
+        &lease.lease_key,
+        "original-packet-hash",
+        "original-principal",
+        "original-capability-hash",
+        "accepted",
+        &event.created_at,
+        &event.updated_at,
+    );
     let schema_objects = repair_indexes_and_triggers(&pool).await;
 
     if use_production_preflight {
