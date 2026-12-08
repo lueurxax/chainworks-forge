@@ -44,7 +44,7 @@ owned by the MCP northbound server contract — see
 | CallerClass | Description |
 |---|---|
 | `ui_operator` | macOS SwiftUI operator app authenticated with the `default-operator` bearer token via GraphQL. |
-| `agent_operator` | Agent runtime (Claude Code, Codex, Gemini) authenticated via MCP with operator-class surface policies. |
+| `agent_operator` | Agent runtime (Claude Code, Codex) authenticated via MCP with operator-class surface policies. |
 | `automation` | Scripted or CI caller authenticated via MCP with constrained automation capabilities. |
 | `observer` | Read-only principal with opt-in GraphQL fields or compact MCP diagnostics; actionability forced false. |
 | `developer_break_glass` | Engineering access to diagnostic preflight; disabled unless env gate set and durable audit row commits. |

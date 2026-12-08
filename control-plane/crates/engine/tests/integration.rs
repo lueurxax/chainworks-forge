@@ -6879,144 +6879,6 @@ async fn test_retry_stage_with_dead_target_generation_keeps_targeted_retry() {
 }
 
 #[tokio::test]
-async fn test_targeted_retry_falls_back_from_gemini_proposal_reviewer_backend() {
-    let pool = test_pool().await;
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("review".into());
-    run.catalog_snapshot_json = Some(
-        serde_json::json!({
-            "backend_profiles": {
-                "gemini_review_pro": {
-                    "provider": "gemini_acp",
-                    "model": "gemini-3.1-pro-preview",
-                    "effort": "medium",
-                    "max_turns": 12
-                },
-                "claude_design_medium": {
-                    "provider": "claude_acp",
-                    "model": "opus",
-                    "effort": "medium",
-                    "max_turns": 12
-                }
-            }
-        })
-        .to_string(),
-    );
-    runs::insert(&pool, &run).await.unwrap();
-
-    let mut old_stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
-    old_stage.stage_id = "review".into();
-    stages::insert(&pool, &old_stage).await.unwrap();
-
-    let mut failed_reviewer = make_agent_execution(old_stage_exec_id, AgentStatus::Failed);
-    failed_reviewer.agent_id = "proposal_reviewer_macos".into();
-    failed_reviewer.provider = "gemini_acp".into();
-    failed_reviewer.model = Some("gemini-3.1-pro-preview".into());
-    failed_reviewer.completed_at = Some(Utc::now());
-    let failed_reviewer_id = failed_reviewer.id;
-    agent_executions::insert(&pool, &failed_reviewer)
-        .await
-        .unwrap();
-
-    let source_work_item_id = format!("p060-dynamic:{old_stage_exec_id}:plan:3");
-    work_items::enqueue(
-        &pool,
-        &db::work_item::WorkItem {
-            id: source_work_item_id.clone(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "review",
-                "stage_execution_id": old_stage_exec_id.to_string(),
-                "agent_id": "proposal_reviewer_macos",
-                "provider": "gemini",
-                "backend_profile_id": "gemini_review_pro",
-                "model": "gemini-3.1-pro-preview",
-                "effort": "medium",
-                "max_turns": 12,
-                "output_contract": "proposal_review_v1",
-                "declared_outputs": [],
-                "targeted_retry": {
-                    "provider_fallback": {
-                        "from_provider": "claude_acp",
-                        "to_provider": "codex_acp",
-                        "from_backend_profile_id": "claude_product_high",
-                        "to_backend_profile_id": "codex_architect_high"
-                    }
-                },
-                "p058_claimed": {
-                    "agent_execution_id": failed_reviewer_id.to_string()
-                }
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Completed,
-            run_id: Some(run_id),
-            stage_id: Some("review".into()),
-            created_at: Utc::now(),
-            scheduled_at: Utc::now(),
-            attempt_count: 1,
-            last_error: None,
-        },
-    )
-    .await
-    .unwrap();
-
-    let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "review".into(),
-                consume_quota_budget_now: true,
-                agent_execution_id: Some(failed_reviewer_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
-
-    let retry_invokes: Vec<_> = work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| {
-            item.kind == db::work_item::WorkItemKind::InvokeAgent
-                && item.status == db::work_item::WorkItemStatus::Pending
-        })
-        .collect();
-    assert_eq!(retry_invokes.len(), 1);
-    let payload: serde_json::Value = serde_json::from_str(&retry_invokes[0].payload_json).unwrap();
-    assert_eq!(
-        payload["agent_id"],
-        serde_json::json!("proposal_reviewer_macos")
-    );
-    assert_eq!(payload["provider"], serde_json::json!("claude_acp"));
-    assert_eq!(
-        payload["backend_profile_id"],
-        serde_json::json!("claude_design_medium")
-    );
-    assert_eq!(payload["model"], serde_json::json!("opus"));
-    assert_eq!(
-        payload.pointer("/targeted_retry/provider_fallback/to_provider"),
-        Some(&serde_json::json!("claude_acp"))
-    );
-    assert_eq!(
-        payload.pointer("/targeted_retry/provider_fallback/from_provider"),
-        Some(&serde_json::json!("gemini"))
-    );
-}
-
-#[tokio::test]
 async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_changed() {
     let pool = test_pool().await;
     let run_id = RunId::new();
@@ -7031,7 +6893,7 @@ async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_cha
             "agents": [
                 {
                     "id": "lead_orchestrator",
-                    "backend_profile": "gemini_reasoning_pro_high"
+                    "backend_profile": "codex_reasoning_high"
                 }
             ],
             "backend_profiles": {
@@ -7041,9 +6903,9 @@ async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_cha
                     "effort": "medium",
                     "max_turns": 16
                 },
-                "gemini_reasoning_pro_high": {
-                    "provider": "gemini_acp",
-                    "model": "gemini-3.1-pro-preview",
+                "codex_reasoning_high": {
+                    "provider": "codex_acp",
+                    "model": "gpt-6-sol",
                     "effort": "high",
                     "max_turns": 16,
                     "temperature": 0.1
@@ -7131,156 +6993,15 @@ async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_cha
     let payload: serde_json::Value = serde_json::from_str(&retry_invokes[0].payload_json).unwrap();
     assert_eq!(
         payload["backend_profile_id"],
-        serde_json::json!("gemini_reasoning_pro_high")
+        serde_json::json!("codex_reasoning_high")
     );
-    assert_eq!(payload["provider"], serde_json::json!("gemini_acp"));
-    assert_eq!(
-        payload["model"],
-        serde_json::json!("gemini-3.1-pro-preview")
-    );
+    assert_eq!(payload["provider"], serde_json::json!("codex_acp"));
+    assert_eq!(payload["model"], serde_json::json!("gpt-6-sol"));
     assert_eq!(payload["effort"], serde_json::json!("high"));
     assert_eq!(payload["temperature"], serde_json::json!(0.1));
     assert_eq!(
         payload.pointer("/targeted_retry/provider_fallback/reason"),
         Some(&serde_json::json!("current_catalog_binding_changed"))
-    );
-}
-
-#[tokio::test]
-async fn test_targeted_retry_falls_back_from_gemini_docs_guardian_backend() {
-    let pool = test_pool().await;
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let old_stage_exec_id = StageExecutionId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("review".into());
-    run.catalog_snapshot_json = Some(
-        serde_json::json!({
-            "backend_profiles": {
-                "gemini_docs_flash": {
-                    "provider": "gemini_acp",
-                    "model": "gemini-3.6-flash",
-                    "effort": "medium",
-                    "max_turns": 12
-                },
-                "claude_docs_medium": {
-                    "provider": "claude_acp",
-                    "model": "opus",
-                    "effort": "medium",
-                    "max_turns": 12
-                }
-            }
-        })
-        .to_string(),
-    );
-    runs::insert(&pool, &run).await.unwrap();
-
-    let mut old_stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
-    old_stage.stage_id = "review".into();
-    stages::insert(&pool, &old_stage).await.unwrap();
-
-    let mut failed_docs_guardian = make_agent_execution(old_stage_exec_id, AgentStatus::Failed);
-    failed_docs_guardian.agent_id = "docs_guardian".into();
-    failed_docs_guardian.provider = "gemini_acp".into();
-    failed_docs_guardian.model = Some("gemini-3.6-flash".into());
-    failed_docs_guardian.completed_at = Some(Utc::now());
-    let failed_docs_guardian_id = failed_docs_guardian.id;
-    agent_executions::insert(&pool, &failed_docs_guardian)
-        .await
-        .unwrap();
-    agent_execution_runtime_facts::upsert(
-        &pool,
-        &AgentExecutionRuntimeFacts {
-            agent_execution_id: failed_docs_guardian_id,
-            failure_kind: Some(AgentFailureKind::ProviderTimeout),
-            output_settlement: AgentOutputSettlement::MissingRequiredOutputs,
-            ..AgentExecutionRuntimeFacts::defaults_for(failed_docs_guardian_id, Utc::now())
-        },
-    )
-    .await
-    .unwrap();
-
-    let source_work_item_id = format!("docs-guardian:{old_stage_exec_id}:attempt:1");
-    work_items::enqueue(
-        &pool,
-        &db::work_item::WorkItem {
-            id: source_work_item_id.clone(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "review",
-                "stage_execution_id": old_stage_exec_id.to_string(),
-                "agent_id": "docs_guardian",
-                "provider": "gemini",
-                "backend_profile_id": "gemini_docs_flash",
-                "model": "gemini-3.6-flash",
-                "effort": "medium",
-                "max_turns": 12,
-                "output_contract": "docs_report_v1",
-                "declared_outputs": [],
-                "p058_claimed": {
-                    "agent_execution_id": failed_docs_guardian_id.to_string()
-                }
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Completed,
-            run_id: Some(run_id),
-            stage_id: Some("review".into()),
-            created_at: Utc::now(),
-            scheduled_at: Utc::now(),
-            attempt_count: 1,
-            last_error: None,
-        },
-    )
-    .await
-    .unwrap();
-
-    let handler = make_command_handler(pool.clone());
-    handler
-        .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "review".into(),
-                consume_quota_budget_now: true,
-                agent_execution_id: Some(failed_docs_guardian_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
-            CallerContext::test_fixture(),
-        )
-        .await
-        .unwrap();
-
-    let retry_invokes: Vec<_> = work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| {
-            item.kind == db::work_item::WorkItemKind::InvokeAgent
-                && item.status == db::work_item::WorkItemStatus::Pending
-        })
-        .collect();
-    assert_eq!(retry_invokes.len(), 1);
-    let payload: serde_json::Value = serde_json::from_str(&retry_invokes[0].payload_json).unwrap();
-    assert_eq!(payload["agent_id"], serde_json::json!("docs_guardian"));
-    assert_eq!(payload["provider"], serde_json::json!("claude_acp"));
-    assert_eq!(
-        payload["backend_profile_id"],
-        serde_json::json!("claude_docs_medium")
-    );
-    assert_eq!(payload["model"], serde_json::json!("opus"));
-    assert_eq!(
-        payload.pointer("/targeted_retry/provider_fallback/to_provider"),
-        Some(&serde_json::json!("claude_acp"))
-    );
-    assert_eq!(
-        payload.pointer("/targeted_retry/provider_fallback/from_provider"),
-        Some(&serde_json::json!("gemini"))
     );
 }
 
@@ -11616,6 +11337,14 @@ mcp:
         .await
         .unwrap();
 
+    // The due-index intentionally claims work at least one second behind now.
+    sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE run_id = ?2 AND kind = 'invoke_agent'")
+        .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
+        .bind(run_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
     let result = executor.process_next_item().await;
     if let Some(previous_registry) = previous_registry {
         std::env::set_var("CHAINWORKS_CODEX_CONFIG_PATH", previous_registry);
@@ -13928,6 +13657,17 @@ sys.exit(0)
 #[cfg(unix)]
 #[tokio::test]
 async fn invoke_agent_repairs_missing_required_output_in_same_live_session() {
+    check_output_contract_repair("fixture", "fixture").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn p111_antigravity_invalid_output_preserves_family_and_skips_repair() {
+    check_output_contract_repair("antigravity_acp", "antigravity").await;
+}
+
+#[cfg(unix)]
+async fn check_output_contract_repair(provider: &str, adapter_family: &'static str) {
     use acp::adapters::{
         claude::ClaudeAgentAdapter, AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec,
         LaunchResourceGuard,
@@ -13971,10 +13711,14 @@ session_id = "contract-repair-session"
 send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":session_id}})
 
 msg = recv()
-send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":"I forgot the required output."}]}}}})
+send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":__FIRST_OUTPUT__}]}}}})
 send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn","sessionId":session_id}})
 
 msg = recv()
+if msg is None or msg.get("method") == "session/close":
+    sys.exit(0)
+with open("repair-prompt-sent", "w") as marker:
+    marker.write("repair")
 prompt_text = msg.get("params",{}).get("prompt",[{}])[0].get("text","")
 if "Output Contract Repair" not in prompt_text:
     sys.exit(2)
@@ -13986,21 +13730,30 @@ msg = recv()
 if msg and msg.get("method") == "session/close":
     sys.exit(0)
 sys.exit(0)
-"#,
+"#.replace(
+            "__FIRST_OUTPUT__",
+            &serde_json::to_string(if adapter_family == "antigravity" {
+                "<<<CHAINWORKS_OUTPUT:implementation_review_summary>>>{}<<<END_CHAINWORKS_OUTPUT>>>"
+            } else {
+                "I forgot the required output."
+            })
+            .unwrap(),
+        ),
     )
     .unwrap();
     let mut perms = std::fs::metadata(&script).unwrap().permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(&script, perms).unwrap();
 
-    struct FixtureNamedClaudeAdapter {
+    struct NamedFixtureAdapter {
+        provider_name: &'static str,
         inner: ClaudeAgentAdapter,
     }
 
     #[async_trait::async_trait]
-    impl AcpAdapter for FixtureNamedClaudeAdapter {
+    impl AcpAdapter for NamedFixtureAdapter {
         fn provider_name(&self) -> &str {
-            "fixture"
+            self.provider_name
         }
 
         fn prepare_launch_spec(
@@ -14019,7 +13772,8 @@ sys.exit(0)
         }
     }
 
-    let fixture_adapter = Arc::new(FixtureNamedClaudeAdapter {
+    let fixture_adapter = Arc::new(NamedFixtureAdapter {
+        provider_name: adapter_family,
         inner: ClaudeAgentAdapter::new_with_binary(script.to_str().unwrap()),
     }) as Arc<dyn acp::adapters::AcpAdapter>;
     let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![fixture_adapter]));
@@ -14051,17 +13805,25 @@ sys.exit(0)
         events,
     );
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("contract_repair_stage".into()),
-            serde_json::json!({
+    let now = Utc::now();
+    work_items::enqueue(
+        &pool,
+        &db::work_item::WorkItem {
+            id: "contract-repair".into(),
+            kind: WorkItemKind::InvokeAgent,
+            run_id: Some(run_id),
+            stage_id: Some("contract_repair_stage".into()),
+            status: WorkItemStatus::Pending,
+            created_at: now,
+            scheduled_at: now - chrono::Duration::seconds(2),
+            attempt_count: 0,
+            last_error: None,
+            payload_json: serde_json::json!({
                 "run_id": run_id.to_string(),
                 "stage_id": "contract_repair_stage",
                 "stage_execution_id": stage_exec_id.to_string(),
                 "agent_id": "lead_orchestrator",
-                "provider": "fixture",
+                "provider": provider,
                 "prompt": "aggregate implementation reviews",
                 "legacy_broad_discovery_policy": "workflow_opt_in",
                 "session_reuse_scope": "same_agent_family_within_run",
@@ -14078,12 +13840,47 @@ sys.exit(0)
                         "required_fields": ["status", "open_blockers", "must_fix", "recommended_next_step"]
                     }
                 }]
-            }),
-        )
-        .await
-        .unwrap();
+            })
+            .to_string(),
+        },
+    )
+    .await
+    .unwrap();
 
     assert!(executor.process_next_item().await.unwrap());
+
+    if adapter_family == "antigravity" {
+        use db::repos::output_contract_repair;
+        let executions = agent_executions::find_by_stage(&pool, stage_exec_id)
+            .await
+            .unwrap();
+        assert_eq!(executions.len(), 1);
+        assert_ne!(executions[0].status, AgentStatus::Completed);
+        let repair = output_contract_repair::get_repair_event_by_agent_execution_id(
+            &pool,
+            &executions[0].id.to_string(),
+        )
+        .await
+        .unwrap()
+        .expect("invalid Antigravity output must leave repair evidence");
+        assert_eq!(repair.provider_family, "antigravity");
+        assert_eq!(repair.adapter_family, "antigravity");
+        assert_eq!(repair.status, "skipped");
+        let lease =
+            output_contract_repair::get_lease_by_key(&pool, repair.lease_id.as_deref().unwrap())
+                .await
+                .unwrap()
+                .expect("repair evidence must retain a linked lease");
+        assert_eq!(lease.repair_event_id, repair.repair_attempt_id);
+        assert_eq!(
+            lease.lease_state,
+            domain::output_contract_repair::LeaseState::Settled
+        );
+        assert_eq!(lease.settled_result.as_deref(), Some("skipped_ineligible"));
+        assert!(!tmp.path().join("repair-prompt-sent").exists());
+        assert!(!output_path.exists());
+        return;
+    }
 
     let settled = stages::find_by_id(&pool, stage_exec_id)
         .await
@@ -15781,6 +15578,14 @@ async fn test_junie_post_preflight_capacity_requeues_without_failing_stage() {
                 "declared_outputs": [],
             }),
         )
+        .await
+        .unwrap();
+
+    // Make the fixture due before the queue's one-second claim cutoff.
+    sqlx::query("UPDATE work_items SET scheduled_at = ? WHERE run_id = ? AND kind = 'invoke_agent'")
+        .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
+        .bind(run_id.to_string())
+        .execute(&pool)
         .await
         .unwrap();
 
@@ -18505,7 +18310,7 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
     let mut agent = make_agent_execution(stage_exec_id, AgentStatus::Completed);
     agent.id = agent_exec_id;
     agent.agent_id = "prepush_code_reviewer".into();
-    agent.provider = "gemini_acp".into();
+    agent.provider = "codex_acp".into();
     agent.completed_at = Some(now);
     agent_executions::insert(&pool, &agent).await.unwrap();
 
@@ -18558,8 +18363,8 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
                         "from_backend_profile_id": "claude_design_medium",
                         "from_provider": "claude_acp",
                         "reason": "current_catalog_binding_changed",
-                        "to_backend_profile_id": "gemini_review_pro",
-                        "to_provider": "gemini_acp"
+                        "to_backend_profile_id": "codex_architect_high",
+                        "to_provider": "codex_acp"
                     }
                 },
                 "p058_claimed": {
@@ -21756,3 +21561,547 @@ async fn p017_settlement_service_expire_path() {
 
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+
+#[cfg(unix)]
+#[test]
+fn p111_selected_reviewers_settle_only_their_current_declared_output() -> anyhow::Result<()> {
+    // The full executor path can exceed the default libtest thread stack in debug builds.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(check_p111_selected_reviewer_ownership())
+        })?
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[cfg(unix)]
+async fn check_p111_selected_reviewer_ownership() -> anyhow::Result<()> {
+    use acp::adapters::{AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard};
+    use anyhow::Context;
+    use db::repos::agent_execution_discovery_diagnostics;
+    use domain::artifact_contracts::ArtifactSourceGenerationClaimKey;
+    use domain::discovery::{OutputDiscoveryReason, OutputDiscoveryStatus};
+    use domain::routing::{AgentSelectionPlanV1, ReviewRoutingMode, ReviewRoutingOptions};
+    use engine::executor::BackgroundExecutor;
+
+    const UX: &str = "proposal_reviewer_ux";
+    const MACOS: &str = "proposal_reviewer_macos";
+    const STAGE: &str = "state_4_proposal_reviewed";
+    const CONTRACT: &str = "proposal_review_v1";
+
+    // Only the external provider turn is a fixture. The engine routes, claims,
+    // prompts, snapshots, validates and imports through its production path.
+    struct ReviewAdapter(&'static str);
+
+    #[async_trait::async_trait]
+    impl AcpAdapter for ReviewAdapter {
+        fn provider_name(&self) -> &str {
+            "antigravity"
+        }
+
+        fn prepare_launch_spec(
+            &self,
+            req: &acp::ExecutionRequest,
+            _resources: &mut LaunchResourceGuard,
+        ) -> anyhow::Result<AcpLaunchSpec> {
+            let [expected] = req.expected_outputs.as_slice() else {
+                anyhow::bail!("fixture requires a single routed output");
+            };
+            Ok(AcpLaunchSpec::new("/usr/bin/env")
+                .with_arg("python3")
+                .with_arg("-c")
+                .with_arg(
+                    r#"
+import json, pathlib, sys
+scenario, name, target = sys.argv[1:]
+def recv():
+    return json.loads(sys.stdin.readline())
+def send(obj):
+    print(json.dumps({"jsonrpc": "2.0", **obj}), flush=True)
+
+request = recv()
+assert request["method"] == "initialize"
+send({"id": request["id"], "result": {"protocolVersion": 1}})
+request = recv()
+assert request["method"] == "session/new"
+send({"id": request["id"], "result": {"sessionId": "p111-local-fixture"}})
+request = recv()
+assert request["method"] == "session/prompt"
+role = "macos" if name.endswith("_macos") else "ux"
+target = pathlib.Path(target)
+payload = {
+    "agent_id": "proposal_reviewer_" + role,
+    "role": "ux_designer" if role == "ux" else role, "score": 8,
+    "decision": "approve", "verdict": "ready", "summary": "P111 " + role,
+    "issues": [], "blocking_issues": [], "non_blocking_issues": [],
+    "suggestions": [], "assumptions": [],
+}
+if role == "macos" or scenario == "current":
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload))
+elif scenario in ("incomplete_sibling_at_ux_path", "unidentified_sibling_at_ux_path"):
+    sibling = json.loads(target.with_name("macos.json").read_bytes())
+    missing_field = "agent_id" if scenario == "unidentified_sibling_at_ux_path" else "summary"
+    del sibling[missing_field]
+    target.write_text(json.dumps(sibling))
+elif scenario in ("sibling_only", "sibling_at_ux_path", "sibling_in_ux_envelope"):
+    # Submit the selected sibling's exact already-published review bytes in the UX turn.
+    sibling = target.with_name("macos.json")
+    if scenario == "sibling_at_ux_path":
+        target.write_bytes(sibling.read_bytes())
+    else:
+        envelope_name = "proposal_review_macos" if scenario == "sibling_only" else name
+        send({"method": "session/update", "params": {"update": {
+            "sessionUpdate": "agent_message_chunk", "message": {"content": [
+                {"type": "text", "text": "<<<CHAINWORKS_OUTPUT:" + envelope_name + ">>>" +
+                    sibling.read_text() + "<<<END_CHAINWORKS_OUTPUT>>>"}
+            ]}
+        }}})
+send({"id": request["id"], "result": {"stopReason": "end_turn"}})
+for line in sys.stdin:
+    request = json.loads(line)
+    if request.get("method") == "session/close":
+        if "id" in request:
+            send({"id": request["id"], "result": {}})
+        break
+"#,
+                )
+                .with_arg(self.0)
+                .with_arg(&expected.output_name)
+                .with_arg(&expected.target_path))
+        }
+
+        fn prepare_session_new_spec(
+            &self,
+            _req: &acp::ExecutionRequest,
+        ) -> anyhow::Result<AcpSessionNewSpec> {
+            Ok(AcpSessionNewSpec::new("", ""))
+        }
+    }
+
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let catalog_path = repo_root.join("examples/agents/agents.yaml");
+    let catalog_path = catalog_path.to_str().unwrap();
+    let plan = workflow::compiler::compile(
+        repo_root
+            .join("examples/workflows/full-mvp-live.yaml")
+            .to_str()
+            .unwrap(),
+        catalog_path,
+    )
+    .unwrap();
+    let mut catalog: serde_json::Value = serde_json::from_str(&plan.catalog_snapshot_json).unwrap();
+    catalog["agents"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|agent| [UX, MACOS, "lead_orchestrator"].contains(&agent["id"].as_str().unwrap()));
+    catalog
+        .as_object_mut()
+        .unwrap()
+        .remove("escalation_policies");
+    catalog["chainworks_compiled"]["skill_bundles"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|id, _| id == "proposal_review_router_skill");
+    let original_workflow: serde_json::Value =
+        serde_json::from_str(&plan.workflow_snapshot_json).unwrap();
+    let mut review = original_workflow["states"][STAGE].clone();
+    review["run"].as_object_mut().unwrap().remove("then");
+    review["transitions"] = serde_json::json!([{"to": "done", "when": "true"}]);
+    let workflow = serde_json::json!({
+        "workflow": {"id": "p111_review_ownership"},
+        "initial_state": STAGE,
+        "states": {
+            STAGE: review,
+            "done": {"label": "Done", "owner": "lead_orchestrator", "type": "end"}
+        }
+    })
+    .to_string();
+    let plan = workflow::compiler::compile_from_snapshot_json(
+        &workflow,
+        &catalog.to_string(),
+        catalog_path,
+    )
+    .unwrap();
+
+    for (scenario, reason) in [
+        ("sibling_only", OutputDiscoveryReason::MissingAfterPrompt),
+        ("sibling_at_ux_path", OutputDiscoveryReason::ContractInvalid),
+        (
+            "sibling_in_ux_envelope",
+            OutputDiscoveryReason::ContractInvalid,
+        ),
+        (
+            "incomplete_sibling_at_ux_path",
+            OutputDiscoveryReason::ContractInvalid,
+        ),
+        (
+            "unidentified_sibling_at_ux_path",
+            OutputDiscoveryReason::ContractInvalid,
+        ),
+        ("stale_ux", OutputDiscoveryReason::StaleExpectedOutput),
+        ("current", OutputDiscoveryReason::ExactPathChanged),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let pool = file_backed_test_pool(&workspace.join("review.sqlite")).await;
+        let run_id = RunId::new();
+        let mut idea = make_idea(IdeaId::new());
+        idea.body = "Review UX and macOS draft recovery.".into();
+        ideas::insert(&pool, &idea).await?;
+        let mut run = make_run(run_id, idea.id, RunStatus::Running);
+        run.workspace_root = workspace.to_str().unwrap().into();
+        let artifact_root = workspace
+            .join(".chainworks")
+            .join("runs")
+            .join(run_id.to_string());
+        run.artifact_root = artifact_root.to_str().unwrap().into();
+        run.chainworks_meta_root = Some(run.artifact_root.clone());
+        run.current_state = Some(STAGE.into());
+        run.workflow_yaml_path = Some("fixture-workflow.yaml".into());
+        run.agent_catalog_yaml_path = Some(catalog_path.into());
+        run.workflow_snapshot_json = Some(plan.workflow_snapshot_json.clone());
+        run.workflow_snapshot_hash = Some(plan.workflow_snapshot_hash.clone());
+        run.catalog_snapshot_json = Some(plan.catalog_snapshot_json.clone());
+        run.catalog_snapshot_hash = Some(plan.catalog_snapshot_hash.clone());
+        run.review_routing_json = Some(
+            serde_json::to_string(&ReviewRoutingOptions {
+                mode: ReviewRoutingMode::Dynamic,
+                force_include: vec![UX.into(), MACOS.into()],
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        runs::insert(&pool, &run).await?;
+
+        let ux_path = artifact_root.join("reviews/proposal/ux.json");
+        if scenario == "stale_ux" {
+            std::fs::create_dir_all(ux_path.parent().unwrap()).unwrap();
+            std::fs::write(&ux_path, br#"{"agent_id":"proposal_reviewer_ux","role":"ux","score":7,"decision":"approve","verdict":"ready","summary":"prior UX turn","issues":[],"blocking_issues":[],"non_blocking_issues":[],"suggestions":[],"assumptions":[]}"#).unwrap();
+        }
+
+        let events = event_bus::new_bus(64);
+        let queue = WorkQueue::new(pool.clone());
+        let orchestrator = Arc::new(Orchestrator::new(
+            pool.clone(),
+            events.clone(),
+            queue.clone(),
+        ));
+        orchestrator.advance_run(run_id).await?;
+        let selection: AgentSelectionPlanV1 = serde_json::from_slice(
+            &std::fs::read(artifact_root.join("routing/agent-selection-plan.v1.json")).unwrap(),
+        )
+        .unwrap();
+        let mut selected: Vec<&str> = selection
+            .selected_agents
+            .iter()
+            .map(|a| a.agent_id.as_str())
+            .collect();
+        selected.sort_unstable();
+        assert_eq!(selected, [MACOS, UX]);
+
+        let items = work_items::list_by_run(&pool, run_id).await?;
+        let items: Vec<_> = items
+            .iter()
+            .filter(|item| item.kind == WorkItemKind::InvokeAgent)
+            .collect();
+        assert_eq!(items.len(), 2);
+        let item_for = |agent: &str| {
+            items
+                .iter()
+                .find(|item| {
+                    serde_json::from_str::<serde_json::Value>(&item.payload_json).unwrap()
+                        ["agent_id"]
+                        == agent
+                })
+                .unwrap()
+        };
+        let ux_item = item_for(UX);
+        let macos_item = item_for(MACOS);
+        // Keep UX pending until the sibling has settled its own invocation.
+        sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE id = ?2")
+            .bind((Utc::now() - chrono::Duration::minutes(1)).to_rfc3339())
+            .bind(&macos_item.id)
+            .execute(&pool)
+            .await?;
+        let executor = BackgroundExecutor::new(
+            pool.clone(),
+            queue,
+            orchestrator,
+            Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(
+                ReviewAdapter(scenario),
+            )])),
+            events,
+        );
+        assert!(executor.process_next_item().await?);
+        assert_eq!(
+            work_items::find_by_id(&pool, &macos_item.id)
+                .await?
+                .context("expected persisted review evidence")?
+                .status,
+            WorkItemStatus::Completed
+        );
+        assert_eq!(
+            work_items::find_by_id(&pool, &ux_item.id)
+                .await?
+                .context("expected persisted review evidence")?
+                .status,
+            WorkItemStatus::Pending
+        );
+        for _ in 0..4 {
+            if work_items::find_by_id(&pool, &ux_item.id)
+                .await?
+                .context("expected persisted review evidence")?
+                .status
+                != WorkItemStatus::Pending
+            {
+                break;
+            }
+            let processed = executor.process_next_item().await;
+            if let Err(error) = processed {
+                assert_ne!(scenario, "current", "{error:#}");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("do not prove the same run owner with valid required outputs"),
+                    "{error:#}"
+                );
+            }
+        }
+
+        let settled_ux_item = work_items::find_by_id(&pool, &ux_item.id)
+            .await?
+            .context("expected persisted review evidence")?;
+        assert_eq!(
+            settled_ux_item.status,
+            if scenario == "current" {
+                WorkItemStatus::Completed
+            } else {
+                WorkItemStatus::Failed
+            },
+            "{scenario}"
+        );
+        let ux_payload: serde_json::Value =
+            serde_json::from_str(&settled_ux_item.payload_json).unwrap();
+        let key: ArtifactSourceGenerationClaimKey =
+            serde_json::from_value(ux_payload["p058_claimed"]["artifact_claim_key"].clone())
+                .unwrap();
+        let ux = agent_executions::find_by_id(&pool, key.agent_execution_id)
+            .await?
+            .context("expected persisted review evidence")?;
+        let sibling = agent_executions::find_by_stage(&pool, ux.stage_execution_id.unwrap())
+            .await?
+            .into_iter()
+            .find(|execution| execution.agent_id == MACOS)
+            .unwrap();
+        let claim = artifact_contracts::load_source_generation_claim(&pool, &key)
+            .await?
+            .context("expected persisted review evidence")?;
+        assert_eq!(key.source_work_item_id, ux_item.id);
+        assert_eq!(claim.claim_state, ArtifactSourceClaimState::Closed);
+        assert_eq!(
+            claim.current_session_generation_id,
+            ux.session_generation_id
+        );
+        assert_ne!(ux.session_generation_id, sibling.session_generation_id);
+        let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, ux.id)
+            .await?
+            .context("expected persisted review evidence")?;
+        let readback =
+            agent_execution_discovery_diagnostics::find_readback_by_execution_id(&pool, ux.id)
+                .await?
+                .context("expected persisted review evidence")?;
+        let discovery = &readback.diagnostics.payload;
+        let decision = &discovery.decisions[0];
+        let baseline = &discovery.pre_prompt_expected_outputs[0];
+        let ux_artifacts: Vec<_> = artifacts::list_by_agent_execution(&pool, &ux.id.to_string())
+            .await?
+            .into_iter()
+            .filter(|a| a.contract_id == CONTRACT)
+            .collect();
+        let sibling_artifacts: Vec<_> =
+            artifacts::list_by_agent_execution(&pool, &sibling.id.to_string())
+                .await?
+                .into_iter()
+                .filter(|a| a.contract_id == CONTRACT)
+                .collect();
+        let [sibling_artifact] = sibling_artifacts.as_slice() else {
+            panic!("expected one selected sibling review: {sibling_artifacts:?}")
+        };
+        assert_eq!(sibling_artifact.agent_id, MACOS);
+        assert_eq!(
+            sibling_artifact.file_path,
+            artifact_root
+                .join("reviews/proposal/macos.json")
+                .to_str()
+                .unwrap()
+        );
+
+        let valid = scenario == "current";
+        assert_eq!(decision.reason, reason, "{scenario}: {decision:?}");
+        assert_eq!(baseline.agent_execution_id, ux.id.to_string());
+        assert_eq!(
+            baseline.session_generation_id,
+            ux.session_generation_id.as_deref().unwrap()
+        );
+        assert_eq!(baseline.existed, scenario == "stale_ux");
+        if scenario == "stale_ux" {
+            assert_eq!(decision.content_digest, baseline.content_digest);
+        }
+        assert_eq!(readback.matching_active_artifact_generation_count, 0);
+        assert_eq!(facts.valid_required_outputs, valid, "{scenario}: {facts:?}");
+        if reason == OutputDiscoveryReason::ContractInvalid {
+            assert_eq!(decision.status, OutputDiscoveryStatus::Rejected);
+            assert!(decision.accepted_payload_ref.is_none());
+            assert!(decision.accepted_bytes_sha256.is_none());
+            assert_eq!(readback.diagnostics.rejected_output_count, 1);
+            assert_eq!(
+                facts.output_settlement,
+                AgentOutputSettlement::InvalidRequiredOutputs
+            );
+            if scenario == "sibling_in_ux_envelope" {
+                assert!(
+                    !ux_path.exists(),
+                    "a rejected envelope must not materialize"
+                );
+            }
+            assert!(
+                !artifacts::list_by_run(&pool, run_id)
+                    .await?
+                    .iter()
+                    .any(|artifact| {
+                        artifact.file_path == ux_path.to_str().unwrap() && artifact.agent_id == UX
+                    }),
+                "the rejected review must not be imported by supplemental discovery"
+            );
+            let sibling_digest = sibling_artifact.checksum_sha256.as_deref().unwrap();
+            let candidate_digest = match scenario {
+                "incomplete_sibling_at_ux_path" | "unidentified_sibling_at_ux_path" => {
+                    let bytes = std::fs::read(&ux_path)?;
+                    let candidate: serde_json::Value = serde_json::from_slice(&bytes)?;
+                    if scenario == "incomplete_sibling_at_ux_path" {
+                        assert_eq!(candidate["agent_id"], MACOS);
+                        assert!(candidate.get("summary").is_none());
+                    } else {
+                        assert!(candidate.get("agent_id").is_none());
+                        assert_eq!(candidate["summary"], "P111 macos");
+                    }
+                    format!("{:x}", Sha256::digest(bytes))
+                }
+                _ => sibling_digest.to_string(),
+            };
+            assert_eq!(
+                decision.content_digest.as_deref(),
+                Some(format!("sha256:{candidate_digest}").as_str())
+            );
+        }
+        assert_eq!(
+            ux.status,
+            if valid {
+                AgentStatus::Completed
+            } else {
+                AgentStatus::Failed
+            }
+        );
+        assert_eq!(ux_artifacts.len(), usize::from(valid));
+        println!(
+            "P111 ownership {}",
+            serde_json::json!({
+                "scenario": scenario, "run_id": run_id.to_string(), "plan_hash": selection.plan_hash,
+                "stage_execution_id": baseline.stage_execution_id, "ux_execution_id": ux.id.to_string(),
+                "ux_session_generation": ux.session_generation_id, "ux_work_item": key.source_work_item_id,
+                "ux_work_item_status": settled_ux_item.status.to_string(),
+                "sibling_execution_id": sibling.id.to_string(), "sibling_session_generation": sibling.session_generation_id,
+                "sibling_artifact_id": sibling_artifact.id.to_string(),
+                "ux_artifact_id": ux_artifacts.first().map(|a| a.id.to_string()),
+                "ux_discovery_generation_id": baseline.discovery_generation_id,
+                "ux_baseline_existed": baseline.existed, "ux_baseline_digest": baseline.content_digest,
+                "ux_candidate_digest": decision.content_digest,
+                "sibling_artifact_digest": sibling_artifact.checksum_sha256,
+                "ux_accepted_digest": decision.accepted_bytes_sha256, "ux_decision": decision.reason,
+                "ux_decision_status": decision.status,
+                "ux_settlement": facts.output_settlement.to_string(), "ux_claim_state": claim.claim_state.to_string(),
+                "ux_valid_required_outputs": facts.valid_required_outputs,
+                "ux_reconciliation_pending": readback.reconciliation_pending,
+                "ux_active_contract_generation_count": readback.matching_active_artifact_generation_count,
+            })
+        );
+
+        if !valid {
+            continue;
+        }
+        let artifact = &ux_artifacts[0];
+        assert_eq!(artifact.agent_id, UX);
+        assert_eq!(artifact.file_path, ux_path.to_str().unwrap());
+        assert_eq!(decision.status, OutputDiscoveryStatus::Accepted);
+        let digest = format!("{:x}", Sha256::digest(std::fs::read(&ux_path).unwrap()));
+        assert_eq!(artifact.checksum_sha256.as_deref(), Some(digest.as_str()));
+        assert_eq!(
+            decision.accepted_bytes_sha256.as_deref(),
+            Some(format!("sha256:{digest}").as_str())
+        );
+        assert!(
+            !readback.reconciliation_pending,
+            "valid UX review should reconcile against its own source generation"
+        );
+        let pending = || async {
+            Ok::<_, anyhow::Error>(
+                agent_execution_discovery_diagnostics::find_readback_by_execution_id(&pool, ux.id)
+                    .await?
+                    .context("missing UX discovery readback")?
+                    .reconciliation_pending,
+            )
+        };
+        // Exercise the readback of a repaired review without enabling any provider repair.
+        sqlx::query(
+            "UPDATE agent_execution_runtime_facts SET output_settlement = ?1 WHERE agent_execution_id = ?2",
+        )
+        .bind(AgentOutputSettlement::ValidOutputsFromRepair.to_string())
+        .bind(ux.id.to_string())
+        .execute(&pool)
+        .await?;
+        let repaired_pending = pending().await?;
+        assert!(
+            !repaired_pending,
+            "a repaired review should reconcile against its own source generation"
+        );
+        println!(
+            "P111 repair readback {}",
+            serde_json::json!({
+                "ux_execution_id": ux.id.to_string(),
+                "ux_settlement": AgentOutputSettlement::ValidOutputsFromRepair.to_string(),
+                "ux_reconciliation_pending": repaired_pending,
+            })
+        );
+        sqlx::query("UPDATE artifacts SET agent_execution_id = ?1 WHERE id = ?2")
+            .bind(sibling.id.to_string())
+            .bind(artifact.id.to_string())
+            .execute(&pool)
+            .await?;
+        assert!(
+            pending().await?,
+            "same path and bytes cannot stand in for the correct execution"
+        );
+        sqlx::query("UPDATE artifacts SET agent_execution_id = ?1 WHERE id = ?2")
+            .bind(ux.id.to_string())
+            .bind(artifact.id.to_string())
+            .execute(&pool)
+            .await?;
+        assert!(!pending().await?);
+        sqlx::query("UPDATE artifact_source_generation_claims SET current_session_generation_id = ?1 WHERE agent_execution_id = ?2")
+            .bind(sibling.session_generation_id.as_deref().unwrap()).bind(ux.id.to_string())
+            .execute(&pool).await?;
+        assert!(
+            pending().await?,
+            "same owner and artifact cannot stand in for the correct generation"
+        );
+        println!(
+            "P111 ownership verified readback rejected mismatched artifact owner and claim generation"
+        );
+    }
+    Ok(())
+}

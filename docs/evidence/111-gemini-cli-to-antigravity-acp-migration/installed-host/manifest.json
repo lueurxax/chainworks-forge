@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "6436ef13d7c798d5b87e7d45d2929ebd63677f0577ead61ef1c79b75571e07d1",
+      "bytes": 1157
+    },
+    {
+      "path": "cutover.json",
+      "sha256": "230036a2da6dce8166db7c9c1bb2297535aea478849100ccc3b653b31b852555",
+      "bytes": 1675
+    },
+    {
+      "path": "historical-api-readback.json",
+      "sha256": "419616d7c03684f9df72b2d22d716ff5fdef09621829e3e337a6d001d27d0598",
+      "bytes": 3489
+    },
+    {
+      "path": "historical-identities-before-upgrade.json",
+      "sha256": "f2b4029fbe8dacdd4152cee8d7d161c287e6dcec8f73e2b9abd66a478202c38e",
+      "bytes": 4782
+    },
+    {
+      "path": "historical-linked-rows.json",
+      "sha256": "ed56452d00e5b6f8992bad1f53689c9a83fe6ab0cfbfa9b6554cb094eb802529",
+      "bytes": 325
+    },
+    {
+      "path": "migration-backup.json",
+      "sha256": "f8269c5f9780f8f6ad29fa8e9dfd9b80078d80bcfadaade16213af562649280c",
+      "bytes": 149
+    },
+    {
+      "path": "readback-verification.json",
+      "sha256": "b87c7d97f70a72b6ebddec6ae35af2c770a40d0324a6e540fdf36646d15238d0",
+      "bytes": 644
+    },
+    {
+      "path": "signature-and-removal.json",
+      "sha256": "12e0e07cebffa91f584578393d989c35a0606f55697c232ec0303d61d416df6a",
+      "bytes": 334
+    },
+    {
+      "path": "upgrade.json",
+      "sha256": "74294d09cbc96c38b15efba390120b390fc31e03c3e348f681fcbbd704672d7d",
+      "bytes": 398
+    }
+  ]
+}

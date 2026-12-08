@@ -2513,9 +2513,9 @@ async fn codex_closed_effort_table_serializes_exactly_one_wire_lane() {
 #[cfg(unix)]
 #[tokio::test]
 async fn adapter_launch_and_session_specs_are_prepared_separately() {
+    use acp::adapters::auggie::AuggieAdapter;
     use acp::adapters::claude::ClaudeAgentAdapter;
     use acp::adapters::codex::CodexAdapter;
-    use acp::adapters::gemini::GeminiCliAdapter;
     use acp::adapters::{AcpAdapter, LaunchResourceGuard};
     use acp::ExecutionRequest;
 
@@ -2546,11 +2546,11 @@ async fn adapter_launch_and_session_specs_are_prepared_separately() {
     assert!(cleanup_paths[0].path.exists());
     std::fs::remove_dir_all(&cleanup_paths[0].path).unwrap();
 
-    let gemini = GeminiCliAdapter::new_with_binary("/bin/gemini-fixture");
+    let auggie = AuggieAdapter::new_with_binary("/bin/auggie-fixture");
     let mut resources = LaunchResourceGuard::default();
-    let launch_spec = gemini.prepare_launch_spec(&req, &mut resources).unwrap();
-    assert_eq!(launch_spec.binary_path, "/bin/gemini-fixture");
-    assert_eq!(launch_spec.args, vec!["--acp", "--model", "gpt-5.4/high"]);
+    let launch_spec = auggie.prepare_launch_spec(&req, &mut resources).unwrap();
+    assert_eq!(launch_spec.binary_path, "/bin/auggie-fixture");
+    assert_eq!(launch_spec.args, vec!["--acp"]);
     assert!(resources.commit().is_empty());
 
     let claude = ClaudeAgentAdapter::new_with_binary("/bin/claude-fixture");
@@ -3962,14 +3962,14 @@ for line in sys.stdin:
         backend.clone(),
     );
     let run_id = RunId::new();
-    let mut first_req = brokered_xcode_request(&tmp, "gemini");
+    let mut first_req = brokered_xcode_request(&tmp, "claude");
     first_req.run_id = run_id;
-    first_req.agent_id = "p051_gemini_ux_xcode".into();
-    let mut second_req = brokered_xcode_request(&tmp, "gemini");
+    first_req.agent_id = "p051_ux_xcode".into();
+    let mut second_req = brokered_xcode_request(&tmp, "claude");
     second_req.run_id = run_id;
-    second_req.agent_id = "p051_gemini_ui_xcode".into();
-    let mut different_run_req = brokered_xcode_request(&tmp, "gemini");
-    different_run_req.agent_id = "p051_gemini_other_run_xcode".into();
+    second_req.agent_id = "p051_ui_xcode".into();
+    let mut different_run_req = brokered_xcode_request(&tmp, "claude");
+    different_run_req.agent_id = "p051_other_run_xcode".into();
 
     let first_attachment = pool.attach_brokered_xcode_leases(&first_req).await.unwrap();
     let second_attachment = pool
@@ -4058,9 +4058,9 @@ for line in sys.stdin:
         different_run_backend_pid
     );
 
-    let mut retry_same_run_req = brokered_xcode_request(&tmp, "gemini");
+    let mut retry_same_run_req = brokered_xcode_request(&tmp, "claude");
     retry_same_run_req.run_id = run_id;
-    retry_same_run_req.agent_id = "p051_gemini_retry_same_run_xcode".into();
+    retry_same_run_req.agent_id = "p051_retry_same_run_xcode".into();
     let retry_same_run_attachment = pool
         .attach_brokered_xcode_leases(&retry_same_run_req)
         .await
@@ -5633,12 +5633,12 @@ async fn adapter_execute_closes_session_after_prompt_transport_error() {
     );
 }
 
-/// GeminiCliAdapter drives the same ACP protocol through its adapter.
+/// AuggieAdapter drives the shared ACP protocol through its subprocess adapter.
 /// (The fixture is a plain executable so the --acp flag is harmlessly appended.)
 #[cfg(unix)]
 #[tokio::test]
-async fn test_gemini_adapter_executes_subprocess_and_returns_artifacts() {
-    use acp::adapters::gemini::GeminiCliAdapter;
+async fn test_auggie_adapter_executes_subprocess_and_returns_artifacts() {
+    use acp::adapters::auggie::AuggieAdapter;
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
@@ -5648,7 +5648,7 @@ async fn test_gemini_adapter_executes_subprocess_and_returns_artifacts() {
     // Wrap the Python script in a shell wrapper that ignores the --acp flag
     // so the same fixture logic works regardless of how it's invoked.
     let py_script = fixture::create_success_script(tmp.path());
-    let wrapper = tmp.path().join("gemini_wrapper.sh");
+    let wrapper = tmp.path().join("auggie_wrapper.sh");
     std::fs::write(
         &wrapper,
         format!("#!/bin/sh\nexec python3 '{}'\n", py_script),
@@ -5661,14 +5661,14 @@ async fn test_gemini_adapter_executes_subprocess_and_returns_artifacts() {
         std::fs::set_permissions(&wrapper, p).unwrap();
     }
 
-    let adapter = GeminiCliAdapter::new_with_binary(wrapper.to_str().unwrap());
+    let adapter = AuggieAdapter::new_with_binary(wrapper.to_str().unwrap());
 
     let req = ExecutionRequest {
-        stage_id: "gemini_stage".into(),
-        agent_id: "gemini-agent".into(),
+        stage_id: "auggie_stage".into(),
+        agent_id: "auggie-agent".into(),
         prompt: "generate report".into(),
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        ..adapter_test_request(&tmp, "gemini")
+        ..adapter_test_request(&tmp, "auggie")
     };
 
     let result = adapter.execute(req).await.unwrap();

@@ -2,7 +2,8 @@
 # OpenAI assignments revalidated 2026-10-05: GPT-6.1 Sol, GPT-6 Luna, GPT-6 Astra.
 # All configured high-effort pairs are advertised by Codex catalog 0.160.0.
 # New runs use the sibling pinned matrix; existing snapshots retain their assignments.
-# Claude/Gemini effort is omitted because current adapters do not forward it.
+# Claude effort is omitted because its adapter does not forward it.
+# Antigravity account options verified 2026-12-07; see docs/reference/provider-binding-truth.md.
 schema_version: 1
 app:
   name: Chainworks
@@ -15,7 +16,7 @@ app:
   required_providers:
     - codex_acp
     - claude_acp
-    - gemini_acp
+    - antigravity_acp
 x_p060_score_weights: &p060_score_weights
   force_include: 5
   stack_matches: 4
@@ -558,9 +559,9 @@ runtime_profiles:
       - permission_callbacks
     transport_kind: acp_stdio
     mcp_realization_path: acp_native
-  gemini_cli_acp:
+  antigravity_cli_acp:
     capability_class: control_capable
-    adapter_family: gemini_cli_acp
+    adapter_family: antigravity_cli_acp
     requires:
       - streaming
       - tools
@@ -716,31 +717,27 @@ backend_profiles:
     mcp:
     - context7
     runtime_profile: claude_agent_acp
-  gemini_reasoning_flash:
-    provider: gemini_acp
-    runtime_profile: gemini_cli_acp
-    model: gemini-3.8-flash
-    max_turns: 16
-    structured_output: required
-    mcp: []
-  gemini_review_flash:
-    provider: gemini_acp
-    runtime_profile: gemini_cli_acp
-    model: gemini-3.8-flash
+  antigravity_review:
+    provider: antigravity_acp
+    runtime_profile: antigravity_cli_acp
+    model: gemini-4-hydrogen
+    effort: high
     max_turns: 12
     structured_output: required
     mcp: []
-  gemini_docs_flash:
-    provider: gemini_acp
-    runtime_profile: gemini_cli_acp
-    model: gemini-3.8-flash
+  antigravity_docs:
+    provider: antigravity_acp
+    runtime_profile: antigravity_cli_acp
+    model: gemini-4-hydrogen
+    effort: medium
     max_turns: 12
     structured_output: required
     mcp: []
-  gemini_ops_flash_lite:
-    provider: gemini_acp
-    runtime_profile: gemini_cli_acp
-    model: gemini-3.5-flash-lite
+  antigravity_ops:
+    provider: antigravity_acp
+    runtime_profile: antigravity_cli_acp
+    model: gemini-4-hydrogen
+    effort: low
     max_turns: 8
     structured_output: required
     mcp: []
@@ -760,22 +757,24 @@ backend_profiles:
     structured_output: required
     mcp: []
     runtime_profile: codex_acp
-  gemini_builder_flash:
-    provider: gemini_acp
-    model: gemini-3.8-flash
+  antigravity_builder:
+    provider: antigravity_acp
+    model: gemini-4-hydrogen
+    effort: high
     max_turns: 24
     structured_output: required
     mcp:
     - context7
     - xcode
-    runtime_profile: gemini_cli_acp
-  gemini_prepush_flash:
-    provider: gemini_acp
-    model: gemini-3.8-flash
+    runtime_profile: antigravity_cli_acp
+  antigravity_prepush:
+    provider: antigravity_acp
+    model: gemini-4-hydrogen
+    effort: high
     max_turns: 12
     structured_output: required
     mcp: []
-    runtime_profile: gemini_cli_acp
+    runtime_profile: antigravity_cli_acp
   astra_orchestrator_critical:
     provider: codex_acp
     model: gpt-6-astra
@@ -1229,13 +1228,9 @@ escalation_policies:
     kind: backend_profile
     backend_profile_id: claude_builder_high
     max_attempts: 1
-  - tier_id: tier_1_gemini_builder_flash
+  - tier_id: tier_1_antigravity_builder
     kind: backend_profile
-    backend_profile_id: gemini_builder_flash
-    max_attempts: 1
-  - tier_id: tier_2_astra_builder_critical
-    kind: backend_profile
-    backend_profile_id: astra_builder_critical
+    backend_profile_id: antigravity_builder
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1256,13 +1251,9 @@ escalation_policies:
     kind: backend_profile
     backend_profile_id: claude_builder_high
     max_attempts: 1
-  - tier_id: tier_1_gemini_builder_flash
+  - tier_id: tier_1_antigravity_builder
     kind: backend_profile
-    backend_profile_id: gemini_builder_flash
-    max_attempts: 1
-  - tier_id: tier_2_astra_builder_critical
-    kind: backend_profile
-    backend_profile_id: astra_builder_critical
+    backend_profile_id: antigravity_builder
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1284,13 +1275,9 @@ escalation_policies:
     kind: backend_profile
     backend_profile_id: claude_builder_high
     max_attempts: 1
-  - tier_id: tier_1_gemini_builder_flash
+  - tier_id: tier_1_antigravity_builder
     kind: backend_profile
-    backend_profile_id: gemini_builder_flash
-    max_attempts: 1
-  - tier_id: tier_2_astra_builder_critical
-    kind: backend_profile
-    backend_profile_id: astra_builder_critical
+    backend_profile_id: antigravity_builder
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1321,11 +1308,11 @@ escalation_policies:
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
-- policy_id: gemini_reviewer_quota_escalation
+- policy_id: antigravity_reviewer_quota_escalation
   schema_version: escalation_policy_v1
   enabled_default: true
   applies_to:
-    backend_profile_id: gemini_review_flash
+    backend_profile_id: antigravity_review
   max_chain_attempts: 3
   max_chain_wall_clock_seconds: 7200
   triggers:
@@ -1334,17 +1321,9 @@ escalation_policies:
   - contract_output_failure
   - stale_no_output
   tiers:
-  - tier_id: tier_0_gemini_review_flash
+  - tier_id: tier_0_antigravity_review
     kind: backend_profile
-    backend_profile_id: gemini_review_flash
-    max_attempts: 1
-  - tier_id: tier_1_claude_product_high
-    kind: backend_profile
-    backend_profile_id: claude_product_high
-    max_attempts: 1
-  - tier_id: tier_2_codex_architect_high
-    kind: backend_profile
-    backend_profile_id: codex_architect_high
+    backend_profile_id: antigravity_review
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1365,13 +1344,9 @@ escalation_policies:
     kind: backend_profile
     backend_profile_id: claude_product_high
     max_attempts: 1
-  - tier_id: tier_1_gemini_review_flash
+  - tier_id: tier_1_antigravity_review
     kind: backend_profile
-    backend_profile_id: gemini_review_flash
-    max_attempts: 1
-  - tier_id: tier_2_codex_architect_high
-    kind: backend_profile
-    backend_profile_id: codex_architect_high
+    backend_profile_id: antigravity_review
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1396,9 +1371,9 @@ escalation_policies:
     kind: backend_profile
     backend_profile_id: claude_product_high
     max_attempts: 1
-  - tier_id: tier_2_gemini_review_flash
+  - tier_id: tier_2_antigravity_review
     kind: backend_profile
-    backend_profile_id: gemini_review_flash
+    backend_profile_id: antigravity_review
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1460,7 +1435,7 @@ escalation_policies:
   schema_version: escalation_policy_v1
   enabled_default: true
   applies_to:
-    backend_profile_id: gemini_prepush_flash
+    backend_profile_id: antigravity_prepush
   max_chain_attempts: 3
   max_chain_wall_clock_seconds: 7200
   triggers:
@@ -1469,17 +1444,9 @@ escalation_policies:
   - contract_output_failure
   - stale_no_output
   tiers:
-  - tier_id: tier_0_gemini_prepush_flash
+  - tier_id: tier_0_antigravity_prepush
     kind: backend_profile
-    backend_profile_id: gemini_prepush_flash
-    max_attempts: 1
-  - tier_id: tier_1_claude_prepush_medium
-    kind: backend_profile
-    backend_profile_id: claude_prepush_medium
-    max_attempts: 1
-  - tier_id: tier_2_codex_audit_high
-    kind: backend_profile
-    backend_profile_id: codex_audit_high
+    backend_profile_id: antigravity_prepush
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1487,7 +1454,7 @@ escalation_policies:
   schema_version: escalation_policy_v1
   enabled_default: true
   applies_to:
-    backend_profile_id: gemini_docs_flash
+    backend_profile_id: antigravity_docs
   max_chain_attempts: 3
   max_chain_wall_clock_seconds: 7200
   triggers:
@@ -1496,17 +1463,9 @@ escalation_policies:
   - contract_output_failure
   - stale_no_output
   tiers:
-  - tier_id: tier_0_gemini_docs_flash
+  - tier_id: tier_0_antigravity_docs
     kind: backend_profile
-    backend_profile_id: gemini_docs_flash
-    max_attempts: 1
-  - tier_id: tier_1_claude_docs_medium
-    kind: backend_profile
-    backend_profile_id: claude_docs_medium
-    max_attempts: 1
-  - tier_id: tier_2_codex_orchestrator_acp
-    kind: backend_profile
-    backend_profile_id: codex_orchestrator_acp
+    backend_profile_id: antigravity_docs
     max_attempts: 1
   - tier_id: human_pause
     kind: pause
@@ -1618,7 +1577,7 @@ agents:
   - id: proposal_reviewer_ux
     title: Proposal Reviewer / UX
     mode: proposal_review.ux
-    backend_profile: gemini_review_flash
+    backend_profile: antigravity_review
     permission_profile: RO_REVIEW
     skill_ref: proposal_review_router_skill
     skill_role: ux_designer
@@ -1654,13 +1613,13 @@ agents:
 
       Be concrete: call out where the proposal skips transitions, recovery paths, or mental model mismatches.
 
-      Output only the structured review contract with a numeric score from 0 to 10.
+      Output only the structured review contract with a numeric score from 0 to 10. Use a filesystem or edit tool to write the declared JSON artifact to the exact absolute output path supplied for this assignment before sending your final response.
 
       Prefer actionable suggestions over abstract taste."
   - id: proposal_reviewer_ui
     title: Proposal Reviewer / UI
     mode: proposal_review.ui
-    backend_profile: gemini_review_flash
+    backend_profile: antigravity_review
     permission_profile: RO_REVIEW
     skill_ref: proposal_review_router_skill
     skill_role: architect
@@ -1696,7 +1655,7 @@ agents:
 
       Flag places where the proposal is too vague to build a consistent interface.
 
-      Output only the structured review contract with a numeric score from 0 to 10.
+      Output only the structured review contract with a numeric score from 0 to 10. Use a filesystem or edit tool to write the declared JSON artifact to the exact absolute output path supplied for this assignment before sending your final response.
 
       Keep suggestions specific enough that the proposal writer can apply them directly."
   - id: proposal_reviewer_architect
@@ -1744,7 +1703,7 @@ agents:
   - id: proposal_review_router
     title: Proposal Review Router
     mode: system.routing
-    backend_profile: gemini_ops_flash_lite
+    backend_profile: antigravity_ops
     permission_profile: RO_REVIEW
     skill_ref: proposal_review_router_skill
     inputs:
@@ -1787,7 +1746,7 @@ agents:
   - id: proposal_reviewer_macos
     title: Proposal Reviewer / macOS
     mode: proposal_review.macos
-    backend_profile: gemini_review_flash
+    backend_profile: antigravity_review
     permission_profile: RO_REVIEW
     skill_ref: proposal_review_router_skill
     skill_role: ui_designer
@@ -1811,7 +1770,7 @@ agents:
       strong_repo_files: []
       strong_repo_symbols: []
       score_weights: *p060_score_weights
-    prompt: "Review the proposal as a macOS specialist. Focus on native macOS interaction patterns, SwiftUI/AppKit fit, accessibility, windowing, menus, keyboard workflows, and platform-specific UX risk. Output only the proposal_review_v1 contract."
+    prompt: "Review the proposal as a macOS specialist. Focus on native macOS interaction patterns, SwiftUI/AppKit fit, accessibility, windowing, menus, keyboard workflows, and platform-specific UX risk. Output only the proposal_review_v1 contract. Use a filesystem or edit tool to write the declared JSON artifact to the exact absolute output path supplied for this assignment before sending your final response."
   - id: proposal_reviewer_rust_architect
     title: Proposal Reviewer / Rust Architecture
     mode: proposal_review.rust_architecture
@@ -2179,7 +2138,7 @@ agents:
   - id: commit_and_push_to_github
     title: Commit and Push to GitHub
     mode: release_git
-    backend_profile: gemini_ops_flash_lite
+    backend_profile: antigravity_ops
     permission_profile: RELEASE_GIT
     skill_ref: github_commit_push
     worktree_policy:
@@ -2210,7 +2169,7 @@ agents:
   - id: prepush_code_reviewer
     title: Pre-push Code Reviewer
     mode: prepush_review
-    backend_profile: gemini_prepush_flash
+    backend_profile: antigravity_prepush
     permission_profile: RO_PREPUSH_VERIFY
     skill_ref: prepush_review_core
     required_tools:
@@ -2236,7 +2195,7 @@ agents:
   - id: build_archive_and_push_connect
     title: Build Archive and Push to Connect
     mode: release_publish
-    backend_profile: gemini_ops_flash_lite
+    backend_profile: antigravity_ops
     permission_profile: RELEASE_PUBLISH
     skill_ref: connect_publisher
     worktree_policy:
@@ -2265,7 +2224,7 @@ agents:
   - id: docs_guardian
     title: Docs Guardian
     mode: docs
-    backend_profile: gemini_docs_flash
+    backend_profile: antigravity_docs
     permission_profile: DOC_WRITE
     skill_ref: docs_quality_guardian
     worktree_policy:

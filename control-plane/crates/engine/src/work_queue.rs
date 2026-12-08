@@ -21,10 +21,14 @@ pub struct WorkQueue {
 
 impl WorkQueue {
     pub fn new(pool: SqlitePool) -> Self {
+        Self::with_capacity(pool, InvokeAgentCapacityConfig::default())
+    }
+
+    pub fn with_capacity(pool: SqlitePool, capacity_config: InvokeAgentCapacityConfig) -> Self {
         Self {
             pool,
             events: None,
-            capacity_config: Arc::new(InvokeAgentCapacityConfig::default()),
+            capacity_config: Arc::new(capacity_config),
         }
     }
 

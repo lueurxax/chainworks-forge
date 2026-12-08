@@ -1,0 +1,161 @@
+{
+  "at": "2026-12-08T13:35:59.002275+00:00",
+  "build_sha": "bf09d2665",
+  "history": [
+    {
+      "run_id": "2c74aef7-739c-4ac6-baa0-f67ca36cc7ef",
+      "gemini_rows": [
+        {
+          "id": "7d32ff3f-ae71-4666-9d33-5cfa3cfafb9e",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "e5a0efb8-1fd0-4047-95f1-4e0c16455617",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "0e6b9091-dd6c-425e-ad4e-4516677f3829",
+          "provider": "gemini",
+          "outputContractRepair": {
+            "repairAttemptId": "c310edf9-c616-4431-a1f9-3b02a6fcb5b2",
+            "providerFamily": "UNKNOWN",
+            "providerFamilyRaw": "gemini",
+            "adapterFamily": "UNKNOWN",
+            "adapterFamilyRaw": "gemini"
+          }
+        },
+        {
+          "id": "c4689144-b510-4e62-9bb7-e2e2b6e46a43",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "2ae33a3a-5a80-465d-8979-baa182c3ad00",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "c66c7a12-9989-4149-a864-c03e889c8b6c",
+          "provider": "gemini",
+          "outputContractRepair": null
+        }
+      ],
+      "matches_before_update": true
+    },
+    {
+      "run_id": "49e8cb61-9b8c-4682-9546-b56e75602c23",
+      "gemini_rows": [
+        {
+          "id": "fefe868d-7a65-4ace-a9bd-10771ee3012f",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "02fdbce3-dac3-4e94-9492-326f00d348ad",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "81614648-8e67-405d-ad70-e0e5f01807c5",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "ae960553-8d4a-444d-b3f6-ae32583200bb",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "8b4f1011-4323-406d-a6dc-ebd5fe6a4d7c",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "df3b4cdf-e074-4056-8d26-fd526e272ee7",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "83308d7f-c142-4c9a-b12b-9dbe80432b6c",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "68117a13-ee20-4056-bd3b-c0e1762895d3",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "1e914337-a5e2-43f0-8436-08b776104bc3",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "8a28c9f5-c412-42a3-9729-0d9d01b2c43c",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "573cdfd1-7bd2-4994-8dc7-455dd9ca05ce",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "2185e270-f8a1-4db4-8c6f-eabbd0b84be2",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "edce885c-568d-42ae-a497-52baaedee4b3",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "2fc8841c-9a1c-4e93-b9f8-9ea2d4f527dd",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "b62f8c70-9466-47df-883c-a71cb1b7818c",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "ee335515-0597-4dc4-a5e7-4fae3589a02b",
+          "provider": "gemini",
+          "outputContractRepair": null
+        },
+        {
+          "id": "9d791917-fecc-4ded-b2d2-d9a9f1d68d2b",
+          "provider": "gemini",
+          "outputContractRepair": {
+            "repairAttemptId": "3152a9a4-622d-42a5-96b3-915c79288164",
+            "providerFamily": "UNKNOWN",
+            "providerFamilyRaw": "gemini",
+            "adapterFamily": "UNKNOWN",
+            "adapterFamilyRaw": "gemini"
+          }
+        },
+        {
+          "id": "5aa5b879-8f40-41a7-89db-5b72b3d63de8",
+          "provider": "gemini",
+          "outputContractRepair": {
+            "repairAttemptId": "c9f00bb5-b976-40b8-a8d0-cd72fbaf441e",
+            "providerFamily": "UNKNOWN",
+            "providerFamilyRaw": "gemini",
+            "adapterFamily": "UNKNOWN",
+            "adapterFamilyRaw": "gemini"
+          }
+        },
+        {
+          "id": "15c65e07-50b0-4a2e-97da-d086e0e1f34e",
+          "provider": "gemini",
+          "outputContractRepair": null
+        }
+      ],
+      "matches_before_update": true
+    }
+  ]
+}

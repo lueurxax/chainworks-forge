@@ -38,6 +38,8 @@ historical compatibility machinery, not the daemon's production selection.
 
 ## Routes And Tools
 
+Authenticated `initialize` accepts empty `elicitation.form` and `elicitation.url` advertisements within the closed capability shape. Provider callbacks remain denied. Before forwarding admitted `tools/call`, the broker strips bounded Antigravity metadata: `antigravity.google/artifacts_dir` (4096 bytes), `antigravity.google/conversation_id` and `antigravity.google/root_conversation_id` (256 bytes each). Frozen tool permissions, workspace binding, authorization and lease checks remain authoritative.
+
 - `GET /xcode-mcp/health` returns coarse subsystem state, not private diagnostics.
 - `POST /xcode-mcp/{lease_id}` authenticates before disclosing route state,
   enforces bounded unique-key JSON-RPC and a closed request shape.
@@ -85,7 +87,7 @@ dispatch. Restricted operators cannot acquire diagnostics or reconciliation
 merely by having the Operator class.
 
 The P051 dogfood records under `docs/evidence/051-shared-xcode-mcp-bridge-pool/`
-describe the historical backend, not acceptance evidence for headless dispatch.
+preserve the recorded broker run and its archived workflow inputs. The archived inputs describe a retired provider. The active offline checks use supported fixture backends.
 Historical `p051-scaffold`, `proposal-051` and `p051` gate aliases remain available.
 New offline proof gates are `xcode-headless-shim`, `xcode-headless-catalog`,
 `xcode-headless-project-trust` and `xcode-headless-host-startup`; see

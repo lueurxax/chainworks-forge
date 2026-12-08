@@ -11,7 +11,7 @@
 //! Provider differences are expressed through [`AcpSessionConfig`]:
 //! - Claude: `mode = "bypassPermissions"`, includes `_meta.claudeCode.options`
 //! - Codex:  `mode = "full-access"`, no `_meta` block
-//! - Gemini, Auggie, Junie: `mode = "bypassPermissions"`, no `_meta` block
+//! - Auggie, Junie: `mode = "bypassPermissions"`, no `_meta` block
 
 use anyhow::{bail, Context, Result};
 use domain::agent::AgentStatus;
@@ -123,6 +123,13 @@ pub struct AcpSessionConfig<'a> {
     /// Required session config options. A send or provider rejection fails
     /// session startup instead of silently falling back to provider defaults.
     pub required_config_options: Vec<(String, String)>,
+    /// Send configured wire values without resolving or approximating labels
+    /// advertised before the option sequence has been applied.
+    pub required_config_options_are_exact: bool,
+
+    /// Some providers accept model and mode in the initial request as extensions
+    /// to ACP. Others select options only after session creation.
+    pub include_model_and_mode_in_session_new: bool,
 
     /// Some ACP providers expose a mode catalog in `session/new` but do not
     /// apply `session/new.params.mode`. For those providers, send
@@ -154,6 +161,8 @@ impl Default for AcpSessionConfig<'_> {
             exact_best_effort_config_options: Vec::new(),
             config_options: Vec::new(),
             required_config_options: Vec::new(),
+            required_config_options_are_exact: false,
+            include_model_and_mode_in_session_new: true,
             set_mode_after_session_new: false,
             permission_grant_debounce: Duration::ZERO,
         }
@@ -169,9 +178,11 @@ pub fn build_session_new_params(
         "mcpServers": mcp_servers_wire_value(&req.mcp_servers)
             .context("ACP: serialize resolved MCP server payloads")?,
         "cwd": effective_cwd,
-        "model": config.model,
-        "mode": config.mode,
     });
+    if config.include_model_and_mode_in_session_new {
+        sn_params["model"] = Value::String(config.model.to_string());
+        sn_params["mode"] = Value::String(config.mode.to_string());
+    }
     if let (Some(extra), Some(base_obj)) = (&config.extra, sn_params.as_object_mut()) {
         if let Some(extra_obj) = extra.as_object() {
             for (k, v) in extra_obj {
@@ -347,9 +358,7 @@ fn resolve_session_config_value_from_values(
         .map(|(_, candidate)| candidate.value.clone())
 }
 
-const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(90);
-const GEMINI_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
-const HANDSHAKE_TIMEOUT: Duration = DEFAULT_HANDSHAKE_TIMEOUT;
+pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Max silence between messages before we consider the session hung.
 /// Reset on every received line (including notifications).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -1595,15 +1604,6 @@ fn max_instant_option(base: Instant, candidate: Option<Instant>) -> Instant {
     candidate.filter(|instant| *instant > base).unwrap_or(base)
 }
 
-pub(crate) fn handshake_timeout_for_provider(provider: &str) -> Duration {
-    let provider = provider.strip_suffix("_acp").unwrap_or(provider);
-    if provider.eq_ignore_ascii_case("gemini") {
-        GEMINI_HANDSHAKE_TIMEOUT
-    } else {
-        DEFAULT_HANDSHAKE_TIMEOUT
-    }
-}
-
 /// Put each provider subprocess in its own process group so forced shutdown can
 /// reap MCP/plugin children that outlive the ACP parent process.
 pub fn isolate_process_group(cmd: &mut tokio::process::Command) {
@@ -1916,7 +1916,7 @@ fn classify_prompt_error_response(
     jsonrpc_error_code: Option<i64>,
     err_msg: &str,
 ) -> ProviderFailureEvent {
-    if is_provider_quota_or_capacity_failure(provider, err_msg) {
+    if is_provider_quota_or_capacity_failure(err_msg) {
         return ProviderFailureEvent {
             failure_phase: "provider_quota",
             message: format!("provider quota/capacity failure: {provider}: {err_msg}"),
@@ -1942,16 +1942,14 @@ fn classify_prompt_error_response(
     }
 }
 
-fn is_provider_quota_or_capacity_failure(provider: &str, message: &str) -> bool {
+fn is_provider_quota_or_capacity_failure(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    let provider = provider.to_ascii_lowercase();
     lower.contains("quota")
         || lower.contains("rate limit")
         || lower.contains("hit your limit")
         || lower.contains("session limit")
         || lower.contains("exhausted your capacity")
         || lower.contains("capacity on this model")
-        || (provider == "gemini" && lower.contains("capacity"))
 }
 
 fn find_junie_provider_failure_event(value: &Value) -> Option<ProviderFailureEvent> {
@@ -4958,7 +4956,7 @@ impl AcpTransportSession {
             &mut reader,
             &mut child,
             &init_id,
-            handshake_timeout_for_provider(&req.provider),
+            HANDSHAKE_TIMEOUT,
             "initialize handshake",
         )
         .await
@@ -5149,8 +5147,12 @@ impl AcpTransportSession {
         }
 
         for (config_id, value) in &config.required_config_options {
-            let resolved_value = resolve_session_config_option_value(&sn_result, config_id, value)
-                .unwrap_or_else(|| value.to_string());
+            let resolved_value = if config.required_config_options_are_exact {
+                value.clone()
+            } else {
+                resolve_session_config_option_value(&sn_result, config_id, value)
+                    .unwrap_or_else(|| value.to_string())
+            };
             let sco_id = next_id("session-set-required-config-option");
             send_ndjson(
                 &mut stdin,
@@ -7185,34 +7187,6 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn gemini_uses_longer_handshake_timeout() {
-        assert_eq!(
-            handshake_timeout_for_provider("gemini"),
-            Duration::from_secs(120)
-        );
-        assert_eq!(
-            handshake_timeout_for_provider("Gemini"),
-            Duration::from_secs(120)
-        );
-        assert_eq!(
-            handshake_timeout_for_provider("gemini_acp"),
-            Duration::from_secs(120)
-        );
-    }
-
-    #[test]
-    fn non_gemini_providers_keep_default_handshake_timeout() {
-        assert_eq!(
-            handshake_timeout_for_provider("claude"),
-            Duration::from_secs(90)
-        );
-        assert_eq!(
-            handshake_timeout_for_provider("codex"),
-            Duration::from_secs(90)
-        );
-    }
-
-    #[test]
     fn client_request_ids_are_namespaced_strings() {
         let initialize_id = format_client_request_id("initialize", 1);
         let prompt_id = format_client_request_id("session-prompt", 3);
@@ -8496,19 +8470,6 @@ mod tests {
         });
 
         assert!(classify_provider_failure_event(&update, "codex").is_none());
-    }
-
-    #[test]
-    fn gemini_capacity_prompt_error_is_provider_quota() {
-        let failure = classify_prompt_error_response(
-            "gemini",
-            Some(500),
-            "You have exhausted your capacity on this model.",
-        );
-
-        assert_eq!(failure.failure_phase, "provider_quota");
-        assert!(failure.message.contains("provider quota/capacity failure"));
-        assert!(failure.detail.contains("jsonrpc_error_code=500"));
     }
 
     #[test]

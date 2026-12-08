@@ -132,6 +132,7 @@ Declared-output byte caps and aggregate caps apply to provider envelopes, `CHAIN
 | `none` | No outputs were expected or discovered. |
 | `valid_outputs_from_completed_execution` | All required outputs were found and are contract-valid. |
 | `valid_outputs_from_failed_execution` | Outputs were found and valid, but the execution itself failed. |
+| `valid_outputs_from_repair` | The existing repair path supplied valid required outputs. |
 | `missing_required_outputs` | One or more required outputs were not found. |
 | `invalid_required_outputs` | Required outputs were found but failed contract validation. |
 | `ignored_late_outputs` | Outputs arrived after the source claim was closed or superseded. |
@@ -154,6 +155,12 @@ For runs that are production-exposed in Phase 1, the system provides a minimal d
 - **Storage**: Written by `settle_agent_outputs_from_discovery_decisions` into the run evidence path.
 - **Consumption**: Exposed for server-owned diagnostics, MCP/agent readback, run report diagnostics, and future P069 UI rendering through GraphQL projections.
 - **Fields**: `output_name`, `target_path`, `status`, `reason`, `provenance`, `size_bytes`, `decision_at`.
+
+### Per-execution proposal reviews
+
+Captured `proposal_review_v1` bytes must contain a string `agent_id` matching the routed reviewer. A missing, non-string, unparseable or foreign identity yields `contract_invalid` and prevents accepted-output persistence and supplemental import at the declared path, including when another field also fails validation. An absent capture retains its missing or stale discovery disposition. The [review ownership gate](test-gates.md#p111-ownership-and-p111-ui) verifies attribution and settlement.
+
+Parallel proposal reviews share the same contract ID. They retain individual artifacts and closed source-generation claims per execution. For an accepted ordinary review, discovery readback reconciles valid runtime facts, including `valid_outputs_from_repair`, with the exact artifact path and SHA-256, matching Run, stage, execution and agent, and the closed claim for the baseline session generation. Readback remains pending when this ownership proof is missing or disagrees. Contracts with a run-wide active generation continue to use that generation for reconciliation.
 
 
 ## Legacy Broad Discovery Policy

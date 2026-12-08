@@ -3625,7 +3625,7 @@ mod tests {
                 "{provider} should allow provider-session resurrection after attach-before-prompt proof"
             );
         }
-        for provider in ["codex", "gemini", "auggie", "junie", "claude_code"] {
+        for provider in ["codex", "auggie", "junie", "claude_code"] {
             assert!(
                 !provider_session_resurrection_adapter_supported(Some(provider), Some(&runtime))
                     .await,

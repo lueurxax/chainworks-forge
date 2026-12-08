@@ -1233,12 +1233,35 @@ fn pre_migration_v2_inline_snapshot_survives_external_bundle_migration() {
             .is_none()
     );
 
-    let plan = workflow::compiler::compile_from_snapshot_json(
-        &serde_json::to_string(&fixture.workflow_snapshot).unwrap(),
+    let workflow_snapshot = serde_json::to_string(&fixture.workflow_snapshot).unwrap();
+    let missing_catalog = "/tmp/chainworks-agent-context-missing-live-catalog/catalog.yaml";
+    let error = workflow::compiler::compile_from_snapshot_json(
+        &workflow_snapshot,
         &serde_json::to_string(&fixture.catalog_snapshot).unwrap(),
-        "/tmp/chainworks-agent-context-missing-live-catalog/catalog.yaml",
+        missing_catalog,
     )
-    .expect("pre-migration V2 snapshot must not consult the live catalog or new bundles");
+    .expect_err("the recorded snapshot contains a retired provider");
+    assert!(format!("{error:#}").contains("unknown provider"));
+
+    // Keep the recorded snapshot untouched. This in-memory fixture isolates
+    // replay of the two historical inline skills from unrelated retired lanes.
+    let mut catalog_snapshot = fixture.catalog_snapshot.clone();
+    let profiles = catalog_snapshot["backend_profiles"]
+        .as_object_mut()
+        .unwrap();
+    let supported_fixture_profile = profiles["claude_prepush_medium"].clone();
+    for profile in profiles.values_mut() {
+        let provider = profile["provider"].as_str().unwrap();
+        if domain::provider::ProviderFamily::resolve(provider).is_err() {
+            *profile = supported_fixture_profile.clone();
+        }
+    }
+    let plan = workflow::compiler::compile_from_snapshot_json(
+        &workflow_snapshot,
+        &serde_json::to_string(&catalog_snapshot).unwrap(),
+        missing_catalog,
+    )
+    .expect("the inline-skill replay fixture must not consult the live catalog or new bundles");
     let state = &plan.states["state_9_implementation_reviewed"];
     for task_name in ["check_implementation_security", "prepush_review"] {
         let procedure = state

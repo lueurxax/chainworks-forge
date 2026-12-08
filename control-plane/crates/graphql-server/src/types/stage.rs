@@ -697,43 +697,47 @@ impl From<XcodeHostExecutorEvent> for GqlXcodeHostExecutorEvent {
 #[graphql(name = "ProviderFamily", rename_items = "SCREAMING_SNAKE_CASE")]
 pub enum GqlProviderFamily {
     Claude,
-    Gemini,
     Codex,
     Auggie,
     Junie,
+    Antigravity,
     Fixture,
+    Unknown,
 }
 
 #[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
 #[graphql(name = "AdapterFamily", rename_items = "SCREAMING_SNAKE_CASE")]
 pub enum GqlAdapterFamily {
     Claude,
-    Gemini,
     Codex,
     Auggie,
     Junie,
+    Antigravity,
     Fixture,
+    Unknown,
 }
 
 fn gql_provider_family(s: &str) -> GqlProviderFamily {
     match s {
         "claude" => GqlProviderFamily::Claude,
-        "gemini" => GqlProviderFamily::Gemini,
         "codex" => GqlProviderFamily::Codex,
         "auggie" => GqlProviderFamily::Auggie,
         "junie" => GqlProviderFamily::Junie,
-        _ => GqlProviderFamily::Fixture,
+        "antigravity" => GqlProviderFamily::Antigravity,
+        "fixture" => GqlProviderFamily::Fixture,
+        _ => GqlProviderFamily::Unknown,
     }
 }
 
 fn gql_adapter_family(s: &str) -> GqlAdapterFamily {
     match s {
         "claude" => GqlAdapterFamily::Claude,
-        "gemini" => GqlAdapterFamily::Gemini,
         "codex" => GqlAdapterFamily::Codex,
         "auggie" => GqlAdapterFamily::Auggie,
         "junie" => GqlAdapterFamily::Junie,
-        _ => GqlAdapterFamily::Fixture,
+        "antigravity" => GqlAdapterFamily::Antigravity,
+        "fixture" => GqlAdapterFamily::Fixture,
+        _ => GqlAdapterFamily::Unknown,
     }
 }
 
@@ -1034,7 +1038,11 @@ pub struct GqlOutputContractRepairEvidence {
     pub session_generation_id: String,
     pub role: String,
     pub provider_family: GqlProviderFamily,
+    /// Exact provider identifier stored with the repair event.
+    pub provider_family_raw: String,
     pub adapter_family: GqlAdapterFamily,
+    /// Exact adapter identifier stored with the repair event.
+    pub adapter_family_raw: String,
     pub required_output_mode: GqlRequiredOutputMode,
     pub initial_failure_class: GqlInitialFailureClass,
     pub initial_failure_subtype: Option<GqlInitialFailureSubtype>,
@@ -1618,7 +1626,9 @@ impl GqlAgentExecution {
             session_generation_id: row.session_generation_id,
             role: row.role,
             provider_family: gql_provider_family(&row.provider_family),
+            provider_family_raw: row.provider_family,
             adapter_family: gql_adapter_family(&row.adapter_family),
+            adapter_family_raw: row.adapter_family,
             required_output_mode: gql_required_output_mode(&row.required_output_mode),
             initial_failure_class: gql_initial_failure_class(&row.initial_failure_class),
             initial_failure_subtype: row
@@ -2130,6 +2140,15 @@ mod tests {
             }
             other => panic!("unexpected shim event: {other:?}"),
         }
+    }
+
+    #[test]
+    fn p079_unfamiliar_families_use_graphql_unknown() {
+        use async_graphql::{InputType, Name, Value};
+
+        let unknown = Value::Enum(Name::new("UNKNOWN"));
+        assert_eq!(gql_provider_family("FutureProvider.v2").to_value(), unknown);
+        assert_eq!(gql_adapter_family("FutureAdapter.v2").to_value(), unknown);
     }
 
     // P079-SEC-LOW-003: pin that sensitive lease fields never appear in the GraphQL readback.

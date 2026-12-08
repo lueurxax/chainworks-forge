@@ -102,6 +102,8 @@ FAST_TESTS=(
   "Chainworks ForgeTests/Proposal046Tests"
   "Chainworks ForgeTests/Proposal058Tests"
   "Chainworks ForgeTests/Proposal079ContractRepairReadbackTests"
+  "Chainworks ForgeTests/P111ProviderSettingsMigrationTests"
+  "Chainworks ForgeTests/P111AntigravityProviderSetupTests"
   "Chainworks ForgeTests/Proposal086ContinuationReadbackTests"
   "Chainworks ForgeTests/Proposal103LiveAgentTimelineTests"
   "Chainworks ForgeTests/RuntimeTimelineSubscriptionRecoveryTests"
@@ -1390,7 +1392,7 @@ approved_remote_ui_hosts() {
 
 gate_requires_remote_ui_host() {
   case "${1:-}" in
-    ui-smoke|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|proposal-103|p103|full)
+    ui-smoke|p111-ui|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|proposal-103|p103|full)
       return 0
       ;;
     *)
@@ -1417,6 +1419,7 @@ emit_forwarded_chainworks_env() {
 	    CHAINWORKS_GUI_GATE_TIMEOUT_SECONDS
     CHAINWORKS_CODESIGN_KEYCHAIN
     CHAINWORKS_PREBUILT_CONTROL_PLANE_DAEMON
+    TEST_RUNNER_CHAINWORKS_P111_UI_FIXTURE_PATH
 	    CHAINWORKS_P013_UI_SUCCESS_GRACE_SECONDS
     CHAINWORKS_P013_UI_HARD_TIMEOUT_SECONDS
     CHAINWORKS_P015_UI_SUCCESS_GRACE_SECONDS
@@ -2065,6 +2068,7 @@ make_stamp() {
 
 run_build() {
   local gate_name="$1"
+  local configuration="${2:-Debug}"
   local stamp derived_data
   local -a signing_args=()
   stamp="$(make_stamp)"
@@ -2078,6 +2082,7 @@ run_build() {
   xcodebuild \
     -project "$PROJECT_PATH" \
     -scheme "$SCHEME_NAME" \
+    -configuration "$configuration" \
     -destination "$DESTINATION" \
     -derivedDataPath "$derived_data" \
     ${signing_args[@]+"${signing_args[@]}"} \
@@ -2299,6 +2304,36 @@ assert_xcresult_has_tests() {
 
   if [[ ! -d "$result_bundle" ]]; then
     die "Test gate $gate_name did not produce result bundle: $result_bundle"
+  fi
+
+  if [[ "$gate_name" == p111-ui ]]; then
+    /usr/bin/xcrun xcresulttool get test-results summary --path "$result_bundle" --format json \
+      | python3 -c '
+import json
+import sys
+
+expected = {
+    "totalTestCount": 2,
+    "passedTests": 2,
+    "skippedTests": 0,
+    "failedTests": 0,
+    "expectedFailures": 0,
+    "result": "Passed",
+}
+try:
+    result = json.load(sys.stdin)
+except ValueError:
+    sys.exit("P111 UI result summary is malformed")
+if not isinstance(result, dict):
+    sys.exit("P111 UI result summary must be an object")
+mismatched = [
+    key for key, value in expected.items()
+    if type(result.get(key)) is not type(value) or result[key] != value
+]
+if mismatched:
+    sys.exit("P111 UI result fields missing or unexpected: " + ", ".join(mismatched))
+' || die "Test gate p111-ui requires two passing tests with zero skips, failures, or expected failures: $result_bundle"
+    return
   fi
 
   local total_count
@@ -2638,7 +2673,7 @@ Usage: ./scripts/test-gate.sh <gate>
 Available gates:
   list            Show available gates
   guardrails      Run cheap source-tree guardrails only
-  build           Build the app only
+  build [Debug|Release]  Build the app only (default: Debug)
   fast            Guardrails + build + high-ROI unit/runtime tests
   ui-smoke        Focused operator-shell UI smoke tests
   proposal-006    Proposal 006 settings/provider/readiness gate
@@ -2666,6 +2701,11 @@ Available gates:
   proposal-078,p078  Proposal 078 durable side-effect ledger gate (migration, CAS races, preflight, MCP tools)
   proposal-079|p079  Proposal 079 contract-aware output repair and provider fallback gate
   p079-swift-readback  Proposal 079 Swift DTO/presenter readback decode gate
+  p111-ownership   Selected sibling/stale review isolation and coherent ownership readback
+  p111-ui          Remote P111 historical repair, protected settings, and Antigravity diagnostics proof
+  p111-settings    P111 provider settings migration and failure-preservation tests
+  p111-swift       P111 provider setup, settings migration, and repair readback tests
+  p111-catalog     P111 production catalog admission, policy chains, and frozen routing tests
   proposal-031-readiness,p031-readiness  Thin UI closeout readiness gate
   proposal-032    Proposal 032 atomic transition settlement and durable resume cursor gate
   proposal-033    Proposal 033 ACP-only runtime architecture gate
@@ -2760,6 +2800,10 @@ trap '
 ' EXIT
 
 GATE="${1:-list}"
+
+if [[ "$GATE" == p111-ui && ! -f "${TEST_RUNNER_CHAINWORKS_P111_UI_FIXTURE_PATH:-}" ]]; then
+  die "p111-ui requires TEST_RUNNER_CHAINWORKS_P111_UI_FIXTURE_PATH to name a prepared isolated daemon fixture file"
+fi
 
 if should_wrap_gate_in_terminal_gui_session "$GATE"; then
   run_gate_in_terminal_gui_session "$GATE"
@@ -2896,6 +2940,14 @@ case "$GATE" in
     "$ROOT_DIR/scripts/check-boundary-coverage.sh"
     ;;
   build)
+    build_configuration="${2-Debug}"
+    if (( $# > 2 )); then
+      die "Usage: ./scripts/test-gate.sh build [Debug|Release]"
+    fi
+    case "$build_configuration" in
+      Debug|Release) ;;
+      *) die "Build configuration must be Debug or Release" ;;
+    esac
     check_idle_environment allow_app
     if [[ -n "$BEFORE_CRASH_LOG" ]]; then
       log "Latest crash log before run: $BEFORE_CRASH_LOG"
@@ -2903,7 +2955,7 @@ case "$GATE" in
       log "No prior Chainworks Forge crash logs found"
     fi
     guard_direct_run_insertion
-    run_build "build"
+    run_build "build" "$build_configuration"
     ;;
   fast)
     check_idle_environment allow_app
@@ -8740,6 +8792,49 @@ PY
     )
     run_targeted_tests "p079-swift-readback" "${PROPOSAL_079_SWIFT_TESTS[@]}"
     log "Proposal 079 contract-aware output repair gate passed"
+    ;;
+  p111-ownership)
+    export CARGO_TARGET_DIR
+    CARGO_TARGET_DIR="$(chainworks_test_gate_cargo_target_dir "${CHAINWORKS_P111_OWNERSHIP_CARGO_TARGET_DIR:-target/p111-r1-ownership}")"
+    (
+      cd "$ROOT_DIR/control-plane"
+      p111_test_name=p111_selected_reviewers_settle_only_their_current_declared_output
+      cargo test --locked --offline -p engine --test integration "$p111_test_name" -- --exact --nocapture \
+        | awk -v test_name="$p111_test_name" '
+          $0 == "test " test_name " ... ok" { named_passes++ }
+          /^test result:/ {
+            summaries++
+            valid_summary = $0 ~ /^test result: ok[.] 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+[.][0-9]+s$/
+          }
+          { print; fflush() }
+          END {
+            if (named_passes != 1 || summaries != 1 || !valid_summary) exit 1
+          }
+        ' || die "Test gate p111-ownership requires $p111_test_name to pass with zero failures or ignored tests"
+    )
+    ;;
+  p111-ui)
+    check_idle_environment strict
+    require_remote_ui_host
+    prepare_codesign_keychain
+    run_targeted_tests "p111-ui" "Chainworks ForgeUITests/Chainworks_ForgeUITests/testP111HistoricalGeminiRepairReadback" "Chainworks ForgeUITests/Chainworks_ForgeUITests/testP111ProtectedSettingsStartupAndAntigravityDiagnostics"
+    ;;
+  p111-catalog)
+    log "P111 catalog admission, policy chains, and frozen routing gate"
+    export CARGO_TARGET_DIR
+    CARGO_TARGET_DIR="$(chainworks_test_gate_cargo_target_dir "${CHAINWORKS_P111_CATALOG_CARGO_TARGET_DIR:-target/p111-catalog}")"
+    (
+      cd "$ROOT_DIR/control-plane"
+      cargo test --locked --offline --no-fail-fast -p workflow --test codex_planned_variant --test agent_context_skills
+    )
+    ;;
+  p111-swift)
+    log "P111 provider setup, settings migration, and repair readback gate"
+    run_targeted_tests "p111-swift" "Chainworks ForgeTests/P111AntigravityProviderSetupTests" "Chainworks ForgeTests/P111ProviderSettingsMigrationTests" "Chainworks ForgeTests/Proposal079ContractRepairReadbackTests"
+    ;;
+  p111-settings)
+    log "P111 provider settings migration gate"
+    run_targeted_tests "p111-settings" "Chainworks ForgeTests/P111ProviderSettingsMigrationTests"
     ;;
   p079-swift-readback)
     log "Proposal 079 Swift DTO/presenter readback gate"

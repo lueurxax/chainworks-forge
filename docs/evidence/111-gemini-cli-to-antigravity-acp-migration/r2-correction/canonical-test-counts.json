@@ -1,0 +1,47 @@
+{
+  "candidate": "2291f08cab669370ccf678660a3b9a91fefacf13",
+  "tests": [
+    {
+      "gate": "p111-catalog",
+      "rust_passed": 25,
+      "rust_failed": 0,
+      "swift_testing_passed": 0,
+      "log_sha256": "59ceb1ade0464b324a2e3adfd7b7b2f6beac3297f4a3cb8376f110fc45c27a84"
+    },
+    {
+      "gate": "proposal-061",
+      "rust_passed": 43,
+      "rust_failed": 0,
+      "swift_testing_passed": 0,
+      "log_sha256": "892872d61d1ee29d551a35bf2625220c3b515fb90f0d3aa40dd8e5f88dfcd64f"
+    },
+    {
+      "gate": "proposal-058",
+      "rust_passed": 206,
+      "rust_failed": 0,
+      "swift_testing_passed": 5,
+      "log_sha256": "49ca3f9774abc707ec52ce3671ed641a231fd9cb2b81c220065d547b599d770c"
+    },
+    {
+      "gate": "fast",
+      "rust_passed": 0,
+      "rust_failed": 0,
+      "swift_testing_passed": 129,
+      "log_sha256": "674ae3ab3ac88fb1912dad16f3fae017b9dda8afbb8f0045c10f406c7c5cf397"
+    },
+    {
+      "gate": "proposal-051",
+      "rust_passed": 93,
+      "rust_failed": 0,
+      "swift_testing_passed": 21,
+      "log_sha256": "eda606fd8a9e461326aac271228f0a77bb581e282fbe762711d1ccc5e3dd59a3"
+    },
+    {
+      "gate": "build",
+      "rust_passed": 0,
+      "rust_failed": 0,
+      "swift_testing_passed": 0,
+      "log_sha256": "4568af57a85e708abbb4d65fd237eb917650d01f052ca2798c4d32a5ffaa3ef2"
+    }
+  ]
+}

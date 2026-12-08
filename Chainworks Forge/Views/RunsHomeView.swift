@@ -5746,6 +5746,7 @@ private nonisolated func makeCallerRequestID() -> String {
     UUID().uuidString.lowercased()
 }
 
+#if DEBUG
 #Preview("Stages") {
     P036RunsHomePreviewHost(initialTab: .stages)
         .frame(width: 1200, height: 780)
@@ -5874,6 +5875,8 @@ CRITICAL: Each required output file must contain exactly one top-level JSON obje
     .frame(width: 1200, height: 420)
     .padding()
 }
+
+#endif
 
 #if DEBUG
 struct P093TimelineProofSurface: View {

@@ -14,7 +14,7 @@ enum RuntimeCapabilityClass: String, Codable, Sendable {
 /// Proposal 026: Declares a runtime transport adapter's identity and capabilities.
 struct RuntimeProfile: Codable, Sendable {
     let capabilityClass: RuntimeCapabilityClass
-    /// Adapter family identifier (e.g. "claude_agent_acp", "gemini_cli_acp", "codex_acp").
+    /// Adapter family identifier (e.g. "claude_agent_acp", "codex_acp").
     let adapterFamily: String
     /// Required runtime capabilities (e.g. ["streaming", "tools", "permission_callbacks"]).
     let requires: [String]

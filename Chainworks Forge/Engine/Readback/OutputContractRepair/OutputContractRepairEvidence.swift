@@ -200,16 +200,16 @@ nonisolated enum InitialFailureClass: Codable, Sendable, Equatable {
 // MARK: - Adapter and provider family
 
 nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
-    case codex, claude, gemini, junie, auggie, fixture
+    case codex, claude, junie, auggie, antigravity, fixture
     case unknownDiagnostic(String)
 
     var rawValue: String {
         switch self {
         case .codex: return "codex"
         case .claude: return "claude"
-        case .gemini: return "gemini"
         case .junie: return "junie"
         case .auggie: return "auggie"
+        case .antigravity: return "antigravity"
         case .fixture: return "fixture"
         case .unknownDiagnostic(let raw): return raw
         }
@@ -217,12 +217,12 @@ nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
+        switch raw {
         case "codex": self = .codex
         case "claude": self = .claude
-        case "gemini": self = .gemini
         case "junie": self = .junie
         case "auggie": self = .auggie
+        case "antigravity": self = .antigravity
         case "fixture": self = .fixture
         default: self = .unknownDiagnostic(raw)
         }
@@ -235,16 +235,16 @@ nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
 }
 
 nonisolated enum OutputContractProviderFamily: Codable, Sendable, Equatable {
-    case codex, claude, gemini, junie, auggie, fixture
+    case codex, claude, junie, auggie, antigravity, fixture
     case unknownDiagnostic(String)
 
     var rawValue: String {
         switch self {
         case .codex: return "codex"
         case .claude: return "claude"
-        case .gemini: return "gemini"
         case .junie: return "junie"
         case .auggie: return "auggie"
+        case .antigravity: return "antigravity"
         case .fixture: return "fixture"
         case .unknownDiagnostic(let raw): return raw
         }
@@ -252,12 +252,12 @@ nonisolated enum OutputContractProviderFamily: Codable, Sendable, Equatable {
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
+        switch raw {
         case "codex": self = .codex
         case "claude": self = .claude
-        case "gemini": self = .gemini
         case "junie": self = .junie
         case "auggie": self = .auggie
+        case "antigravity": self = .antigravity
         case "fixture": self = .fixture
         default: self = .unknownDiagnostic(raw)
         }

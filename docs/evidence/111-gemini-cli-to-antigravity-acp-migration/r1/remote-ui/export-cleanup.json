@@ -1,0 +1,9 @@
+{
+  "at": "2026-12-08T12:22:51.066987+00:00",
+  "sha256": "3305a763f6fa240922b244ed06195e91a9bbbbe3eceac5bfc35b53d1ff4518a8",
+  "bytes": 59,
+  "archived_before_removal": true,
+  "removed_owned_files": 1,
+  "removed_empty_directories": 1,
+  "result": "removed only archived owned fixture file and empty parent"
+}

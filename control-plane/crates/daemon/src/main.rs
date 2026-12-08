@@ -62,7 +62,7 @@ use domain::lifecycle::{
     DaemonLifecycleState, DegradedKind, FailureKind, XcodeBrokerHealthSnapshot,
     XcodeBrokerHealthState,
 };
-use domain::provider::InvokeAgentCapacityConfig;
+use engine::capacity::load_invoke_agent_capacity_config_from_env;
 use engine::command_handler::CommandHandler;
 use engine::event_bus::new_bus;
 use engine::executor::BackgroundExecutor;
@@ -905,7 +905,8 @@ async fn run_daemon() -> Result<()> {
         "Steward runtime config loaded"
     );
 
-    let work_queue = WorkQueue::new(pool.clone());
+    let capacity_config = load_invoke_agent_capacity_config_from_env();
+    let work_queue = WorkQueue::with_capacity(pool.clone(), capacity_config.clone());
     let acp = Arc::new(AcpRuntimeManager::new());
     let _storage_rollup_handle =
         spawn_storage_write_pressure_rollup(pool.clone(), db_writer.heartbeat.clone());
@@ -916,7 +917,7 @@ async fn run_daemon() -> Result<()> {
             events.clone(),
             work_queue.clone(),
             acp.clone(),
-            domain::provider::InvokeAgentCapacityConfig::default(),
+            capacity_config.clone(),
             Some(db_writer.clone()),
         )
         // P081 Phase 3: inject the shared BoundaryPolicy so command transactions
@@ -1040,7 +1041,7 @@ async fn run_daemon() -> Result<()> {
         HostInterruptionService::with_capacity_config_runtime_cleanup_and_db_writer(
             pool.clone(),
             work_queue.clone(),
-            InvokeAgentCapacityConfig::default(),
+            capacity_config,
             acp.clone(),
             db_writer.clone(),
         );

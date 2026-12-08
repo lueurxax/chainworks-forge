@@ -1,0 +1,49 @@
+[
+  {
+    "attachments": [
+      {
+        "configurationName": "Configuration 1",
+        "exportedFileName": "AF13F9AF-7D80-4C8E-A6F3-5181B9017F89.png",
+        "isAssociatedWithFailure": false,
+        "suggestedHumanReadableName": "P111 Unrelated completed history_0_DC2DA193-23A5-42F8-9653-26ACAA9317ED.png",
+        "timestamp": 1796738061.313
+      },
+      {
+        "configurationName": "Configuration 1",
+        "exportedFileName": "C6068074-3382-497E-9537-B696687B2A2E.txt",
+        "isAssociatedWithFailure": false,
+        "suggestedHumanReadableName": "P111 historical repair accessibility readback_0_2196344C-46D6-44BD-8BFF-EF30E478D4E1.txt",
+        "timestamp": 1796738057.018
+      },
+      {
+        "configurationName": "Configuration 1",
+        "exportedFileName": "E531948A-3AE7-40D5-9C43-52F54AD47B98.png",
+        "isAssociatedWithFailure": false,
+        "suggestedHumanReadableName": "P111 Historical Gemini repair inspector_0_8CE95D89-A330-4A4C-AE8F-5B2F97980D83.png",
+        "timestamp": 1796738056.701
+      }
+    ],
+    "testIdentifier": "Chainworks_ForgeUITests/testP111HistoricalGeminiRepairReadback()",
+    "testIdentifierURL": "test://com.apple.xcode/Chainworks%20Forge/Chainworks%20ForgeUITests/Chainworks_ForgeUITests/testP111HistoricalGeminiRepairReadback"
+  },
+  {
+    "attachments": [
+      {
+        "configurationName": "Configuration 1",
+        "exportedFileName": "BCCDDF40-C3AD-46DD-B6A7-287D9213BDE8.txt",
+        "isAssociatedWithFailure": false,
+        "suggestedHumanReadableName": "P111 startup and daemon accessibility readback_0_A3677940-70D0-441D-A51B-4F14A228633B.txt",
+        "timestamp": 1796738073.497
+      },
+      {
+        "configurationName": "Configuration 1",
+        "exportedFileName": "B064E293-39D7-4B08-BAA4-B685381820C5.png",
+        "isAssociatedWithFailure": false,
+        "suggestedHumanReadableName": "P111 Startup migration error and Antigravity installation_0_43EEFFE4-D959-45C2-9B54-120DA4C9E7F2.png",
+        "timestamp": 1796738073.381
+      }
+    ],
+    "testIdentifier": "Chainworks_ForgeUITests/testP111ProtectedSettingsStartupAndAntigravityDiagnostics()",
+    "testIdentifierURL": "test://com.apple.xcode/Chainworks%20Forge/Chainworks%20ForgeUITests/Chainworks_ForgeUITests/testP111ProtectedSettingsStartupAndAntigravityDiagnostics"
+  }
+]

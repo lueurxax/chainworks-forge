@@ -1,5 +1,7 @@
 # Target State: Rust Control Plane + ACP Runtimes + GraphQL Thin Client + MCP External Control Plane
 
+> This target-state design records the provider examples from its original architecture proposal. The [provider platform](../reference/provider-platform.md) documents the currently supported provider families.
+
 ## 1. Purpose
 
 This document defines the desired target architecture for Chainworks Forge after the current architectural consolidation.

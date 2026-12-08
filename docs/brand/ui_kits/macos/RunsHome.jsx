@@ -14,7 +14,7 @@ const RUNS = [
     stage: "5 · gate", started: "34m ago", progress: 0.7,
     artifacts: 18, approvals: 0, banner: "Goose runtime not ready" },
   { id: "RUN-0245", title: "Approved-host current-head proof gate",
-    status: "completed", workflow: "full-mvp-live", provider: "Gemini",
+    status: "completed", workflow: "full-mvp-live", provider: "Codex",
     stage: "7 · sealed", started: "1h ago", progress: 1,
     artifacts: 24, approvals: 2 },
   { id: "RUN-0244", title: "Frozen provider/model provenance truth in run snapshot",

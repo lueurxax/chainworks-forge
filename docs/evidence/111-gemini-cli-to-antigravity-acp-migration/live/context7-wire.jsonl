@@ -1,0 +1,10 @@
+{"method": "server/discover"}
+{"method": "initialize"}
+{"method": "notifications/initialized"}
+{"method": "tools/list"}
+{"method": "notifications/roots/list_changed"}
+{"method": "tools/call", "params": {"name": "resolve-library-id", "arguments": {"libraryName": "SwiftUI", "query": "Quick Notes"}}}
+{"method": "server/discover"}
+{"method": "initialize"}
+{"method": "notifications/initialized"}
+{"method": "tools/list"}

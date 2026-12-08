@@ -178,8 +178,7 @@ remediation, provider launch state, and redacted operation/path/failure classes.
 
 When completion or repair settlement returns multiple declared outputs, the
 engine validates and settles each output independently. This behavior is
-provider-neutral for ACP providers such as Claude, Codex, Gemini, Auggie, and
-Junie. Valid siblings may commit even when another sibling is malformed, stale,
+provider-neutral across Claude, Codex, Auggie, and Junie. Valid siblings may commit even when another sibling is malformed, stale,
 or absent. Invalid siblings remain rejected with typed reasons and must not
 overwrite canonical files or active artifact pointers.
 
@@ -1078,6 +1077,8 @@ In the event of a rollback or disablement of P079-adjacent optional capabilities
 
 ### P079 GraphQL and MCP Readback
 
+Antigravity maps to `ANTIGRAVITY`. Removed Gemini maps to `UNKNOWN`, with the original strings retained by `providerFamilyRaw` and `adapterFamilyRaw`. MCP and report JSON retain literal `provider_family` and `adapter_family` values.
+
 The `OutputContractRepairEvidence` is exposed via GraphQL and MCP for readback and observability.
 
 -   **GraphQL**:
@@ -1085,6 +1086,7 @@ The `OutputContractRepairEvidence` is exposed via GraphQL and MCP for readback a
     -   It is nullable for pre-P079 runs and executions without an output-contract failure.
     -   Nested objects (e.g., `sameSessionRepair`, `transcriptRecovery`, `providerFallback`, `providerPlanEvidence`, `budget`, `lease`) are non-null when the parent `OutputContractRepairEvidence` is non-null, as they are always materialized with default values.
     -   Optional scalar fields use `null` rather than empty sentinel strings.
+    -   `providerFamily` and `adapterFamily` return `UNKNOWN` for unrecognized stored values. `providerFamilyRaw` and `adapterFamilyRaw` preserve the stored identifiers verbatim. Swift uses the raw values for unknown-provider and unknown-adapter diagnostics.
     -   SwiftUI row identity is `(repair_attempt_id, agent_execution_id)`; `evidence_version` is a content-version/refresh-invalidation field.
     -   The canonical GraphQL contract is the `OutputContractRepairEvidence` field and closed enum mapping in `control-plane/crates/graphql-server/src/types/stage.rs`, with compatibility pinned by the retained `proposal-079`/`p079` gate aliases and Swift readback tests.
 
@@ -1102,7 +1104,7 @@ P079 introduces a new SQLite migration (`p079_output_contract_repair_v1`) to per
     -   `output_contract_repair_leases`: Manages single-flight scheduling authority for repair/fallback dispatch.
     -   `output_contract_repair_fallback_parent_links`: Provides explicit forward and reverse linkage for fallback agent executions.
 -   **Schema Versioning**: Each JSON column embeds its own schema_version for forward compatibility.
--   **Rollback Compatibility**: Existing rows remain readable after rollback, and no data loss occurs.
+-   **Family upgrade**: Migration 103 widens both family CHECK constraints for `antigravity`, preserving historical Gemini strings, IDs, event/lease and fallback links, indexes and triggers. Published migration 095 remains byte-identical. Daemon migration preflight prevents schema downgrade.
 
 ### P079 Retained Gate Aliases
 

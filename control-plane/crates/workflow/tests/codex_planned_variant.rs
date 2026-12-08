@@ -180,19 +180,37 @@ fn canonical_catalog_uses_september_2026_models_without_changing_effort_lanes() 
         ("claude_steward_high", "claude-opus-5-5"),
         ("claude_auditor_medium", "claude-opus-5-5"),
         ("claude_retrospective_medium", "claude-sonnet-5-5"),
-        ("gemini_reasoning_flash", "gemini-3.8-flash"),
-        ("gemini_review_flash", "gemini-3.8-flash"),
-        ("gemini_docs_flash", "gemini-3.8-flash"),
-        ("gemini_ops_flash_lite", "gemini-3.5-flash-lite"),
         ("codex_orchestrator_acp", "gpt-6.1-sol"),
         ("codex_orchestrator_high", "gpt-6.1-sol"),
-        ("gemini_builder_flash", "gemini-3.8-flash"),
-        ("gemini_prepush_flash", "gemini-3.8-flash"),
         ("astra_orchestrator_critical", "gpt-6-astra"),
         ("astra_builder_critical", "gpt-6-astra"),
         ("astra_audit_critical", "gpt-6-astra"),
     ];
-    assert_eq!(profiles.len(), expected.len());
+    let antigravity_profiles = [
+        ("antigravity_review", "high"),
+        ("antigravity_docs", "medium"),
+        ("antigravity_prepush", "high"),
+        ("antigravity_builder", "high"),
+        ("antigravity_ops", "low"),
+    ];
+    assert_eq!(profiles.len(), expected.len() + antigravity_profiles.len());
+    for (id, effort) in antigravity_profiles {
+        let profile = &catalog["backend_profiles"][id];
+        assert_eq!(profile["provider"], "antigravity_acp", "{id}");
+        assert_eq!(profile["model"], "gemini-4-hydrogen", "{id}");
+        assert_eq!(profile["effort"], effort, "{id}");
+        assert_eq!(profile["runtime_profile"], "antigravity_cli_acp", "{id}");
+        assert!(profile["temperature"].is_null(), "{id}");
+    }
+    let runtime_profile = &catalog["runtime_profiles"]["antigravity_cli_acp"];
+    assert_eq!(runtime_profile["adapter_family"], "antigravity_cli_acp");
+    assert_eq!(runtime_profile["capability_class"], "control_capable");
+    assert_eq!(runtime_profile["transport_kind"], "acp_stdio");
+    assert_eq!(runtime_profile["mcp_realization_path"], "acp_native");
+    assert_eq!(
+        runtime_profile["requires"],
+        serde_yaml::to_value(["streaming", "tools"]).unwrap()
+    );
     for (id, model) in expected {
         let profile = &catalog["backend_profiles"][id];
         assert_eq!(profile["model"].as_str(), Some(model), "{id}");
@@ -226,8 +244,80 @@ fn canonical_production_escalations_preserve_role_bindings_and_bounded_attempts(
     )
     .unwrap();
     let plan = admission.plan();
-    assert_eq!(plan.escalation_policies.len(), 12);
-    for policy in &plan.escalation_policies {
+    let expected_chains: [(&str, &[&str]); 12] = [
+        (
+            "lead_implementation_start_quota_escalation",
+            &[
+                "codex_orchestrator_high",
+                "claude_orchestrator_high",
+                "astra_orchestrator_critical",
+            ],
+        ),
+        (
+            "implementation_start_code_writer_escalation",
+            &["claude_builder_high", "antigravity_builder"],
+        ),
+        (
+            "code_writer_quota_escalation",
+            &["claude_builder_high", "antigravity_builder"],
+        ),
+        (
+            "implementation_refinement_codex_quota_escalation",
+            &["claude_builder_high", "antigravity_builder"],
+        ),
+        (
+            "proposal_writer_quota_escalation",
+            &[
+                "codex_writer_high",
+                "claude_writer_high",
+                "astra_orchestrator_critical",
+            ],
+        ),
+        (
+            "antigravity_reviewer_quota_escalation",
+            &["antigravity_review"],
+        ),
+        (
+            "claude_reviewer_quota_escalation",
+            &["claude_product_high", "antigravity_review"],
+        ),
+        (
+            "codex_reviewer_quota_escalation",
+            &[
+                "codex_architect_high",
+                "claude_product_high",
+                "antigravity_review",
+            ],
+        ),
+        (
+            "implementation_auditor_quota_escalation",
+            &[
+                "codex_audit_high",
+                "claude_auditor_medium",
+                "astra_audit_critical",
+            ],
+        ),
+        (
+            "security_checker_quota_escalation",
+            &[
+                "claude_security_high",
+                "codex_architect_high",
+                "astra_audit_critical",
+            ],
+        ),
+        (
+            "prepush_reviewer_quota_escalation",
+            &["antigravity_prepush"],
+        ),
+        ("docs_guardian_quota_escalation", &["antigravity_docs"]),
+    ];
+    assert_eq!(plan.escalation_policies.len(), expected_chains.len());
+    for (policy_id, backends) in expected_chains {
+        let policy = plan
+            .escalation_policies
+            .iter()
+            .find(|policy| policy.policy_id == policy_id)
+            .unwrap_or_else(|| panic!("missing catalog policy {policy_id}"));
         assert!(policy.enabled_default);
         assert_eq!(policy.max_chain_attempts, 3, "{}", policy.policy_id);
         assert_eq!(
@@ -235,11 +325,18 @@ fn canonical_production_escalations_preserve_role_bindings_and_bounded_attempts(
             "{}",
             policy.policy_id
         );
-        assert_eq!(policy.tiers.len(), 4, "{}", policy.policy_id);
-        assert_eq!(policy.tiers[3].kind, "pause", "{}", policy.policy_id);
-        for tier in &policy.tiers[..3] {
-            assert_eq!(tier.kind, "backend_profile", "{}", policy.policy_id);
-            assert_eq!(tier.max_attempts, Some(1), "{}", policy.policy_id);
+        let (terminal, attempts) = policy.tiers.split_last().unwrap();
+        assert_eq!(terminal.kind, "pause", "{policy_id}");
+        assert_eq!(terminal.backend_profile_id, None, "{policy_id}");
+        assert_eq!(attempts.len(), backends.len(), "{policy_id}");
+        for (tier, backend) in attempts.iter().zip(backends) {
+            assert_eq!(tier.kind, "backend_profile", "{policy_id}");
+            assert_eq!(
+                tier.backend_profile_id.as_deref(),
+                Some(*backend),
+                "{policy_id}"
+            );
+            assert_eq!(tier.max_attempts, Some(1), "{policy_id}");
         }
     }
 
@@ -285,24 +382,6 @@ fn canonical_production_escalations_preserve_role_bindings_and_bounded_attempts(
             "claude_builder_high",
             Some("implementation_refinement_codex_quota_escalation"),
         ),
-        (
-            "state_10_implementation_refined",
-            "docs_guardian",
-            "gemini_docs_flash",
-            Some("docs_guardian_quota_escalation"),
-        ),
-        (
-            "state_11_manual_release",
-            "commit_and_push_to_github",
-            "gemini_ops_flash_lite",
-            None,
-        ),
-        (
-            "state_11_manual_release",
-            "build_archive_and_push_connect",
-            "gemini_ops_flash_lite",
-            None,
-        ),
     ] {
         let resolved = resolve_policy_for_agent(
             &plan.escalation_policies,
@@ -315,6 +394,97 @@ fn canonical_production_escalations_preserve_role_bindings_and_bounded_attempts(
             expected_policy,
             "{stage_id}/{agent_id}"
         );
+    }
+}
+
+#[test]
+fn canonical_admission_restores_antigravity_roles_and_keeps_system_and_release_authority() {
+    let root = repository_root();
+    let workflow_path = root.join("examples/workflows/full-mvp-live.yaml");
+    let catalog_path = root.join("examples/agents/agents.yaml");
+    let admission = compile_for_new_run_v1(path(&workflow_path), path(&catalog_path)).unwrap();
+    let plan = admission.plan();
+    let catalog: serde_json::Value = serde_json::from_str(&plan.catalog_snapshot_json).unwrap();
+    let roles = catalog["agents"].as_array().unwrap();
+
+    for (agent_id, profile_id, human_approval) in [
+        ("proposal_reviewer_ux", "antigravity_review", false),
+        ("proposal_reviewer_ui", "antigravity_review", false),
+        ("proposal_reviewer_macos", "antigravity_review", false),
+        ("proposal_review_router", "antigravity_ops", false),
+        ("commit_and_push_to_github", "antigravity_ops", true),
+        ("prepush_code_reviewer", "antigravity_prepush", false),
+        ("build_archive_and_push_connect", "antigravity_ops", true),
+        ("docs_guardian", "antigravity_docs", false),
+    ] {
+        let role = roles.iter().find(|role| role["id"] == agent_id).unwrap();
+        assert_eq!(role["backend_profile"], profile_id, "{agent_id}");
+        assert_eq!(
+            role["requires_human_approval"], human_approval,
+            "{agent_id}"
+        );
+    }
+
+    let workflow: serde_json::Value = serde_json::from_str(&plan.workflow_snapshot_json).unwrap();
+    let required = serde_json::json!(["codex_acp", "claude_acp", "antigravity_acp"]);
+    assert_eq!(catalog["app"]["required_providers"], required);
+    assert_eq!(workflow["workflow"]["required_providers"], required);
+
+    let router_state = &plan.states["state_4_proposal_reviewed"];
+    let router = router_state.system_task.as_ref().unwrap();
+    assert_eq!(router.task_type, "proposal_review_router");
+    assert_eq!(router.executor_mode, "system.routing");
+    assert!(router_state
+        .tasks
+        .iter()
+        .all(|task| task.agent.agent_id != "proposal_review_router"));
+
+    let release = &plan.states["state_11_manual_release"];
+    assert!(release.is_manual_gate);
+    assert!(release.tasks.is_empty());
+    assert_eq!(
+        release
+            .post_approval_tasks
+            .iter()
+            .map(|task| (
+                task.agent.agent_id.as_str(),
+                task.agent.provider.as_str(),
+                task.agent.model.as_deref(),
+                task.agent.effort.as_deref(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "commit_and_push_to_github",
+                "antigravity",
+                Some("gemini-4-hydrogen"),
+                Some("low")
+            ),
+            (
+                "build_archive_and_push_connect",
+                "antigravity",
+                Some("gemini-4-hydrogen"),
+                Some("low")
+            ),
+        ]
+    );
+
+    for stage_id in [
+        "state_7_implementation_started",
+        "state_10_implementation_refined",
+    ] {
+        let code_writer = &plan.states[stage_id]
+            .tasks
+            .iter()
+            .find(|task| task.agent.agent_id == "code_writer")
+            .unwrap()
+            .agent;
+        assert_eq!(
+            code_writer.backend_profile_id.as_deref(),
+            Some("claude_builder_high")
+        );
+        assert_eq!(code_writer.requested_mcp_server_ids, ["xcode"]);
+        assert!(code_writer.xcode_broker_required);
     }
 }
 

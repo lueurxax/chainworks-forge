@@ -301,7 +301,9 @@ final class Chainworks_ForgeUITests: XCTestCase {
         reduceTransparency: Bool = false,
         focusProof: Bool = false,
         forceLiveRuntimeUnavailable: Bool = false,
-        useInMemoryStore: Bool = true
+        useInMemoryStore: Bool = true,
+        evidencePackDirectory: URL? = nil,
+        daemonFixturePath: String? = nil
     ) -> XCUIApplication {
         let app = XCUIApplication()
         let resolvedRepoRoot = seededIdeaWorkspaceRoot ?? repoRootPath()
@@ -336,8 +338,10 @@ final class Chainworks_ForgeUITests: XCTestCase {
         app.launchEnvironment["CHAINWORKS_UI_TEST_PROOF_PROPOSAL"] = ""
         app.launchEnvironment["CHAINWORKS_WORKFLOW_SOURCE_PATH"] = workflowSourcePath
         app.launchEnvironment["CHAINWORKS_AGENT_CATALOG_SOURCE_PATH"] = catalogSourcePath
-        app.launchEnvironment["CHAINWORKS_UI_TEST_EXPORT_BASE_PATH"] = uiTestExportDirectory().path
-        if let operatorToken = operatorBearerToken() {
+        app.launchEnvironment["CHAINWORKS_UI_TEST_EXPORT_BASE_PATH"] = (evidencePackDirectory ?? uiTestExportDirectory()).path
+        if let daemonFixturePath {
+            app.launchEnvironment["CHAINWORKS_UI_TEST_DAEMON_FIXTURE_PATH"] = daemonFixturePath
+        } else if let operatorToken = operatorBearerToken() {
             app.launchEnvironment["CHAINWORKS_OPERATOR_BEARER_TOKEN"] = operatorToken
         }
         let mcpFixturePath = URL(fileURLWithPath: resolvedRepoRoot)
@@ -726,10 +730,9 @@ final class Chainworks_ForgeUITests: XCTestCase {
             .path
     }
 
-    private func desktopEvidencePacks() -> [URL] {
-        let desktop = uiTestExportDirectory()
+    private func evidencePacks(in directory: URL? = nil) -> [URL] {
         let contents = (try? FileManager.default.contentsOfDirectory(
-            at: desktop,
+            at: directory ?? uiTestExportDirectory(),
             includingPropertiesForKeys: [.contentModificationDateKey],
             options: [.skipsHiddenFiles]
         )) ?? []
@@ -951,13 +954,13 @@ final class Chainworks_ForgeUITests: XCTestCase {
             runTitle.click()
         }
 
-        let before = Set(desktopEvidencePacks().map(\.path))
+        let before = Set(evidencePacks().map(\.path))
         guard exportButton.waitForExistence(timeout: 10), exportButton.isEnabled else { return nil }
         exportButton.click()
 
         let deadline = Date().addingTimeInterval(20)
         while Date() < deadline {
-            let current = desktopEvidencePacks()
+            let current = evidencePacks()
             if let latest = current.first, !before.contains(latest.path) {
                 return latest
             }
@@ -1446,7 +1449,10 @@ final class Chainworks_ForgeUITests: XCTestCase {
     }
 
     func testCompletedRunExportHubSurface() throws {
-        let app = makeApp(directSurface: "completed_export_hub")
+        // The app writes the fixture export and XCTest reads it from outside the runner's sandbox container.
+        let exportDirectory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("chainworks-uitest-export-\(UUID().uuidString)", isDirectory: true)
+        let app = makeApp(directSurface: "completed_export_hub", evidencePackDirectory: exportDirectory)
         defer { terminateIfRunning(app) }
         launchClean(app)
 
@@ -1510,7 +1516,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         )
         screenshot(app, name: "REQ016_ExportHub_Ready")
 
-        let before = Set(desktopEvidencePacks().map(\.path))
+        let before = Set(evidencePacks(in: exportDirectory).map(\.path))
         let exportHubScrollView = anyElement(app, identifier: "completed-run-export-hub")
         XCTAssertTrue(
             scrollToMakeElementHittable(exportButton, in: exportHubScrollView),
@@ -1522,7 +1528,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let deadline = Date().addingTimeInterval(20)
         var exportedPack: URL?
         while Date() < deadline {
-            let current = desktopEvidencePacks()
+            let current = evidencePacks(in: exportDirectory)
             if let latest = current.first, !before.contains(latest.path) {
                 exportedPack = latest
                 break
@@ -1530,7 +1536,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         }
 
-        XCTAssertNotNil(exportedPack, "Completed export hub must write a new evidence pack to Desktop")
+        XCTAssertNotNil(exportedPack, "Completed export hub must write a new evidence pack to the fixture export directory")
         XCTAssertTrue(
             exportMessage.waitForExistence(timeout: 5),
             "Completed export hub must surface export feedback after a successful export"
@@ -2339,6 +2345,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
 
     func testStartRunSheetUI() throws {
         let app = makeApp(seededIdeaTitle: "Sheet Test", liveFixture: true)
+        defer { terminateIfRunning(app) }
         launchClean(app)
 
         let screen = AppScreen(app: app)
@@ -2368,8 +2375,6 @@ final class Chainworks_ForgeUITests: XCTestCase {
         XCTAssertTrue(startRun.startRunButton.exists || startRun.compileButton.exists,
                       "Start Run or Compile button must exist in Start Run sheet")
         screenshot(app, name: "REQ011_Sheet")
-
-        startRun.dismiss()
     }
 
     func testLiveRuntimeUnavailableShowsRecoveryGuidance() throws {
@@ -3457,5 +3462,140 @@ final class Chainworks_ForgeUITests: XCTestCase {
         )
 
         screenshot(app, name: "P103_TimelineStageLanesRemoteProof")
+    }
+
+    // MARK: - P111 historical readback and startup diagnostics
+
+    private struct P111UIFixture: Decodable {
+        let port: Int
+        let antigravityPath: String
+        let protectedSettingsPath: String
+    }
+
+    private func p111UIFixture() throws -> (file: String, data: P111UIFixture) {
+        guard let path = ProcessInfo.processInfo.environment["CHAINWORKS_P111_UI_FIXTURE_PATH"],
+              !path.isEmpty else {
+            throw XCTSkip("The P111 fixture cases require an isolated daemon fixture")
+        }
+        let data = try JSONDecoder().decode(P111UIFixture.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        XCTAssertTrue((1...65_535).contains(data.port))
+        XCTAssertTrue(data.antigravityPath.hasPrefix("/"))
+        XCTAssertTrue(data.protectedSettingsPath.hasPrefix("/"))
+        return (path, data)
+    }
+
+    private func p111HistoryRow(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "runs-home-run-row", title)
+        ).firstMatch
+    }
+
+    private func p111Text(_ text: String, in root: XCUIElement) -> XCUIElement {
+        root.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", text, text)).firstMatch
+    }
+
+    private func p111AccessibilityText(_ element: XCUIElement) -> String {
+        element.label.isEmpty ? accessibilityValueString(element) : element.label
+    }
+
+    private func p111AttachReadback(_ lines: [String], name: String) {
+        let attachment = XCTAttachment(string: lines.joined(separator: "\n"))
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testP111HistoricalGeminiRepairReadback() throws {
+        let fixture = try p111UIFixture()
+        let app = makeApp(initialTab: "Runs", daemonFixturePath: fixture.file)
+        defer { terminateIfRunning(app) }
+        launchClean(app)
+
+        let historical = p111HistoryRow("Historical Gemini repair", in: app)
+        XCTAssertTrue(historical.waitForExistence(timeout: 20), "The completed historical run must appear in Runs")
+        XCTAssertTrue(historical.label.contains("Completed"))
+        historical.click()
+
+        let inspectorButton = app.buttons["run-inspector-toggle-button"].firstMatch
+        XCTAssertTrue(inspectorButton.waitForExistence(timeout: 10), "Run inspector must be reachable")
+        inspectorButton.click()
+        let inspector = app.scrollViews["run-inspector-panel"].firstMatch
+        XCTAssertTrue(inspector.waitForExistence(timeout: 10))
+        let provider = p111Text("Provider family: Unknown (gemini)", in: inspector)
+        let adapter = p111Text("Adapter family: Unknown (gemini)", in: inspector)
+        let repairAttempt = p111Text("c310edf9-c616-4431-a1f9-3b02a6fcb5b2", in: inspector)
+        let skipped = p111Text("Repair skipped", in: inspector)
+        XCTAssertTrue(provider.waitForExistence(timeout: 10))
+        XCTAssertTrue(adapter.waitForExistence(timeout: 10))
+        XCTAssertTrue(repairAttempt.waitForExistence(timeout: 10))
+        XCTAssertTrue(skipped.waitForExistence(timeout: 10))
+        XCTAssertTrue(scrollToMakeElementHittable(adapter, in: inspector), "Raw repair identities must be visible")
+        XCTAssertTrue(provider.isHittable, "Both raw repair identities must be visible together")
+        screenshot(app, name: "P111 Historical Gemini repair inspector")
+        p111AttachReadback(
+            [historical.label] + [provider, adapter, repairAttempt, skipped].map(p111AccessibilityText),
+            name: "P111 historical repair accessibility readback"
+        )
+
+        let unrelated = p111HistoryRow("Unrelated completed run", in: app)
+        XCTAssertTrue(unrelated.waitForExistence(timeout: 10))
+        unrelated.click()
+        let detail = app.scrollViews["run-detail-panel"].firstMatch
+        XCTAssertTrue(p111Text("Unrelated completed run", in: detail).waitForExistence(timeout: 10))
+        let disappeared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: provider)
+        XCTAssertEqual(XCTWaiter.wait(for: [disappeared], timeout: 10), .completed, "Unrelated history must not inherit repair evidence")
+        screenshot(app, name: "P111 Unrelated completed history")
+    }
+
+    func testP111ProtectedSettingsStartupAndAntigravityDiagnostics() throws {
+        let fixture = try p111UIFixture()
+        // The approved host stages this fixture under the app's user temporary directory.
+        let settings = URL(fileURLWithPath: fixture.data.protectedSettingsPath)
+        let original = try Data(contentsOf: settings)
+        let legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        XCTAssertEqual(legacy["migration_version"] as? Int, 1)
+        let providers = try XCTUnwrap(legacy["configuredProviders"] as? [[String: Any]])
+        XCTAssertTrue(providers.contains { $0["family"] as? String == "geminiACP" })
+
+        let app = makeApp(initialTab: "Settings", daemonFixturePath: fixture.file)
+        app.launchEnvironment["CHAINWORKS_UI_TEST_PROVIDER_SETTINGS_PATH"] = settings.path
+        defer { terminateIfRunning(app) }
+        launchClean(app)
+
+        let issue = try XCTUnwrap(waitForStaticTextValueContaining(
+            ["Failed to load or migrate provider settings"],
+            in: app,
+            timeout: 10
+        ))
+        XCTAssertTrue(issue.isHittable, "The startup diagnostic must be visible")
+        let readiness = app.outlines["settings-view"].firstMatch
+        XCTAssertTrue(readiness.waitForExistence(timeout: 10), "Protected settings must leave Settings usable")
+        let antigravity = readiness.outlineRows.containing(
+            NSPredicate(format: "label == %@ OR value == %@", "Antigravity CLI", "Antigravity CLI")
+        ).firstMatch
+        let available = p111Text("Available", in: antigravity)
+        XCTAssertTrue(available.waitForExistence(timeout: 10), "The fixture daemon must report Antigravity available")
+        let executable = p111Text(fixture.data.antigravityPath, in: readiness)
+        XCTAssertFalse(executable.exists, "The selected executable path is disclosed with diagnostics detail")
+
+        let toggle = readiness.checkBoxes["settings-diagnostics-detail-toggle"].firstMatch
+        let scrollView = app.scrollViews.containing(.outline, identifier: "settings-view").firstMatch
+        XCTAssertTrue(scrollToRevealElement(toggle, in: scrollView))
+        XCTAssertTrue(scrollToMakeElementHittable(toggle, in: scrollView))
+        toggle.click()
+        XCTAssertTrue(executable.waitForExistence(timeout: 10), "Settings must show the exact daemon-selected executable")
+        for _ in 0..<6 where !executable.isHittable {
+            scrollView.swipeDown()
+        }
+        XCTAssertTrue(executable.isHittable, "The selected executable must be visible")
+        screenshot(app, name: "P111 Startup migration error and Antigravity installation")
+        p111AttachReadback(
+            [issue, available, executable].map(p111AccessibilityText),
+            name: "P111 startup and daemon accessibility readback"
+        )
+
+        XCTAssertTrue(AppScreen(app: app).selectTab("Runs", timeout: 10), "The Runs route must remain usable")
+        XCTAssertTrue(p111HistoryRow("Historical Gemini repair", in: app).waitForExistence(timeout: 15))
+        XCTAssertEqual(try Data(contentsOf: settings), original, "Failed migration must preserve the fixture bytes")
     }
 }

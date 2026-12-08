@@ -25,6 +25,8 @@
         "Proposal046Tests",
         "Proposal058Tests",
         "Proposal079ContractRepairReadbackTests",
+        "P111ProviderSettingsMigrationTests",
+        "P111AntigravityProviderSetupTests",
         "Proposal086ContinuationReadbackTests",
         "Proposal103LiveAgentTimelineTests",
         "RuntimeTimelineSubscriptionRecoveryTests",

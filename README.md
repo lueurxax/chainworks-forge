@@ -28,7 +28,7 @@ That pushed the project toward a stricter model:
 
 That is why the runtime story changed as well.
 The project originally leaned on Goose and `goosed` as the practical execution substrate.
-Today, the product is moving away from Goose as the canonical transport model and toward a set of ACP-backed runtimes such as Codex, Claude Code, and Gemini.
+Today, the product is moving away from Goose as the canonical transport model and toward a set of ACP-backed runtimes such as Codex and Claude Code.
 Goose still matters as legacy and compatibility infrastructure, but it is no longer the long-term center of the design.
 
 ## What The App Does
@@ -88,11 +88,10 @@ The current MVP provider set is:
 
 - `Codex`
 - `Claude Code`
-- `Gemini`
+- `Antigravity`
 
-Additional adapter families exist in the runtime matrix and reference docs. This
-README lists the MVP-supported path, not every experimental or compatibility
-adapter.
+The default catalog requires all three. The runtime matrix and reference docs
+list the optional adapters.
 
 ## Current Status
 
@@ -201,8 +200,9 @@ Chainworks Forge/
 
 - macOS compatible with the app target (`MACOSX_DEPLOYMENT_TARGET = 26.2`)
 - Xcode `26.3` or newer
-- a configured provider runtime if you want live agent execution (`Codex`, `Claude Code`, or `Gemini`)
+- a configured provider runtime if you want live agent execution (for example, `Codex` or `Claude Code`)
 - provider CLIs and ACP-capable runtimes where required by the selected backend profiles
+- `agy` signed in as the daemon user for the default catalog. See [Antigravity account setup](docs/reference/provider-platform.md#antigravity-account-setup).
 - optional: an approved remote UI host if you need canonical UI smoke or full sign-off gates
 
 ### Clone The Repository
@@ -224,7 +224,7 @@ open "Chainworks Forge.xcodeproj"
 ./scripts/test-gate.sh build
 ```
 
-Then run the app from Xcode. On first launch, use `Settings` to configure providers, diagnostics, and remediation. If you want live execution, make sure the selected ACP/provider runtime is installed and authenticated, and that any compatibility services you still rely on are running.
+Then run the app from Xcode. Set up provider accounts as the daemon user and open Settings → System Readiness to check installed providers and daemon health. See [provider setup](docs/reference/provider-platform.md).
 
 ### Default Engineering Gate
 

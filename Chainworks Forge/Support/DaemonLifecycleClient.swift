@@ -461,6 +461,17 @@ struct DaemonClientEndpoint: Sendable, Equatable {
     }
 
     static func operatorDefault() -> DaemonClientEndpoint {
+        #if DEBUG
+        if let fixturePath = uiTestFixturePath {
+            let fixture = (try? Data(contentsOf: URL(fileURLWithPath: fixturePath)))
+                .flatMap { try? JSONDecoder().decode(UITestDaemonFixture.self, from: $0) }
+            let port = fixture?.port ?? 0
+            return DaemonClientEndpoint(
+                baseURL: URL(string: "http://127.0.0.1:\((1...65_535).contains(port) ? port : 0)")!,
+                bearerToken: fixture?.operatorToken ?? "unset"
+            )
+        }
+        #endif
         let bearer = DaemonOperatorTokenStore.resolveOperatorToken() ?? "unset"
         let base: URL
         do {
@@ -471,6 +482,19 @@ struct DaemonClientEndpoint: Sendable, Equatable {
         }
         return DaemonClientEndpoint(baseURL: base, bearerToken: bearer)
     }
+
+    #if DEBUG
+    static var uiTestFixturePath: String? {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["CHAINWORKS_UI_TEST_SESSION_ID"]?.isEmpty == false else { return nil }
+        return environment["CHAINWORKS_UI_TEST_DAEMON_FIXTURE_PATH"]
+    }
+
+    private struct UITestDaemonFixture: Decodable {
+        let port: Int
+        let operatorToken: String
+    }
+    #endif
 }
 
 struct DaemonLifecycleClient {

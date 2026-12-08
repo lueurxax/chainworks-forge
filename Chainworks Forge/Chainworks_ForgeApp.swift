@@ -23,6 +23,7 @@ struct Chainworks_ForgeApp: App {
 
     @NSApplicationDelegateAdaptor(AutomationFallbackAppDelegate.self) private var automationFallbackAppDelegate
     @State private var notificationService = NotificationService.shared
+    private let providerSettingsStartupIssue: String?
 
     init() {
         if Self.shouldDisableWindowRestoration {
@@ -32,10 +33,42 @@ struct Chainworks_ForgeApp: App {
         if Self.isUIAutomationHost {
             ProcessInfo.processInfo.disableAutomaticTermination("Chainworks Forge UI automation session")
         }
-        if !Self.isTestHost {
-            Self.registerPackagedDaemonAgentIfAvailable()
-        }
+        providerSettingsStartupIssue = Self.preparePackagedStartup(
+            environment: Self.processEnvironment,
+            registerDaemon: Self.registerPackagedDaemonAgentIfAvailable
+        )
     }
+
+    static func preparePackagedStartup(
+        environment: [String: String],
+        providerSettingsFileURL: URL? = nil,
+        registerDaemon: () -> Void
+    ) -> String? {
+        guard !isTestHost(for: environment) else { return nil }
+        let skipProviderSettings = isUIAutomationHost(for: environment)
+            || environment["CHAINWORKS_IN_MEMORY_STORE"] == "1"
+        #if DEBUG
+        let fixture = uiTestProviderSettingsFileURL(for: environment)
+        #else
+        let fixture: URL? = nil
+        #endif
+        let issue = skipProviderSettings && fixture == nil ? nil
+            : ProviderSettingsStore(fileURL: fixture ?? providerSettingsFileURL).diagnosticsMessage
+        registerDaemon()
+        return issue
+    }
+
+    #if DEBUG
+    private static func uiTestProviderSettingsFileURL(for environment: [String: String]) -> URL? {
+        guard environment["CHAINWORKS_UI_TEST_SESSION_ID"]?.isEmpty == false,
+              let path = environment["CHAINWORKS_UI_TEST_PROVIDER_SETTINGS_PATH"],
+              path.hasPrefix("/") else { return nil }
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+        let temporaryRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        guard url.path.hasPrefix(temporaryRoot + "/") else { return nil }
+        return url
+    }
+    #endif
 
     var body: some Scene {
         WindowGroup {
@@ -43,6 +76,20 @@ struct Chainworks_ForgeApp: App {
                 UnitTestHostRootView()
             } else {
                 ContentView(notificationService: notificationService)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if let providerSettingsStartupIssue {
+                            Label(providerSettingsStartupIssue, systemImage: "exclamationmark.triangle")
+                                .font(.callout)
+                                .foregroundStyle(ForgeStatusColor.warning)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal)
+                                .padding(.vertical, 8)
+                                .background(.bar)
+                                .accessibilityIdentifier("provider-settings-startup-issue")
+                        }
+                    }
             }
         }
         .commands {
@@ -220,6 +267,10 @@ struct Chainworks_ForgeApp: App {
 
     private static func registerPackagedDaemonAgentIfAvailable() {
         #if os(macOS)
+        #if DEBUG
+        // The isolated UI fixture runs its own daemon. Leave the packaged service alone.
+        guard DaemonClientEndpoint.uiTestFixturePath == nil else { return }
+        #endif
         let plistName = "com.chainworks.forge.daemon.plist"
         cleanupStaleDaemonLaunchAgents()
         guard packagedDaemonAgentPlistURL(in: Bundle.main.bundleURL) != nil else {
@@ -460,9 +511,10 @@ private actor DebugPackagedDaemonProcess {
             environment[key] = value
         }
         environment["MODE"] = "packaged-app"
-        environment["PATH"] = DebugPackagedDaemonProcess.providerPath(
-            existing: environment["PATH"]
-        )
+        environment["PATH"] = ProcessSupport.daemonProviderPathDirectories(
+            basePath: environment["PATH"],
+            homeDirectory: environment["HOME"]
+        ).joined(separator: ":")
 
         let process = Process()
         process.executableURL = executableURL
@@ -542,34 +594,9 @@ private actor DebugPackagedDaemonProcess {
         let path = String(decoding: bytes, as: UTF8.self)
         return path.hasSuffix("/chainworks-forge-daemon")
     }
-
-    private static func providerPath(existing: String?) -> String {
-        var components: [String] = []
-        if let existing, !existing.isEmpty {
-            components.append(contentsOf: existing.split(separator: ":").map(String.init))
-        }
-        components.append(contentsOf: [
-            "\(NSHomeDirectory())/.local/bin",
-            "\(NSHomeDirectory())/.cargo/bin",
-            "/opt/homebrew/bin",
-            "/opt/homebrew/sbin",
-            "/usr/local/bin",
-            "/usr/local/sbin",
-            "/usr/bin",
-            "/bin",
-            "/usr/sbin",
-            "/sbin",
-        ])
-
-        var seen = Set<String>()
-        return components.filter { path in
-            guard !path.isEmpty, !seen.contains(path) else { return false }
-            seen.insert(path)
-            return true
-        }
-        .joined(separator: ":")
-    }
 }
+
+#endif
 
 struct P083RunCommandState: Equatable {
     let hasSelectedRun: Bool
@@ -661,6 +688,7 @@ struct P083RunCommands: Commands {
     }
 }
 
+#if os(macOS) && DEBUG
 private enum DebugPackagedDaemonError: LocalizedError {
     case missingExecutable(String)
 

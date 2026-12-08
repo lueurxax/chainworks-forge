@@ -58,7 +58,7 @@ pub struct StageExecution {
     // ── Workflow-driven fields (populated when run is backed by YAML) ────
     /// Agent ID from the workflow state's `owner` field.
     pub owner_agent: Option<String>,
-    /// Resolved ACP provider name ("claude", "codex", "gemini", etc.).
+    /// Resolved ACP provider name ("claude", "codex", etc.).
     pub provider: Option<String>,
     /// Resolved model from the backend profile.
     pub model: Option<String>,

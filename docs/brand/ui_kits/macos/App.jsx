@@ -115,7 +115,7 @@ const CatalogView = () => (
       ["intake","Captures ideas into structured run inputs","Codex","gpt-5"],
       ["planner","Produces frozen plan proposals","Claude Code","claude-sonnet-4-5"],
       ["implementor","Executes the plan against the worktree","Claude Code","claude-sonnet-4-5"],
-      ["reviewer","Reads diffs · returns review report","Gemini","gemini-3.1-pro-preview"],
+      ["reviewer","Reads diffs · returns review report","Claude Code","claude-sonnet-5"],
       ["lead","Mediates workflow conflict & rejection","Codex","gpt-5"],
       ["reporter","Seals the run report at completion","Claude Code","claude-haiku-4-5"],
     ].map(([n,d,p,m])=>(
@@ -168,7 +168,7 @@ const PilotView = () => (
     <SectionHeader icon="pilot" title="Pilot readiness" subtitle="Sign-off support for the local pilot host"/>
     {[
       ["Local daemon health","green","Daemon is supervised, PID lock held."],
-      ["Provider provenance","green","Codex · Claude Code · Gemini all return frozen versions."],
+      ["Provider provenance","green","Codex and Claude Code return frozen versions."],
       ["Approved-host current head","amber","Last UI smoke gate ran 2h ago. Re-run before sign-off."],
       ["Diagnostics export","green","Bundle path resolved; size 4.2 MB."],
     ].map(([k,s,d])=>{
@@ -201,7 +201,6 @@ const SettingsView = () => (
     {[
       ["Claude Code","ACP","claude-sonnet-4-5","Connected","completed"],
       ["Codex","ACP","gpt-5","Connected","completed"],
-      ["Gemini","ACP","gemini-3.1-pro-preview","Connected","completed"],
       ["Goose","compat","legacy","Daemon not ready","blocked"],
     ].map(([p,t,m,s,st])=>(
       <div key={p} className="fg-card" style={{display:"flex",alignItems:"center",gap:14}}>
