@@ -1,9 +1,0 @@
-{
-  "team_id": "R859U8DTY9",
-  "signature_verified": true,
-  "signed_daemon_sha256": "3315c7480571dc01ae458951d100f7adfdc1e626be928141f7afe09bc3ded7de",
-  "current_launch_label_enabled": true,
-  "legacy_restart_disabled": true,
-  "retired_executable_and_package_locations_absent": true,
-  "shared_account_directory_preserved": true
-}

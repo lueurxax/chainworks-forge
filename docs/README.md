@@ -23,7 +23,9 @@ If you are new to the repo, read these in order:
 Earlier implementation plans remain available in Git. See
 [P024 run surfaces](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-04-03-proposal-024-implementation.md),
 [P033 ACP-only transport](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-04-10-p033-goose-removal-implementation.md),
-[P047 session reuse and cancellation](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-04-15-p047-session-reuse-and-cancellation-settlement.md).
+[P047 session reuse and cancellation](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-04-15-p047-session-reuse-and-cancellation-settlement.md),
+[P111 Antigravity migration](https://github.com/lueurxax/chainworks-forge/blob/dcd0b05d277434c898e26be45b9ad8d0d4d69100/docs/superpowers/plans/2026-12-07-p111-antigravity.md),
+and [P111 R1 closure](https://github.com/lueurxax/chainworks-forge/blob/dcd0b05d277434c898e26be45b9ad8d0d4d69100/docs/superpowers/plans/2026-12-08-p111-r1-closeout.md).
 
 The following historical designs and plans have current implementation references.
 
@@ -43,6 +45,8 @@ For offline lookup, take the commit and original path from an archive link and
 run `git show '<commit>:<path>'` from the repository.
 
 The [September engineering reports](evidence/september-2026-engineering-reports.md) index the original Xcode, run-triage and recovery verification records.
+
+The [P111 proof archive](evidence/111-gemini-cli-to-antigravity-acp-migration/historical-proof-archive.md) locates the original migration and R1 receipts, their retained manifests, and offline verification instructions. Final R2 and main-integration proof remain in the current tree.
 
 ## Features
 

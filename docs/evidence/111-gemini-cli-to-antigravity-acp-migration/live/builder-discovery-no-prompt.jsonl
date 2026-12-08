@@ -1,4 +1,0 @@
-{"advertised_tools":null,"argument_keys":null,"broker_reason":"request_invalid","http_status":200,"metadata_keys":["io.modelcontextprotocol/clientCapabilities","io.modelcontextprotocol/clientInfo","io.modelcontextprotocol/protocolVersion"],"method":"server/discover","rpc_error":-32601,"tool":null}
-{"advertised_tools":null,"argument_keys":null,"broker_reason":null,"http_status":200,"metadata_keys":[],"method":"initialize","rpc_error":null,"tool":null}
-{"advertised_tools":null,"argument_keys":null,"broker_reason":null,"http_status":202,"metadata_keys":[],"method":"notifications/initialized","rpc_error":null,"tool":null}
-{"advertised_tools":["XcodeRead"],"argument_keys":null,"broker_reason":null,"http_status":200,"metadata_keys":[],"method":"tools/list","rpc_error":null,"tool":null}
