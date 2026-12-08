@@ -1,0 +1,54 @@
+[
+  {
+    "attachments": [
+      {
+        "configurationName": "Configuration 1",
+        "exportedFileName": "3AB700BA-1CD5-42BE-B765-A51C9DB33E39.png",
+        "isAssociatedWithFailure": false,
+        "suggestedHumanReadableName": "P111 Unrelated completed history_0_EE4BF2C0-B9DF-48A6-B6D3-472221B617CC.png",
+        "timestamp": 1796732020.402,
+        "retainedFileName": "unrelated-history.png"
+      },
+      {
+        "configurationName": "Configuration 1",
+        "exportedFileName": "66746E0F-14F5-4ED7-8162-2EEA447EB401.txt",
+        "isAssociatedWithFailure": false,
+        "suggestedHumanReadableName": "P111 historical repair accessibility readback_0_2D098603-A2A3-4A86-A181-9B91A81D2C48.txt",
+        "timestamp": 1796732015.931,
+        "retainedFileName": "historical-accessibility.txt"
+      },
+      {
+        "configurationName": "Configuration 1",
+        "exportedFileName": "50860876-BB1F-4D32-95B6-8DEDF0625306.png",
+        "isAssociatedWithFailure": false,
+        "suggestedHumanReadableName": "P111 Historical Gemini repair inspector_0_654D9EB6-E145-4BC8-8377-9C90CE74B1F3.png",
+        "timestamp": 1796732015.597,
+        "retainedFileName": "historical-repair.png"
+      }
+    ],
+    "testIdentifier": "Chainworks_ForgeUITests/testP111HistoricalGeminiRepairReadback()",
+    "testIdentifierURL": "test://com.apple.xcode/Chainworks%20Forge/Chainworks%20ForgeUITests/Chainworks_ForgeUITests/testP111HistoricalGeminiRepairReadback"
+  },
+  {
+    "attachments": [
+      {
+        "configurationName": "Configuration 1",
+        "exportedFileName": "945755E8-28E3-4972-9EBE-846328990AFA.txt",
+        "isAssociatedWithFailure": false,
+        "suggestedHumanReadableName": "P111 startup and daemon accessibility readback_0_71A751A8-0D6C-4503-A084-5CCDF1D2F55C.txt",
+        "timestamp": 1796732032.688,
+        "retainedFileName": "settings-accessibility.txt"
+      },
+      {
+        "configurationName": "Configuration 1",
+        "exportedFileName": "7B76F74E-728D-4BEC-B691-9E43E36D3A04.png",
+        "isAssociatedWithFailure": false,
+        "suggestedHumanReadableName": "P111 Startup migration error and Antigravity installation_0_85730239-9EE5-428E-B3B0-0D73211C9077.png",
+        "timestamp": 1796732032.567,
+        "retainedFileName": "protected-settings.png"
+      }
+    ],
+    "testIdentifier": "Chainworks_ForgeUITests/testP111ProtectedSettingsStartupAndAntigravityDiagnostics()",
+    "testIdentifierURL": "test://com.apple.xcode/Chainworks%20Forge/Chainworks%20ForgeUITests/Chainworks_ForgeUITests/testP111ProtectedSettingsStartupAndAntigravityDiagnostics"
+  }
+]

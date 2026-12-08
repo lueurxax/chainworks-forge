@@ -370,7 +370,7 @@ This applies to:
 
 ## Historical truth after drift
 
-Completed attempts retain their literal stored provider identity after removal. Historical Gemini is never relabeled Fixture or Antigravity. Continue affected work through a new Run using the current catalog. Repair readback uses typed `UNKNOWN` plus raw provider/adapter strings; see [repair readback](output-contracts-failure-evidence-and-recovery.md#p079-graphql-and-mcp-readback).
+Completed attempts retain their literal stored provider identity after removal. Continue affected work through a new Run using the current catalog. Repair readback carries typed `UNKNOWN` and the separate raw provider and adapter strings. The Swift Run inspector shows the raw strings alongside the unknown label, for example `Provider family: Unknown (gemini)` and `Adapter family: Unknown (gemini)`. See [repair readback](output-contracts-failure-evidence-and-recovery.md#p079-graphql-and-mcp-readback).
 
 Current machine settings may change after a run completes.
 
