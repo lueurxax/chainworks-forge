@@ -3612,6 +3612,46 @@ fn enforce_generated_run_state_status(
     }
 }
 
+const PROPOSAL_REVIEW_AGENT_MISMATCH: &str =
+    "proposal_review_v1 agent_id must match the assigned reviewer";
+
+fn reject_misattributed_proposal_review_outputs(
+    settlement: &mut DeclaredOutputDiscoverySettlement,
+    validation: &TaskValidationSummary,
+    persisted_paths: &mut HashSet<String>,
+) {
+    let mut rejected_bytes = 0;
+    for decision in &mut settlement.decisions {
+        let wrong_reviewer = decision.is_accepted()
+            && validation.output_results.iter().any(|result| {
+                result.output_name == decision.output_name
+                    && result.validation_error.as_deref() == Some(PROPOSAL_REVIEW_AGENT_MISMATCH)
+            });
+        if wrong_reviewer {
+            if let Some(payload_ref) = decision.accepted_payload_ref.take() {
+                if let Some(bytes) = settlement.accepted_payloads.remove(&payload_ref) {
+                    rejected_bytes += bytes.len() as u64;
+                }
+            }
+            decision.status = OutputDiscoveryStatus::Rejected;
+            decision.reason = OutputDiscoveryReason::ContractInvalid;
+            decision.accepted_bytes_sha256 = None;
+            decision.aggregate_bytes_after_acceptance = None;
+            decision.diagnostics.insert(
+                "validation_error".to_string(),
+                PROPOSAL_REVIEW_AGENT_MISMATCH.to_string(),
+            );
+            // Suppress supplemental import of this rejected declared output.
+            persisted_paths.insert(decision.target_path.clone());
+        } else if let Some(aggregate_bytes) = &mut decision.aggregate_bytes_after_acceptance {
+            *aggregate_bytes = aggregate_bytes.saturating_sub(rejected_bytes);
+        }
+    }
+    settlement.accepted_aggregate_bytes = settlement
+        .accepted_aggregate_bytes
+        .saturating_sub(rejected_bytes);
+}
+
 fn materialize_validated_discovery_decisions(
     declared_outputs: &[DeclaredOutput],
     settlement: &DeclaredOutputDiscoverySettlement,
@@ -16561,9 +16601,14 @@ impl BackgroundExecutor {
                     }
                 }
                 if let (Some(settlement), Some(validation_summary)) = (
-                    declared_output_settlement.as_ref(),
+                    declared_output_settlement.as_mut(),
                     validation_summary_override.as_ref(),
                 ) {
+                    reject_misattributed_proposal_review_outputs(
+                        settlement,
+                        validation_summary,
+                        &mut persisted_paths,
+                    );
                     materialize_validated_discovery_decisions(
                         &declared_outputs,
                         settlement,
@@ -19018,6 +19063,30 @@ impl BackgroundExecutor {
         captured_outputs: &[CapturedOutput],
     ) -> Result<TaskValidationSummary> {
         let mut summary = validate_task_outputs(captured_outputs);
+        for (captured, result) in captured_outputs.iter().zip(&mut summary.output_results) {
+            if result.contract_id.as_deref() != Some("proposal_review_v1")
+                || result.status != domain::validation::ValidationStatus::Passed
+            {
+                continue;
+            }
+            let matches_assigned_reviewer = captured
+                .machine_bytes
+                .as_deref()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+                .is_some_and(|review| {
+                    review.get("agent_id").and_then(serde_json::Value::as_str) == Some(agent_id)
+                });
+            if !matches_assigned_reviewer {
+                result.status = domain::validation::ValidationStatus::Failed;
+                result.validation_error = Some(PROPOSAL_REVIEW_AGENT_MISMATCH.to_string());
+                summary.failure_class.get_or_insert(
+                    domain::validation::ValidationFailureClass::OutputContractMismatch,
+                );
+                summary.failure_summary.get_or_insert_with(|| {
+                    format!("{}: {PROPOSAL_REVIEW_AGENT_MISMATCH}", result.output_name)
+                });
+            }
+        }
         if let Some(required) = self
             .required_workflow_conflict_resolution_for_proposal_writer(run_id, stage_id, agent_id)
             .await?

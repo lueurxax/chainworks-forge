@@ -47,11 +47,28 @@ struct Chainworks_ForgeApp: App {
         guard !isTestHost(for: environment) else { return nil }
         let skipProviderSettings = isUIAutomationHost(for: environment)
             || environment["CHAINWORKS_IN_MEMORY_STORE"] == "1"
-        let issue = skipProviderSettings ? nil
-            : ProviderSettingsStore(fileURL: providerSettingsFileURL).diagnosticsMessage
+        #if DEBUG
+        let fixture = uiTestProviderSettingsFileURL(for: environment)
+        #else
+        let fixture: URL? = nil
+        #endif
+        let issue = skipProviderSettings && fixture == nil ? nil
+            : ProviderSettingsStore(fileURL: fixture ?? providerSettingsFileURL).diagnosticsMessage
         registerDaemon()
         return issue
     }
+
+    #if DEBUG
+    private static func uiTestProviderSettingsFileURL(for environment: [String: String]) -> URL? {
+        guard environment["CHAINWORKS_UI_TEST_SESSION_ID"]?.isEmpty == false,
+              let path = environment["CHAINWORKS_UI_TEST_PROVIDER_SETTINGS_PATH"],
+              path.hasPrefix("/") else { return nil }
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+        let temporaryRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        guard url.path.hasPrefix(temporaryRoot + "/") else { return nil }
+        return url
+    }
+    #endif
 
     var body: some Scene {
         WindowGroup {
@@ -70,6 +87,7 @@ struct Chainworks_ForgeApp: App {
                                 .padding(.horizontal)
                                 .padding(.vertical, 8)
                                 .background(.bar)
+                                .accessibilityIdentifier("provider-settings-startup-issue")
                         }
                     }
             }
@@ -249,6 +267,10 @@ struct Chainworks_ForgeApp: App {
 
     private static func registerPackagedDaemonAgentIfAvailable() {
         #if os(macOS)
+        #if DEBUG
+        // The isolated UI fixture runs its own daemon. Leave the packaged service alone.
+        guard DaemonClientEndpoint.uiTestFixturePath == nil else { return }
+        #endif
         let plistName = "com.chainworks.forge.daemon.plist"
         cleanupStaleDaemonLaunchAgents()
         guard packagedDaemonAgentPlistURL(in: Bundle.main.bundleURL) != nil else {

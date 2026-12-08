@@ -2901,3 +2901,17 @@ Important:
 
 - fails closed while the fixture contains a `placeholder` key, has `rollout_contract_status` other than `pass`, or omits any required operator field
 - distinct from `p086-continuation-preflight` and `p086-continuation-readback` — operator-report coverage is its own `rollout_contract_v1` decision surface
+
+### `p111-ownership` and `p111-ui`
+
+`p111-ownership` exercises production dynamic reviewer selection and artifact settlement with two selected reviewers. A local ACP child substitutes only the provider turn. The cases reject a selected sibling output and unchanged previous UX output, accept the current UX artifact, and check execution/source-generation readback. It requires no account or external provider prompt.
+
+`p111-ui` is remote-only. It opens a captured, sanitized historical repair through the production Swift GraphQL reader and inspector, checks unrelated completed history, and observes Antigravity installation diagnostics and the nonblocking protected-settings startup warning. Provision an isolated matched `MODE=test` daemon with a fresh migrated DB, then seed `scripts/tests/fixtures/p111-historical-repair.sql`. Keep its temporary support root and DB separate from the packaged installation. The installation-health executable is a marker; this gate does not dispatch agy.
+
+Pass `TEST_RUNNER_CHAINWORKS_P111_UI_FIXTURE_PATH` to the gate with the absolute path of a mode-0600 JSON file containing `port`, `operatorToken` and `antigravityPath`. Use a disposable operator principal and a loopback port. XCTest forwards only the path into the Debug app. Release builds do not enable this override. Stop the owned fixture daemon and remove its credentials after collecting results; retain sanitized receipts and screenshots.
+
+```bash
+./scripts/test-gate.sh p111-ownership
+# On test@SMacBook.local, with the isolated fixture prepared:
+./scripts/test-gate.sh p111-ui
+```
