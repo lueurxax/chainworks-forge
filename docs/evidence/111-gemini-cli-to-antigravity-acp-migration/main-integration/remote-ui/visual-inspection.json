@@ -1,0 +1,27 @@
+{
+  "reviewed_at": "2026-12-08T19:29:37.082279+00:00",
+  "source_candidate": "fb1150c0812ce7bc8f151c8214bb5648f281b7f0",
+  "screenshot_location": "/Users/test/p111-main-proof-fb1150c08/attachments",
+  "screenshots": [
+    {
+      "name": "settings-error-health.png",
+      "sha256": "f4ede992f99c21c1a37373fa64bb35e55a7c0dd1cf54629111ca23ea24f02856",
+      "bytes": 4279208
+    },
+    {
+      "name": "historical-repair.png",
+      "sha256": "0cf5d1142db4fac30d7a8439276007536293853d2da80af39c41ff2546b39fd1",
+      "bytes": 6867544
+    },
+    {
+      "name": "unrelated-history.png",
+      "sha256": "000de33b9b4d2db9d1945e915a22a09a5f5679e5558f3ba5967988bc156235b8",
+      "bytes": 6856381
+    }
+  ],
+  "observations": [
+    "Settings screenshot shows the nonblocking protected-settings migration error and Antigravity executable readback.",
+    "Historical screenshot shows the retained completed Gemini run and unrelated history. The inspector extends beyond the screen edge; full provider/adapter raw labels are proved by the XCTest assertions and attached accessibility text. No layout change is included."
+  ],
+  "screenshots_retained_in_owned_remote_proof_and_private_local_evidence": true
+}

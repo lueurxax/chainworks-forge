@@ -1,0 +1,44 @@
+{
+  "verified_at": "2026-12-08T19:29:37.143591+00:00",
+  "production_candidate": "fb1150c0812ce7bc8f151c8214bb5648f281b7f0",
+  "qualification_candidate": "3c70bbfd0d61ea5f084f374eafe6a49063e78fce",
+  "ancestors": {
+    "initial_local_main": "8196204054ed8f6208153d36acddabfc5715dbb7",
+    "fetched_origin_main": "f7ad2ba28a04e931716d2f0250d253c4fcc0da8f",
+    "accepted_p111": "c41715b51d999f20dc41485621a076d9d2c5678d"
+  },
+  "clean_qualification_checkout": true,
+  "subsequent_changes_allowed": "Only this integration evidence report and its receipt directory.",
+  "test_only_followup_paths": [
+    "Chainworks ForgeTests/ProjectRootPolicyTests.swift",
+    "control-plane/crates/engine/tests/integration/provider_sessions.rs"
+  ],
+  "full_workspace_suite": "NOT RUN for this merge; the named canonical and focused gates establish the reported result.",
+  "installed_application_or_daemon_updated": false,
+  "remote_git_push_performed": false,
+  "environment_overrides": {
+    "CHAINWORKS_AUTO_CACHE_CLEANUP": "0",
+    "CHAINWORKS_CARGO_SCCACHE": "0",
+    "CARGO_TARGET_DIR": "/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p111-r1-ownership",
+    "CHAINWORKS_GATE_CARGO_TARGET_ROOT": "/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p111-r3",
+    "CHAINWORKS_P111_OWNERSHIP_CARGO_TARGET_DIR": "/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p111-r1-ownership"
+  },
+  "release_build": {
+    "command": [
+      "scripts/cargo-managed",
+      "--config",
+      "profile.release.build-override.strip=\"none\"",
+      "build",
+      "--release",
+      "--offline",
+      "--locked",
+      "--manifest-path",
+      "control-plane/Cargo.toml",
+      "--bin",
+      "control-plane",
+      "-j2"
+    ],
+    "CARGO_TARGET_DIR": "/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p111-final",
+    "GIT_SHA": "fb1150c08"
+  }
+}

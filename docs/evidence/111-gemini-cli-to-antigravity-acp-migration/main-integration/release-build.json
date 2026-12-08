@@ -1,0 +1,8 @@
+{
+  "candidate": "fb1150c0812ce7bc8f151c8214bb5648f281b7f0",
+  "started_at": "2026-12-08T18:58:49.591157+00:00",
+  "finished_at": "2026-12-08T18:59:57.615555+00:00",
+  "exit_code": 0,
+  "binary": "/private/tmp/p111-main-merge/control-plane",
+  "sha256": "93191bd70c4435349ca0ea4d80c54f3b5b10c690e1f2d9cdae6c313a578c57b9"
+}

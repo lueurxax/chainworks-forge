@@ -1,0 +1,116 @@
+{
+  "candidate": "fb1150c0812ce7bc8f151c8214bb5648f281b7f0",
+  "binary_sha256": "93191bd70c4435349ca0ea4d80c54f3b5b10c690e1f2d9cdae6c313a578c57b9",
+  "started_at": "2026-12-08T19:00:04.817260+00:00",
+  "isolated_database": "/Users/test/p111-main-proof-fb1150c08/fixture/db.sqlite",
+  "synthetic_account_calls": 0,
+  "migration_ready": {
+    "state": "ready",
+    "schema_version": 103,
+    "binary_schema_version": 103,
+    "build_sha": "fb1150c08",
+    "started_at": "2026-12-08T19:00:05.868288Z",
+    "last_state_change_at": "2026-12-08T19:00:05.868288Z",
+    "xcode_broker_health": {
+      "state": "disabled",
+      "reason_code": "xcode_journal_authority_unavailable",
+      "can_acquire_new_xcode_leases": false,
+      "active_lease_count": 0,
+      "initialize_queue_depth": 0,
+      "last_transition_at": "2026-12-08T19:00:05.867352+00:00",
+      "operator_message": "Xcode journal authority unavailable: legacy_transition_unproven; operator recovery required",
+      "pool_id": "local-xcode-mcp-pool",
+      "active_leases": 0,
+      "queued_leases": 0,
+      "max_active_leases": 8,
+      "max_queued_leases": 16,
+      "broker_disabled": true,
+      "backend_available": false,
+      "observation_persistence_failures": 0,
+      "stale_lease_count": 0,
+      "backend_session_count": 0,
+      "helper_cleanup_reaped_leases_total": 0
+    },
+    "restart_count_since_boot": 0,
+    "pid": 11918
+  },
+  "migration_process_exit": 0,
+  "history_ready": {
+    "state": "ready",
+    "schema_version": 103,
+    "binary_schema_version": 103,
+    "build_sha": "fb1150c08",
+    "started_at": "2026-12-08T19:00:06.267517Z",
+    "last_state_change_at": "2026-12-08T19:00:06.267517Z",
+    "xcode_broker_health": {
+      "state": "disabled",
+      "reason_code": "xcode_journal_authority_unavailable",
+      "can_acquire_new_xcode_leases": false,
+      "active_lease_count": 0,
+      "initialize_queue_depth": 0,
+      "last_transition_at": "2026-12-08T19:00:06.267046+00:00",
+      "operator_message": "Xcode journal authority unavailable: legacy_transition_unproven; operator recovery required",
+      "pool_id": "local-xcode-mcp-pool",
+      "active_leases": 0,
+      "queued_leases": 0,
+      "max_active_leases": 8,
+      "max_queued_leases": 16,
+      "broker_disabled": true,
+      "backend_available": false,
+      "observation_persistence_failures": 0,
+      "stale_lease_count": 0,
+      "backend_session_count": 0,
+      "helper_cleanup_reaped_leases_total": 0
+    },
+    "restart_count_since_boot": 0,
+    "pid": 11929
+  },
+  "protected_settings_before_sha256": "b9548a5a3eab21757a93eb94cd10a56c3ecc4ad0463c389a2ab4fd861a43f41d",
+  "protected_settings_preflight": {
+    "readable": true,
+    "parent_writable": false,
+    "parent_mode": "0500",
+    "file_mode": "0600",
+    "under_gui_user_temporary_root": true
+  },
+  "graphql_preflight": {
+    "daemonStatus": {
+      "antigravityInstallation": {
+        "path": "/Users/test/p111-main-proof-fb1150c08/fixture/fixture-agy",
+        "available": true
+      }
+    },
+    "stages": [
+      {
+        "executions": [
+          {
+            "id": "0e6b9091-dd6c-425e-ad4e-4516677f3829",
+            "provider": "gemini",
+            "outputContractRepair": {
+              "repairAttemptId": "c310edf9-c616-4431-a1f9-3b02a6fcb5b2",
+              "providerFamily": "UNKNOWN",
+              "providerFamilyRaw": "gemini",
+              "adapterFamily": "UNKNOWN",
+              "adapterFamilyRaw": "gemini"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "export_dirs_before": [],
+  "ui_started_at": "2026-12-08T19:00:06.485062+00:00",
+  "ui_finished_at": "2026-12-08T19:01:24.038861+00:00",
+  "p111_ui_exit": 0,
+  "ui_smoke_exit": 0,
+  "history_process_exit": 0,
+  "finished_at": "2026-12-08T19:02:59.293204+00:00",
+  "fixture_daemon_stopped": true,
+  "new_export_dirs": [
+    "/private/tmp/chainworks-uitest-export-46590936-82EC-410C-A0DC-8D25F369338C"
+  ],
+  "fixture_credentials_removed": true,
+  "protected_settings_after_sha256": "b9548a5a3eab21757a93eb94cd10a56c3ecc4ad0463c389a2ab4fd861a43f41d",
+  "protected_settings_unchanged": true,
+  "protected_settings_fixture_removed": true
+}
