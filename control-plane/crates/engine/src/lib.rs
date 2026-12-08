@@ -34,6 +34,7 @@ pub mod session;
 pub mod shadow_escalation;
 pub mod shutdown_service;
 pub mod side_effects;
+mod stage_retry;
 pub mod steward;
 pub mod synthesizers;
 pub mod work_queue;

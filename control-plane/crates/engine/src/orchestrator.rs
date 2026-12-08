@@ -5,6 +5,10 @@ use crate::provider_health_fallback::{
     run_local_health_fallback_profile_candidates, same_provider_family_for_health_fallback,
     HealthFallbackTask,
 };
+use crate::stage_retry::{
+    MissingBackendField, PreparedStageRetry,
+    RetryProviderOverride as P058EscalationProviderOverride,
+};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use md5::Md5;
@@ -69,24 +73,6 @@ pub struct Orchestrator {
     work_queue: WorkQueue,
     db_writer: Arc<DbWriter>,
     p058_force_primary: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct P058EscalationProviderOverride {
-    reason: &'static str,
-    from_backend_profile_id: Option<String>,
-    from_provider: String,
-    agent_id: Option<String>,
-    backend_profile_id: String,
-    provider: String,
-    model: Option<String>,
-    effort: Option<String>,
-    max_turns: Option<i64>,
-    temperature: Option<f64>,
-    output_contract: Option<String>,
-    task_outputs: Option<Vec<String>>,
-    declared_outputs: Option<serde_json::Value>,
-    prompt: Option<String>,
 }
 
 fn p058_force_primary_from_env() -> bool {
@@ -289,138 +275,6 @@ fn p094_apply_server_no_progress_proofs(
                 object.remove("last_progress_fingerprint");
             }
         }
-    }
-}
-
-/// Owns the new attempt, its work item identity, and the authority they share.
-struct ScheduledStageRetry {
-    stage: StageExecution,
-    source_execution_id: AgentExecutionId,
-    work_item_id: String,
-    authority_id: String,
-}
-
-impl ScheduledStageRetry {
-    fn new(
-        stage: &StageExecution,
-        matching_stages: &[StageExecution],
-        source_execution_id: AgentExecutionId,
-        retry_reason: &str,
-        work_prefix: &str,
-    ) -> Self {
-        let next_attempt_number = matching_stages
-            .iter()
-            .filter(|candidate| candidate.stage_id == stage.stage_id)
-            .map(|candidate| candidate.attempt_number)
-            .max()
-            .unwrap_or(stage.attempt_number)
-            + 1;
-        let now = Utc::now();
-        let new_stage = StageExecution {
-            id: domain::ids::StageExecutionId::new(),
-            run_id: stage.run_id,
-            stage_id: stage.stage_id.clone(),
-            label: stage.label.clone(),
-            status: StageStatus::Running,
-            iteration: stage.iteration,
-            attempt_number: next_attempt_number,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: stage.owner_agent.clone(),
-            provider: stage.provider.clone(),
-            model: stage.model.clone(),
-            stage_type: stage.stage_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: Some(retry_reason.to_owned()),
-        };
-
-        Self {
-            work_item_id: format!("{work_prefix}:{}:{}", new_stage.id, source_execution_id),
-            authority_id: format!("p091-retry-authority:{}", new_stage.id),
-            stage: new_stage,
-            source_execution_id,
-        }
-    }
-
-    fn bind_identity(&self, object: &mut serde_json::Map<String, serde_json::Value>) {
-        for field in [
-            "p058_claimed",
-            "target_stage_execution_id",
-            "source_stage_execution_id",
-            "source_agent_execution_id",
-            "source_work_item_id",
-            "retry_authority_id",
-        ] {
-            object.remove(field);
-        }
-        object.insert(
-            "run_id".into(),
-            serde_json::json!(self.stage.run_id.to_string()),
-        );
-        object.insert("stage_id".into(), serde_json::json!(self.stage.stage_id));
-        object.insert(
-            "stage_execution_id".into(),
-            serde_json::json!(self.stage.id.to_string()),
-        );
-        object.insert(
-            "target_stage_execution_id".into(),
-            serde_json::json!(self.stage.id.to_string()),
-        );
-        object.insert(
-            "retry_authority_id".into(),
-            serde_json::json!(self.authority_id),
-        );
-    }
-
-    async fn record_authority_tx(
-        &self,
-        tx: &mut db::writer::QueuedTransaction,
-        source: StageExecutionId,
-    ) -> Result<()> {
-        let now = self.stage.started_at;
-        stages::settle_tx(tx, source, StageSettlementKind::Skipped, now).await?;
-        stages::insert_tx(tx, &self.stage).await?;
-        retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
-            tx,
-            self.stage.run_id,
-            &self.stage.stage_id,
-            self.stage.id,
-            None,
-            None,
-            self.work_item_id.clone(),
-            Some(self.source_execution_id.to_string()),
-            now,
-        )
-        .await?;
-        Ok(())
-    }
-
-    async fn mark_run_running_tx(&self, tx: &mut db::writer::QueuedTransaction) -> Result<()> {
-        sqlx::query("UPDATE runs SET status = ?1, current_state = ?2 WHERE id = ?3")
-            .bind(RunStatus::Running.to_string())
-            .bind(self.stage.stage_id.as_str())
-            .bind(self.stage.run_id.to_string())
-            .execute(&mut ***tx)
-            .await?;
-        Ok(())
-    }
-
-    fn work_item(&self, kind: WorkItemKind, payload: &serde_json::Value) -> Result<WorkItem> {
-        Ok(WorkItem {
-            id: self.work_item_id.clone(),
-            kind,
-            payload_json: serde_json::to_string(payload)?,
-            status: WorkItemStatus::Pending,
-            run_id: Some(self.stage.run_id),
-            stage_id: Some(self.stage.stage_id.clone()),
-            created_at: self.stage.started_at,
-            scheduled_at: self.stage.started_at,
-            attempt_count: 0,
-            last_error: None,
-        })
     }
 }
 
@@ -3336,12 +3190,13 @@ impl Orchestrator {
                 continue;
             };
 
-            let retry = ScheduledStageRetry::new(
+            let retry = PreparedStageRetry::new(
                 stage,
-                &matching_stages,
-                execution.id,
+                matching_stages.iter(),
+                Some(execution.id),
                 &retry_reason,
                 "auto-contract-output-retry",
+                Utc::now(),
             );
 
             let from_backend_profile_id = retry_payload
@@ -3407,7 +3262,7 @@ impl Orchestrator {
                     format!("orchestrator.AutoContractOutputRetry:{}", stage.id),
                 )
                 .await?;
-            retry.record_authority_tx(&mut tx, stage.id).await?;
+            retry.start_targeted_tx(&mut tx, stage.id, None).await?;
             retry.mark_run_running_tx(&mut tx).await?;
             work_items::enqueue_tx(
                 &mut tx,
@@ -3805,27 +3660,20 @@ impl Orchestrator {
                 continue;
             }
 
-            let retry = ScheduledStageRetry::new(
+            let retry = PreparedStageRetry::new(
                 stage,
-                &matching_stages,
-                execution.id,
+                matching_stages.iter(),
+                Some(execution.id),
                 &retry_reason,
                 "p058-escalation-retry",
+                Utc::now(),
             );
 
             let Some(object) = retry_payload.as_object_mut() else {
                 continue;
             };
             retry.bind_identity(object);
-            object.insert(
-                "provider".into(),
-                serde_json::json!(fallback.provider.clone()),
-            );
-            object.insert(
-                "backend_profile_id".into(),
-                serde_json::json!(fallback.backend_profile_id.clone()),
-            );
-            object.insert("model".into(), serde_json::json!(fallback.model.clone()));
+            fallback.apply_binding(object, MissingBackendField::WriteNull);
             if let Some(agent_id) = fallback.agent_id.clone() {
                 object.insert("agent_id".into(), serde_json::json!(agent_id));
             }
@@ -3841,12 +3689,6 @@ impl Orchestrator {
             if let Some(prompt) = fallback.prompt.clone() {
                 object.insert("prompt".into(), serde_json::json!(prompt));
             }
-            object.insert("effort".into(), serde_json::json!(fallback.effort));
-            object.insert("max_turns".into(), serde_json::json!(fallback.max_turns));
-            object.insert(
-                "temperature".into(),
-                serde_json::json!(fallback.temperature),
-            );
             if let Some(lead) = lead_authority.as_ref() {
                 replace_p058_lead_invoke_payload_authority(object, lead, &ledger.id);
             }
@@ -3866,13 +3708,7 @@ impl Orchestrator {
                         "trigger_raw": ledger.trigger_raw,
                         "chain_attempt_index": ledger.chain_attempt_index,
                     },
-                    "provider_fallback": {
-                        "reason": fallback.reason,
-                        "from_backend_profile_id": fallback.from_backend_profile_id,
-                        "from_provider": fallback.from_provider,
-                        "to_backend_profile_id": fallback.backend_profile_id,
-                        "to_provider": fallback.provider,
-                    }
+                    "provider_fallback": fallback.provenance()
                 }),
             );
             // Validate the emitted provider binding before making the retry durable,
@@ -3895,7 +3731,7 @@ impl Orchestrator {
                     format!("orchestrator.P058EscalationRetry:{}", stage.id),
                 )
                 .await?;
-            retry.record_authority_tx(&mut tx, stage.id).await?;
+            retry.start_targeted_tx(&mut tx, stage.id, None).await?;
             work_items::enqueue_tx(
                 &mut tx,
                 &retry.work_item(WorkItemKind::InvokeAgent, &retry_payload)?,
@@ -7921,48 +7757,35 @@ fn p058_escalation_tier_provider_fallback(
         .map(ToOwned::to_owned);
 
     if tier.kind == "same_backend_retry" {
-        return Some(P058EscalationProviderOverride {
-            reason: "p058_same_backend_retry",
-            from_backend_profile_id: from_backend_profile_id.clone(),
-            from_provider: from_provider.clone(),
-            backend_profile_id: from_backend_profile_id?,
-            provider: from_provider,
-            agent_id: retry_payload
-                .get("agent_id")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-            model: retry_payload
-                .get("model")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-            effort: retry_payload
-                .get("effort")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-            max_turns: retry_payload
-                .get("max_turns")
-                .and_then(serde_json::Value::as_i64),
-            temperature: retry_payload
-                .get("temperature")
-                .and_then(serde_json::Value::as_f64),
-            output_contract: retry_payload
-                .get("output_contract")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-            task_outputs: retry_payload
-                .get("task_outputs")
-                .and_then(serde_json::Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                        .collect()
-                }),
-            declared_outputs: retry_payload.get("declared_outputs").cloned(),
-            prompt: retry_payload
-                .get("prompt")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-        });
+        let mut fallback = P058EscalationProviderOverride::new(
+            "p058_same_backend_retry",
+            retry_payload,
+            from_backend_profile_id.as_deref()?,
+            from_provider,
+            retry_payload.as_object()?,
+        );
+        fallback.agent_id = retry_payload
+            .get("agent_id")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned);
+        fallback.output_contract = retry_payload
+            .get("output_contract")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned);
+        fallback.task_outputs = retry_payload
+            .get("task_outputs")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                    .collect()
+            });
+        fallback.declared_outputs = retry_payload.get("declared_outputs").cloned();
+        fallback.prompt = retry_payload
+            .get("prompt")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned);
+        return Some(fallback);
     }
 
     let catalog: serde_json::Value =
@@ -8014,30 +7837,19 @@ fn p058_escalation_tier_provider_fallback(
             tier.tier_id
         );
 
-        return Some(P058EscalationProviderOverride {
-            reason: "p058_lead_mediation_tier",
-            from_backend_profile_id,
-            from_provider,
-            backend_profile_id: target_backend_profile_id,
+        let mut fallback = P058EscalationProviderOverride::new(
+            "p058_lead_mediation_tier",
+            retry_payload,
+            &target_backend_profile_id,
             provider,
-            agent_id: Some(lead_agent_id),
-            model: profile
-                .get("model")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-            effort: profile
-                .get("effort")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-            max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64),
-            temperature: profile
-                .get("temperature")
-                .and_then(serde_json::Value::as_f64),
-            output_contract: Some(lead_resolution_contract_id),
-            task_outputs: Some(vec!["lead_resolution".to_string()]),
-            declared_outputs: Some(declared_outputs),
-            prompt: Some(prompt),
-        });
+            profile,
+        );
+        fallback.agent_id = Some(lead_agent_id);
+        fallback.output_contract = Some(lead_resolution_contract_id);
+        fallback.task_outputs = Some(vec!["lead_resolution".to_string()]);
+        fallback.declared_outputs = Some(declared_outputs);
+        fallback.prompt = Some(prompt);
+        return Some(fallback);
     }
 
     if tier.kind != "backend_profile" {
@@ -8051,30 +7863,13 @@ fn p058_escalation_tier_provider_fallback(
         .as_object()?;
     let provider = profile.get("provider")?.as_str()?.to_string();
 
-    Some(P058EscalationProviderOverride {
-        reason: "p058_backend_profile_tier",
-        from_backend_profile_id,
-        from_provider,
-        backend_profile_id: target_backend_profile_id.to_string(),
+    Some(P058EscalationProviderOverride::new(
+        "p058_backend_profile_tier",
+        retry_payload,
+        target_backend_profile_id,
         provider,
-        agent_id: None,
-        model: profile
-            .get("model")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-        effort: profile
-            .get("effort")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-        max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64),
-        temperature: profile
-            .get("temperature")
-            .and_then(serde_json::Value::as_f64),
-        output_contract: None,
-        task_outputs: None,
-        declared_outputs: None,
-        prompt: None,
-    })
+        profile,
+    ))
 }
 
 async fn provider_family_quota_wait_active(
