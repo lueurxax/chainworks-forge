@@ -9480,11 +9480,7 @@ reviewer_override:
 
     #[test]
     fn compile_run_plan_prefers_frozen_snapshots_over_yaml_paths() {
-        let workflow_path =
-            "/Users/user/Documents/Chainworks Forge/examples/workflows/full-mvp-live.yaml";
-        let catalog_path = "/Users/user/Documents/Chainworks Forge/examples/agents/agents.yaml";
-        let frozen = workflow::compiler::compile(workflow_path, catalog_path)
-            .expect("example workflow should compile for snapshot fixture");
+        let frozen = crate::test_workflow::full_mvp_plan();
 
         let run = Run {
             id: RunId::new(),
