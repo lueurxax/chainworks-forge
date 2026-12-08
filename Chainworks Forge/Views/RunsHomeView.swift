@@ -5374,8 +5374,6 @@ CRITICAL: Each required output file must contain exactly one top-level JSON obje
     .padding()
 }
 
-#endif
-
 #if DEBUG
 struct P093TimelineProofSurface: View {
     var singleAgentOnly = false
