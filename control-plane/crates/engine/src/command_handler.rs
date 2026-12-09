@@ -560,31 +560,6 @@ pub struct Commanded {
     pub journal_id: String,
 }
 
-/// Sentinel returned by the inner settlement-transaction idempotency check when a
-/// concurrent request already committed the same key between the outer pre-check and
-/// the settlement transaction. The caller in `handle` catches this and returns the
-/// original `Commanded { journal_id: command_journal_id }` without writing any new
-/// journal completion entry. This is intentionally private — callers outside this
-/// module must not construct or match on it directly.
-#[derive(Debug)]
-struct ConcurrentIdempotencyRaceReplay {
-    command_journal_id: String,
-    was_approved: bool,
-    approval_id: ApprovalId,
-}
-
-impl std::fmt::Display for ConcurrentIdempotencyRaceReplay {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "concurrent idempotency race replay for journal {}",
-            self.command_journal_id
-        )
-    }
-}
-
-impl std::error::Error for ConcurrentIdempotencyRaceReplay {}
-
 #[derive(Debug, ThisError)]
 pub enum ApprovalResolutionConflict {
     /// Same caller + approval_id + action + idempotency_key replay after committed success.
@@ -3099,31 +3074,6 @@ impl CommandHandler {
         }
 
         let result = self.execute_command(cmd, &journal, &caller).await;
-
-        // P081: Handle concurrent idempotency race replay from inner settlement transaction.
-        // When two requests with the same key race past the pre-check, the second one's
-        // settlement transaction finds the first one's committed record and returns this
-        // sentinel. Convert it to Ok(Commanded) with the ORIGINAL journal_id so callers
-        // get a consistent idempotent response. The fresh journal entry for this request
-        // was never committed (the settlement transaction was rolled back), so we must not
-        // call complete_entry / fail_entry for it — returning early avoids that.
-        if let Err(ref e) = result {
-            if let Some(replay) = e.downcast_ref::<ConcurrentIdempotencyRaceReplay>() {
-                let replay_result = if replay.was_approved {
-                    CommandResult::StageApproved {
-                        approval_id: replay.approval_id,
-                    }
-                } else {
-                    CommandResult::StageRejected {
-                        approval_id: replay.approval_id,
-                    }
-                };
-                return Ok(Commanded {
-                    result: replay_result,
-                    journal_id: replay.command_journal_id.clone(),
-                });
-            }
-        }
 
         // Completion/failure are best-effort — log errors but don't fail the command
         if policy.owner == JournalOwner::Handler {
@@ -5906,20 +5856,16 @@ impl CommandHandler {
 
                 // P083: request_id is required; fail closed per command_idempotency_contract_v1.
                 // TTL=300s per command_idempotency_contract_v1.ttl_seconds.approvals.resolve.
-                let approval_req_id_str = c.request_id.as_deref().ok_or_else(|| {
+                // boundary-no-op: mandatory P083 leases keep the historical P081 replay preflight unchanged.
+                let req_id = c.request_id.as_deref().ok_or_else(|| {
                     anyhow!(
                         "MISSING_REQUEST_ID: request_id is required for ResolveApproval per \
                      command_idempotency_contract_v1; supply a lowercase UUIDv4"
                     )
                 })?;
-                validate_caller_request_id(approval_req_id_str)?;
+                validate_caller_request_id(req_id)?;
 
-                let (p083_intent_hash, p083_expires_at, p083_generation): (
-                    Option<String>,
-                    Option<String>,
-                    Option<i64>,
-                ) = {
-                    let req_id = approval_req_id_str;
+                let (intent_hash, expires_at) = {
                     let principal_id = &caller.principal_id;
                     let intent_hash = canonical_intent_hash(&[
                         (
@@ -6063,9 +6009,8 @@ impl CommandHandler {
                         );
                     }
                     let expires_at = (now + chrono::Duration::seconds(300)).to_rfc3339();
-                    (Some(intent_hash), Some(expires_at), Some(1i64))
+                    (intent_hash, expires_at)
                 };
-                let mut p083_active_gen = p083_generation;
 
                 let p039 = crate::run_carry_forward::approval::resolution_evidence(
                     &self.pool,
@@ -6087,32 +6032,26 @@ impl CommandHandler {
 
                 // P083: acquire idempotency lease inside transaction (atomic with settlement).
                 // Try reacquire first (handles expired-pending recovery); fall back to fresh acquire.
-                if let (Some(ref req_id), Some(ref intent_hash), Some(ref expires_at), Some(gen)) = (
-                    &c.request_id,
-                    &p083_intent_hash,
-                    &p083_expires_at,
-                    p083_generation,
-                ) {
-                    let reacquired = command_idempotency::reacquire_expired_tx(
-                        &mut tx,
-                        &caller.principal_id,
-                        req_id,
-                        "approvals.resolve",
-                        intent_hash,
-                        expires_at,
-                    )
-                    .await?;
-                    if let Some(new_gen) = reacquired {
-                        p083_active_gen = Some(new_gen);
-                    } else {
+                let gen = match command_idempotency::reacquire_expired_tx(
+                    &mut tx,
+                    &caller.principal_id,
+                    req_id,
+                    "approvals.resolve",
+                    &intent_hash,
+                    &expires_at,
+                )
+                .await?
+                {
+                    Some(generation) => generation,
+                    None => {
                         let acquired = command_idempotency::acquire_tx(
                             &mut tx,
                             &caller.principal_id,
                             req_id,
                             "approvals.resolve",
-                            intent_hash,
-                            gen,
-                            expires_at,
+                            &intent_hash,
+                            1,
+                            &expires_at,
                         )
                         .await?;
                         if !acquired {
@@ -6122,8 +6061,9 @@ impl CommandHandler {
                                 req_id
                             );
                         }
+                        1
                     }
-                }
+                };
 
                 // P081: check terminal state BEFORE command_journal::record_tx so that
                 // denied/terminal attempts create zero command_journal rows.
@@ -6141,68 +6081,16 @@ impl CommandHandler {
                         // P083: when using request_id, the fast-path check already replayed
                         // committed leases. If we reach here with a terminal approval, fail the
                         // lease and commit to prevent future spurious retries.
-                        if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
-                            command_idempotency::fail_lease_tx(
-                                &mut tx,
-                                &caller.principal_id,
-                                req_id,
-                                gen,
-                                "approval_not_actionable",
-                            )
-                            .await
-                            .ok();
-                            tx.commit().await?;
-                        } else {
-                            // P081 committed-unack replay: if the caller supplied an idempotency
-                            // key, check whether this key was committed by a prior attempt.
-                            if let Some(ref key) = c.idempotency_key {
-                                let caller_fp = {
-                                    let canonical = format!(
-                                        "{}\x1e{}",
-                                        journal.caller_principal_id.as_deref().unwrap_or(""),
-                                        journal.caller_class.as_deref().unwrap_or("")
-                                    );
-                                    let mut h = Sha256::new();
-                                    h.update(canonical.as_bytes());
-                                    format!("{:x}", h.finalize())
-                                };
-                                if let Ok(Some(record)) =
-                                    approval_mutation_idempotency::find_by_key_tx(&mut tx, key)
-                                        .await
-                                {
-                                    if record.approval_id == c.approval_id.to_string()
-                                        && record.action == action_name
-                                        && record.caller_fingerprint == caller_fp
-                                    {
-                                        drop(tx);
-                                        db::pool::log_write_transaction(
-                                            "command.ResolveApproval",
-                                            tx_started,
-                                        );
-                                        db::metrics::record_p081_boundary_commit_transaction_latency(
-                                            "graphql_mutation",
-                                            action_name,
-                                            "idempotency_replay",
-                                            tx_started.elapsed(),
-                                        );
-                                        let was_approved = matches!(
-                                            c.decision,
-                                            ApprovalResolutionDecision::Approved
-                                        );
-                                        return Err(anyhow::Error::new(
-                                            ConcurrentIdempotencyRaceReplay {
-                                                command_journal_id: record
-                                                    .command_journal_id
-                                                    .clone(),
-                                                was_approved,
-                                                approval_id: c.approval_id,
-                                            },
-                                        ));
-                                    }
-                                }
-                            }
-                            drop(tx);
-                        }
+                        command_idempotency::fail_lease_tx(
+                            &mut tx,
+                            &caller.principal_id,
+                            req_id,
+                            gen,
+                            "approval_not_actionable",
+                        )
+                        .await
+                        .ok();
+                        tx.commit().await?;
                         db::pool::log_write_transaction("command.ResolveApproval", tx_started);
                         db::metrics::record_p081_boundary_commit_transaction_latency(
                             "graphql_mutation",
@@ -6218,20 +6106,16 @@ impl CommandHandler {
                     }
                     None => {
                         // P083: fail lease and commit before returning not-found error.
-                        if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
-                            command_idempotency::fail_lease_tx(
-                                &mut tx,
-                                &caller.principal_id,
-                                req_id,
-                                gen,
-                                "approval_not_found",
-                            )
-                            .await
-                            .ok();
-                            tx.commit().await?;
-                        } else {
-                            drop(tx);
-                        }
+                        command_idempotency::fail_lease_tx(
+                            &mut tx,
+                            &caller.principal_id,
+                            req_id,
+                            gen,
+                            "approval_not_found",
+                        )
+                        .await
+                        .ok();
+                        tx.commit().await?;
                         db::pool::log_write_transaction("command.ResolveApproval", tx_started);
                         db::metrics::record_p081_boundary_commit_transaction_latency(
                             "graphql_mutation",
@@ -6248,20 +6132,16 @@ impl CommandHandler {
                         c.approval_id, c.run_id, c.stage_id, approval.run_id, approval.stage_id
                     );
                     // P083: fail lease and commit before returning provenance-mismatch error.
-                    if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
-                        command_idempotency::fail_lease_tx(
-                            &mut tx,
-                            &caller.principal_id,
-                            req_id,
-                            gen,
-                            "provenance_mismatch",
-                        )
-                        .await
-                        .ok();
-                        tx.commit().await?;
-                    } else {
-                        drop(tx);
-                    }
+                    command_idempotency::fail_lease_tx(
+                        &mut tx,
+                        &caller.principal_id,
+                        req_id,
+                        gen,
+                        "provenance_mismatch",
+                    )
+                    .await
+                    .ok();
+                    tx.commit().await?;
                     db::pool::log_write_transaction("command.ResolveApproval", tx_started);
                     db::metrics::record_p081_boundary_commit_transaction_latency(
                         "graphql_mutation",
@@ -6393,70 +6273,21 @@ impl CommandHandler {
                 )
                 .await?;
 
-                // P083/P081 idempotency record — mutually exclusive: P083 takes precedence.
-                if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
-                    // P083: commit idempotency lease atomically with settlement.
-                    let outcome = serde_json::json!({
-                        "approval_id": c.approval_id.to_string(),
-                        "decision": action_name,
-                        "journal_id": journal.id,
-                        "request_id": req_id,
-                    });
-                    command_idempotency::commit_tx(
-                        &mut tx,
-                        &caller.principal_id,
-                        req_id,
-                        gen,
-                        &outcome.to_string(),
-                    )
-                    .await?;
-                } else if let Some(ref key) = c.idempotency_key {
-                    // P081 Phase 5: idempotency record in same transaction as settlement.
-                    // SEC-P081-001: SHA-256 over canonical fields separated by RS (0x1E).
-                    let caller_fp = {
-                        let canonical = format!(
-                            "{}\x1e{}",
-                            journal.caller_principal_id.as_deref().unwrap_or(""),
-                            journal.caller_class.as_deref().unwrap_or("")
-                        );
-                        let mut h = Sha256::new();
-                        h.update(canonical.as_bytes());
-                        format!("{:x}", h.finalize())
-                    };
-                    // SEC-P081-M002: canonical request hash for conflict detection.
-                    let req_hash = {
-                        let canonical = format!(
-                            "{}\x1e{}\x1e{}\x1e{}",
-                            action_name,
-                            c.approval_id,
-                            journal.caller_class.as_deref().unwrap_or(""),
-                            journal.caller_principal_id.as_deref().unwrap_or(""),
-                        );
-                        let mut h = Sha256::new();
-                        h.update(canonical.as_bytes());
-                        format!("{:x}", h.finalize())
-                    };
-                    let record = approval_mutation_idempotency::build_record(
-                        key,
-                        &c.approval_id.to_string(),
-                        action_name,
-                        &caller_fp,
-                        journal.request_id.as_deref(),
-                        Some(&req_hash),
-                        &journal.id,
-                        None,
-                    );
-                    approval_mutation_idempotency::insert_tx(&mut tx, &record)
-                        .await
-                        .map_err(|e| {
-                            let msg = e.to_string();
-                            if msg.contains("UNIQUE") || msg.contains("unique") {
-                                anyhow::anyhow!("IDEMPOTENCY_CONFLICT")
-                            } else {
-                                anyhow::anyhow!("idempotency insert failed: {e}")
-                            }
-                        })?;
-                }
+                // P083: commit idempotency lease atomically with settlement.
+                let outcome = serde_json::json!({
+                    "approval_id": c.approval_id.to_string(),
+                    "decision": action_name,
+                    "journal_id": journal.id,
+                    "request_id": req_id,
+                });
+                command_idempotency::commit_tx(
+                    &mut tx,
+                    &caller.principal_id,
+                    req_id,
+                    gen,
+                    &outcome.to_string(),
+                )
+                .await?;
 
                 // P081 Phase 3: audit_log row for the allowed approval resolution.
                 // Committed in the same write unit as command_journal and settlement.
