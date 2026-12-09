@@ -2709,6 +2709,19 @@ if should_wrap_gate_in_terminal_gui_session "$GATE"; then
   exit $?
 fi
 
+# Restore retained operator evidence before any source-only gate reads or lints it.
+case "$GATE" in
+  proposal-039|p039|proposal-103|p103|proposal-046|p046|\
+  proposal-076|p076|proposal-080|p080|proposal-084|p084|\
+  proposal-081|p081|proposal-078|p078|proposal-079|p079|\
+  proposal-083|p083|proposal-085|p085|proposal-087|p087|\
+  proposal-086|p086|p086-continuation-preflight|\
+  p086-continuation-readback|p086-continuation-operator-report|\
+  proposal-089-temp-inventory|p089-temp-inventory)
+    "$ROOT_DIR/scripts/materialize-frozen-fixtures"
+    ;;
+esac
+
 case "$GATE" in
   proposal-039|p039)
     log "P039: isolated provider-free integration; no live daemon, production DB or Apple calls"

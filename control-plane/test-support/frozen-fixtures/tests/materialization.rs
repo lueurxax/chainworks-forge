@@ -47,6 +47,20 @@ fn check_outputs(root: &Path) {
         let bytes = fs::read(root.join(path)).unwrap();
         assert_eq!(format!("{:x}", Sha256::digest(bytes)), expected, "{path}");
     }
+    let raw = fs::read(root.join(SOURCES).join("operator-readback.sha256.json")).unwrap();
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&raw)),
+        "7a6c06a8c5d8174eaef0bbabfd4c6b4c7734b79efdf88e015e11aae088b653e7"
+    );
+    let pins: std::collections::BTreeMap<String, String> = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(pins.len(), 47);
+    for (path, expected) in pins {
+        assert_eq!(
+            format!("{:x}", Sha256::digest(fs::read(root.join(&path)).unwrap())),
+            expected,
+            "{path}"
+        );
+    }
 }
 
 fn cli(root: &Path) -> Command {
@@ -109,6 +123,15 @@ fn cli_is_concurrent_and_repairs_missing_or_corrupted_outputs() {
     check_outputs(&root);
     fs::remove_file(root.join(LEGACY)).unwrap();
     fs::write(root.join(MCP), "corrupt output").unwrap();
+    assert!(cli(&root).status().unwrap().success());
+    check_outputs(&root);
+    let pins: std::collections::BTreeMap<String, String> = serde_json::from_slice(
+        &fs::read(root.join(SOURCES).join("operator-readback.sha256.json")).unwrap(),
+    )
+    .unwrap();
+    let paths = pins.keys().collect::<Vec<_>>();
+    fs::remove_file(root.join(paths[0])).unwrap();
+    fs::write(root.join(paths[1]), "corrupt operator output").unwrap();
     assert!(cli(&root).status().unwrap().success());
     check_outputs(&root);
 }
@@ -293,4 +316,147 @@ fn historical_python_entrypoint_bootstraps_2025_before_2024_without_nested_cargo
         .unwrap();
     assert_eq!(result.status.code(), Some(2));
     assert!(!root.join(MCP).exists());
+}
+
+fn operator_fault(root: &Path, kind: &str) -> &'static str {
+    let mut path = root.join(SOURCES).join("operator-readback-templates.json");
+    let mut source: serde_yaml::Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let last = source["fixtures"]
+        .as_mapping()
+        .unwrap()
+        .keys()
+        .last()
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let expected = match kind {
+        "schema" => {
+            source["schema_version"] = "unsupported".into();
+            "unsupported frozen fixture schema"
+        }
+        "unknown" | "cycle" | "collision" | "data" => {
+            let (node, definition, error) = match kind {
+                "unknown" => (r#"{"$use":"missing"}"#, "{}", "unknown fixture template"),
+                "cycle" => (
+                    r#"{"$use":"fault"}"#,
+                    r#"{"$include:fault":{}}"#,
+                    "fixture template cycle",
+                ),
+                "collision" => (
+                    r#"{"$include:fault":{},"duplicate":2}"#,
+                    r#"{"duplicate":1}"#,
+                    "duplicate expanded fixture field",
+                ),
+                _ => ("{}", "{}", "frozen fixture checksum mismatch"),
+            };
+            source["templates"]["fault"] = serde_yaml::from_str(definition).unwrap();
+            source["fixtures"][last.as_str()] = serde_yaml::from_str(node).unwrap();
+            error
+        }
+        "layout" | "pin" | "inventory" => {
+            path = root.join(SOURCES).join(if kind == "layout" {
+                "operator-readback-layout.json"
+            } else {
+                "operator-readback.sha256.json"
+            });
+            source = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+            if kind == "inventory" {
+                source.as_mapping_mut().unwrap().shift_remove(last.as_str());
+                "frozen fixture inventory mismatch"
+            } else {
+                if kind == "layout" {
+                    let newline = source[last.as_str()]["newline"].as_bool().unwrap_or(true);
+                    source[last.as_str()]["newline"] = (!newline).into();
+                } else {
+                    source[last.as_str()] = "0".repeat(64).into();
+                }
+                "frozen fixture checksum mismatch"
+            }
+        }
+        _ => unreachable!(),
+    };
+    fs::write(path, serde_json::to_vec_pretty(&source).unwrap()).unwrap();
+    expected
+}
+
+#[test]
+fn late_operator_faults_preserve_every_existing_and_missing_output() {
+    for kind in [
+        "schema",
+        "unknown",
+        "cycle",
+        "collision",
+        "data",
+        "layout",
+        "pin",
+        "inventory",
+    ] {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        prepare(root);
+        let source: serde_yaml::Value = serde_yaml::from_slice(
+            &fs::read(root.join(SOURCES).join("operator-readback-templates.json")).unwrap(),
+        )
+        .unwrap();
+        let mut paths = vec![root.join(LEGACY), root.join(MCP)];
+        paths.extend(
+            source["fixtures"]
+                .as_mapping()
+                .unwrap()
+                .keys()
+                .map(|name| root.join(name.as_str().unwrap())),
+        );
+        assert_eq!(paths.len(), 49);
+        for (index, path) in paths.iter().enumerate().filter(|(index, _)| index % 2 == 0) {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("sentinel {index}")).unwrap();
+        }
+        let before = paths
+            .iter()
+            .map(|path| fs::read(path).ok())
+            .collect::<Vec<_>>();
+        let expected = operator_fault(root, kind);
+        let error = frozen_fixtures::materialize(root).unwrap_err().to_string();
+        assert!(error.contains(expected), "{kind}: {error}");
+        for (path, bytes) in paths.iter().zip(&before) {
+            assert_eq!(fs::read(path).ok(), *bytes, "{kind}: {}", path.display());
+        }
+        assert!(!root.join(MCP).parent().unwrap().exists(), "{kind}");
+    }
+}
+
+#[test]
+fn changed_legacy_capture_with_bad_operator_data_preserves_canonical_files() {
+    for kind in ["unknown", "layout", "pin"] {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        prepare(root);
+        frozen_fixtures::materialize(root).unwrap();
+        let original = fs::read_to_string(root.join(LEGACY)).unwrap();
+        let captured = original.replace(
+            "465fa72a880333347fbc0988f788f0f82d8b2523",
+            "explicit-reviewable-historical-capture",
+        );
+        assert_ne!(original, captured);
+        let expected = operator_fault(root, kind);
+        let paths = frozen_fixtures::watched_paths(root);
+        assert_eq!(paths.len(), 55);
+        let before = paths
+            .iter()
+            .map(|path| fs::read(path).unwrap())
+            .collect::<Vec<_>>();
+        let error = frozen_fixtures::record_legacy(root, captured.as_bytes())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{kind}: {error}");
+        for (path, bytes) in paths.iter().zip(&before) {
+            assert_eq!(
+                fs::read(path).unwrap(),
+                *bytes,
+                "{kind}: {}",
+                path.display()
+            );
+        }
+    }
 }
