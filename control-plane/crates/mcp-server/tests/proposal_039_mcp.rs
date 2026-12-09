@@ -1238,6 +1238,7 @@ mod activation_lost_ack {
                 &workflow,
             )
             .unwrap();
+            // boundary-no-op: frozen-fixtures restores unchanged P039 JSON before direct Cargo tests.
             let contract_path = "docs/evidence/rollout-contract/p039-rollout-contract.json";
             let contract: Value =
                 serde_json::from_slice(&fs::read(repository.join(contract_path)).unwrap()).unwrap();

@@ -1494,6 +1494,7 @@ dependencies = [
  "db",
  "domain",
  "engine",
+ "frozen-fixtures",
  "graphql-server",
  "libc",
  "serde",

@@ -28,6 +28,7 @@ async-trait = "0.1"
 libc = "0.2"
 
 [dev-dependencies]
+frozen-fixtures = { path = "../../test-support/frozen-fixtures" }
 sqlite-fixture = { path = "../../test-support/sqlite-fixture" }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

@@ -9,6 +9,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+mod operator_readback;
+
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const SOURCE_DIRECTORY: &str = "control-plane/test-support/frozen-fixtures/sources";
 const PINS: &str = "sha256.json";
@@ -40,6 +42,7 @@ pub fn watched_paths(root: &Path) -> Vec<PathBuf> {
                 root.join(fixture.output),
             ]
         }))
+        .chain(operator_readback::watched_paths(root))
         .collect()
 }
 
@@ -62,23 +65,33 @@ fn pins(root: &Path) -> Result<BTreeMap<String, String>> {
 
 fn encode(value: &serde_yaml::Value, ascii_line: bool) -> Result<Vec<u8>> {
     // Serializing the YAML mapping directly retains the captured MCP key order.
-    let json = serde_json::to_string_pretty(value)?;
-    Ok(if ascii_line {
-        let mut ascii = String::new();
+    Ok(finish_json(
+        serde_json::to_string_pretty(value)?,
+        ascii_line,
+        ascii_line,
+    ))
+}
+
+fn finish_json(json: String, ascii: bool, newline: bool) -> Vec<u8> {
+    let mut bytes = if ascii {
+        let mut encoded = String::new();
         for character in json.chars() {
             if character.is_ascii() {
-                ascii.push(character);
+                encoded.push(character);
             } else {
                 for unit in character.encode_utf16(&mut [0; 2]) {
-                    ascii.push_str(&format!("\\u{unit:04x}"));
+                    encoded.push_str(&format!("\\u{unit:04x}"));
                 }
             }
         }
-        ascii.push('\n');
-        ascii.into_bytes()
+        encoded.into_bytes()
     } else {
         json.into_bytes()
-    })
+    };
+    if newline {
+        bytes.push(b'\n');
+    }
+    bytes
 }
 
 fn render(root: &Path, fixture: &Fixture, expected: &str) -> Result<Vec<u8>> {
@@ -142,13 +155,14 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {
 pub fn materialize(root: &Path) -> Result<()> {
     let pins = pins(root)?;
     // Validate every source before changing any output.
-    let rendered = FIXTURES
+    let mut rendered = FIXTURES
         .iter()
         .map(|fixture| {
             render(root, fixture, &pins[fixture.source])
                 .map(|bytes| (root.join(fixture.output), bytes))
         })
         .collect::<Result<Vec<_>>>()?;
+    rendered.extend(operator_readback::rendered(root)?);
     for (path, bytes) in rendered {
         write_if_changed(&path, &bytes)?;
     }
@@ -196,6 +210,7 @@ pub fn record_legacy(root: &Path, bytes: &[u8]) -> Result<()> {
     for other in FIXTURES.iter().skip(1) {
         render(root, other, &pins[other.source])?;
     }
+    operator_readback::rendered(root)?;
     pins.insert(
         fixture.source.to_owned(),
         format!("{:x}", Sha256::digest(bytes)),

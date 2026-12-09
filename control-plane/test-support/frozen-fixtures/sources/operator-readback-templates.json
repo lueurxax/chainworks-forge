@@ -1,0 +1,3483 @@
+{
+  "schema_version": "operator_readback_frozen_templates_v1",
+  "templates": {
+    "invalid-cutover-applicable-to--cutover_policy": {
+      "revision": "p083-rollout-cutover-v21-r64",
+      "enforcement_mode_at_cutover": "enforce",
+      "applicable_to": "post_ready_implementation_starts",
+      "grandfathered_rendering": "not_applicable",
+      "effective_timestamp_iso8601": "2026-06-02T00:00:00Z"
+    },
+    "p058-missing-escalation-readback--contract": {
+      "schema_version": "rollout_contract_v1",
+      "applicability": "required",
+      "gate_aliases": [
+        "proposal-058",
+        "p058"
+      ],
+      "commands": {
+        "allowlist": [
+          "./scripts/test-gate.sh proposal-058"
+        ]
+      },
+      "migrations": {
+        "not_applicable": false,
+        "description": "Escalation policy persistence and readback migration evidence is required."
+      },
+      "metrics": {
+        "adoption_metric": "escalation_chains_started_total"
+      },
+      "readback_lanes": [
+        "run_report"
+      ],
+      "readback_fields": [
+        "rollout_contract_status"
+      ],
+      "operator_report_fields": [
+        "rollout_contract_status"
+      ],
+      "hold_conditions": [],
+      "rollback_disposition": {
+        "mode": "disable_escalation_policy_behavior_keep_readback",
+        "data_loss_risk": "low"
+      },
+      "decision_vocabulary": [
+        "pass",
+        "fail"
+      ]
+    },
+    "p081-missing-boundary-readback--contract": {
+      "applicability": "required",
+      "commands": {
+        "allowlist": []
+      },
+      "decision_vocabulary": [
+        "pass",
+        "fail"
+      ],
+      "gate_aliases": [
+        "proposal-083",
+        "p083"
+      ],
+      "hold_conditions": [
+        "placeholder negative fixture"
+      ],
+      "metrics": {
+        "adoption_metric": "placeholder_negative_fixture_must_be_replaced"
+      },
+      "migrations": {
+        "justification": "Engine materialized negative fixture placeholder; implementation must replace it with proposal-specific failing input.",
+        "not_applicable": true
+      },
+      "operator_report_fields": [
+        "rollout_contract_status"
+      ],
+      "placeholder_fixture_kind": "negative:p081_missing_boundary_readback",
+      "readback_fields": [
+        "rollout_contract_status"
+      ],
+      "readback_lanes": [
+        "run_report"
+      ],
+      "rollback_disposition": {
+        "data_loss_risk": "none",
+        "mode": "not_applicable"
+      },
+      "schema_version": "rollout_contract_v1"
+    },
+    "p083-command-lease-ttl-config-invalid--contract": {
+      "schema_version": "rollout_contract_v1",
+      "applicability": "required",
+      "operator_message": "P083-r64 negative fixture: command_lease_ttl_config_invalid must hold rollout when command lease TTL configuration is outside allowed bounds.",
+      "gate_aliases": [
+        "proposal-083"
+      ],
+      "commands": {
+        "allowlist": [
+          "./scripts/test-gate.sh proposal-083"
+        ]
+      },
+      "migrations": {
+        "not_applicable": false,
+        "justification": "P083 migrations are required."
+      },
+      "metrics": {
+        "adoption_metric": "p083_applicable_runs_with_passing_execution_truth_preflight_percent"
+      },
+      "readback_lanes": [
+        "run_report"
+      ],
+      "readback_fields": [
+        "rollout_contract_status",
+        "rollout_contract_command_lease_ttl_config_state"
+      ],
+      "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p083-full-surface.fixture.json",
+      "operator_report_fields": [
+        "rollout_contract_status",
+        "rollout_contract_command_lease_ttl_config_state"
+      ],
+      "hold_conditions": [
+        "command_lease_ttl_config_invalid"
+      ],
+      "rollback_disposition": {
+        "mode": "p083.rollback_execution_to_permissive_or_disabled",
+        "data_loss_risk": "none"
+      },
+      "decision_vocabulary": [
+        "pass"
+      ],
+      "negative_fixtures": {},
+      "cutover_policy": {
+        "$use": "invalid-cutover-applicable-to--cutover_policy"
+      }
+    },
+    "p083-corpus-mixed-revision--contract": {
+      "assertions": [
+        "p083-corpus-mixed-revision is part of the current-revision P083 evidence corpus.",
+        "The canonical proposal-083 gate must keep this path present before running executable checks."
+      ],
+      "contract": "rollout_contract_negative_fixture_v1",
+      "description": "P083 R70 declared evidence fixture for p083-corpus-mixed-revision.",
+      "evidence_path": "docs/evidence/rollout-contract/negative/p083-corpus-mixed-revision.json",
+      "expected_outcome": "fail",
+      "fixture_id": "p083-corpus-mixed-revision",
+      "negative_case": true,
+      "operator_message": "P083 R70 negative fixture: p083-corpus-mixed-revision must be rejected by rollout-contract validation.",
+      "proposal_id": "P083",
+      "proposal_revision_id": "P083-r70-refined-r69-score-lift",
+      "schema_version": "p083_evidence_fixture_v1",
+      "verification_type": "contract_fixture"
+    },
+    "agent-context-skills-evals-full-surface--parity_lanes-run_report": {
+      "schema_version": "agent_context_rollout_projection_v1",
+      "operator_readback_mapping_version": "operator_readback_v1_to_agent_context_rollout_projection_v1",
+      "operator_readback": {
+        "schema_version": "operator_readback_v1",
+        "authoritative_record_id": "00000000-0000-0000-0000-000000000001",
+        "run_id": "00000000-0000-0000-0000-000000000002",
+        "proposal_id": "agent-context-skills-evals",
+        "proposal_revision_id": "design-ready-v1",
+        "status": "pass",
+        "backend_decision": "release",
+        "failure_reasons": [],
+        "waiver_state": "none",
+        "waiver_expires_at": null,
+        "waiver": null,
+        "enforcement_mode": "enforce",
+        "enforcement_mode_reason": null,
+        "hold_conditions": [],
+        "rollback_disposition": {
+          "$use": "agent-context-skills-evals-full-surface--parity_lanes-run_report-operator_readback-rollback_disposition"
+        },
+        "enabled_state": "enabled",
+        "disabled_reason_code": null,
+        "action_id": "rollout_contract_check:00000000-0000-0000-0000-000000000001",
+        "operator_message": "Rollout contract preflight passed; implementation scheduling may continue.",
+        "source_lane": "run_report",
+        "projection_integrity": "valid",
+        "cutover_policy_revision": "agent-context-skills-evals-cutover-v1",
+        "diagnostic_redaction": "partial",
+        "next_steps": [
+          "continue_implementation_scheduling"
+        ],
+        "adoption_metric": {
+          "name": "new_applicable_proposals_with_passing_rollout_contract_percent",
+          "applicable_proposals": 1,
+          "passing_rollout_contracts": 1,
+          "percent": 100.0,
+          "status": "pass"
+        },
+        "updated_at": "2026-08-27T00:00:00+00:00",
+        "rollout_contract_shutdown_deadline_config_state": "not_configured",
+        "rollout_contract_command_lease_ttl_config_state": "not_configured",
+        "p083_rollback_ttl_expires_at": null,
+        "p083_last_preflight_hash": null
+      },
+      "$include:p036-full-surface--parity_lanes-run_report": {
+        "rollout_contract_enforcement_mode_reason": null,
+        "rollout_contract_rollback_disposition": {
+          "$replace": {
+            "$use": "agent-context-skills-evals-full-surface--parity_lanes-run_report-operator_readback-rollback_disposition"
+          }
+        },
+        "rollout_contract_source_lane": "run_report",
+        "rollout_contract_action_id": "rollout_contract_check:00000000-0000-0000-0000-000000000001",
+        "rollout_contract_operator_message": "Rollout contract preflight passed; implementation scheduling may continue.",
+        "rollout_contract_cutover_policy_revision": "agent-context-skills-evals-cutover-v1",
+        "rollout_contract_diagnostic_redaction": "partial",
+        "rollout_contract_next_steps": [
+          "continue_implementation_scheduling"
+        ]
+      }
+    },
+    "agent-context-skills-evals-full-surface--parity_lanes-run_report-operator_readback-rollback_disposition": {
+      "schema_version": "rollback_disposition_v1",
+      "mode": "forward_fix_or_pre_adoption_exact_preimage_restore",
+      "data_loss_risk": "medium",
+      "steps": [
+        "Before any candidate or release-evidence issuance or selection depends on a staged external ruleset mutation, restore its authenticated exact preimage with an ETag compare-and-swap.",
+        "After candidate or release-evidence adoption or authority migration, keep admission held and ship a reviewed forward repair; do not disable or waive the functionality.",
+        "Preserve authority, migration, attempt, effect, incident, and evaluation history during repair.",
+        "Require the complete retained gate and fresh release evidence before reopening admission."
+      ]
+    },
+    "agent-context-skills-evals-full-surface--parity_lanes-graphql-operatorReadback-rollbackDisposition": {
+      "schema_version": "rollback_disposition_v1",
+      "mode": "forward_fix_or_pre_adoption_exact_preimage_restore",
+      "dataLossRisk": "medium",
+      "steps": [
+        "Before any candidate or release-evidence issuance or selection depends on a staged external ruleset mutation, restore its authenticated exact preimage with an ETag compare-and-swap.",
+        "After candidate or release-evidence adoption or authority migration, keep admission held and ship a reviewed forward repair; do not disable or waive the functionality.",
+        "Preserve authority, migration, attempt, effect, incident, and evaluation history during repair.",
+        "Require the complete retained gate and fresh release evidence before reopening admission."
+      ]
+    },
+    "agent-context-skills-evals-negative--preflight_cases-0": {
+      "case_id": "missing_gate_alias_holds",
+      "input": {
+        "gate_alias_state": "missing",
+        "gate_adapter_state": "installed",
+        "status": "pass",
+        "decision": "release",
+        "lifecycle_state": "terminal",
+        "enforcement_mode": "enforce",
+        "projection_integrity": "valid",
+        "failure_reasons": [],
+        "waiver_state": "none",
+        "enabled_state": "enabled"
+      },
+      "expected": {
+        "decision": "hold",
+        "reason": "agent_context_mandatory_rollout_policy_violation",
+        "implementation_work_rows": 0
+      },
+      "expected_readback": {
+        "schema_version": "agent_context_mandatory_hold_readback_expectation_v1",
+        "materialization": "complete_lane_native_payloads",
+        "required_parity_lanes": [
+          "run_report",
+          "mcp",
+          "release_receipt",
+          "graphql"
+        ],
+        "next_steps": [
+          "repair_rollout_contract"
+        ],
+        "forbidden_next_steps": [
+          "apply_privileged_waiver",
+          "disable_rollout_contract",
+          "use_permissive_mode",
+          "bypass_rollout_contract"
+        ],
+        "legacy_producer_bytes_preserved": true
+      }
+    },
+    "p036-full-surface--parity_lanes-run_report": {
+      "rollout_contract_status": "pass",
+      "rollout_contract_decision": "release",
+      "rollout_contract_failure_reasons": [],
+      "rollout_contract_waiver_state": "none",
+      "rollout_contract_waiver_expires_at": null,
+      "rollout_contract_enforcement_mode": "enforce",
+      "rollout_contract_enforcement_mode_reason": "post-cutover-implementation-start",
+      "rollout_contract_hold_conditions": [],
+      "rollout_contract_rollback_disposition": {
+        "mode": "feature_flag_or_navigation_route_revert",
+        "data_loss_risk": "none"
+      },
+      "rollout_contract_source_lane": "mcp",
+      "rollout_contract_enabled_state": "enabled",
+      "rollout_contract_disabled_reason_code": null,
+      "rollout_contract_action_id": "p036-release-readback-20260521",
+      "rollout_contract_operator_message": null,
+      "rollout_contract_projection_integrity": "valid",
+      "rollout_contract_cutover_policy_revision": "p036-cutover-v1",
+      "rollout_contract_diagnostic_redaction": "none",
+      "rollout_contract_next_steps": []
+    },
+    "p039-full-surface--parity_lanes-run_report": {
+      "schema_version": "operator_readback_v1",
+      "status": "fail",
+      "backend_decision": "hold",
+      "failure_reasons": [
+        "p039_not_implemented"
+      ],
+      "waiver_state": "none",
+      "waiver_expires_at": null,
+      "waiver": null,
+      "enforcement_mode": "enforce",
+      "enforcement_mode_reason": "admission_disabled_until_provider_free_proof",
+      "hold_conditions": [
+        "p039_offline_proof_missing"
+      ],
+      "rollback_disposition": {
+        "mode": "disable_admission_keep_compatible_fences_and_readers",
+        "data_loss_risk": "low",
+        "steps": [
+          "Disable new continuation preparation and activation.",
+          "Keep source fences, lineage, input readers, files and Git refs intact.",
+          "Reconcile in-flight operations without automatic Git replay or source reactivation.",
+          "Deploy only a build compatible with the P039 schema; no destructive down migration."
+        ]
+      },
+      "source_lane": "run_report",
+      "enabled_state": "enabled",
+      "disabled_reason_code": null,
+      "action_id": "p039-design-fixture",
+      "operator_message": "Carry-forward admission is disabled. This is a design fixture, not a live result.",
+      "projection_integrity": "valid",
+      "cutover_policy_revision": "p039-r2",
+      "diagnostic_redaction": "partial",
+      "next_steps": [
+        "complete_provider_free_proof_and_review"
+      ]
+    },
+    "p039-full-surface--parity_lanes-graphql": {
+      "schemaVersion": "operator_readback_v1",
+      "status": "fail",
+      "backendDecision": "hold",
+      "failureReasons": [
+        "p039_not_implemented"
+      ],
+      "waiverState": "none",
+      "waiverExpiresAt": null,
+      "waiver": null,
+      "enforcementMode": "enforce",
+      "enforcementModeReason": "admission_disabled_until_provider_free_proof",
+      "holdConditions": [
+        "p039_offline_proof_missing"
+      ],
+      "rollbackDisposition": {
+        "mode": "disable_admission_keep_compatible_fences_and_readers",
+        "dataLossRisk": "low",
+        "steps": [
+          "Disable new continuation preparation and activation.",
+          "Keep source fences, lineage, input readers, files and Git refs intact.",
+          "Reconcile in-flight operations without automatic Git replay or source reactivation.",
+          "Deploy only a build compatible with the P039 schema; no destructive down migration."
+        ]
+      },
+      "sourceLane": "graphql",
+      "enabledState": "enabled",
+      "disabledReasonCode": null,
+      "actionId": "p039-design-fixture",
+      "operatorMessage": "Carry-forward admission is disabled. This is a design fixture, not a live result.",
+      "projectionIntegrity": "valid",
+      "cutoverPolicyRevision": "p039-r2",
+      "diagnosticRedaction": "partial",
+      "nextSteps": [
+        "complete_provider_free_proof_and_review"
+      ]
+    },
+    "p039-full-surface--continuation_admission_parity_lanes-run_report": {
+      "schema_version": "run_continuation_admission_v1",
+      "enabled": false,
+      "reason": "p039_not_implemented",
+      "fences_enforced": true,
+      "reconcile_available": true,
+      "source_lane": "run_report"
+    },
+    "p058-full-surface--parity_lanes-graphql": {
+      "rolloutContractStatus": "pass",
+      "rolloutContractDecision": "release",
+      "rolloutContractFailureReasons": [],
+      "rolloutContractWaiverState": "none",
+      "rolloutContractWaiverExpiresAt": null,
+      "rolloutContractEnforcementMode": "enforce",
+      "rolloutContractEnforcementModeReason": "post-cutover-implementation-start",
+      "rolloutContractHoldConditions": [],
+      "rolloutContractRollbackDisposition": {
+        "mode": "disable_escalation_policy_behavior_keep_readback",
+        "dataLossRisk": "low"
+      },
+      "rolloutContractSourceLane": "graphql",
+      "rolloutContractEnabledState": "enabled",
+      "rolloutContractDisabledReasonCode": null,
+      "rolloutContractActionId": "p058-action-00000000-0000-0000-0000-000000000001",
+      "rolloutContractOperatorMessage": null,
+      "rolloutContractProjectionIntegrity": "valid",
+      "rolloutContractCutoverPolicyRevision": "p058-cutover-v1",
+      "rolloutContractDiagnosticRedaction": "none",
+      "rolloutContractNextSteps": []
+    },
+    "p075-full-surface--contract": {
+      "schema_version": "operator_readback_v1",
+      "fixture_purpose": "P075 local persistence rollout operator decision surface. Proves all required operator_readback_v1 fields are present across governed readback lanes.",
+      "proposal_id": "proposal-075",
+      "proposal_revision_id": "p075-refined-2026-05-01-r2-9f1a2b7c",
+      "source_lane": "run_report",
+      "$include:p036-full-surface--parity_lanes-run_report": {
+        "rollout_contract_rollback_disposition": {
+          "mode": "disable_p075_storage_routing_keep_diagnostics",
+          "data_loss_risk": "low"
+        },
+        "rollout_contract_source_lane": "run_report",
+        "rollout_contract_action_id": "p075-action-00000000-0000-0000-0000-000000000001",
+        "rollout_contract_cutover_policy_revision": "p075-cutover-v1"
+      },
+      "parity_lanes": {
+        "mcp": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_rollback_disposition": {
+            "mode": "disable_p075_storage_routing_keep_diagnostics",
+            "data_loss_risk": "low"
+          },
+          "rollout_contract_action_id": "p075-action-00000000-0000-0000-0000-000000000001",
+          "rollout_contract_cutover_policy_revision": "p075-cutover-v1"
+        },
+        "release_receipt": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_rollback_disposition": {
+            "mode": "disable_p075_storage_routing_keep_diagnostics",
+            "data_loss_risk": "low"
+          },
+          "rollout_contract_source_lane": "release_receipt",
+          "rollout_contract_action_id": "p075-action-00000000-0000-0000-0000-000000000001",
+          "rollout_contract_cutover_policy_revision": "p075-cutover-v1"
+        },
+        "graphql": {
+          "$use": "p058-full-surface--parity_lanes-graphql",
+          "rolloutContractRollbackDisposition": {
+            "mode": "disable_p075_storage_routing_keep_diagnostics"
+          },
+          "rolloutContractActionId": "p075-action-00000000-0000-0000-0000-000000000001",
+          "rolloutContractCutoverPolicyRevision": "p075-cutover-v1"
+        }
+      }
+    },
+    "p076-full-surface--auto_retry_readback": {
+      "schema_version": "auto_retry_readback.v1",
+      "generated_at": "2026-05-23T10:00:00Z",
+      "version_negotiation": {
+        "selected_version": "auto_retry_readback.v1",
+        "supported_versions": [
+          "auto_retry_readback.v1"
+        ],
+        "unsupported_versions": []
+      },
+      "ledger_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-observations.jsonl",
+      "budget_state_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-budget.json",
+      "known_issue_catalog_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-known-issues.json",
+      "generated_markdown_catalog_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-known-issues.md",
+      "lock_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry.lock",
+      "rollup_report_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-rollup.json",
+      "diagnostics": [],
+      "observations": [
+        {
+          "$use": "p076-full-surface--auto_retry_readback-observations-0"
+        },
+        {
+          "$use": "p076-full-surface--auto_retry_readback-observations-0",
+          "observation_id": "ar_obs_20260523T100100Z_b2c3d4e5f6a1",
+          "observed_at": "2026-05-23T10:01:00Z",
+          "run_id": "run-p076-fixture-002",
+          "retry_action": "recommend_retry",
+          "retry_result": "not_allowed",
+          "failure_summary": "Required output implementation_self_assessment not found for stage state_3_implementation_started (recurrence)",
+          "next_systemic_action": "Review prior observation for stage state_3_implementation_started; retry disabled pending idempotency contract"
+        },
+        {
+          "$use": "p076-full-surface--auto_retry_readback-observations-0",
+          "observation_id": "ar_obs_20260523T100200Z_c3d4e5f6a1b2",
+          "observed_at": "2026-05-23T10:02:00Z",
+          "run_id": "run-p076-fixture-003",
+          "stage_id": "state_5_awaiting_approval",
+          "blocker_signature_id": "sig-human-gate-001",
+          "blocker_class": "human_gate",
+          "policy_decision": "human_gate",
+          "failure_summary": "Waiting for human approval at stage state_5_awaiting_approval",
+          "next_systemic_action": "Human operator approval required; no retry attempted"
+        }
+      ],
+      "latest_by_run": [
+        {
+          "$use": "p076-full-surface--auto_retry_readback-latest_by_run-0",
+          "auto_retry_policy_decision": "observe_only",
+          "auto_retry_observation_record_id": "ar_obs_20260523T100000Z_a1b2c3d4e5f6",
+          "auto_retry_blocker_signature_id": "sig-substantive-output-contract-001",
+          "auto_retry_blocker_class": "substantive_output_contract",
+          "auto_retry_retry_budget_state": "available",
+          "auto_retry_last_retry_result": "not_attempted",
+          "auto_retry_known_issue_status": "observed",
+          "auto_retry_next_systemic_action": "Investigate output contract requirements for stage state_3_implementation_started",
+          "auto_retry_rollup_report_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-rollup.json"
+        },
+        {
+          "$use": "p076-full-surface--auto_retry_readback-latest_by_run-0",
+          "run_id": "run-p076-no-history-001",
+          "auto_retry_policy_status": "no_observation_history",
+          "auto_retry_observation_path": null
+        },
+        {
+          "$use": "p076-full-surface--auto_retry_readback-latest_by_run-0",
+          "run_id": "run-p076-degraded-001",
+          "auto_retry_policy_status": "readback_degraded",
+          "auto_retry_budget_unavailable_reason": "artifact_read_degraded: ledger parse failed at line 47; partial_trailing_record detected"
+        }
+      ]
+    },
+    "p076-full-surface--auto_retry_readback-observations-0": {
+      "observation_id": "ar_obs_20260523T100000Z_a1b2c3d4e5f6",
+      "observed_at": "2026-05-23T10:00:00Z",
+      "run_id": "run-p076-fixture-001",
+      "stage_id": "state_3_implementation_started",
+      "stage_execution_id": null,
+      "blocker_signature_id": "sig-substantive-output-contract-001",
+      "blocker_class": "substantive_output_contract",
+      "policy_decision": "observe_only",
+      "retry_action": "none",
+      "retry_result": "not_attempted",
+      "known_issue_status": "observed",
+      "observation_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-observations.jsonl",
+      "failure_summary": "Required output implementation_self_assessment not found for stage state_3_implementation_started",
+      "next_systemic_action": "Investigate output contract requirements for stage state_3_implementation_started",
+      "evidence_report_id": null
+    },
+    "p076-full-surface--auto_retry_readback-latest_by_run-0": {
+      "run_id": "run-p076-fixture-001",
+      "auto_retry_policy_status": "observed",
+      "auto_retry_policy_decision": null,
+      "auto_retry_observation_record_id": null,
+      "auto_retry_observation_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-observations.jsonl",
+      "auto_retry_blocker_signature_id": null,
+      "auto_retry_blocker_class": null,
+      "auto_retry_retry_budget_state": null,
+      "auto_retry_last_retry_result": null,
+      "auto_retry_known_issue_status": null,
+      "auto_retry_next_systemic_action": null,
+      "auto_retry_rollup_report_path": null,
+      "auto_retry_human_gate_retry_attempt_total": 0,
+      "auto_retry_budget_unavailable_reason": null,
+      "auto_retry_backpressure_skip_count": 0,
+      "auto_retry_readback_version": "auto_retry_readback.v1",
+      "oldest_planned_attempt_at": null,
+      "planned_attempt_age_seconds": null,
+      "unknown_attempt_count": null,
+      "required_operator_settlement": null
+    },
+    "p076-full-surface--parity_lanes-mcp": {
+      "$include:p036-full-surface--parity_lanes-run_report": {
+        "rollout_contract_decision": "hold",
+        "rollout_contract_hold_conditions": [
+          "Phase 1 contract proof only: observe-only monitor runtime not implemented",
+          "MCP automation.auto_retry.latest readback tool not implemented"
+        ],
+        "rollout_contract_rollback_disposition": {
+          "mode": "disable_recommendations_keep_observe_only_readback"
+        },
+        "rollout_contract_action_id": "p076-action-00000000-0000-0000-0000-000000000001",
+        "rollout_contract_operator_message": "Phase 1 scaffolding only: MCP tool not implemented",
+        "rollout_contract_cutover_policy_revision": "p076-cutover-v1",
+        "rollout_contract_next_steps": [
+          "Phase 3: implement MCP automation.auto_retry.latest readback tool"
+        ]
+      },
+      "auto_retry_readback": {
+        "$use": "p076-full-surface--auto_retry_readback"
+      }
+    },
+    "p078-full-surface--side_effect_readback": {
+      "schema_version": "p078_side_effect_readback_v1",
+      "blocked": true,
+      "unresolved_count": 1,
+      "readback_source": "side_effects_ledger",
+      "effects": [
+        {
+          "id": "effect-p078-fixture-001",
+          "run_id": "run-p078-fixture",
+          "stage_execution_id": "stage-p078-release-001",
+          "agent_execution_id": null,
+          "effect_kind": "git_push",
+          "status": "needs_reconciliation",
+          "target_key": "git_push://run-p078-fixture:stage-p078-release-001",
+          "external_write_attempted": true,
+          "evidence_root": ".chainworks/runs/run-p078-fixture/evidence/runs/run-p078-fixture/stages/stage-p078-release-001/agents/commit_and_push_to_github/receipt/side-effects/git_push",
+          "readback_source": "side_effects_ledger",
+          "report_path": ".chainworks/runs/run-p078-fixture/evidence/runs/run-p078-fixture/stages/stage-p078-release-001/agents/commit_and_push_to_github/receipt/side-effects/git_push/evidence-manifest.json",
+          "blocked_reason": "effect_needs_reconciliation",
+          "operator_next_action": "effects.reconcile",
+          "recommended_mcp_tool": "effects.reconcile",
+          "retry_forbidden": true,
+          "last_error_kind": "external_write_unsettled_deadline_expired",
+          "updated_at": "2026-05-12T13:00:00Z"
+        }
+      ]
+    },
+    "p078-full-surface--metrics-0": {
+      "name": "p078_release_side_effects_with_durable_intent_percent",
+      "kind": "counter",
+      "effect_kind": "git_push",
+      "status": "needs_reconciliation",
+      "cardinality_bound": "effect_kind_status"
+    },
+    "p078-full-surface--parity_lanes-mcp": {
+      "$include:p036-full-surface--parity_lanes-run_report": {
+        "rollout_contract_rollback_disposition": {
+          "mode": "disable_new_release_side_effect_execution_keep_ledger_readonly",
+          "data_loss_risk": "low"
+        },
+        "rollout_contract_action_id": "p078-action-00000000-0000-0000-0000-000000000001",
+        "rollout_contract_cutover_policy_revision": "p078-cutover-v1"
+      },
+      "side_effect_readback": {
+        "$use": "p078-full-surface--side_effect_readback"
+      }
+    },
+    "p079-output-repair-full-surface--rows-0": {
+      "status": "not_attempted",
+      "presentation_category": "informational",
+      "repair_attempt_id": "rep-fixture-not-attempted",
+      "agent_execution_id": "agent-fixture-001",
+      "run_id": "run-fixture-p079",
+      "stage_execution_id": "stage-fixture-001",
+      "session_generation_id": "session-fixture-001",
+      "schema_version": "output_contract_repair.v1",
+      "role": "lead_orchestrator",
+      "provider_family": "gemini",
+      "adapter_family": "gemini",
+      "required_output_mode": "strict_structured",
+      "initial_failure_class": "missing_required_outputs",
+      "initial_failure_subtype": null,
+      "recommended_next_action": "continue",
+      "required_outputs": [],
+      "same_session_repair": null,
+      "transcript_recovery": null,
+      "provider_fallback": null,
+      "provider_plan_evidence": null,
+      "permission_decisions": [],
+      "budget": {
+        "repair_consumed": false,
+        "fallback_consumed": false,
+        "repair_max_per_invocation": 1,
+        "fallback_max_per_invocation": 1
+      },
+      "lease": null,
+      "policy_feature_flags": [],
+      "repair_prompt_template_version": "p079_repair_v1",
+      "final_output_settlement": null,
+      "evidence_artifact_path": null,
+      "evidence_version": 2,
+      "projection_integrity": "fresh",
+      "projection_stale_since": null,
+      "created_at": "2026-05-30T10:00:00Z",
+      "updated_at": "2026-05-30T10:01:00Z"
+    },
+    "p079-output-repair-full-surface--rows-1-lease": {
+      "key": "lk-fixture-in-progress",
+      "kind": "repair",
+      "state": "settled",
+      "settled_result": null,
+      "reclamation_reason": null,
+      "owner_principal_id": "principal-fixture-001",
+      "acquired_at": "2026-05-30T10:00:00Z",
+      "expires_at": "2026-05-30T10:03:00Z",
+      "lease_seconds": 180
+    },
+    "p079-output-repair-full-surface--rows-3-provider_fallback": {
+      "result": "unavailable",
+      "fallback_profile": null,
+      "fallback_agent_execution_id": null,
+      "parent_failed_agent_execution_id": "agent-fixture-004",
+      "fallback_packet_hash": null,
+      "fallback_principal_id": null,
+      "fallback_principal_capability_hash": null,
+      "deadline_seconds": null
+    },
+    "p080-full-surface--p080_readback": {
+      "evidence_marker_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "executor_reregistration_state": "expected",
+      "hold_age_seconds": null,
+      "hold_reason": "none",
+      "next_retry_or_backoff_time": "2026-06-20T00:00:00Z",
+      "operator_message": "acp startup stale execution was requeued for a fresh provider session",
+      "projection_integrity": "valid",
+      "projection_updated_at": "2026-06-20T00:00:00Z",
+      "repair_action": "acp_session_reset",
+      "repair_idempotency_key": "p080-rik-bbbbbbbbbbbbbbbbbbbbbbbb",
+      "rollout_disablement": "none",
+      "run_id": "00000000-0000-4000-8000-000000000080",
+      "running_truth": "stale_repaired",
+      "schema_version": "p080_readback_v1",
+      "side_effect_status": "not_applicable",
+      "stage_id": "stage-p080-fixture",
+      "stale_class": "acp_startup_stale",
+      "work_item_id": "00000000-0000-4000-8000-000000000081"
+    },
+    "p083-full-surface--parity_lanes-run_report": {
+      "proposal_id": "P083",
+      "proposal_revision_id": "P083-r70-refined-r69-score-lift",
+      "rollout_contract_status": "fail",
+      "rollout_contract_decision": "hold",
+      "proposalRevisionId": null
+    },
+    "p086-full-surface--parity_lanes-mcp": {
+      "rollout_contract_action_id": null,
+      "rollout_contract_cutover_policy_revision": null,
+      "rollout_contract_decision": "hold",
+      "rollout_contract_diagnostic_redaction": "none",
+      "rollout_contract_disabled_reason_code": "placeholder_pending_implementation_evidence",
+      "rollout_contract_enabled_state": "disabled",
+      "rollout_contract_enforcement_mode": "enforce",
+      "rollout_contract_enforcement_mode_reason": "declared_fixture_placeholder",
+      "rollout_contract_failure_reasons": [
+        "placeholder_pending_implementation_evidence"
+      ],
+      "rollout_contract_hold_conditions": [
+        "Replace engine materialized placeholder with proposal-specific rollout evidence."
+      ],
+      "rollout_contract_next_steps": [
+        "Replace placeholder with concrete MCP readback evidence."
+      ],
+      "rollout_contract_operator_message": "Rollout fixture placeholder created so implementation can start; this is not release evidence.",
+      "rollout_contract_projection_integrity": "stale",
+      "rollout_contract_rollback_disposition": {
+        "data_loss_risk": "none",
+        "mode": "not_applicable"
+      },
+      "rollout_contract_source_lane": "mcp",
+      "rollout_contract_status": "fail",
+      "rollout_contract_waiver_expires_at": null,
+      "rollout_contract_waiver_state": "none"
+    },
+    "p087-storage-tiering-full-surface--parity_lanes-graphql-p087_per_surface_promotion_budget-0": {
+      "governed_surface": "initialize",
+      "total_requests": 320,
+      "total_would_open": 0,
+      "would_open_rate_pct": 0.0,
+      "flap_free_hours": 48.5,
+      "promotion_ready": true
+    },
+    "p089-temp-inventory-full-surface--parity_lanes-run_report": {
+      "schema_version": "operator_readback_v1",
+      "status": "evidence_not_captured",
+      "backend_decision": "hold_pending_full_rollout",
+      "failure_reasons": [],
+      "waiver_state": "none",
+      "waiver_expires_at": null,
+      "enforcement_mode": "enforce",
+      "enforcement_mode_reason": "no operator observation captured for this lane while the daemon default mode is disabled",
+      "hold_conditions": [
+        "redaction-key initialization differs from the approved daemon-startup contract",
+        "packaged remote UI/accessibility smoke and a captured run-report observation are still outstanding"
+      ],
+      "rollback_disposition": {
+        "mode": "disable_temp_artifact_inventory_diagnostics",
+        "data_loss_risk": "none",
+        "steps": [
+          "Set CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE=disabled and restart daemon."
+        ]
+      },
+      "enabled_state": "disabled",
+      "disabled_reason_code": "mode_disabled_by_default",
+      "action_id": "rollout_contract_check:p089-temp-inventory-fixture",
+      "operator_message": "run_report lane embeds the temp_artifact_inventory section via p089_temp_artifact_inventory_run_report_section, which delegates to the shared preview path. Disabled by default. This entry records no measured observation yet.",
+      "source_lane": "run_report",
+      "projection_integrity": "not_measured",
+      "cutover_policy_revision": null,
+      "diagnostic_redaction": "not_measured",
+      "next_steps": [
+        "run_remote_packaged_app_smoke",
+        "collect_parity_evidence"
+      ],
+      "temp_artifact_inventory_status": "disabled",
+      "temp_artifact_inventory_packaged_smoke_status": "not_run"
+    },
+    "shared-array-30": [
+      "rollout_contract_status",
+      "rollout_contract_decision",
+      "rollout_contract_failure_reasons",
+      "rollout_contract_waiver_state",
+      "rollout_contract_waiver_expires_at",
+      "rollout_contract_enforcement_mode",
+      "rollout_contract_enforcement_mode_reason",
+      "rollout_contract_hold_conditions",
+      "rollout_contract_rollback_disposition",
+      "rollout_contract_source_lane",
+      "rollout_contract_enabled_state",
+      "rollout_contract_disabled_reason_code",
+      "rollout_contract_action_id",
+      "rollout_contract_operator_message",
+      "rollout_contract_projection_integrity",
+      "rollout_contract_cutover_policy_revision",
+      "rollout_contract_diagnostic_redaction",
+      "rollout_contract_next_steps"
+    ]
+  },
+  "fixtures": {
+    "docs/evidence/rollout-contract/negative/invalid-cutover-applicable-to.json": {
+      "schema_version": "rollout_contract_v1",
+      "applicability": "required",
+      "gate_aliases": [
+        "proposal-084",
+        "p084"
+      ],
+      "commands": {
+        "allowlist": [
+          "./scripts/test-gate.sh proposal-084"
+        ]
+      },
+      "migrations": {
+        "not_applicable": true,
+        "justification": "No schema migration required for this negative fixture."
+      },
+      "metrics": {
+        "adoption_metric": "new_applicable_proposals_with_passing_rollout_contract_percent",
+        "operational_metrics": [
+          "rollout_contract_lint_total{proposal_id,status,failure_reason}",
+          "rollout_contract_run_start_block_total{proposal_id,reason,enforcement_mode}"
+        ]
+      },
+      "readback_lanes": [
+        "run_report",
+        "mcp",
+        "release_receipt",
+        "graphql"
+      ],
+      "readback_fields": {
+        "$use": "shared-array-30"
+      },
+      "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json",
+      "operator_report_fields": {
+        "$use": "shared-array-30"
+      },
+      "hold_conditions": [],
+      "rollback_disposition": {
+        "mode": "feature_flag_disable_or_enforcement_mode_permissive",
+        "data_loss_risk": "none"
+      },
+      "cutover_policy": {
+        "$use": "invalid-cutover-applicable-to--cutover_policy",
+        "revision": "p084-cutover-v1",
+        "applicable_to": "post-cutover-implementation-starts",
+        "effective_timestamp_iso8601": "2026-06-01T00:00:00Z"
+      }
+    },
+    "docs/evidence/rollout-contract/negative/missing-required-surfaces.json": {
+      "schema_version": "rollout_contract_v1",
+      "applicability": "required",
+      "gate_aliases": [
+        "proposal-084",
+        "p084"
+      ],
+      "metrics": {
+        "adoption_metric": "new_applicable_proposals_with_passing_rollout_contract_percent"
+      },
+      "readback_lanes": [
+        "run_report",
+        "mcp",
+        "release_receipt",
+        "graphql"
+      ],
+      "readback_fields": {
+        "$use": "shared-array-30"
+      },
+      "hold_conditions": [
+        "missing_contract"
+      ],
+      "rollback_disposition": {
+        "mode": "feature_flag_disable_or_enforcement_mode_permissive",
+        "data_loss_risk": "none"
+      }
+    },
+    "docs/evidence/rollout-contract/negative/p058-missing-escalation-readback.json": {
+      "$use": "p058-missing-escalation-readback--contract",
+      "decision_vocabulary": [
+        "pass",
+        "fail",
+        "hold"
+      ]
+    },
+    "docs/evidence/rollout-contract/negative/p075-missing-storage-readback.json": {
+      "$use": "p058-missing-escalation-readback--contract",
+      "gate_aliases": [
+        "proposal-075",
+        "p075"
+      ],
+      "commands": {
+        "allowlist": [
+          "./scripts/test-gate.sh proposal-075"
+        ]
+      },
+      "migrations": {
+        "description": "Storage write budget migration evidence is required."
+      },
+      "metrics": {
+        "adoption_metric": "storage_health_rollout_pass_rate"
+      },
+      "rollback_disposition": {
+        "mode": "disable_p075_storage_routing_keep_diagnostics"
+      }
+    },
+    "docs/evidence/rollout-contract/negative/p076-missing-budget-ref-schema.json": {
+      "fixture_description": "P076 readback that omits budget_ref_v1 shape from blocked_run records. In strict mode this proves the budget_ref_v1 schema is required.",
+      "proves_missing_budget_ref_schema": true,
+      "$include:p076-full-surface--auto_retry_readback": {
+        "generated_at": "2026-05-23T09:00:05Z",
+        "observations": [
+          {
+            "observation_id": "ar_obs_20260523T090005Z_bad5bad5bad5",
+            "observed_at": "2026-05-23T09:00:05Z",
+            "run_id": "run-missing-budget-ref-001",
+            "stage_id": "state_3_implementation_started",
+            "blocker_signature_id": "sig-missing-budget-ref-001",
+            "blocker_class": "substantive_output_contract",
+            "policy_decision": "observe_only",
+            "retry_action": "none",
+            "retry_result": "not_attempted",
+            "known_issue_status": "observed",
+            "observation_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-observations.jsonl",
+            "MISSING_FIELD_NOTE": "retry_budget field (budget_ref_v1) is absent here — this proves the schema is required"
+          }
+        ],
+        "latest_by_run": []
+      }
+    },
+    "docs/evidence/rollout-contract/negative/p076-missing-observation-summary-schema.json": {
+      "fixture_description": "P076 readback that omits required observation_summary_v1 fields. Proves the observation_summary_v1 schema shape is required in strict mode.",
+      "proves_missing_observation_summary_schema": true,
+      "$include:p076-full-surface--auto_retry_readback": {
+        "generated_at": "2026-05-23T09:00:06Z",
+        "observations": [
+          {
+            "observation_id": "ar_obs_20260523T090006Z_bad6bad6bad6",
+            "observed_at": "2026-05-23T09:00:06Z",
+            "MISSING_REQUIRED_FIELDS_NOTE": "run_id, stage_id, blocker_signature_id, blocker_class, policy_decision, retry_action, retry_result, known_issue_status, observation_path are all absent here — proves observation_summary_v1 required fields"
+          }
+        ],
+        "latest_by_run": []
+      }
+    },
+    "docs/evidence/rollout-contract/negative/p078-missing-side-effect-readback.json": {
+      "$use": "p058-missing-escalation-readback--contract",
+      "gate_aliases": [
+        "proposal-078",
+        "p078"
+      ],
+      "commands": {
+        "allowlist": [
+          "./scripts/test-gate.sh proposal-078"
+        ]
+      },
+      "migrations": {
+        "description": "Side-effect ledger migration evidence is required."
+      },
+      "metrics": {
+        "adoption_metric": "p078_release_side_effects_with_durable_intent_percent"
+      },
+      "rollback_disposition": {
+        "mode": "disable_new_release_side_effect_execution_keep_ledger_readonly"
+      }
+    },
+    "docs/evidence/rollout-contract/negative/p081-missing-boundary-readback.json": {
+      "$use": "p081-missing-boundary-readback--contract",
+      "gate_aliases": [
+        "proposal-081",
+        "p081"
+      ]
+    },
+    "docs/evidence/rollout-contract/negative/p081-unsafe-path-and-command.json": {
+      "$use": "p081-missing-boundary-readback--contract",
+      "gate_aliases": [
+        "proposal-081",
+        "p081"
+      ],
+      "placeholder_fixture_kind": "negative:p081_unsafe_path_and_command"
+    },
+    "docs/evidence/rollout-contract/negative/p083-command-lease-ttl-config-invalid.json": {
+      "$use": "p083-command-lease-ttl-config-invalid--contract"
+    },
+    "docs/evidence/rollout-contract/negative/p083-corpus-mixed-revision.json": {
+      "$use": "p083-corpus-mixed-revision--contract"
+    },
+    "docs/evidence/rollout-contract/negative/p083-durable-monotonic-clock-baseline-missing.json": {
+      "$use": "p083-corpus-mixed-revision--contract",
+      "assertions": [
+        "p083-durable-monotonic-clock-baseline-missing is part of the current-revision P083 evidence corpus.",
+        "The canonical proposal-083 gate must keep this path present before running executable checks."
+      ],
+      "description": "P083 R70 declared evidence fixture for p083-durable-monotonic-clock-baseline-missing.",
+      "evidence_path": "docs/evidence/rollout-contract/negative/p083-durable-monotonic-clock-baseline-missing.json",
+      "fixture_id": "p083-durable-monotonic-clock-baseline-missing",
+      "operator_message": "P083 R70 negative fixture: p083-durable-monotonic-clock-baseline-missing must be rejected by rollout-contract validation."
+    },
+    "docs/evidence/rollout-contract/negative/p083-enforce-without-burnin.json": {
+      "$use": "p083-command-lease-ttl-config-invalid--contract",
+      "operator_message": "P083-r59 negative fixture: enforce transition without permissive burn-in must fail proposal-083 gate.",
+      "readback_fields": [
+        "rollout_contract_status"
+      ],
+      "operator_report_fields": [
+        "rollout_contract_status"
+      ],
+      "hold_conditions": [
+        "burn_in_incomplete"
+      ],
+      "cutover_policy": {
+        "revision": "p083-rollout-cutover-v16-r59"
+      }
+    },
+    "docs/evidence/rollout-contract/negative/p083-final-readback-rank-stored.json": {
+      "$use": "p081-missing-boundary-readback--contract",
+      "placeholder_fixture_kind": "negative:queue_rank_final_readback_rank_storage"
+    },
+    "docs/evidence/rollout-contract/negative/p083-force-quit-host-budget-claim.json": {
+      "$use": "p081-missing-boundary-readback--contract",
+      "placeholder_fixture_kind": "negative:force_quit_host_budget_claim"
+    },
+    "docs/evidence/rollout-contract/negative/p083-migration-sha256-missing.json": {
+      "$use": "p081-missing-boundary-readback--contract",
+      "placeholder_fixture_kind": "negative:migration_sha256_missing"
+    },
+    "docs/evidence/rollout-contract/negative/p083-rollback-disposition-missing-schema-version.json": {
+      "$use": "p081-missing-boundary-readback--contract",
+      "placeholder_fixture_kind": "negative:rollback_disposition_missing_schema_version"
+    },
+    "docs/evidence/rollout-contract/negative/p083-rollback-target-contract-invalid.json": {
+      "$use": "p083-corpus-mixed-revision--contract",
+      "assertions": [
+        "p083-rollback-target-contract-invalid is part of the current-revision P083 evidence corpus.",
+        "The canonical proposal-083 gate must keep this path present before running executable checks."
+      ],
+      "description": "P083 R70 declared evidence fixture for p083-rollback-target-contract-invalid.",
+      "evidence_path": "docs/evidence/rollout-contract/negative/p083-rollback-target-contract-invalid.json",
+      "fixture_id": "p083-rollback-target-contract-invalid",
+      "operator_message": "P083 R70 negative fixture: p083-rollback-target-contract-invalid must be rejected by rollout-contract validation."
+    },
+    "docs/evidence/rollout-contract/negative/p083-shutdown-deadline-config-invalid.json": {
+      "$use": "p083-command-lease-ttl-config-invalid--contract",
+      "operator_message": "P083-r64 negative fixture: shutdown_deadline_config_invalid must hold rollout when shutdown deadline configuration exceeds hard limits.",
+      "readback_fields": [
+        "rollout_contract_status",
+        "rollout_contract_shutdown_deadline_config_state"
+      ],
+      "operator_report_fields": [
+        "rollout_contract_status",
+        "rollout_contract_shutdown_deadline_config_state"
+      ],
+      "hold_conditions": [
+        "shutdown_deadline_config_invalid"
+      ]
+    },
+    "docs/evidence/rollout-contract/negative/p083-stale-observability-rollout-review.json": {
+      "$use": "p081-missing-boundary-readback--contract",
+      "placeholder_fixture_kind": "negative:stale_observability_rollout_review"
+    },
+    "docs/evidence/rollout-contract/negative/p083-stale-security-review.json": {
+      "$use": "p081-missing-boundary-readback--contract",
+      "placeholder_fixture_kind": "negative:stale_security_review"
+    },
+    "docs/evidence/rollout-contract/negative/p083-unbounded-metric-label.json": {
+      "$use": "p081-missing-boundary-readback--contract",
+      "placeholder_fixture_kind": "negative:unbounded_metric_label"
+    },
+    "docs/evidence/rollout-contract/negative/p084-self-contract-missing-readback-field.json": {
+      "fixture_type": "self_contract_completeness_documentation",
+      "acceptance_criterion": "ac-006",
+      "scenario": "p084_self_contract_missing_required_operator_readback_v1_fields",
+      "required_report_fields": {
+        "$use": "shared-array-30"
+      },
+      "example_incomplete_self_contract": {
+        "note": "A P084 self-contract that is missing required readback fields would fail the AC-006 gate check.",
+        "missing_fields_in_this_example": [
+          "rollout_contract_waiver_state",
+          "rollout_contract_waiver_expires_at",
+          "rollout_contract_enforcement_mode_reason",
+          "rollout_contract_enabled_state",
+          "rollout_contract_disabled_reason_code",
+          "rollout_contract_action_id",
+          "rollout_contract_operator_message",
+          "rollout_contract_projection_integrity",
+          "rollout_contract_cutover_policy_revision",
+          "rollout_contract_diagnostic_redaction",
+          "rollout_contract_next_steps"
+        ],
+        "incomplete_fixture": {
+          "rollout_contract_status": "pass",
+          "rollout_contract_decision": "release",
+          "rollout_contract_failure_reasons": [],
+          "rollout_contract_enforcement_mode": "enforce",
+          "rollout_contract_hold_conditions": [],
+          "rollout_contract_rollback_disposition": {
+            "mode": "feature_flag_disable_or_enforcement_mode_permissive",
+            "data_loss_risk": "none"
+          },
+          "rollout_contract_source_lane": "run_report"
+        }
+      },
+      "description": "The proposal-084 gate fails if the p084-full-surface.fixture.json is missing any of the 18 required operator_readback_v1 decision fields listed in required_report_fields. This file documents the expected failure mode for AC-006."
+    },
+    "docs/evidence/rollout-contract/negative/p095-bypass-disable.json": {
+      "schema_version": "rollout_contract_v1",
+      "applicability": "required",
+      "gate_aliases": [
+        "proposal-095",
+        "p095"
+      ],
+      "commands": {
+        "allowlist": [
+          "./scripts/test-gate.sh proposal-095"
+        ]
+      },
+      "migrations": {
+        "not_applicable": false,
+        "description": "Forward-only additive migration 100_p095_two_phase_code_writer.sql."
+      },
+      "metrics": {
+        "adoption_metric": "p095_two_phase_dispatch_percent",
+        "operational_metrics": [
+          "p095_phase_turn_total{phase,outcome}"
+        ]
+      },
+      "readback_lanes": [
+        "run_report",
+        "mcp",
+        "release_receipt",
+        "graphql"
+      ],
+      "readback_fields": {
+        "$use": "shared-array-30"
+      },
+      "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p095-full-surface.fixture.json",
+      "operator_report_fields": {
+        "$use": "shared-array-30"
+      },
+      "hold_conditions": [
+        "H1 A reachable frozen code_writer route lacks a conforming capability declaration"
+      ],
+      "rollback_disposition": {
+        "mode": "reviewed_code_revert_forward_only",
+        "data_loss_risk": "none"
+      },
+      "decision_vocabulary": [
+        "pass",
+        "fail",
+        "not_applicable",
+        "timeout"
+      ],
+      "negative_fixtures": {
+        "invalid_contract": "docs/evidence/rollout-contract/negative/p095-invalid-contract.json"
+      },
+      "operator_controls": {
+        "disable_mandatory_two_phase": true,
+        "fallback_to_single_turn": true
+      }
+    },
+    "docs/evidence/rollout-contract/negative/p095-bypass-permissive.json": {
+      "schema_version": "rollout_contract_v1",
+      "applicability": "required",
+      "gate_aliases": [
+        "proposal-095",
+        "p095"
+      ],
+      "commands": {
+        "allowlist": [
+          "./scripts/test-gate.sh proposal-095"
+        ]
+      },
+      "migrations": {
+        "not_applicable": false,
+        "description": "Forward-only additive migration 100_p095_two_phase_code_writer.sql."
+      },
+      "metrics": {
+        "adoption_metric": "p095_two_phase_dispatch_percent",
+        "operational_metrics": [
+          "p095_phase_turn_total{phase,outcome}"
+        ]
+      },
+      "readback_lanes": [
+        "run_report",
+        "mcp",
+        "release_receipt",
+        "graphql"
+      ],
+      "readback_fields": {
+        "$use": "shared-array-30"
+      },
+      "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p095-full-surface.fixture.json",
+      "operator_report_fields": {
+        "$use": "shared-array-30"
+      },
+      "hold_conditions": [
+        "H1 A reachable frozen code_writer route lacks a conforming capability declaration"
+      ],
+      "rollback_disposition": {
+        "mode": "reviewed_code_revert_forward_only",
+        "data_loss_risk": "none"
+      },
+      "decision_vocabulary": [
+        "pass",
+        "fail",
+        "not_applicable",
+        "timeout"
+      ],
+      "negative_fixtures": {
+        "invalid_contract": "docs/evidence/rollout-contract/negative/p095-invalid-contract.json"
+      },
+      "cutover_policy": {
+        "revision": "p095-cutover-v1",
+        "enforcement_mode_at_cutover": "permissive",
+        "applicable_to": "post_cutover_implementation_starts",
+        "grandfathered_rendering": "not_applicable",
+        "effective_timestamp_iso8601": "2026-08-15T00:00:00Z"
+      },
+      "enforcement_mode_override": "permissive"
+    },
+    "docs/evidence/rollout-contract/negative/p095-bypass-waive.json": {
+      "schema_version": "rollout_contract_v1",
+      "applicability": "required",
+      "gate_aliases": [
+        "proposal-095",
+        "p095"
+      ],
+      "commands": {
+        "allowlist": [
+          "./scripts/test-gate.sh proposal-095"
+        ]
+      },
+      "migrations": {
+        "not_applicable": false,
+        "description": "Forward-only additive migration 100_p095_two_phase_code_writer.sql."
+      },
+      "metrics": {
+        "adoption_metric": "p095_two_phase_dispatch_percent",
+        "operational_metrics": [
+          "p095_phase_turn_total{phase,outcome}"
+        ]
+      },
+      "readback_lanes": [
+        "run_report",
+        "mcp",
+        "release_receipt",
+        "graphql"
+      ],
+      "readback_fields": {
+        "$use": "shared-array-30"
+      },
+      "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p095-full-surface.fixture.json",
+      "operator_report_fields": {
+        "$use": "shared-array-30"
+      },
+      "hold_conditions": [
+        "H1 A reachable frozen code_writer route lacks a conforming capability declaration"
+      ],
+      "rollback_disposition": {
+        "mode": "reviewed_code_revert_forward_only",
+        "data_loss_risk": "none"
+      },
+      "decision_vocabulary": [
+        "pass",
+        "fail",
+        "waived",
+        "not_applicable",
+        "timeout"
+      ],
+      "negative_fixtures": {
+        "invalid_contract": "docs/evidence/rollout-contract/negative/p095-invalid-contract.json"
+      },
+      "waiver": {
+        "waiver_state": "active",
+        "waiver_expires_at": "2026-12-31T00:00:00Z",
+        "granted_by": "operator",
+        "reason": "provider route not yet capability-conformant"
+      }
+    },
+    "docs/evidence/rollout-contract/negative/p095-invalid-contract.json": {
+      "schema_version": "rollout_contract_v1",
+      "applicability": "required",
+      "gate_aliases": [
+        "proposal-095",
+        "p095"
+      ],
+      "commands": {
+        "allowlist": [
+          "./scripts/test-gate.sh proposal-095"
+        ]
+      },
+      "migrations": {
+        "not_applicable": false,
+        "description": "Forward-only additive migration 100_p095_two_phase_code_writer.sql."
+      },
+      "metrics": {
+        "adoption_metric": "p095_two_phase_dispatch_percent",
+        "operational_metrics": [
+          "p095_phase_turn_total{phase,outcome}"
+        ]
+      },
+      "readback_lanes": [
+        "run_report",
+        "mcp",
+        "release_receipt",
+        "graphql"
+      ],
+      "readback_fields": {
+        "$use": "shared-array-30"
+      },
+      "decision_vocabulary": [
+        "pass",
+        "fail",
+        "not_applicable",
+        "timeout"
+      ],
+      "negative_fixtures": {
+        "invalid_contract": "docs/evidence/rollout-contract/negative/p095-invalid-contract.json"
+      }
+    },
+    "docs/evidence/rollout-contract/negative/windows-traversal-path.json": {
+      "schema_version": "rollout_contract_v1",
+      "applicability": "required",
+      "gate_aliases": [
+        "proposal-084",
+        "p084"
+      ],
+      "commands": {
+        "allowlist": [
+          "./scripts/test-gate.sh proposal-084"
+        ]
+      },
+      "migrations": {
+        "not_applicable": false,
+        "description": "Migration 044 adds rollout_contract_checks table."
+      },
+      "metrics": {
+        "adoption_metric": "new_applicable_proposals_with_passing_rollout_contract_percent"
+      },
+      "readback_lanes": [
+        "run_report",
+        "mcp",
+        "release_receipt",
+        "graphql"
+      ],
+      "readback_fields": {
+        "$use": "shared-array-30"
+      },
+      "readback_fixture": "..\\..\\secrets.json",
+      "operator_report_fields": {
+        "$use": "shared-array-30"
+      },
+      "hold_conditions": [],
+      "rollback_disposition": {
+        "mode": "feature_flag_disable_or_enforcement_mode_permissive",
+        "data_loss_risk": "none"
+      },
+      "decision_vocabulary": [
+        "pass",
+        "fail",
+        "waived",
+        "not_applicable",
+        "timeout"
+      ],
+      "negative_fixtures": {
+        "windows_traversal_path": "docs/evidence/rollout-contract/negative/windows-traversal-path.json"
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/agent-context-skills-evals-full-surface.fixture.json": {
+      "schema_version": "agent_context_rollout_projection_fixture_v1",
+      "fixture_purpose": "Golden contract for lossless projection of canonical operator_readback_v1 producer output across run report, MCP, release receipt, and GraphQL after agent-context open.",
+      "proposal_id": "agent-context-skills-evals",
+      "proposal_revision_id": "design-ready-v1",
+      "gate": "proposal-agent-context-skills-evals|agent-context-skills-evals",
+      "canonical_producer": "control_plane_db_rollout_contract_check_operator_readback_json_for_lane_v1",
+      "parity_lanes": {
+        "run_report": {
+          "$use": "agent-context-skills-evals-full-surface--parity_lanes-run_report"
+        },
+        "mcp": {
+          "$use": "agent-context-skills-evals-full-surface--parity_lanes-run_report",
+          "operator_readback": {
+            "source_lane": "mcp"
+          },
+          "rollout_contract_source_lane": "mcp"
+        },
+        "release_receipt": {
+          "$use": "agent-context-skills-evals-full-surface--parity_lanes-run_report",
+          "operator_readback": {
+            "source_lane": "release_receipt"
+          },
+          "rollout_contract_source_lane": "release_receipt"
+        },
+        "graphql": {
+          "schemaVersion": "agent_context_rollout_projection_v1",
+          "operatorReadbackMappingVersion": "operator_readback_v1_to_agent_context_rollout_projection_v1",
+          "operatorReadback": {
+            "schemaVersion": "operator_readback_v1",
+            "authoritativeRecordId": "00000000-0000-0000-0000-000000000001",
+            "runId": "00000000-0000-0000-0000-000000000002",
+            "proposalId": "agent-context-skills-evals",
+            "proposalRevisionId": "design-ready-v1",
+            "status": "pass",
+            "backendDecision": "release",
+            "failureReasons": [],
+            "waiverState": "none",
+            "waiverExpiresAt": null,
+            "waiver": null,
+            "enforcementMode": "enforce",
+            "enforcementModeReason": null,
+            "holdConditions": [],
+            "rollbackDisposition": {
+              "$use": "agent-context-skills-evals-full-surface--parity_lanes-graphql-operatorReadback-rollbackDisposition"
+            },
+            "enabledState": "enabled",
+            "disabledReasonCode": null,
+            "actionId": "rollout_contract_check:00000000-0000-0000-0000-000000000001",
+            "operatorMessage": "Rollout contract preflight passed; implementation scheduling may continue.",
+            "sourceLane": "graphql",
+            "projectionIntegrity": "valid",
+            "cutoverPolicyRevision": "agent-context-skills-evals-cutover-v1",
+            "diagnosticRedaction": "partial",
+            "nextSteps": [
+              "continue_implementation_scheduling"
+            ],
+            "adoptionMetric": {
+              "name": "new_applicable_proposals_with_passing_rollout_contract_percent",
+              "applicableProposals": 1,
+              "passingRolloutContracts": 1,
+              "percent": 100.0,
+              "status": "pass"
+            },
+            "updatedAt": "2026-08-27T00:00:00+00:00",
+            "rollout_contract_shutdown_deadline_config_state": "not_configured",
+            "rollout_contract_command_lease_ttl_config_state": "not_configured",
+            "p083_rollback_ttl_expires_at": null,
+            "p083_last_preflight_hash": null
+          },
+          "$include:p058-full-surface--parity_lanes-graphql": {
+            "rolloutContractEnforcementModeReason": null,
+            "rolloutContractRollbackDisposition": {
+              "$replace": {
+                "$use": "agent-context-skills-evals-full-surface--parity_lanes-graphql-operatorReadback-rollbackDisposition"
+              }
+            },
+            "rolloutContractActionId": "rollout_contract_check:00000000-0000-0000-0000-000000000001",
+            "rolloutContractOperatorMessage": "Rollout contract preflight passed; implementation scheduling may continue.",
+            "rolloutContractCutoverPolicyRevision": "agent-context-skills-evals-cutover-v1",
+            "rolloutContractDiagnosticRedaction": "partial",
+            "rolloutContractNextSteps": [
+              "continue_implementation_scheduling"
+            ]
+          }
+        }
+      },
+      "invariants": {
+        "canonical_operator_readback_present": true,
+        "compatibility_aliases_derived_only": true,
+        "enabled_state": "enabled",
+        "enforcement_mode": "enforce",
+        "waiver_state": "none",
+        "disable_control_present": false,
+        "waiver_control_present": false,
+        "permissive_mode_present": false
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/agent-context-skills-evals-negative.fixture.json": {
+      "schema_version": "agent_context_rollout_projection_negative_fixture_set_v1",
+      "base_fixture": "docs/evidence/rollout-contract/operator-readback/agent-context-skills-evals-full-surface.fixture.json",
+      "base_fixture_sha256": "sha256:9189260a804811c3a0b0f7109f25ded5b1fd08f2712e7649760313d26dad3007",
+      "validator_contract": "agent_context_rollout_projection_validator_v1",
+      "mutation_manifest_schema_version": "agent_context_rollout_projection_mutation_manifest_v1",
+      "mutation_manifest_sha256": "sha256:f9816a29261d2305a193be73c6a12147569123482867ce1635e5d810a241b211",
+      "preflight_validator_contract": "agent_context_mandatory_preflight_validator_v1",
+      "preflight_manifest_schema_version": "agent_context_mandatory_preflight_manifest_v1",
+      "preflight_manifest_sha256": "sha256:13207340d8e65e653f0f63643cd9048308a90fb1d1ccb6a3f36a7ad08f3760d9",
+      "required_gate_aliases": [
+        "proposal-agent-context-skills-evals",
+        "agent-context-skills-evals"
+      ],
+      "expected_exit": "nonzero",
+      "cases": [
+        {
+          "case_id": "parity_lanes_array_rejected",
+          "mutation": {
+            "operation": "replace",
+            "json_pointer": "/parity_lanes",
+            "value": [
+              "run_report",
+              "mcp",
+              "release_receipt",
+              "graphql"
+            ]
+          },
+          "expected_reason": "invalid_parity_lanes_shape"
+        },
+        {
+          "case_id": "missing_release_receipt_lane_rejected",
+          "mutation": {
+            "operation": "remove",
+            "json_pointer": "/parity_lanes/release_receipt"
+          },
+          "expected_reason": "missing_parity_lane"
+        },
+        {
+          "case_id": "extra_lane_rejected",
+          "mutation": {
+            "operation": "copy",
+            "from_json_pointer": "/parity_lanes/mcp",
+            "json_pointer": "/parity_lanes/observer"
+          },
+          "expected_reason": "extra_parity_lane"
+        },
+        {
+          "case_id": "missing_canonical_operator_readback_rejected",
+          "mutation": {
+            "operation": "remove",
+            "json_pointer": "/parity_lanes/mcp/operator_readback"
+          },
+          "expected_reason": "missing_projection_field"
+        },
+        {
+          "case_id": "extra_projection_field_rejected",
+          "mutation": {
+            "operation": "add",
+            "json_pointer": "/parity_lanes/mcp/unexpected_field",
+            "value": true
+          },
+          "expected_reason": "extra_projection_field"
+        },
+        {
+          "case_id": "wrong_graphql_casing_rejected",
+          "mutation": {
+            "operation": "rename",
+            "from_json_pointer": "/parity_lanes/graphql/operatorReadback",
+            "json_pointer": "/parity_lanes/graphql/operator_readback"
+          },
+          "expected_reason": "projection_field_casing_invalid"
+        },
+        {
+          "case_id": "invalid_redaction_enum_rejected",
+          "mutation": {
+            "operation": "replace",
+            "json_pointer": "/parity_lanes/mcp/operator_readback/diagnostic_redaction",
+            "value": "bounded_non_secret"
+          },
+          "expected_reason": "invalid_diagnostic_redaction"
+        },
+        {
+          "case_id": "duplicate_normalized_key_rejected",
+          "mutation": {
+            "operation": "add",
+            "json_pointer": "/parity_lanes/graphql/schema_version",
+            "value": "agent_context_rollout_projection_v1"
+          },
+          "expected_reason": "duplicate_normalized_projection_key"
+        },
+        {
+          "case_id": "semantic_lane_divergence_rejected",
+          "mutation": {
+            "operation": "replace",
+            "json_pointer": "/parity_lanes/graphql/operatorReadback/backendDecision",
+            "value": "hold"
+          },
+          "expected_reason": "operator_readback_semantic_divergence"
+        },
+        {
+          "case_id": "missing_producer_rollback_schema_rejected",
+          "mutation": {
+            "operation": "remove",
+            "json_pointer": "/parity_lanes/run_report/operator_readback/rollback_disposition/schema_version"
+          },
+          "expected_reason": "operator_readback_producer_drift"
+        },
+        {
+          "case_id": "sidecar_rollback_steps_drift_rejected",
+          "mutation": {
+            "operation": "replace",
+            "json_pointer": "/parity_lanes/mcp/operator_readback/rollback_disposition/steps",
+            "value": [
+              "Require the complete retained gate and fresh release evidence before reopening admission."
+            ]
+          },
+          "expected_reason": "rollout_sidecar_drift"
+        },
+        {
+          "case_id": "producer_operator_message_drift_rejected",
+          "mutation": {
+            "operation": "replace",
+            "json_pointer": "/parity_lanes/release_receipt/operator_readback/operator_message",
+            "value": "Agent mission context, skill brokerage, and quality evaluation are mandatory after open."
+          },
+          "expected_reason": "operator_readback_producer_drift"
+        },
+        {
+          "case_id": "wrong_graphql_nested_rollback_schema_casing_rejected",
+          "mutation": {
+            "operation": "rename",
+            "from_json_pointer": "/parity_lanes/graphql/operatorReadback/rollbackDisposition/schema_version",
+            "json_pointer": "/parity_lanes/graphql/operatorReadback/rollbackDisposition/schemaVersion"
+          },
+          "expected_reason": "projection_field_casing_invalid"
+        },
+        {
+          "case_id": "graphql_p083_rollback_ttl_recasing_rejected",
+          "mutation": {
+            "operation": "rename",
+            "from_json_pointer": "/parity_lanes/graphql/operatorReadback/p083_rollback_ttl_expires_at",
+            "json_pointer": "/parity_lanes/graphql/operatorReadback/p083RollbackTtlExpiresAt"
+          },
+          "expected_reason": "projection_field_casing_invalid"
+        },
+        {
+          "case_id": "graphql_p083_last_preflight_hash_omission_rejected",
+          "mutation": {
+            "operation": "remove",
+            "json_pointer": "/parity_lanes/graphql/operatorReadback/p083_last_preflight_hash"
+          },
+          "expected_reason": "missing_projection_field"
+        },
+        {
+          "case_id": "graphql_p083_rollback_ttl_duplicate_normalized_key_rejected",
+          "mutation": {
+            "operation": "add",
+            "json_pointer": "/parity_lanes/graphql/operatorReadback/p083RollbackTtlExpiresAt",
+            "value": null
+          },
+          "expected_reason": "duplicate_normalized_projection_key"
+        }
+      ],
+      "preflight_cases": [
+        {
+          "$use": "agent-context-skills-evals-negative--preflight_cases-0",
+          "expected": {
+            "reason": "missing_contract"
+          }
+        },
+        {
+          "$use": "agent-context-skills-evals-negative--preflight_cases-0",
+          "case_id": "missing_gate_adapter_holds",
+          "input": {
+            "gate_alias_state": "installed",
+            "gate_adapter_state": "missing"
+          },
+          "expected": {
+            "reason": "missing_contract"
+          }
+        },
+        {
+          "$use": "agent-context-skills-evals-negative--preflight_cases-0",
+          "case_id": "waived_state_holds",
+          "input": {
+            "gate_alias_state": "installed",
+            "status": "waived",
+            "decision": "waive",
+            "waiver_state": "active"
+          }
+        },
+        {
+          "$use": "agent-context-skills-evals-negative--preflight_cases-0",
+          "case_id": "not_applicable_state_holds",
+          "input": {
+            "gate_alias_state": "installed",
+            "status": "not_applicable",
+            "decision": "not_applicable"
+          }
+        },
+        {
+          "$use": "agent-context-skills-evals-negative--preflight_cases-0",
+          "case_id": "permissive_state_holds",
+          "input": {
+            "gate_alias_state": "installed",
+            "enforcement_mode": "permissive"
+          }
+        },
+        {
+          "$use": "agent-context-skills-evals-negative--preflight_cases-0",
+          "case_id": "disabled_state_holds",
+          "input": {
+            "gate_alias_state": "installed",
+            "status": "not_applicable",
+            "decision": "not_applicable",
+            "enforcement_mode": "disabled",
+            "enabled_state": "disabled"
+          }
+        }
+      ]
+    },
+    "docs/evidence/rollout-contract/operator-readback/p036-full-surface.fixture.json": {
+      "schema_version": "operator_readback_v1",
+      "fixture_purpose": "P036 consolidated UX/navigation rollout operator decision surface. Proves all required operator_readback_v1 fields are present across governed readback lanes.",
+      "proposal_id": "036",
+      "proposal_revision_id": "p036-2026-05-21-full-surface-proof",
+      "$include:p036-full-surface--parity_lanes-run_report": {
+        "rollout_contract_decision": "pass",
+        "rollout_contract_waiver_state": "active",
+        "rollout_contract_waiver_expires_at": "2026-05-24T23:59:59+03:00",
+        "rollout_contract_enforcement_mode_reason": "p036_consolidated_navigation_remote_and_local_proof_passed",
+        "rollout_contract_source_lane": "run_report",
+        "rollout_contract_operator_message": "P036 consolidated navigation proof is passing with dogfood waiver and full remote UI coverage."
+      },
+      "p036_evidence": {
+        "dogfood": "docs/evidence/macos-operator-navigation/dogfood-validation-2026-05-21.json",
+        "remote_ui_accessibility": "docs/evidence/macos-operator-navigation/remote-ui-accessibility-proof-2026-05-21.json",
+        "live_rollout_readback": "docs/evidence/macos-operator-navigation/rollout-readback-live-2026-05-21.json"
+      },
+      "parity_lanes": {
+        "run_report": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_decision": "pass",
+          "rollout_contract_waiver_state": "active",
+          "rollout_contract_waiver_expires_at": "2026-05-24T23:59:59+03:00",
+          "rollout_contract_enforcement_mode_reason": "p036_consolidated_navigation_remote_and_local_proof_passed",
+          "rollout_contract_source_lane": "run_report",
+          "rollout_contract_operator_message": "P036 consolidated navigation proof is passing with dogfood waiver and full remote UI coverage."
+        },
+        "mcp": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_decision": "pass",
+          "rollout_contract_waiver_state": "active",
+          "rollout_contract_waiver_expires_at": "2026-05-24T23:59:59+03:00",
+          "rollout_contract_enforcement_mode_reason": "p036_consolidated_navigation_remote_and_local_proof_passed",
+          "rollout_contract_operator_message": "P036 consolidated navigation proof is passing with dogfood waiver and full remote UI coverage."
+        },
+        "release_receipt": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_decision": "pass",
+          "rollout_contract_waiver_state": "active",
+          "rollout_contract_waiver_expires_at": "2026-05-24T23:59:59+03:00",
+          "rollout_contract_enforcement_mode_reason": "p036_consolidated_navigation_remote_and_local_proof_passed",
+          "rollout_contract_source_lane": "release_receipt",
+          "rollout_contract_operator_message": "P036 consolidated navigation proof is passing with dogfood waiver and full remote UI coverage."
+        },
+        "graphql": {
+          "schemaVersion": "operator_readback_v1",
+          "$include:p058-full-surface--parity_lanes-graphql": {
+            "rolloutContractDecision": "pass",
+            "rolloutContractWaiverState": "active",
+            "rolloutContractWaiverExpiresAt": "2026-05-24T23:59:59+03:00",
+            "rolloutContractEnforcementModeReason": "p036_consolidated_navigation_remote_and_local_proof_passed",
+            "rolloutContractRollbackDisposition": {
+              "mode": "feature_flag_or_navigation_route_revert",
+              "dataLossRisk": "none"
+            },
+            "rolloutContractActionId": "p036-release-readback-20260521",
+            "rolloutContractOperatorMessage": "P036 consolidated navigation proof is passing with dogfood waiver and full remote UI coverage.",
+            "rolloutContractCutoverPolicyRevision": "p036-cutover-v1"
+          }
+        }
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/p039-full-surface.fixture.json": {
+      "$include:p039-full-surface--parity_lanes-run_report": {},
+      "fixture_purpose": "Design-only expected four-lane HOLD readback. Not observed implementation or production evidence.",
+      "proposal_id": "proposal-039",
+      "proposal_revision_id": "p039-r2",
+      "gate": "proposal-039|p039",
+      "parity_lanes": {
+        "run_report": {
+          "$use": "p039-full-surface--parity_lanes-run_report"
+        },
+        "mcp": {
+          "$use": "p039-full-surface--parity_lanes-run_report",
+          "source_lane": "mcp"
+        },
+        "release_receipt": {
+          "$use": "p039-full-surface--parity_lanes-run_report",
+          "source_lane": "release_receipt"
+        },
+        "graphql": {
+          "$use": "p039-full-surface--parity_lanes-graphql"
+        }
+      },
+      "continuation_admission_parity_lanes": {
+        "run_report": {
+          "$use": "p039-full-surface--continuation_admission_parity_lanes-run_report"
+        },
+        "mcp": {
+          "$use": "p039-full-surface--continuation_admission_parity_lanes-run_report",
+          "source_lane": "mcp"
+        },
+        "release_receipt": {
+          "$use": "p039-full-surface--continuation_admission_parity_lanes-run_report",
+          "source_lane": "release_receipt"
+        },
+        "graphql": {
+          "schemaVersion": "run_continuation_admission_v1",
+          "enabled": false,
+          "reason": "p039_not_implemented",
+          "fencesEnforced": true,
+          "reconcileAvailable": true,
+          "sourceLane": "graphql"
+        }
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/p058-full-surface.fixture.json": {
+      "schema_version": "operator_readback_v1",
+      "fixture_purpose": "P058 escalation policy rollout operator decision surface. Proves required operator_readback_v1 fields are present across governed readback lanes for implementation closeout. Release-soak evidence remains tracked separately from implementation readiness.",
+      "proposal_id": "proposal-058",
+      "proposal_revision_id": "p058-r14-2026-05-07",
+      "source_lane": "run_report",
+      "$include:p036-full-surface--parity_lanes-run_report": {
+        "rollout_contract_rollback_disposition": {
+          "mode": "disable_escalation_policy_behavior_keep_readback",
+          "data_loss_risk": "low"
+        },
+        "rollout_contract_source_lane": "run_report",
+        "rollout_contract_action_id": "p058-action-00000000-0000-0000-0000-000000000001",
+        "rollout_contract_operator_message": "P058 foundation, scheduler readback parity, governed macOS read components, provider force-detach fail-closed pauses, launch-recycle storm pauses, late-frame event journaling, and startup force-detach replay are implemented. Remote visual soak and long-run threshold evidence remain release-closeout evidence, not implementation blockers.",
+        "rollout_contract_cutover_policy_revision": "p058-cutover-v1",
+        "rollout_contract_next_steps": [
+          "Release-closeout follow-up p058-release-followup-remote-ui-soak: collect remote visual/runtime soak evidence for governed macOS read surfaces before broad user-facing release.",
+          "Release-closeout follow-up p058-release-followup-metric-thresholds: continue live threshold trending for P058 operational metrics during rollout.",
+          "Release-closeout follow-up p058-release-followup-operational-drills: keep migration and recovery drills in the release evidence pack as non-code operational proof."
+        ]
+      },
+      "release_closeout_followups": [
+        {
+          "id": "p058-release-followup-remote-ui-soak",
+          "owner": "release_evidence",
+          "blocking_for_implementation_closeout": false,
+          "blocking_for_broad_release": true,
+          "evidence_path": "docs/evidence/058-configurable-agent-escalation-chains/release-closeout-followups.json"
+        },
+        {
+          "id": "p058-release-followup-metric-thresholds",
+          "owner": "observability_rollout",
+          "blocking_for_implementation_closeout": false,
+          "blocking_for_broad_release": true,
+          "evidence_path": "docs/evidence/058-configurable-agent-escalation-chains/release-closeout-followups.json"
+        },
+        {
+          "id": "p058-release-followup-operational-drills",
+          "owner": "release_evidence",
+          "blocking_for_implementation_closeout": false,
+          "blocking_for_broad_release": true,
+          "evidence_path": "docs/evidence/058-configurable-agent-escalation-chains/release-closeout-followups.json"
+        }
+      ],
+      "parity_lanes": {
+        "mcp": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_hold_conditions": [
+            "No MCP-lane hold remains for scheduler readback fields."
+          ],
+          "rollout_contract_rollback_disposition": {
+            "mode": "disable_escalation_policy_behavior_keep_readback",
+            "data_loss_risk": "low"
+          },
+          "rollout_contract_action_id": "p058-action-00000000-0000-0000-0000-000000000001",
+          "rollout_contract_cutover_policy_revision": "p058-cutover-v1"
+        },
+        "release_receipt": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_rollback_disposition": {
+            "mode": "disable_escalation_policy_behavior_keep_readback",
+            "data_loss_risk": "low"
+          },
+          "rollout_contract_source_lane": "release_receipt",
+          "rollout_contract_action_id": "p058-action-00000000-0000-0000-0000-000000000001",
+          "rollout_contract_cutover_policy_revision": "p058-cutover-v1"
+        },
+        "graphql": {
+          "$use": "p058-full-surface--parity_lanes-graphql",
+          "rolloutContractHoldConditions": [
+            "No GraphQL-lane hold remains for scheduler readback fields."
+          ]
+        }
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/p075-full-surface.fixture.json": {
+      "$use": "p075-full-surface--contract"
+    },
+    "docs/evidence/rollout-contract/operator-readback/p076-full-surface.fixture.json": {
+      "schema_version": "operator_readback_v1",
+      "fixture_purpose": "P076 auto-retry observation ledger rollout operator decision surface. Proves all required operator_readback_v1 fields, auto_retry_readback.v1 schema, budget_ref_v1, observation_summary_v1, enum domains, version_negotiation, unsupported_version error shape, degraded-success readback, no_observation_history, rollup grouping by blocker_signature_id, and observe-only policy across governed readback lanes.",
+      "proposal_id": "proposal-076",
+      "proposal_revision_id": "p076-2026-05-23-r14-contract-refresh",
+      "source_lane": "run_report",
+      "$include:p036-full-surface--parity_lanes-run_report": {
+        "rollout_contract_decision": "hold",
+        "rollout_contract_hold_conditions": [
+          "Phase 1 contract proof only: observe-only monitor runtime not implemented",
+          "MCP automation.auto_retry.latest readback tool not implemented",
+          "JSONL ledger, budget store, and durable-write semantics not implemented",
+          "Rollup tooling not implemented",
+          "Reference documentation not written"
+        ],
+        "rollout_contract_rollback_disposition": {
+          "mode": "disable_recommendations_keep_observe_only_readback"
+        },
+        "rollout_contract_source_lane": "run_report",
+        "rollout_contract_action_id": "p076-action-00000000-0000-0000-0000-000000000001",
+        "rollout_contract_operator_message": "Phase 1 scaffolding only: fixtures and gate validator. Runtime phases deferred.",
+        "rollout_contract_cutover_policy_revision": "p076-cutover-v1",
+        "rollout_contract_next_steps": [
+          "Phase 2: implement observe-only monitor runtime with JSONL ledger, budget store, and durable-write semantics",
+          "Phase 3: implement MCP automation.auto_retry.latest readback tool",
+          "Phase 4: implement rollup tooling and write reference documentation"
+        ]
+      },
+      "auto_retry_policy_status": "observed",
+      "auto_retry_policy_decision": "observe_only",
+      "auto_retry_observation_record_id": "ar_obs_20260523T100000Z_a1b2c3d4e5f6",
+      "auto_retry_observation_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-observations.jsonl",
+      "auto_retry_blocker_signature_id": "sig-substantive-output-contract-001",
+      "auto_retry_blocker_class": "substantive_output_contract",
+      "auto_retry_retry_budget_state": "available",
+      "auto_retry_last_retry_result": "not_attempted",
+      "auto_retry_known_issue_status": "observed",
+      "auto_retry_next_systemic_action": "Investigate output contract requirements for stage state_3_implementation_started",
+      "auto_retry_rollup_report_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-rollup.json",
+      "auto_retry_human_gate_retry_attempt_total": 0,
+      "auto_retry_budget_unavailable_reason": null,
+      "auto_retry_backpressure_skip_count": 0,
+      "auto_retry_readback_version": "auto_retry_readback.v1",
+      "oldest_planned_attempt_at": null,
+      "planned_attempt_age_seconds": null,
+      "unknown_attempt_count": null,
+      "required_operator_settlement": null,
+      "ledger_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-observations.jsonl",
+      "budget_state_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-budget.json",
+      "known_issue_catalog_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-known-issues.json",
+      "generated_markdown_catalog_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-known-issues.md",
+      "lock_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry.lock",
+      "rollup_report_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-rollup.json",
+      "auto_retry_readback": {
+        "$use": "p076-full-surface--auto_retry_readback",
+        "latest_by_run": [
+          {
+            "$use": "p076-full-surface--auto_retry_readback-latest_by_run-0",
+            "auto_retry_policy_decision": "observe_only",
+            "auto_retry_observation_record_id": "ar_obs_20260523T100000Z_a1b2c3d4e5f6",
+            "auto_retry_blocker_signature_id": "sig-substantive-output-contract-001",
+            "auto_retry_blocker_class": "substantive_output_contract",
+            "auto_retry_retry_budget_state": "available",
+            "auto_retry_last_retry_result": "not_attempted",
+            "auto_retry_known_issue_status": "observed",
+            "auto_retry_next_systemic_action": "Investigate output contract requirements for stage state_3_implementation_started",
+            "auto_retry_rollup_report_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-rollup.json"
+          },
+          {
+            "$use": "p076-full-surface--auto_retry_readback-latest_by_run-0",
+            "run_id": "run-p076-fixture-003",
+            "auto_retry_policy_decision": "human_gate",
+            "auto_retry_observation_record_id": "ar_obs_20260523T100200Z_c3d4e5f6a1b2",
+            "auto_retry_blocker_signature_id": "sig-human-gate-001",
+            "auto_retry_blocker_class": "human_gate",
+            "auto_retry_retry_budget_state": "disabled_pending_idempotency_contract",
+            "auto_retry_last_retry_result": "not_attempted",
+            "auto_retry_known_issue_status": "observed",
+            "auto_retry_next_systemic_action": "Human operator approval required; no retry attempted",
+            "auto_retry_rollup_report_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-rollup.json"
+          },
+          {
+            "$use": "p076-full-surface--auto_retry_readback-latest_by_run-0",
+            "run_id": "run-p076-no-history-001",
+            "auto_retry_policy_status": "no_observation_history",
+            "auto_retry_observation_path": null
+          },
+          {
+            "$use": "p076-full-surface--auto_retry_readback-latest_by_run-0",
+            "run_id": "run-p076-degraded-001",
+            "auto_retry_policy_status": "readback_degraded",
+            "auto_retry_budget_unavailable_reason": "artifact_read_degraded: ledger parse failed at line 47; partial_trailing_record detected"
+          }
+        ]
+      },
+      "degraded_readback_sample": {
+        "fixture_note": "Artifact-read degradation returns successful response with diagnostics and empty arrays, not a transport error.",
+        "$include:p076-full-surface--auto_retry_readback": {
+          "generated_at": "2026-05-23T10:05:00Z",
+          "diagnostics": [
+            {
+              "code": "partial_trailing_record",
+              "severity": "warning",
+              "message": "Ledger has a partial trailing record at line 47; it was ignored. Prior complete records were read successfully.",
+              "path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-observations.jsonl",
+              "run_id": null,
+              "blocker_signature_id": null,
+              "observation_id": null
+            }
+          ],
+          "observations": [],
+          "latest_by_run": []
+        }
+      },
+      "unsupported_version_error_sample": {
+        "fixture_note": "Unsupported readback version returns a JSON-RPC 2.0 application error. The error object carries code, message, and data; no partial success payload is returned.",
+        "error": {
+          "code": -32076,
+          "message": "unsupported_version",
+          "data": {
+            "code": "unsupported_version",
+            "supported_versions": [
+              "auto_retry_readback.v1"
+            ],
+            "unsupported_versions": [
+              "auto_retry_readback.v99"
+            ],
+            "requested_versions": [
+              "auto_retry_readback.v99"
+            ]
+          }
+        }
+      },
+      "budget_ref_v1_sample": {
+        "fixture_note": "Canonical budget_ref_v1 shape embedded in blocked_run_v1 records.",
+        "run_id": "run-p076-fixture-001",
+        "blocker_signature_id": "sig-substantive-output-contract-001",
+        "status": "available",
+        "window_hours": 6,
+        "max_attempts": 2,
+        "attempt_count": 0,
+        "remaining_attempts": 2,
+        "cooldown_until": null,
+        "budget_state_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-budget.json",
+        "last_observation_id": "ar_obs_20260523T100000Z_a1b2c3d4e5f6",
+        "oldest_planned_attempt_at": null,
+        "planned_attempt_age_seconds": null,
+        "unknown_attempt_count": null,
+        "required_operator_settlement": null,
+        "budget_unavailable_reason": null
+      },
+      "observation_summary_v1_sample": {
+        "fixture_note": "Canonical observation_summary_v1 shape returned in auto_retry_readback.v1 observations array.",
+        "$include:p076-full-surface--auto_retry_readback-observations-0": {}
+      },
+      "permissive_validation_proof": {
+        "fixture_note": "In permissive_report mode, unknown additive fields are tolerated. A diagnostic is emitted but the record is accepted.",
+        "mode": "permissive_report",
+        "sample_input": {
+          "observation_id": "ar_obs_20260523T100300Z_d4e5f6a1b2c3",
+          "observed_at": "2026-05-23T10:03:00Z",
+          "run_id": "run-p076-permissive-001",
+          "stage_id": "state_3_implementation_started",
+          "blocker_signature_id": "sig-substantive-output-contract-001",
+          "blocker_class": "substantive_output_contract",
+          "policy_decision": "observe_only",
+          "retry_action": "none",
+          "retry_result": "not_attempted",
+          "known_issue_status": "observed",
+          "observation_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-observations.jsonl",
+          "unknown_additive_field": "future_extension_value"
+        },
+        "expected_outcome": "accepted_with_diagnostic",
+        "expected_diagnostic_code": "unknown_field_ignored"
+      },
+      "strict_validation_proof": {
+        "fixture_note": "In strict_gate_mode, unknown fields in additionalProperties=false schemas cause rejection.",
+        "mode": "strict_gate",
+        "sample_input": {
+          "observation_id": "ar_obs_20260523T100300Z_d4e5f6a1b2c3",
+          "observed_at": "2026-05-23T10:03:00Z",
+          "run_id": "run-p076-strict-001",
+          "stage_id": "state_3_implementation_started",
+          "blocker_signature_id": "sig-substantive-output-contract-001",
+          "blocker_class": "substantive_output_contract",
+          "policy_decision": "observe_only",
+          "retry_action": "none",
+          "retry_result": "not_attempted",
+          "known_issue_status": "observed",
+          "observation_path": "/Users/user/Documents/Chainworks Forge/.chainworks/automation/auto-retry-observations.jsonl",
+          "unknown_field_not_in_schema": "strict_rejection_target"
+        },
+        "expected_outcome": "rejected",
+        "expected_rejection_reason": "unknown_field_strict"
+      },
+      "parity_lanes": {
+        "mcp": {
+          "$use": "p076-full-surface--parity_lanes-mcp"
+        },
+        "release_receipt": {
+          "$use": "p076-full-surface--parity_lanes-mcp",
+          "rollout_contract_hold_conditions": [
+            "Phase 1 contract proof only: runtime phases not implemented",
+            "Release receipt cannot be issued until Phase 2-4 complete"
+          ],
+          "rollout_contract_source_lane": "release_receipt",
+          "rollout_contract_operator_message": "Phase 1 scaffolding only: release receipt deferred pending runtime implementation",
+          "rollout_contract_next_steps": [
+            "Release receipt available after Phase 2-4 implementation complete"
+          ],
+          "auto_retry_readback": {
+            "observations": [
+              {
+                "$use": "p076-full-surface--auto_retry_readback-observations-0"
+              },
+              {
+                "$use": "p076-full-surface--auto_retry_readback-observations-0",
+                "observation_id": "ar_obs_20260523T100100Z_b2c3d4e5f6a1",
+                "observed_at": "2026-05-23T10:01:00Z",
+                "run_id": "run-p076-fixture-002",
+                "retry_action": "recommend_retry",
+                "retry_result": "not_allowed",
+                "failure_summary": "Required output implementation_self_assessment not found for stage state_3_implementation_started (recurrence)",
+                "next_systemic_action": "Review prior observation; retry disabled pending idempotency contract"
+              },
+              {
+                "$use": "p076-full-surface--auto_retry_readback-observations-0",
+                "observation_id": "ar_obs_20260523T100200Z_c3d4e5f6a1b2",
+                "observed_at": "2026-05-23T10:02:00Z",
+                "run_id": "run-p076-fixture-003",
+                "stage_id": "state_5_awaiting_approval",
+                "blocker_signature_id": "sig-human-gate-001",
+                "blocker_class": "human_gate",
+                "policy_decision": "human_gate",
+                "failure_summary": "Waiting for human approval at stage state_5_awaiting_approval",
+                "next_systemic_action": "Human operator approval required; no retry attempted"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/p078-full-surface.fixture.json": {
+      "schema_version": "operator_readback_v1",
+      "fixture_purpose": "P078 durable side-effect ledger rollout operator decision surface. Proves all required operator_readback_v1 fields are present across governed readback lanes.",
+      "proposal_id": "proposal-078",
+      "proposal_revision_id": "p078-refined-2026-05-07-dfc2d583-r2",
+      "source_lane": "run_report",
+      "$include:p078-full-surface--parity_lanes-mcp": {
+        "rollout_contract_source_lane": "run_report",
+        "side_effect_readback": {
+          "$replace": {
+            "$use": "p078-full-surface--side_effect_readback"
+          }
+        }
+      },
+      "metrics": [
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "kind": "gauge",
+          "status": "prepared"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_intent_total",
+          "status": "prepared"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_transition_total",
+          "status": "executing"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_retry_block_total"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_unresolved",
+          "kind": "gauge"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_unresolved_age_seconds",
+          "kind": "histogram"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_recovery_transition_total"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_settlement_latency_seconds",
+          "kind": "histogram",
+          "status": "settled"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "startup_side_effect_recovery_total"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "startup_side_effect_recovery_duration_seconds",
+          "kind": "histogram"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_ledger_readback_error_total",
+          "status": "ledger_readback_error"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_ledger_readback_circuit_open_total",
+          "status": "ledger_readback_error"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_evidence_spooled_bytes_total",
+          "status": "settled"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_evidence_disk_bytes",
+          "kind": "gauge",
+          "status": "settled"
+        },
+        {
+          "$use": "p078-full-surface--metrics-0",
+          "name": "side_effect_prepare_denied_total",
+          "status": "prepare_denied"
+        }
+      ],
+      "parity_lanes": {
+        "mcp": {
+          "$use": "p078-full-surface--parity_lanes-mcp"
+        },
+        "release_receipt": {
+          "$use": "p078-full-surface--parity_lanes-mcp",
+          "rollout_contract_source_lane": "release_receipt"
+        },
+        "graphql": {
+          "$include:p058-full-surface--parity_lanes-graphql": {
+            "rolloutContractRollbackDisposition": {
+              "mode": "disable_new_release_side_effect_execution_keep_ledger_readonly"
+            },
+            "rolloutContractActionId": "p078-action-00000000-0000-0000-0000-000000000001",
+            "rolloutContractCutoverPolicyRevision": "p078-cutover-v1"
+          },
+          "sideEffectReadback": {
+            "schemaVersion": "p078_side_effect_readback_v1",
+            "blocked": true,
+            "unresolvedCount": 1,
+            "readbackSource": "side_effects_ledger",
+            "effects": [
+              {
+                "id": "effect-p078-fixture-001",
+                "runId": "run-p078-fixture",
+                "stageExecutionId": "stage-p078-release-001",
+                "agentExecutionId": null,
+                "effectKind": "git_push",
+                "status": "needs_reconciliation",
+                "targetKey": "git_push://run-p078-fixture:stage-p078-release-001",
+                "externalWriteAttempted": true,
+                "evidenceRoot": ".chainworks/runs/run-p078-fixture/evidence/runs/run-p078-fixture/stages/stage-p078-release-001/agents/commit_and_push_to_github/receipt/side-effects/git_push",
+                "readbackSource": "side_effects_ledger",
+                "reportPath": ".chainworks/runs/run-p078-fixture/evidence/runs/run-p078-fixture/stages/stage-p078-release-001/agents/commit_and_push_to_github/receipt/side-effects/git_push/evidence-manifest.json",
+                "blockedReason": "effect_needs_reconciliation",
+                "operatorNextAction": "effects.reconcile",
+                "recommendedMcpTool": "effects.reconcile",
+                "retryForbidden": true,
+                "lastErrorKind": "external_write_unsettled_deadline_expired",
+                "updatedAt": "2026-05-12T13:00:00Z"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/p079-output-repair-full-surface.fixture.json": {
+      "fixture_id": "p079-output-repair-full-surface",
+      "schema_version": "output_contract_repair.v1",
+      "description": "Parity fixture asserting status->presentation_category projection and full surface readback. One row per closed status value per proposal macos-r3-001.",
+      "rows": [
+        {
+          "$use": "p079-output-repair-full-surface--rows-0",
+          "repair_prompt_template_version": null,
+          "evidence_version": 1,
+          "updated_at": "2026-05-30T10:00:00Z"
+        },
+        {
+          "$use": "p079-output-repair-full-surface--rows-0",
+          "status": "in_progress",
+          "repair_attempt_id": "rep-fixture-in-progress",
+          "agent_execution_id": "agent-fixture-002",
+          "session_generation_id": "session-fixture-002",
+          "recommended_next_action": "inspect_repair_evidence",
+          "required_outputs": [
+            {
+              "name": "proposal_current",
+              "contract_id": "contract-fixture-001",
+              "canonical_path": "/tmp/.chainworks/proposals/current/proposal.md"
+            }
+          ],
+          "lease": {
+            "$use": "p079-output-repair-full-surface--rows-1-lease",
+            "state": "prompt_sent"
+          },
+          "updated_at": "2026-05-30T10:00:30Z"
+        },
+        {
+          "$use": "p079-output-repair-full-surface--rows-0",
+          "status": "recovered",
+          "presentation_category": "recovered",
+          "repair_attempt_id": "rep-fixture-recovered",
+          "agent_execution_id": "agent-fixture-003",
+          "session_generation_id": "session-fixture-003",
+          "required_outputs": [
+            {
+              "name": "proposal_current",
+              "contract_id": "contract-fixture-001",
+              "canonical_path": "/tmp/.chainworks/proposals/current/proposal.md"
+            }
+          ],
+          "same_session_repair": {
+            "result": "accepted",
+            "turn_count": 1,
+            "deadline_seconds": 120,
+            "reason": null,
+            "repair_attempt_id": "rep-fixture-recovered"
+          },
+          "permission_decisions": [
+            {
+              "method": "session/request_permission",
+              "resource_kind": "fs_write_canonical_output_path",
+              "decision": "allowed",
+              "reason": "canonical_output_path_allowed"
+            }
+          ],
+          "budget": {
+            "repair_consumed": true
+          },
+          "lease": {
+            "$use": "p079-output-repair-full-surface--rows-1-lease",
+            "key": "lk-fixture-recovered",
+            "settled_result": "accepted"
+          },
+          "final_output_settlement": "valid_outputs_from_repair",
+          "evidence_artifact_path": "output_contract_repair/agent-fixture-003/evidence.json",
+          "evidence_version": 3
+        },
+        {
+          "$use": "p079-output-repair-full-surface--rows-0",
+          "status": "blocked",
+          "presentation_category": "blocked",
+          "repair_attempt_id": "rep-fixture-blocked",
+          "agent_execution_id": "agent-fixture-004",
+          "session_generation_id": "session-fixture-004",
+          "recommended_next_action": "manual_investigation",
+          "required_outputs": [
+            {
+              "name": "proposal_current",
+              "contract_id": "contract-fixture-001",
+              "canonical_path": "/tmp/.chainworks/proposals/current/proposal.md"
+            }
+          ],
+          "same_session_repair": {
+            "result": "rejected_invalid",
+            "turn_count": 1,
+            "deadline_seconds": 120,
+            "reason": "output_validation_failed",
+            "repair_attempt_id": "rep-fixture-blocked"
+          },
+          "provider_fallback": {
+            "$use": "p079-output-repair-full-surface--rows-3-provider_fallback"
+          },
+          "permission_decisions": [
+            {
+              "method": "session/request_permission",
+              "resource_kind": "shell",
+              "decision": "denied",
+              "reason": "repair_turn_denies_shell_execution"
+            }
+          ],
+          "budget": {
+            "repair_consumed": true
+          },
+          "lease": {
+            "$use": "p079-output-repair-full-surface--rows-1-lease",
+            "key": "lk-fixture-blocked",
+            "settled_result": "rejected_invalid"
+          },
+          "final_output_settlement": "blocked_missing_required_outputs",
+          "evidence_artifact_path": "output_contract_repair/agent-fixture-004/evidence.json",
+          "evidence_version": 4,
+          "updated_at": "2026-05-30T10:01:30Z"
+        },
+        {
+          "$use": "p079-output-repair-full-surface--rows-0",
+          "status": "skipped",
+          "presentation_category": "skipped",
+          "repair_attempt_id": "rep-fixture-skipped",
+          "agent_execution_id": "agent-fixture-005",
+          "session_generation_id": "session-fixture-005",
+          "initial_failure_class": "provider_mode_mismatch",
+          "initial_failure_subtype": "plan_event_instead_of_output",
+          "recommended_next_action": "operator_resolve_approval",
+          "same_session_repair": {
+            "result": "skipped_ineligible",
+            "turn_count": 0,
+            "deadline_seconds": null,
+            "reason": "approval_pending",
+            "repair_attempt_id": "rep-fixture-skipped"
+          },
+          "lease": {
+            "$use": "p079-output-repair-full-surface--rows-1-lease",
+            "key": "lk-fixture-skipped",
+            "settled_result": "skipped_ineligible"
+          },
+          "repair_prompt_template_version": null,
+          "final_output_settlement": "blocked_provider_mode_mismatch",
+          "updated_at": "2026-05-30T10:00:05Z"
+        },
+        {
+          "$use": "p079-output-repair-full-surface--rows-0",
+          "status": "cancelled",
+          "presentation_category": "cancelled",
+          "repair_attempt_id": "rep-fixture-cancelled",
+          "agent_execution_id": "agent-fixture-006",
+          "session_generation_id": "session-fixture-006",
+          "initial_failure_class": "empty_output",
+          "recommended_next_action": "cancel_acknowledged",
+          "same_session_repair": {
+            "result": "cancelled",
+            "turn_count": 0,
+            "deadline_seconds": 120,
+            "reason": "operator_cancelled",
+            "repair_attempt_id": "rep-fixture-cancelled"
+          },
+          "lease": {
+            "$use": "p079-output-repair-full-surface--rows-1-lease",
+            "key": "lk-fixture-cancelled",
+            "settled_result": "cancelled"
+          },
+          "repair_prompt_template_version": null,
+          "final_output_settlement": "cancelled",
+          "updated_at": "2026-05-30T10:00:10Z"
+        },
+        {
+          "$use": "p079-output-repair-full-surface--rows-0",
+          "status": "failed",
+          "presentation_category": "failed",
+          "repair_attempt_id": "rep-fixture-failed",
+          "agent_execution_id": "agent-fixture-007",
+          "session_generation_id": "session-fixture-007",
+          "initial_failure_class": "output_contract_mismatch",
+          "recommended_next_action": "manual_investigation",
+          "same_session_repair": {
+            "result": "failed_transport",
+            "turn_count": 1,
+            "deadline_seconds": 120,
+            "reason": "acp_transport_error",
+            "repair_attempt_id": "rep-fixture-failed"
+          },
+          "transcript_recovery": {
+            "result": "unavailable",
+            "result_subtype": "unattributable_envelope",
+            "recovery_source": null,
+            "bytes_examined": null,
+            "max_recovery_payload_bytes": 262144,
+            "max_json_depth": 32,
+            "max_chunks_examined": 64,
+            "recovery_parser_version": "p079_recovery_v1"
+          },
+          "provider_fallback": {
+            "$use": "p079-output-repair-full-surface--rows-3-provider_fallback",
+            "parent_failed_agent_execution_id": "agent-fixture-007"
+          },
+          "budget": {
+            "repair_consumed": true
+          },
+          "lease": {
+            "$use": "p079-output-repair-full-surface--rows-1-lease",
+            "key": "lk-fixture-failed",
+            "settled_result": "failed_transport"
+          },
+          "final_output_settlement": "failed_transport",
+          "evidence_version": 3
+        }
+      ],
+      "parity_assertions": {
+        "status_to_presentation_category": {
+          "not_attempted": "informational",
+          "in_progress": "informational",
+          "recovered": "recovered",
+          "blocked": "blocked",
+          "skipped": "skipped",
+          "cancelled": "cancelled",
+          "failed": "failed"
+        },
+        "schema_version": "output_contract_repair.v1",
+        "pk_field": "repair_attempt_id",
+        "required_output_binding_field": "name",
+        "budget_max_repair": 1,
+        "budget_max_fallback": 1,
+        "transcript_recovery_subtype_field": "result_subtype",
+        "sdl_parity_assertions_api_contract_r4_002": {
+          "no_redeclared_builtin_scalars": true
+        }
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/p080-full-surface.fixture.json": {
+      "evidence_provenance": {
+        "gate": "./scripts/test-gate.sh proposal-080",
+        "generated_from": "same-tree P080 DB, MCP, and GraphQL focused tests",
+        "limitations": [
+          "helper_orphan_reap_not_promoted",
+          "side_effect_adjacent_repair_requires_p076_retry_safe_truth",
+          "permanent_hold_clear_not_promoted"
+        ],
+        "tests": {
+          "db": [
+            "p080_seed_rollout_control_inserts_all_classes",
+            "p080_seed_rollout_control_is_idempotent",
+            "p080_rollout_control_includes_detection_only_class",
+            "p080_repair_acp_startup_stale_requeues_running_invoke_agent",
+            "p080_auto_repair_promoted_stale_rows_repairs_acp_and_scheduler",
+            "p080_run_report_section_redacts_stored_readback_rows"
+          ],
+          "graphql-server": [
+            "p080_diagnostics_graphql_returns_page"
+          ],
+          "mcp-server": [
+            "p080_diagnostics_get_returns_rollout_disabled_in_phase_0",
+            "p080_reconcile_diagnose_only_returns_diagnosed",
+            "p080_diagnose_only_populates_repair_predicate_hash_for_stale_row",
+            "p080_repair_if_safe_phase2_requeues_acp_startup_stale",
+            "p080_repair_if_safe_scheduler_ownership_drift_requeues_in_phase3",
+            "p080_repair_if_safe_scheduler_ownership_drift_phase2_rejects_before_mutation",
+            "p080_repair_if_safe_predicate_hash_changes_when_work_item_witness_changes",
+            "p080_clear_permanent_hold_action_disabled_in_phase"
+          ]
+        }
+      },
+      "p080_readback": {
+        "$use": "p080-full-surface--p080_readback"
+      },
+      "p080_scheduler_repair_readback": {
+        "$use": "p080-full-surface--p080_readback",
+        "evidence_marker_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "next_retry_or_backoff_time": null,
+        "operator_message": "scheduler ownership drift was requeued for a fresh scheduler claim",
+        "projection_updated_at": "2026-06-22T00:00:00Z",
+        "repair_action": "scheduler_lease_reclaim",
+        "repair_idempotency_key": "p080-rik-dddddddddddddddddddddddd",
+        "run_id": "00000000-0000-4000-8000-000000000082",
+        "stage_id": "stage-p080-scheduler-fixture",
+        "stale_class": "scheduler_ownership_drift",
+        "work_item_id": "00000000-0000-4000-8000-000000000083"
+      },
+      "parity_lanes": {
+        "graphql": {
+          "p080Diagnostics": "p080_readback_v1",
+          "p080SchedulerRepairReadback": "p080_readback_v1",
+          "rolloutContractDecision": "pass",
+          "rolloutContractEnabledState": "phase_scoped",
+          "rolloutContractProjectionIntegrity": "valid",
+          "rolloutContractSourceLane": "graphql",
+          "rolloutContractStatus": "pass"
+        },
+        "mcp": {
+          "p080_diagnostics": "p080_readback_v1",
+          "p080_scheduler_repair_readback": "p080_readback_v1",
+          "rollout_contract_decision": "pass",
+          "rollout_contract_enabled_state": "phase_scoped",
+          "rollout_contract_projection_integrity": "valid",
+          "rollout_contract_source_lane": "mcp",
+          "rollout_contract_status": "pass"
+        },
+        "release_receipt": {
+          "p080_release_receipt_section": "p080_release_receipt_section_v1",
+          "p080_scheduler_repair_readback": "p080_readback_v1",
+          "rollout_contract_decision": "pass",
+          "rollout_contract_enabled_state": "phase_scoped",
+          "rollout_contract_projection_integrity": "valid",
+          "rollout_contract_source_lane": "release_receipt",
+          "rollout_contract_status": "pass"
+        }
+      },
+      "proposal_id": "080",
+      "proposal_revision_id": "p080-refined-2026-06-02-r28",
+      "rollout_contract_action_id": "p080-phase-scoped-readback-2026-06-22",
+      "rollout_contract_cutover_policy_revision": "p080-rollout-phase-scoped-v1",
+      "rollout_contract_decision": "pass",
+      "rollout_contract_diagnostic_redaction": "full",
+      "rollout_contract_disabled_reason_code": null,
+      "rollout_contract_enabled_state": "phase_scoped",
+      "rollout_contract_enforcement_mode": "enforce",
+      "rollout_contract_enforcement_mode_reason": "phase_scoped_detection_acp_startup_repair_scheduler_repair_and_live_loop_auto_repair_are_executable; helper and side-effect-adjacent repair remain gated",
+      "rollout_contract_failure_reasons": [],
+      "rollout_contract_hold_conditions": [
+        "helper_orphan_drift_repair_phase_not_enabled",
+        "release_side_effect_drift_requires_p076_retry_safe_truth",
+        "permanent_hold_clear_phase_not_enabled"
+      ],
+      "rollout_contract_next_steps": [
+        "promote helper reap only after process identity negative fixtures are executable",
+        "promote side-effect-adjacent repair only after P076 retry-safe proof is green",
+        "promote permanent hold clear only after P098 owner semantics land"
+      ],
+      "rollout_contract_operator_message": "P080 detection/readback, acp_startup_stale requeue, scheduler_ownership_drift requeue, and live-loop auto-repair proof are present; helper and side-effect-adjacent repair classes fail closed.",
+      "rollout_contract_projection_integrity": "valid",
+      "rollout_contract_rollback_disposition": {
+        "data_loss_risk": "none",
+        "mode": "disable_rollout_class"
+      },
+      "rollout_contract_status": "pass",
+      "rollout_contract_waiver_expires_at": null,
+      "rollout_contract_waiver_state": "none",
+      "schema_version": "operator_readback_v1",
+      "source_lane": "run_report"
+    },
+    "docs/evidence/rollout-contract/operator-readback/p083-full-surface.fixture.json": {
+      "fixture_purpose": "P083 rollout_contract_v1 operator readback fixture placeholder for proposal freeze. Implementation must replace with concrete same-tree run evidence before release.",
+      "schema_version": "operator_readback_v1",
+      "proposal_id": "P083",
+      "proposal_revision_id": "P083-r70-refined-r69-score-lift",
+      "source_lane": "run_report",
+      "$include:p036-full-surface--parity_lanes-run_report": {
+        "rollout_contract_status": "fail",
+        "rollout_contract_decision": "hold",
+        "rollout_contract_failure_reasons": [
+          "placeholder_pending_implementation_evidence"
+        ],
+        "rollout_contract_enforcement_mode": "disabled",
+        "rollout_contract_enforcement_mode_reason": "proposal_fixture_placeholder",
+        "rollout_contract_hold_conditions": [
+          "Replace placeholder with concrete P083 rollout evidence."
+        ],
+        "rollout_contract_rollback_disposition": {
+          "mode": "p083.rollback_execution_to_permissive_or_disabled"
+        },
+        "rollout_contract_source_lane": "run_report",
+        "rollout_contract_enabled_state": "disabled",
+        "rollout_contract_disabled_reason_code": "placeholder_pending_implementation_evidence",
+        "rollout_contract_action_id": null,
+        "rollout_contract_operator_message": "P083 rollout fixture placeholder; not release evidence.",
+        "rollout_contract_projection_integrity": "stale",
+        "rollout_contract_cutover_policy_revision": "p083-rollout-cutover-v21-r64",
+        "rollout_contract_next_steps": [
+          "replace_placeholder_with_concrete_p083_evidence"
+        ]
+      },
+      "p083_rollback_ttl_expires_at": null,
+      "p083_last_preflight_hash": null,
+      "parity_lanes": {
+        "run_report": {
+          "$use": "p083-full-surface--parity_lanes-run_report"
+        },
+        "mcp": {
+          "$use": "p083-full-surface--parity_lanes-run_report"
+        },
+        "release_receipt": {
+          "$use": "p083-full-surface--parity_lanes-run_report"
+        },
+        "graphql": {
+          "proposalId": "P083",
+          "proposalRevisionId": "P083-r70-refined-r69-score-lift",
+          "rolloutContractStatus": "fail",
+          "rolloutContractDecision": "hold",
+          "proposal_revision_id": null
+        }
+      },
+      "rollout_contract_shutdown_deadline_config_state": "valid",
+      "rollout_contract_command_lease_ttl_config_state": "valid"
+    },
+    "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json": {
+      "$use": "p075-full-surface--contract",
+      "fixture_purpose": "P084 self-contract full operator decision surface. Proves all 18 required operator_readback_v1 fields are present for AC-004 and AC-006.",
+      "proposal_id": "proposal-084",
+      "proposal_revision_id": "p084-r5",
+      "rollout_contract_rollback_disposition": {
+        "mode": "feature_flag_disable_or_enforcement_mode_permissive",
+        "data_loss_risk": "none"
+      },
+      "rollout_contract_action_id": "p084-action-00000000-0000-0000-0000-000000000001",
+      "rollout_contract_cutover_policy_revision": "p084-cutover-v1",
+      "parity_lanes": {
+        "mcp": {
+          "rollout_contract_rollback_disposition": {
+            "mode": "feature_flag_disable_or_enforcement_mode_permissive",
+            "data_loss_risk": "none"
+          },
+          "rollout_contract_action_id": "p084-action-00000000-0000-0000-0000-000000000001",
+          "rollout_contract_cutover_policy_revision": "p084-cutover-v1"
+        },
+        "release_receipt": {
+          "rollout_contract_rollback_disposition": {
+            "mode": "feature_flag_disable_or_enforcement_mode_permissive",
+            "data_loss_risk": "none"
+          },
+          "rollout_contract_action_id": "p084-action-00000000-0000-0000-0000-000000000001",
+          "rollout_contract_cutover_policy_revision": "p084-cutover-v1"
+        },
+        "graphql": {
+          "rolloutContractRollbackDisposition": {
+            "mode": "feature_flag_disable_or_enforcement_mode_permissive",
+            "dataLossRisk": "none"
+          },
+          "rolloutContractActionId": "p084-action-00000000-0000-0000-0000-000000000001",
+          "rolloutContractCutoverPolicyRevision": "p084-cutover-v1"
+        }
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/p085-full-surface.fixture.json": {
+      "schema_version": "operator_readback_v1",
+      "fixture_purpose": "P085 rollout contract operator decision surface placeholder. Implementation must replace this placeholder with concrete P085 readback evidence before treating the p085 gate as release evidence.",
+      "proposal_id": "P085",
+      "proposal_revision_id": "p085-r2-2026-05-08",
+      "source_lane": "run_report",
+      "placeholder": {
+        "materialized_by": "operator_repair",
+        "status": "pending_implementation_evidence"
+      },
+      "$include:p036-full-surface--parity_lanes-run_report": {
+        "rollout_contract_status": "fail",
+        "rollout_contract_decision": "hold",
+        "rollout_contract_failure_reasons": [
+          "placeholder_pending_implementation_evidence"
+        ],
+        "rollout_contract_enforcement_mode_reason": "declared_fixture_placeholder",
+        "rollout_contract_hold_conditions": [
+          "Replace placeholder with concrete P085 operator readback evidence."
+        ],
+        "rollout_contract_rollback_disposition": {
+          "mode": "disable_p085_affordance_changes_or_revert_to_existing_read_only_rendering"
+        },
+        "rollout_contract_source_lane": "run_report",
+        "rollout_contract_enabled_state": "disabled",
+        "rollout_contract_disabled_reason_code": "placeholder_pending_implementation_evidence",
+        "rollout_contract_action_id": null,
+        "rollout_contract_operator_message": "P085 fixture placeholder created so implementation can start; this is not release evidence.",
+        "rollout_contract_projection_integrity": "stale",
+        "rollout_contract_cutover_policy_revision": null,
+        "rollout_contract_next_steps": [
+          "Replace placeholder with concrete P085 run_report, MCP, release receipt, and GraphQL evidence."
+        ]
+      },
+      "parity_lanes": {
+        "mcp": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_status": "fail",
+          "rollout_contract_decision": "hold",
+          "rollout_contract_failure_reasons": [
+            "placeholder_pending_implementation_evidence"
+          ],
+          "rollout_contract_enforcement_mode_reason": "declared_fixture_placeholder",
+          "rollout_contract_hold_conditions": [
+            "Replace placeholder with concrete P085 MCP readback evidence."
+          ],
+          "rollout_contract_rollback_disposition": {
+            "mode": "disable_p085_affordance_changes_or_revert_to_existing_read_only_rendering"
+          },
+          "rollout_contract_enabled_state": "disabled",
+          "rollout_contract_disabled_reason_code": "placeholder_pending_implementation_evidence",
+          "rollout_contract_action_id": null,
+          "rollout_contract_operator_message": "P085 fixture placeholder created so implementation can start; this is not release evidence.",
+          "rollout_contract_projection_integrity": "stale",
+          "rollout_contract_cutover_policy_revision": null,
+          "rollout_contract_next_steps": [
+            "Replace placeholder with concrete P085 MCP readback evidence."
+          ]
+        },
+        "release_receipt": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_status": "fail",
+          "rollout_contract_decision": "hold",
+          "rollout_contract_failure_reasons": [
+            "placeholder_pending_implementation_evidence"
+          ],
+          "rollout_contract_enforcement_mode_reason": "declared_fixture_placeholder",
+          "rollout_contract_hold_conditions": [
+            "Replace placeholder with concrete P085 release receipt evidence."
+          ],
+          "rollout_contract_rollback_disposition": {
+            "mode": "disable_p085_affordance_changes_or_revert_to_existing_read_only_rendering"
+          },
+          "rollout_contract_source_lane": "release_receipt",
+          "rollout_contract_enabled_state": "disabled",
+          "rollout_contract_disabled_reason_code": "placeholder_pending_implementation_evidence",
+          "rollout_contract_action_id": null,
+          "rollout_contract_operator_message": "P085 fixture placeholder created so implementation can start; this is not release evidence.",
+          "rollout_contract_projection_integrity": "stale",
+          "rollout_contract_cutover_policy_revision": null,
+          "rollout_contract_next_steps": [
+            "Replace placeholder with concrete P085 release receipt evidence."
+          ]
+        },
+        "graphql": {
+          "$use": "p058-full-surface--parity_lanes-graphql",
+          "rolloutContractStatus": "fail",
+          "rolloutContractDecision": "hold",
+          "rolloutContractFailureReasons": [
+            "placeholder_pending_implementation_evidence"
+          ],
+          "rolloutContractEnforcementModeReason": "declared_fixture_placeholder",
+          "rolloutContractHoldConditions": [
+            "Replace placeholder with concrete P085 GraphQL readback evidence."
+          ],
+          "rolloutContractRollbackDisposition": {
+            "mode": "disable_p085_affordance_changes_or_revert_to_existing_read_only_rendering",
+            "dataLossRisk": "none"
+          },
+          "rolloutContractEnabledState": "disabled",
+          "rolloutContractDisabledReasonCode": "placeholder_pending_implementation_evidence",
+          "rolloutContractActionId": null,
+          "rolloutContractOperatorMessage": "P085 fixture placeholder created so implementation can start; this is not release evidence.",
+          "rolloutContractProjectionIntegrity": "stale",
+          "rolloutContractCutoverPolicyRevision": null,
+          "rolloutContractNextSteps": [
+            "Replace placeholder with concrete P085 GraphQL readback evidence."
+          ]
+        }
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/p086-continuation-full-surface.fixture.json": {
+      "schema_version": "operator_readback_v1",
+      "fixture_purpose": "P086 Phase 1/2 rollout contract operator decision surface for same-tree implementation evidence. The fixture proves the readback shape after the background worker lifecycle, duplicate-send guard, terminal artifact materialization, and admission-timeout repair path are present.",
+      "proposal_id": "P086",
+      "proposal_revision_id": "p086-implementation-ready-v21-rollout-contract-valid",
+      "source_lane": "run_report",
+      "evidence_provenance": {
+        "source_test": "control-plane/crates/daemon/tests/proposal_086_mcp_continuation_live_reuse.rs",
+        "source_gate": "./scripts/test-gate.sh proposal-086",
+        "generated_from": "same-tree daemon MCP live-handle continuation proof with GraphQL/MCP/operator-report parity fixture normalization",
+        "generated_at": "2026-05-23T00:00:00Z"
+      },
+      "$include:p036-full-surface--parity_lanes-run_report": {
+        "rollout_contract_decision": "enable_guarded",
+        "rollout_contract_enforcement_mode_reason": "phase2_worker_lifecycle_materializes_terminal_evidence_and_prevents_duplicate_provider_send",
+        "rollout_contract_rollback_disposition": {
+          "mode": "feature_flag_disable_keep_audit",
+          "data_loss_risk": "low"
+        },
+        "rollout_contract_source_lane": "run_report",
+        "rollout_contract_enabled_state": "enabled_guarded",
+        "rollout_contract_action_id": "p086-readback-fixture-2026-05-22",
+        "rollout_contract_operator_message": "P086 operator_mcp live-handle continuation admission and Phase 2 worker lifecycle are implemented for guarded rollout. Terminal continuations carry canonical request, response snapshot, and result/no-progress artifact ids; replay after prompt_sent fails closed as duplicate_prompt_prevented.",
+        "rollout_contract_projection_integrity": "healthy",
+        "rollout_contract_cutover_policy_revision": "p086_phase2_worker_v1",
+        "rollout_contract_diagnostic_redaction": "partial",
+        "rollout_contract_next_steps": [
+          "Keep provider_session_resurrection disabled for adapters without attach support.",
+          "Keep lead_auto behind server-side decision-artifact validation and policy budgets."
+        ]
+      },
+      "continuation_id": "0f0a1b0f-8d7a-4a74-9f1a-b6507bc3a086",
+      "run_id": "976f3d1b-31d8-43ef-a3d7-c9940c7086ab",
+      "stage_execution_id": "state_10_implementation_refined",
+      "agent_execution_id": "5b76e8aa-75c6-47b3-9708-7bd2fb9e0860",
+      "mode": "live_handle_continuation",
+      "mode_raw": "live_handle_continuation",
+      "trigger_kind": "operator_mcp",
+      "trigger_kind_raw": "operator_mcp",
+      "lifecycle_status": "succeeded",
+      "lifecycle_status_raw": "succeeded",
+      "status_raw": "succeeded",
+      "failure_reason": null,
+      "failure_reason_raw": null,
+      "runtime_disabled_reason_code": null,
+      "request_fingerprint_sha256": "8d81a3d14a823cbc708e60633d920600ae6d23007355dada6e1c788a79df27c5",
+      "canonical_request_artifact_id": "67ff0b7a-caf8-45cf-9f28-23e8bc5a0861",
+      "response_fingerprint_sha256": "022868142b0ef3057180d20b067e0871c85b04de16ae1b0152c4223f82d3a5f4",
+      "response_artifact_id": "e8f323a1-b646-4a9c-9c4f-69e4597a0862",
+      "result_or_no_progress_artifact_id": "b0329d95-d1a6-4dcf-b1f0-cd74b3ea0863",
+      "conflict_count": 0,
+      "reconciliation_status": "not_required",
+      "projection_lag_ms": 12,
+      "projection_lag_budget_ms": 5000,
+      "projection_degraded": false,
+      "restart_recovery_stale_non_terminal_count": 0,
+      "cancel_termination_proof_state": "not_required_pre_send_or_settled",
+      "orphan_acp_reap_outcome": "not_required_for_live_handle",
+      "provider_session_attach_receipt_id": "5853d00f-2f26-4d2d-a0cf-ea06c89a0864",
+      "kill_switch_last_change": null,
+      "eligible": true,
+      "disabled_reason": null,
+      "lead_decision": null,
+      "confirmation_required": false,
+      "confirmation_subject_id": null,
+      "budget_spent": {
+        "wall_clock_seconds": 0,
+        "turns": 1
+      },
+      "side_effect_ledger_summary": {
+        "runtime_lease": "committed",
+        "worktree_lease": "committed",
+        "provider_send": "committed",
+        "provider_cancel": "not_required"
+      },
+      "artifact_links": [
+        {
+          "artifact_id": "67ff0b7a-caf8-45cf-9f28-23e8bc5a0861",
+          "contract_id": "continuation_canonical_request_v1"
+        },
+        {
+          "artifact_id": "e8f323a1-b646-4a9c-9c4f-69e4597a0862",
+          "contract_id": "continuation_response_snapshot_v1"
+        },
+        {
+          "artifact_id": "b0329d95-d1a6-4dcf-b1f0-cd74b3ea0863",
+          "contract_id": "continuation_result_v1"
+        },
+        {
+          "artifact_id": "5853d00f-2f26-4d2d-a0cf-ea06c89a0864",
+          "contract_id": "provider_session_attach_receipt_v1"
+        },
+        {
+          "artifact_id": "cba44ff2-f211-478f-bb56-d73f2c4a0865",
+          "contract_id": "agent_continuation_evidence_bundle_v1"
+        },
+        {
+          "artifact_id": "c036c6b0-1f63-4074-843a-3ec95bda0866",
+          "contract_id": "worktree_continuation_readback_v1"
+        },
+        {
+          "artifact_id": "f0d61618-0d2a-4133-97d8-fb98744a0867",
+          "contract_id": "agent_continuation_report_v1"
+        }
+      ],
+      "recommended_next_action": "guarded_rollout_monitoring",
+      "parity_lanes": {
+        "mcp": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_decision": "enable_guarded",
+          "rollout_contract_enforcement_mode_reason": "agents.continue_work admission and background ProcessContinuation worker are wired",
+          "rollout_contract_rollback_disposition": {
+            "mode": "feature_flag_disable_keep_audit",
+            "data_loss_risk": "low"
+          },
+          "rollout_contract_enabled_state": "enabled_guarded",
+          "rollout_contract_action_id": "p086-readback-fixture-2026-05-22",
+          "rollout_contract_operator_message": "MCP admission enqueues ProcessContinuation and duplicate prompt replay fails closed.",
+          "rollout_contract_projection_integrity": "healthy",
+          "rollout_contract_cutover_policy_revision": "p086_phase2_worker_v1",
+          "rollout_contract_diagnostic_redaction": "partial"
+        },
+        "release_receipt": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_decision": "enable_guarded",
+          "rollout_contract_enforcement_mode_reason": "terminal evidence artifact ids are materialized before release readback can pass",
+          "rollout_contract_rollback_disposition": {
+            "mode": "feature_flag_disable_keep_audit",
+            "data_loss_risk": "low"
+          },
+          "rollout_contract_source_lane": "release_receipt",
+          "rollout_contract_enabled_state": "enabled_guarded",
+          "rollout_contract_action_id": "p086-readback-fixture-2026-05-22",
+          "rollout_contract_operator_message": "Release receipt lane can cite canonical request, response snapshot, and result/no-progress artifacts.",
+          "rollout_contract_projection_integrity": "healthy",
+          "rollout_contract_cutover_policy_revision": "p086_phase2_worker_v1",
+          "rollout_contract_diagnostic_redaction": "partial"
+        },
+        "graphql": {
+          "$use": "p058-full-surface--parity_lanes-graphql",
+          "rolloutContractDecision": "enable_guarded",
+          "rolloutContractEnforcementModeReason": "GraphQL continuation readback exposes continuation status and artifact identifiers",
+          "rolloutContractRollbackDisposition": {
+            "mode": "feature_flag_disable_keep_audit"
+          },
+          "rolloutContractEnabledState": "enabled_guarded",
+          "rolloutContractActionId": "p086-readback-fixture-2026-05-22",
+          "rolloutContractOperatorMessage": "GraphQL lane is read-only and mirrors MCP continuation status/artifact fields.",
+          "rolloutContractProjectionIntegrity": "healthy",
+          "rolloutContractCutoverPolicyRevision": "p086_phase2_worker_v1",
+          "rolloutContractDiagnosticRedaction": "partial"
+        }
+      },
+      "attach_receipt_artifact_id": "5853d00f-2f26-4d2d-a0cf-ea06c89a0864",
+      "evidence_bundle_artifact_id": "cba44ff2-f211-478f-bb56-d73f2c4a0865",
+      "worktree_readback_artifact_id": "c036c6b0-1f63-4074-843a-3ec95bda0866",
+      "continuation_report_artifact_id": "f0d61618-0d2a-4133-97d8-fb98744a0867"
+    },
+    "docs/evidence/rollout-contract/operator-readback/p086-full-surface.fixture.json": {
+      "fixture_purpose": "Engine materialized placeholder for a rollout_contract_v1 readback fixture declared by an approved proposal. Implementation must replace or update this fixture with concrete evidence before the proposal gate can be treated as release evidence.",
+      "parity_lanes": {
+        "graphql": {
+          "rolloutContractActionId": null,
+          "rolloutContractCutoverPolicyRevision": null,
+          "rolloutContractDecision": "hold",
+          "rolloutContractDiagnosticRedaction": "none",
+          "rolloutContractDisabledReasonCode": "placeholder_pending_implementation_evidence",
+          "rolloutContractEnabledState": "disabled",
+          "rolloutContractEnforcementMode": "enforce",
+          "rolloutContractEnforcementModeReason": "declared_fixture_placeholder",
+          "rolloutContractFailureReasons": [
+            "placeholder_pending_implementation_evidence"
+          ],
+          "rolloutContractHoldConditions": [
+            "Replace engine materialized placeholder with proposal-specific rollout evidence."
+          ],
+          "rolloutContractNextSteps": [
+            "Replace placeholder with concrete GraphQL readback evidence."
+          ],
+          "rolloutContractOperatorMessage": "Rollout fixture placeholder created so implementation can start; this is not release evidence.",
+          "rolloutContractProjectionIntegrity": "stale",
+          "rolloutContractRollbackDisposition": {
+            "dataLossRisk": "none",
+            "mode": "not_applicable"
+          },
+          "rolloutContractSourceLane": "graphql",
+          "rolloutContractStatus": "fail",
+          "rolloutContractWaiverExpiresAt": null,
+          "rolloutContractWaiverState": "none"
+        },
+        "mcp": {
+          "$use": "p086-full-surface--parity_lanes-mcp"
+        },
+        "release_receipt": {
+          "$use": "p086-full-surface--parity_lanes-mcp",
+          "rollout_contract_next_steps": [
+            "Replace placeholder with concrete release receipt evidence."
+          ],
+          "rollout_contract_source_lane": "release_receipt"
+        }
+      },
+      "placeholder": {
+        "materialized_by": "chainworks_engine",
+        "path": "docs/evidence/rollout-contract/operator-readback/p086-full-surface.fixture.json",
+        "status": "pending_implementation_evidence"
+      },
+      "proposal_id": "unknown",
+      "proposal_revision_id": "p086-provider-session-resurrection-completion-r12",
+      "$include:p086-full-surface--parity_lanes-mcp": {
+        "rollout_contract_next_steps": [
+          "Replace placeholder with concrete operator readback evidence."
+        ],
+        "rollout_contract_source_lane": "run_report"
+      },
+      "schema_version": "operator_readback_v1",
+      "source_lane": "run_report"
+    },
+    "docs/evidence/rollout-contract/operator-readback/p087-storage-tiering-full-surface.fixture.json": {
+      "fixture_purpose": "P087 concrete evidence for rollout_contract_v1 readback declare by approved proposal.",
+      "parity_lanes": {
+        "graphql": {
+          "rolloutContractDecision": "ready",
+          "rolloutContractDiagnosticRedaction": "none",
+          "rolloutContractEnabledState": "enabled",
+          "rolloutContractEnforcementMode": "enforce",
+          "rolloutContractEnforcementModeReason": "p087_hot_read_promotion_budget_met",
+          "rolloutContractFailureReasons": [],
+          "rolloutContractWaiverState": "none",
+          "rolloutContractWaiverExpiresAt": null,
+          "rolloutContractHoldConditions": [],
+          "rolloutContractRollbackDisposition": {
+            "status": "not_required",
+            "dataLossRisk": "none"
+          },
+          "rolloutContractSourceLane": "graphql",
+          "rolloutContractDisabledReasonCode": null,
+          "rolloutContractActionId": "p087-enforce-cutover",
+          "rolloutContractOperatorMessage": "P087 storage tiering read path is ready for enforce mode.",
+          "rolloutContractProjectionIntegrity": "pass",
+          "rolloutContractCutoverPolicyRevision": "p087-r6-2026-05-10-graphql-projection-compatibility",
+          "rolloutContractNextSteps": [],
+          "rolloutContractStatus": "pass",
+          "p087_storage_tiering_status": "active",
+          "p087_mcp_liveness_status": "active",
+          "p087_runs_list_projection_only_status": "active",
+          "p087_projection_rebuild_status": "active",
+          "p087_hot_read_enforcement_status": "enforce",
+          "p087_storage_exit_threshold_status": "active",
+          "p087_graphql_storage_health_compatibility_status": "active",
+          "p087_per_tool_circuit_state": "active",
+          "p087_per_projection_freshness": "active",
+          "p087_projection_invalidation_backlog_status": "active",
+          "p087_restart_reaper_last_run": 1715712000123,
+          "p087_maintenance_active_count": 0,
+          "p087_maintenance_status_age_ms": null,
+          "p087_liveness_mode_config_status": "active",
+          "p087_liveness_mode_configured_value": "enforce",
+          "p087_would_open_rate": 0.0,
+          "p087_total_requests_min": 100,
+          "p087_flap_free_hours_min": 48.0,
+          "p087_promotion_budget_met": true,
+          "p087_per_surface_promotion_budget": [
+            {
+              "$use": "p087-storage-tiering-full-surface--parity_lanes-graphql-p087_per_surface_promotion_budget-0"
+            },
+            {
+              "$use": "p087-storage-tiering-full-surface--parity_lanes-graphql-p087_per_surface_promotion_budget-0",
+              "governed_surface": "runs.list",
+              "total_requests": 500
+            },
+            {
+              "$use": "p087-storage-tiering-full-surface--parity_lanes-graphql-p087_per_surface_promotion_budget-0",
+              "governed_surface": "tools.list",
+              "total_requests": 350
+            },
+            {
+              "$use": "p087-storage-tiering-full-surface--parity_lanes-graphql-p087_per_surface_promotion_budget-0",
+              "governed_surface": "runtime.health",
+              "total_requests": 420
+            },
+            {
+              "$use": "p087-storage-tiering-full-surface--parity_lanes-graphql-p087_per_surface_promotion_budget-0",
+              "governed_surface": "storage.health",
+              "total_requests": 200
+            },
+            {
+              "$use": "p087-storage-tiering-full-surface--parity_lanes-graphql-p087_per_surface_promotion_budget-0",
+              "governed_surface": "artifacts.metadata.get",
+              "total_requests": 160
+            }
+          ]
+        },
+        "mcp": {
+          "rollout_contract_decision": "ready",
+          "rollout_contract_failure_reasons": [],
+          "rollout_contract_waiver_state": "none",
+          "rollout_contract_waiver_expires_at": null,
+          "rollout_contract_enabled_state": "enabled",
+          "rollout_contract_enforcement_mode": "enforce",
+          "rollout_contract_enforcement_mode_reason": "p087_hot_read_promotion_budget_met",
+          "rollout_contract_hold_conditions": [],
+          "rollout_contract_rollback_disposition": {
+            "status": "not_required",
+            "data_loss_risk": "none"
+          },
+          "rollout_contract_source_lane": "storage_health",
+          "rollout_contract_disabled_reason_code": null,
+          "rollout_contract_action_id": "p087-enforce-cutover",
+          "rollout_contract_operator_message": "P087 storage tiering read path is ready for enforce mode.",
+          "rollout_contract_projection_integrity": "pass",
+          "rollout_contract_cutover_policy_revision": "p087-r6-2026-05-10-graphql-projection-compatibility",
+          "rollout_contract_diagnostic_redaction": "none",
+          "rollout_contract_next_steps": [],
+          "rollout_contract_status": "pass",
+          "p087_mcp_wire_compatibility_status": "active",
+          "p087_mcp_liveness_status": "active",
+          "p087_hot_read_enforcement_status": "enforce",
+          "p087_maintenance_active_count": 0,
+          "p087_liveness_mode_config_status": "active",
+          "p087_liveness_mode_configured_value": "enforce",
+          "p087_would_open_rate": 0.0,
+          "p087_total_requests_min": 100,
+          "p087_flap_free_hours_min": 48.0,
+          "p087_promotion_budget_met": true
+        },
+        "run_report": {
+          "$include:p036-full-surface--parity_lanes-run_report": {
+            "rollout_contract_decision": "ready",
+            "rollout_contract_enforcement_mode_reason": "p087_hot_read_promotion_budget_met",
+            "rollout_contract_rollback_disposition": {
+              "$replace": {
+                "status": "not_required",
+                "data_loss_risk": "none"
+              }
+            },
+            "rollout_contract_source_lane": "run_report",
+            "rollout_contract_action_id": "p087-enforce-cutover",
+            "rollout_contract_operator_message": "P087 storage tiering read path is ready for enforce mode.",
+            "rollout_contract_projection_integrity": "pass",
+            "rollout_contract_cutover_policy_revision": "p087-r6-2026-05-10-graphql-projection-compatibility"
+          },
+          "p087_maintenance_active_count": 0
+        },
+        "release_receipt": {
+          "$include:p036-full-surface--parity_lanes-run_report": {
+            "rollout_contract_decision": "ready",
+            "rollout_contract_enforcement_mode_reason": "p087_hot_read_promotion_budget_met",
+            "rollout_contract_rollback_disposition": {
+              "$replace": {
+                "status": "not_required",
+                "data_loss_risk": "none"
+              }
+            },
+            "rollout_contract_source_lane": "release_receipt",
+            "rollout_contract_action_id": "p087-enforce-cutover",
+            "rollout_contract_operator_message": "P087 storage tiering read path is ready for enforce mode.",
+            "rollout_contract_projection_integrity": "pass",
+            "rollout_contract_cutover_policy_revision": "p087-r6-2026-05-10-graphql-projection-compatibility"
+          },
+          "p087_projection_invalidation_backlog_status": "active"
+        }
+      },
+      "proposal_id": "087",
+      "proposal_revision_id": "p087-r6-2026-05-10-graphql-projection-compatibility",
+      "rollout_contract_decision": "ready",
+      "rollout_contract_failure_reasons": [],
+      "rollout_contract_waiver_state": "none",
+      "rollout_contract_waiver_expires_at": null,
+      "rollout_contract_enforcement_mode": "enforce",
+      "rollout_contract_enforcement_mode_reason": "p087_hot_read_promotion_budget_met",
+      "rollout_contract_hold_conditions": [],
+      "rollout_contract_rollback_disposition": {
+        "status": "not_required",
+        "data_loss_risk": "none"
+      },
+      "rollout_contract_source_lane": "release_receipt",
+      "rollout_contract_enabled_state": "enabled",
+      "rollout_contract_disabled_reason_code": null,
+      "rollout_contract_action_id": "p087-enforce-cutover",
+      "rollout_contract_operator_message": "P087 storage tiering read path is ready for enforce mode.",
+      "rollout_contract_projection_integrity": "pass",
+      "rollout_contract_cutover_policy_revision": "p087-r6-2026-05-10-graphql-projection-compatibility",
+      "rollout_contract_diagnostic_redaction": "none",
+      "rollout_contract_next_steps": [],
+      "rollout_contract_status": "pass",
+      "p087_promotion_budget_met": true,
+      "required_metrics": [
+        "db_writer_alive",
+        "db_writer_queue_depth_by_lane",
+        "db_writer_write_rejection_total_by_lane",
+        "db_writer_write_wait_ms_p50",
+        "db_writer_write_wait_ms_p95",
+        "db_writer_write_wait_ms_p99",
+        "db_writer_transaction_duration_ms_p50",
+        "db_writer_transaction_duration_ms_p95",
+        "db_writer_transaction_duration_ms_p99",
+        "sqlite_wal_size_bytes",
+        "sqlite_checkpoint_duration_ms",
+        "sqlite_checkpoint_failed_total",
+        "evidence_spool_bytes_written_total",
+        "evidence_spool_orphan_count",
+        "projection_lag_count",
+        "projection_rebuild_duration_ms",
+        "runs_list_read_latency_ms",
+        "mcp_liveness_gate_duration_ms"
+      ],
+      "schema_version": "operator_readback_v1"
+    },
+    "docs/evidence/rollout-contract/operator-readback/p089-temp-inventory-full-surface.fixture.json": {
+      "schema_version": "p089_temp_inventory_operator_readback_fixture_v1",
+      "proposal_id": "p089-temp-inventory",
+      "gate": "./scripts/test-gate.sh proposal-089-temp-inventory",
+      "fixture_purpose": "Parity fixture for the read-only managed temporary artifact inventory smoke slice. All four readback lanes are wired to the shared preview path (see §1.1 of docs/reference/managed-temporary-artifact-inventory.md). No lane records a passing operator observation yet: the daemon default mode is `disabled`, packaged remote UI/accessibility smoke has not been captured, and the implemented redaction key is initialized lazily on first hash use rather than at daemon startup as approved.",
+      "parity_lanes": {
+        "run_report": {
+          "$use": "p089-temp-inventory-full-surface--parity_lanes-run_report"
+        },
+        "mcp": {
+          "$use": "p089-temp-inventory-full-surface--parity_lanes-run_report",
+          "status": "implemented_smoke_slice",
+          "enforcement_mode_reason": null,
+          "hold_conditions": [
+            "redaction-key initialization differs from the approved daemon-startup contract",
+            "packaged remote UI smoke and parity fixtures not yet run",
+            "mcp-result-schema.fixture.json declares summary with additionalProperties=false and omits queue_wait_ms, which the canonical payload always emits, so the checked-in contract fixture does not validate a real result"
+          ],
+          "operator_message": "MCP lane implements on-demand scanning in hidden_readback/operator_visible modes. Disabled by default. Remote UI/accessibility smoke and full parity evidence are required before operator_visible enablement.",
+          "source_lane": "mcp",
+          "projection_integrity": "valid",
+          "diagnostic_redaction": "partial"
+        },
+        "release_receipt": {
+          "$use": "p089-temp-inventory-full-surface--parity_lanes-run_report",
+          "hold_conditions": [
+            "redaction-key initialization differs from the approved daemon-startup contract",
+            "packaged remote UI/accessibility smoke and a captured release-receipt observation are still outstanding"
+          ],
+          "operator_message": "release_receipt lane carries the same complete canonical DTO as the run report via p089_temp_artifact_inventory_release_receipt_section, which delegates to the shared preview path. Disabled by default. This entry records no measured observation yet.",
+          "source_lane": "release_receipt"
+        },
+        "graphql": {
+          "schemaVersion": "operator_readback_v1",
+          "status": "evidence_not_captured",
+          "backendDecision": "hold_pending_full_rollout",
+          "failureReasons": [],
+          "waiverState": "none",
+          "waiverExpiresAt": null,
+          "enforcementMode": "enforce",
+          "enforcementModeReason": "no operator observation captured for this lane while the daemon default mode is disabled",
+          "holdConditions": [
+            "redaction-key initialization differs from the approved daemon-startup contract",
+            "packaged remote UI/accessibility smoke and a captured GraphQL observation are still outstanding",
+            "graphql-sdl.fixture.graphql diverges from the shipped schema in type names, the canonical mode field/enum, and dry-run and mutation-guard shapes; enum-value-projection-matrix.fixture.json matches value coverage and casing for its seven proposal-era domains but omits the implemented InventoryMode domain; datetime-nullability-parity.fixture.json incorrectly records release-receipt generatedAt as nullable"
+          ],
+          "rollbackDisposition": {
+            "mode": "disable_temp_artifact_inventory_diagnostics",
+            "dataLossRisk": "none",
+            "steps": [
+              "Set CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE=disabled and restart daemon."
+            ]
+          },
+          "enabledState": "disabled",
+          "disabledReasonCode": "mode_disabled_by_default",
+          "actionId": "rollout_contract_check:p089-temp-inventory-fixture",
+          "operatorMessage": "graphql lane resolves tempArtifactInventory through the daemon-installed McpTempArtifactInventoryBackend, so it projects the same canonical DTO in camelCase. Disabled by default. This entry records no measured observation yet.",
+          "sourceLane": "graphql",
+          "projectionIntegrity": "not_measured",
+          "cutoverPolicyRevision": null,
+          "diagnosticRedaction": "not_measured",
+          "nextSteps": [
+            "run_remote_packaged_app_smoke",
+            "collect_parity_evidence"
+          ],
+          "tempArtifactInventoryStatus": "disabled",
+          "tempArtifactInventoryPackagedSmokeStatus": "not_run"
+        }
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/p095-full-surface.fixture.json": {
+      "schema_version": "operator_readback_v1",
+      "fixture_purpose": "P095 mandatory two-phase code_writer execution. Proves all 18 operator_readback_v1 decision fields are present on every lane with identical values, and that the three prohibited-control fields are pinned to constants: waiver_state=none, waiver_expires_at=null, enforcement_mode=enforce, enabled_state=enabled. P095 has no waiver path, no permissive mode, and no disable control, so these values are compile-time constants with no setter.",
+      "proposal_id": "proposal-095",
+      "proposal_revision_id": "p095-implementation-ready-v9",
+      "gate": "proposal-095|p095",
+      "$include:p036-full-surface--parity_lanes-run_report": {
+        "rollout_contract_enforcement_mode_reason": "mandatory_no_waiver_no_permissive_mode_available",
+        "rollout_contract_rollback_disposition": {
+          "mode": "reviewed_code_revert_forward_only"
+        },
+        "rollout_contract_source_lane": "run_report",
+        "rollout_contract_action_id": "p095-action-00000000-0000-0000-0000-000000000001",
+        "rollout_contract_cutover_policy_revision": "p095-cutover-v1"
+      },
+      "parity_lanes": {
+        "run_report": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_enforcement_mode_reason": "mandatory_no_waiver_no_permissive_mode_available",
+          "rollout_contract_rollback_disposition": {
+            "mode": "reviewed_code_revert_forward_only"
+          },
+          "rollout_contract_source_lane": "run_report",
+          "rollout_contract_action_id": "p095-action-00000000-0000-0000-0000-000000000001",
+          "rollout_contract_cutover_policy_revision": "p095-cutover-v1"
+        },
+        "mcp": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_enforcement_mode_reason": "mandatory_no_waiver_no_permissive_mode_available",
+          "rollout_contract_rollback_disposition": {
+            "mode": "reviewed_code_revert_forward_only"
+          },
+          "rollout_contract_action_id": "p095-action-00000000-0000-0000-0000-000000000001",
+          "rollout_contract_cutover_policy_revision": "p095-cutover-v1"
+        },
+        "release_receipt": {
+          "$use": "p036-full-surface--parity_lanes-run_report",
+          "rollout_contract_enforcement_mode_reason": "mandatory_no_waiver_no_permissive_mode_available",
+          "rollout_contract_rollback_disposition": {
+            "mode": "reviewed_code_revert_forward_only"
+          },
+          "rollout_contract_source_lane": "release_receipt",
+          "rollout_contract_action_id": "p095-action-00000000-0000-0000-0000-000000000001",
+          "rollout_contract_cutover_policy_revision": "p095-cutover-v1"
+        },
+        "graphql": {
+          "$use": "p058-full-surface--parity_lanes-graphql",
+          "rolloutContractEnforcementModeReason": "mandatory_no_waiver_no_permissive_mode_available",
+          "rolloutContractRollbackDisposition": {
+            "mode": "reviewed_code_revert_forward_only",
+            "dataLossRisk": "none"
+          },
+          "rolloutContractActionId": "p095-action-00000000-0000-0000-0000-000000000001",
+          "rolloutContractCutoverPolicyRevision": "p095-cutover-v1"
+        }
+      }
+    },
+    "docs/evidence/rollout-contract/operator-readback/p103-full-surface.fixture.json": {
+      "schema_version": "operator_readback_v1",
+      "fixture_purpose": "P103 live agent timeline readability and compound execution identity surface. Proves all producer-shaped decision fields are present on every lane with channel-appropriate source_lane and normalized equality across run_report, mcp, release_receipt, and graphql.",
+      "proposal_id": "proposal-103",
+      "proposal_revision_id": "p103-refined-draft-v1",
+      "gate": "proposal-103|p103",
+      "status": "pass",
+      "backend_decision": "release",
+      "failure_reasons": [],
+      "waiver_state": "none",
+      "waiver_expires_at": null,
+      "waiver": null,
+      "enforcement_mode": "enforce",
+      "enforcement_mode_reason": "ui_read_only_timeline_refinement",
+      "hold_conditions": [],
+      "rollback_disposition": {
+        "schema_version": "rollback_disposition_v1",
+        "mode": "revert_to_p036_flat_timeline_rendering",
+        "data_loss_risk": "none",
+        "steps": [
+          "Revert SwiftUI timeline changes to restore flat P036 selector.",
+          "No data migration or server state change needed."
+        ]
+      },
+      "source_lane": "run_report",
+      "enabled_state": "enabled",
+      "disabled_reason_code": null,
+      "action_id": "rollout_contract_check:p103-check-00000000-0000-0000-0000-000000000001",
+      "operator_message": "Rollout contract preflight passed; implementation scheduling may continue.",
+      "projection_integrity": "valid",
+      "cutover_policy_revision": "p103-cutover-v1",
+      "diagnostic_redaction": "none",
+      "next_steps": [
+        "continue_implementation_scheduling"
+      ],
+      "parity_lanes": {
+        "run_report": {
+          "$use": "p039-full-surface--parity_lanes-run_report",
+          "status": "pass",
+          "backend_decision": "release",
+          "failure_reasons": [],
+          "enforcement_mode_reason": "ui_read_only_timeline_refinement",
+          "hold_conditions": [],
+          "rollback_disposition": {
+            "$replace": {
+              "schema_version": "rollback_disposition_v1",
+              "mode": "revert_to_p036_flat_timeline_rendering",
+              "data_loss_risk": "none",
+              "steps": [
+                "Revert SwiftUI timeline changes to restore flat P036 selector.",
+                "No data migration or server state change needed."
+              ]
+            }
+          },
+          "action_id": "rollout_contract_check:p103-check-00000000-0000-0000-0000-000000000001",
+          "operator_message": "Rollout contract preflight passed; implementation scheduling may continue.",
+          "cutover_policy_revision": "p103-cutover-v1",
+          "diagnostic_redaction": "none",
+          "next_steps": [
+            "continue_implementation_scheduling"
+          ]
+        },
+        "mcp": {
+          "$use": "p039-full-surface--parity_lanes-run_report",
+          "status": "pass",
+          "backend_decision": "release",
+          "failure_reasons": [],
+          "enforcement_mode_reason": "ui_read_only_timeline_refinement",
+          "hold_conditions": [],
+          "rollback_disposition": {
+            "$replace": {
+              "schema_version": "rollback_disposition_v1",
+              "mode": "revert_to_p036_flat_timeline_rendering",
+              "data_loss_risk": "none",
+              "steps": [
+                "Revert SwiftUI timeline changes to restore flat P036 selector.",
+                "No data migration or server state change needed."
+              ]
+            }
+          },
+          "source_lane": "mcp",
+          "action_id": "rollout_contract_check:p103-check-00000000-0000-0000-0000-000000000001",
+          "operator_message": "Rollout contract preflight passed; implementation scheduling may continue.",
+          "cutover_policy_revision": "p103-cutover-v1",
+          "diagnostic_redaction": "none",
+          "next_steps": [
+            "continue_implementation_scheduling"
+          ]
+        },
+        "release_receipt": {
+          "$use": "p039-full-surface--parity_lanes-run_report",
+          "status": "pass",
+          "backend_decision": "release",
+          "failure_reasons": [],
+          "enforcement_mode_reason": "ui_read_only_timeline_refinement",
+          "hold_conditions": [],
+          "rollback_disposition": {
+            "$replace": {
+              "schema_version": "rollback_disposition_v1",
+              "mode": "revert_to_p036_flat_timeline_rendering",
+              "data_loss_risk": "none",
+              "steps": [
+                "Revert SwiftUI timeline changes to restore flat P036 selector.",
+                "No data migration or server state change needed."
+              ]
+            }
+          },
+          "source_lane": "release_receipt",
+          "action_id": "rollout_contract_check:p103-check-00000000-0000-0000-0000-000000000001",
+          "operator_message": "Rollout contract preflight passed; implementation scheduling may continue.",
+          "cutover_policy_revision": "p103-cutover-v1",
+          "diagnostic_redaction": "none",
+          "next_steps": [
+            "continue_implementation_scheduling"
+          ]
+        },
+        "graphql": {
+          "$use": "p039-full-surface--parity_lanes-graphql",
+          "status": "pass",
+          "backendDecision": "release",
+          "failureReasons": [],
+          "enforcementModeReason": "ui_read_only_timeline_refinement",
+          "holdConditions": [],
+          "rollbackDisposition": {
+            "$replace": {
+              "schema_version": "rollback_disposition_v1",
+              "mode": "revert_to_p036_flat_timeline_rendering",
+              "dataLossRisk": "none",
+              "steps": [
+                "Revert SwiftUI timeline changes to restore flat P036 selector.",
+                "No data migration or server state change needed."
+              ]
+            }
+          },
+          "actionId": "rollout_contract_check:p103-check-00000000-0000-0000-0000-000000000001",
+          "operatorMessage": "Rollout contract preflight passed; implementation scheduling may continue.",
+          "cutoverPolicyRevision": "p103-cutover-v1",
+          "diagnosticRedaction": "none",
+          "nextSteps": [
+            "continue_implementation_scheduling"
+          ]
+        }
+      }
+    }
+  }
+}
