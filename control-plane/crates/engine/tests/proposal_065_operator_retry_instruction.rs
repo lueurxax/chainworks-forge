@@ -15,10 +15,10 @@ use db::repos::{agent_executions, ideas, retry_operator_instructions, runs, stag
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use domain::agent::{AgentExecution, AgentStatus};
 use domain::commands::{CallerContext, CallerSurface, Command, PrincipalClass, RetryStageCmd};
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::retry_instruction::{validate_operator_instruction, RetryInstructionScopeKind};
-use domain::run::{Run, RunStatus};
+use domain::run::Run;
 use domain::stage::{StageExecution, StageStatus};
 use engine::command_handler::{CommandHandler, CommandResult};
 use engine::event_bus;
@@ -27,15 +27,9 @@ use engine::work_queue::WorkQueue;
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
         id: run_id,
-        idea_id,
-        status: RunStatus::Running,
-        workflow_id: "wf".into(),
-        workflow_title: "Workflow".into(),
         workspace_root: "/tmp/workspace".into(),
-        artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
         current_state: Some("implementation".into()),
-        ..crate::test_records::run()
+        ..crate::test_records::test_run(idea_id)
     }
 }
 
@@ -91,9 +85,7 @@ async fn setup_failed_stage(pool: &sqlx::SqlitePool) -> (RunId, IdeaId, StageExe
             id: idea_id,
             title: "P065".into(),
             body: "retry instruction".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -105,14 +97,10 @@ async fn setup_failed_stage(pool: &sqlx::SqlitePool) -> (RunId, IdeaId, StageExe
         pool,
         &StageExecution {
             id: stage_execution_id,
-            run_id,
             stage_id: "implementation".into(),
             label: "Implementation".into(),
             status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await
@@ -459,16 +447,12 @@ async fn p065_targeted_retry_with_instruction_creates_binding_and_child_delivery
         &pool,
         &AgentExecution {
             id: agent_execution_id,
-            stage_execution_id: Some(old_stage_execution_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
             status: AgentStatus::Failed,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             owner_kind: Some("stage_execution".into()),
             owner_id: Some(old_stage_execution_id.to_string()),
-            ..crate::test_records::agent_execution()
+            ..crate::test_records::test_execution(Some(old_stage_execution_id))
         },
     )
     .await
@@ -587,15 +571,11 @@ async fn p065_repo_helpers_round_trip() {
         &pool,
         &StageExecution {
             id: new_stage_execution_id,
-            run_id,
             stage_id: "implementation".into(),
             label: "Implementation".into(),
-            status: StageStatus::Running,
-            iteration: 1,
             attempt_number: 2,
-            started_at: Utc::now(),
             retry_reason: Some("operator_retry".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await
@@ -699,15 +679,11 @@ async fn p065_mark_failed_sets_reason() {
         &pool,
         &StageExecution {
             id: new_stage_execution_id,
-            run_id,
             stage_id: "implementation".into(),
             label: "Implementation".into(),
-            status: StageStatus::Running,
-            iteration: 1,
             attempt_number: 2,
-            started_at: Utc::now(),
             retry_reason: Some("operator_retry".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await

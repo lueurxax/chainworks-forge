@@ -130,7 +130,7 @@ mod tests {
     use chrono::Utc;
 
     use db::repos::{ideas, runs, steward, work_items};
-    use domain::idea::{Idea, IdeaStatus};
+    use domain::idea::Idea;
     use domain::ids::{IdeaId, RunId};
     use domain::run::{Run, RunStatus};
     use domain::steward::{
@@ -195,10 +195,8 @@ mod tests {
             &Idea {
                 id: idea_id,
                 title: "idea".into(),
-                body: "body".into(),
-                status: IdeaStatus::Active,
                 created_at: now,
-                ..crate::test_records::idea()
+                ..crate::test_records::test_idea()
             },
         )
         .await
@@ -207,11 +205,7 @@ mod tests {
             &pool,
             &Run {
                 id: run_id,
-                idea_id,
                 status: RunStatus::Completed,
-                workflow_id: "wf".into(),
-                workflow_title: "Workflow".into(),
-                workspace_root: "/tmp/ws".into(),
                 artifact_root: "/tmp/art".into(),
                 started_at: now,
                 completed_at: Some(now),
@@ -223,7 +217,7 @@ mod tests {
                 catalog_snapshot_hash: Some("b".repeat(64)),
                 workflow_snapshot_json: Some("{}".into()),
                 catalog_snapshot_json: Some("{}".into()),
-                ..crate::test_records::run()
+                ..crate::test_records::test_run(idea_id)
             },
         )
         .await

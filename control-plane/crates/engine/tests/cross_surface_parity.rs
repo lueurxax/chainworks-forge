@@ -20,11 +20,10 @@
 //! semantics. The journal rows differ by `caller_surface` (that's the
 //! point of P029), but everything else must match.
 
-use chrono::Utc;
 use db::pool::create_pool;
 use db::repos::{ideas, runs};
 use domain::commands::{CallerContext, Command, PrincipalClass, StartRunCmd};
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::IdeaId;
 use engine::command_handler::{CommandHandler, CommandResult};
 use engine::event_bus;
@@ -47,10 +46,7 @@ fn make_idea(id: IdeaId) -> Idea {
     Idea {
         id,
         title: "Parity test idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..crate::test_records::idea()
+        ..crate::test_records::test_idea()
     }
 }
 

@@ -8,10 +8,10 @@ use chrono::Utc;
 use db::pool::create_pool;
 use db::repos::{agent_executions, artifacts, ideas, runs, sessions, stages};
 use domain::agent::{AgentExecution, AgentStatus};
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
-use domain::run::{Run, RunStatus};
-use domain::session::{SessionGeneration, SessionGenerationStatus, SessionLineage};
+use domain::run::Run;
+use domain::session::{SessionGeneration, SessionLineage};
 use domain::stage::{StageExecution, StageSettlementKind, StageStatus};
 use engine::command_handler::CommandHandler;
 use engine::event_bus;
@@ -393,12 +393,10 @@ async fn seed_run_with_completed_code_writer(
         &Idea {
             id: idea_id,
             title: "P086 continuation e2e".into(),
-            body: "body".into(),
             workspace_root_path: Some(workspace_root.to_string()),
-            project_key: None,
-            status: IdeaStatus::Active,
             created_at: now,
             archived_at: None,
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -408,8 +406,6 @@ async fn seed_run_with_completed_code_writer(
         pool,
         &Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: "wf-p086".into(),
             workflow_title: "P086 Workflow".into(),
             workspace_root: workspace_root.to_string(),
@@ -418,29 +414,13 @@ async fn seed_run_with_completed_code_writer(
             completed_at: None,
             cancellation_requested_at: None,
             cancellation_settled_at: None,
-            cancellation_settlement_log: None,
             current_state: Some("state_10_implementation_refined".into()),
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
             worktree_root: Some(workspace_root.to_string()),
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
             catalog_snapshot_hash: Some("b".repeat(64)),
-            workflow_snapshot_json: None,
             catalog_snapshot_json: Some(continuation_catalog_snapshot_json()),
             drift_detected_at: None,
-            drift_details_json: None,
             chainworks_meta_root: Some(format!("{workspace_root}/.chainworks/runs/{run_id}")),
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await
@@ -450,23 +430,16 @@ async fn seed_run_with_completed_code_writer(
         pool,
         &StageExecution {
             id: stage_execution_id,
-            run_id,
             stage_id: "state_10_implementation_refined".into(),
             label: "Implementation refined".into(),
             status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
             settlement_kind: Some(StageSettlementKind::Completed),
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("code_writer".into()),
             provider: Some("claude".into()),
             model: Some("fixture-model".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await
@@ -474,14 +447,12 @@ async fn seed_run_with_completed_code_writer(
 
     let lineage = SessionLineage {
         id: "lineage-p086".into(),
-        run_id: run_id.to_string(),
-        agent_id: "code_writer".into(),
         lineage_id: "lineage-p086".into(),
-        session_reuse_scope: "same_agent_family_within_run".into(),
         session_family_id: Some("code_writer".into()),
         active_generation_id: Some("p086-generation".into()),
         created_at: now,
         closed_at: None,
+        ..crate::test_records::test_lineage(run_id.to_string())
     };
     sessions::insert_lineage(pool, &lineage).await.unwrap();
     sessions::insert_generation(
@@ -493,23 +464,15 @@ async fn seed_run_with_completed_code_writer(
             invocation_owner_key: "code_writer".into(),
             provider_session_id: Some("fixture-session-reuse".into()),
             binding_fingerprint: "c".repeat(64),
-            rehydrated_from_checkpoint_artifact_id: None,
             working_directory: workspace_root.to_string(),
             workspace_mode: "write".into(),
             runtime_provider: "claude".into(),
             runtime_model: "fixture-model".into(),
-            status: SessionGenerationStatus::Active,
             turn_count: 1,
-            estimated_input_tokens: 0,
-            latest_cached_input_tokens: None,
-            latest_output_tokens: None,
-            latest_model_context_window: None,
-            cumulative_prompt_tokens: 0,
-            cumulative_cost_cents: 0,
             created_at: now,
             last_activity_at: Some(now),
             ended_at: None,
-            end_reason: None,
+            ..crate::test_records::test_generation()
         },
     )
     .await
@@ -519,50 +482,20 @@ async fn seed_run_with_completed_code_writer(
         pool,
         &AgentExecution {
             id: agent_execution_id,
-            stage_execution_id: Some(stage_execution_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
             model: Some("fixture-model".into()),
             started_at: now,
             completed_at: Some(now),
             status: AgentStatus::Completed,
-            owner_execution_lineage_id: None,
             session_lineage_id: Some(lineage.id),
             session_generation_id: Some("p086-generation".into()),
-            rehydrated_from_checkpoint_artifact_id: None,
             invocation_owner_key: Some("code_writer".into()),
             session_reuse_scope: Some("same_agent_family_within_run".into()),
             session_family_id: Some("code_writer".into()),
             session_reuse_disposition: Some("reused".into()),
-            session_reset_reason: None,
             backend_profile_id: Some("claude_code_writer".into()),
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
             owner_kind: Some("stage_execution".into()),
             owner_id: Some(stage_execution_id.to_string()),
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::test_execution(Some(stage_execution_id))
         },
     )
     .await
@@ -1626,3 +1559,6 @@ async fn p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_pr
             .unwrap();
     assert_eq!(phase, "failed_closed");
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

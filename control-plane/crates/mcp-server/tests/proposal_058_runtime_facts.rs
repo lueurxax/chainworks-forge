@@ -339,9 +339,7 @@ async fn p058_sec004_non_operator_summary_excludes_dominant_pause_reason() {
             id: idea_id,
             title: "sec004 test".into(),
             body: "authz".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -350,14 +348,9 @@ async fn p058_sec004_non_operator_summary_excludes_dominant_pause_reason() {
         &pool,
         &domain::run::Run {
             id: run_id,
-            idea_id,
-            status: domain::run::RunStatus::Running,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
             workspace_root: "/tmp".into(),
             artifact_root: "/tmp".into(),
-            started_at: Utc::now(),
-            ..test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await
@@ -367,7 +360,6 @@ async fn p058_sec004_non_operator_summary_excludes_dominant_pause_reason() {
     // Insert a paused ledger so there IS a pause reason that could be leaked.
     let ledger = EscalationLedger {
         id: "ledger-sec004-authz".into(),
-        run_id,
         stage_id: "state_3".into(),
         agent_id: "code_writer".into(),
         policy_id: "policy-sec004".into(),
@@ -378,7 +370,7 @@ async fn p058_sec004_non_operator_summary_excludes_dominant_pause_reason() {
         pause_reason_raw: Some("escalation_chain_exhausted".into()),
         created_at: now,
         updated_at: now,
-        ..test_records::escalation_ledger()
+        ..crate::test_records::test_escalation_ledger(run_id)
     };
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
@@ -424,9 +416,7 @@ async fn p058_sec001_run_resource_agent_cannot_see_snapshot_fields() {
             id: idea_id,
             title: "sec001 run-resource test".into(),
             body: "escalation policy leak prevention".into(),
-            status: domain::idea::IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -436,13 +426,9 @@ async fn p058_sec001_run_resource_agent_cannot_see_snapshot_fields() {
         &pool,
         &domain::run::Run {
             id: run_id,
-            idea_id,
-            status: domain::run::RunStatus::Running,
             workflow_id: "wf-snap".into(),
             workflow_title: "Snapshot Run".into(),
-            workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
             current_state: Some("state_1".into()),
             workflow_yaml_path: Some("/workspace/workflows/main.yaml".into()),
             agent_catalog_yaml_path: Some("/workspace/agents/agents.yaml".into()),
@@ -459,7 +445,7 @@ async fn p058_sec001_run_resource_agent_cannot_see_snapshot_fields() {
             ),
             drift_details_json: Some(r#"{"policy_hash_mismatch":true}"#.into()),
             chainworks_meta_root: Some("/Users/user/Documents/Chainworks Forge/.chainworks".into()),
-            ..test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await

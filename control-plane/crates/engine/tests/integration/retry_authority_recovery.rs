@@ -141,17 +141,13 @@ async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
     )
     .unwrap();
     let artifact = Artifact {
-        id: ArtifactId::new(),
-        run_id,
         stage_id: "state_10_implementation_refined".into(),
         agent_id: "code_writer".into(),
         name: "implementation_self_assessment".into(),
         contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
-        format: ArtifactFormat::Json,
         file_path: raw_path.to_string_lossy().into_owned(),
         provider: "test".into(),
-        created_at: Utc::now(),
-        ..crate::test_records::artifact()
+        ..crate::test_records::test_artifact(run_id)
     };
     artifacts::insert(&pool, &artifact).await.unwrap();
     let summary = parse_implementation_self_assessment_v2(

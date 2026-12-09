@@ -142,16 +142,12 @@ fn proposal_017_record_contracts_serialize_with_required_fields() {
     let now = Utc::now();
     let candidate = CandidateTransitionEvaluation {
         transition_id: "proposal_review_failed_refine".to_string(),
-        from_state_id: "state_4_proposal_reviewed".to_string(),
-        to_state_id: "state_5_proposal_refined".to_string(),
         condition_expression_id: Some("proposal_review_summary.pass_false".to_string()),
         result: CandidateTransitionResult::Matched,
         required_artifacts: vec!["proposal_review_summary".to_string()],
-        missing_artifacts: vec![],
-        missing_fields: vec![],
         source_artifact_ids: vec!["proposal_review_summary:latest".to_string()],
         source_agent_execution_id: Some("agent-exec-review-aggregate".to_string()),
-        sanitized_diagnostic: None,
+        ..crate::test_records::test_transition_evaluation()
     };
     let conflict = WorkflowConflictRecord {
         conflict_id: "conflict-1".to_string(),
@@ -321,16 +317,10 @@ fn proposal_017_conflict_reason_classification_matches_candidate_results() {
     let candidate =
         |transition_id: &str, result: CandidateTransitionResult| CandidateTransitionEvaluation {
             transition_id: transition_id.to_string(),
-            from_state_id: "state_4_proposal_reviewed".to_string(),
-            to_state_id: "state_5_proposal_refined".to_string(),
             condition_expression_id: Some(format!("{transition_id}.condition")),
             result,
             required_artifacts: vec!["proposal_review_summary".to_string()],
-            missing_artifacts: vec![],
-            missing_fields: vec![],
-            source_artifact_ids: vec![],
-            source_agent_execution_id: None,
-            sanitized_diagnostic: None,
+            ..crate::test_records::test_transition_evaluation()
         };
 
     assert_eq!(
@@ -394,16 +384,12 @@ fn proposal_017_conflict_reason_classification_matches_candidate_results() {
 fn proposal_017_conflict_hashes_are_stable_and_fingerprint_sorts_advisory_refs() {
     let candidates = vec![CandidateTransitionEvaluation {
         transition_id: "failed_review_refine".to_string(),
-        from_state_id: "state_4_proposal_reviewed".to_string(),
-        to_state_id: "state_5_proposal_refined".to_string(),
         condition_expression_id: Some("proposal_review_summary.pass_false".to_string()),
         result: CandidateTransitionResult::MissingInput,
         required_artifacts: vec!["proposal_review_summary".to_string()],
         missing_artifacts: vec!["proposal_review_summary".to_string()],
-        missing_fields: vec![],
-        source_artifact_ids: vec![],
-        source_agent_execution_id: None,
         sanitized_diagnostic: Some("Declared artifact proposal_review_summary is absent".into()),
+        ..crate::test_records::test_transition_evaluation()
     }];
     let first_hash = candidate_transition_hash(&candidates);
     let second_hash = candidate_transition_hash(&candidates);
@@ -524,3 +510,6 @@ fn proposal_017_phase0_fixture_inventory_names_required_groups() {
         }));
     }
 }
+
+#[path = "../test-support/records.rs"]
+mod test_records;

@@ -448,13 +448,12 @@ async fn test_retry_stage_supersedes_workflow_conflict_cursor() {
         from_state_id: current_state_id.into(),
         to_state_id: "next_stage".into(),
         condition_expression_id: Some("required_artifact_present".into()),
-        result: CandidateTransitionResult::NotMatched,
         required_artifacts: vec!["audit_report_v1".into()],
         missing_artifacts: vec!["audit_report_v1".into()],
         missing_fields: Vec::new(),
         source_artifact_ids: Vec::new(),
-        source_agent_execution_id: None,
         sanitized_diagnostic: Some("required artifact missing".into()),
+        ..crate::test_records::test_transition_evaluation()
     };
     let conflict = make_workflow_conflict(
         run_id,
@@ -544,7 +543,6 @@ async fn test_retry_stage_with_agent_execution_id_schedules_single_invoke_attemp
         &pool,
         &domain::escalation::EscalationLedger {
             id: "ledger-targeted-retry".into(),
-            run_id,
             stage_id: "review".into(),
             stage_execution_id: Some(old_stage_exec_id.to_string()),
             agent_id: "lead_orchestrator".into(),
@@ -557,7 +555,7 @@ async fn test_retry_stage_with_agent_execution_id_schedules_single_invoke_attemp
             trigger_raw: Some("stale_no_output".into()),
             created_at: now,
             updated_at: now,
-            ..crate::test_records::escalation_ledger()
+            ..crate::test_records::test_escalation_ledger(run_id)
         },
     )
     .await

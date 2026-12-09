@@ -321,10 +321,10 @@ mod tests {
         AgentExecution, AgentExecutionRuntimeFacts, AgentOutputSettlement, AgentStatus,
     };
     use domain::escalation::{EscalationExecutionMetadata, EscalationLedger};
-    use domain::idea::{Idea, IdeaStatus};
+    use domain::idea::Idea;
     use domain::ids::{IdeaId, RunId, StageExecutionId};
-    use domain::run::{Run, RunStatus};
-    use domain::stage::{StageExecution, StageStatus};
+    use domain::run::Run;
+    use domain::stage::StageExecution;
     use sha2::{Digest, Sha256};
     use std::sync::Arc;
     use workflow::plan::EscalationTierSnapshot;
@@ -508,9 +508,8 @@ mod tests {
                 id: idea_id,
                 title: "P058 durable tier advancement".into(),
                 body: "runtime scheduler proof".into(),
-                status: IdeaStatus::Active,
                 created_at: now,
-                ..crate::test_records::idea()
+                ..crate::test_records::test_idea()
             },
         )
         .await
@@ -570,8 +569,6 @@ mod tests {
             &pool,
             &Run {
                 id: run_id,
-                idea_id,
-                status: RunStatus::Running,
                 workflow_id: "p058_scheduler_proof".into(),
                 workflow_title: "P058 scheduler proof".into(),
                 workspace_root: "/tmp".into(),
@@ -588,7 +585,7 @@ mod tests {
                 )),
                 workflow_snapshot_json: Some(workflow_json.into()),
                 catalog_snapshot_json: Some(catalog_json.into()),
-                ..crate::test_records::run()
+                ..crate::test_records::test_run(idea_id)
             },
         )
         .await
@@ -598,14 +595,10 @@ mod tests {
             &pool,
             &StageExecution {
                 id: stage_execution_id,
-                run_id,
                 stage_id: "impl_state".into(),
                 label: "Implementation".into(),
-                status: StageStatus::Running,
-                iteration: 1,
-                attempt_number: 1,
                 started_at: now,
-                ..crate::test_records::stage_execution()
+                ..crate::test_records::test_stage(run_id)
             },
         )
         .await
@@ -615,10 +608,7 @@ mod tests {
             &pool,
             &AgentExecution {
                 id: agent_execution_id,
-                stage_execution_id: Some(stage_execution_id),
                 agent_id: "impl_agent".into(),
-                provider: "claude".into(),
-                model: Some("sonnet".into()),
                 status: AgentStatus::Failed,
                 started_at: now,
                 completed_at: Some(now),
@@ -629,7 +619,7 @@ mod tests {
                 escalation_tier_kind_raw: Some("same_backend_retry".into()),
                 escalation_digest_version: Some("escalation_blocker_digest_v1".into()),
                 escalation_ledger_id: Some("ledger-runtime-advance".into()),
-                ..crate::test_records::agent_execution()
+                ..crate::test_records::test_execution(Some(stage_execution_id))
             },
         )
         .await
@@ -639,7 +629,6 @@ mod tests {
             &pool,
             &EscalationLedger {
                 id: "ledger-runtime-advance".into(),
-                run_id,
                 stage_id: "impl_state".into(),
                 agent_id: "impl_agent".into(),
                 policy_id: "impl_escalation".into(),
@@ -647,10 +636,9 @@ mod tests {
                 status_raw: "active".into(),
                 current_tier_id: Some("retry_tier".into()),
                 current_tier_kind_raw: Some("same_backend_retry".into()),
-                chain_attempt_index: 0,
                 created_at: now,
                 updated_at: now,
-                ..crate::test_records::escalation_ledger()
+                ..crate::test_records::test_escalation_ledger(run_id)
             },
         )
         .await
@@ -659,18 +647,11 @@ mod tests {
             &pool,
             &EscalationExecutionMetadata {
                 agent_execution_id,
-                escalation_ledger_id: "ledger-runtime-advance".into(),
                 tier_id: "retry_tier".into(),
-                tier_kind_raw: "same_backend_retry".into(),
-                tier_attempt_index: 0,
                 trigger_raw: None,
-                digest_version: Some("escalation_blocker_digest_v1".into()),
-                capacity_probe_counter: 0,
                 created_at: now,
                 updated_at: now,
-                would_select_tier_id: None,
-                would_select_trigger_raw: None,
-                would_select_decision_json: None,
+                ..crate::test_records::test_escalation_metadata()
             },
         )
         .await

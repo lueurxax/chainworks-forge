@@ -823,3 +823,7 @@ pub enum DiscoveredArtifactSourceKind {
 #[cfg(test)]
 #[path = "../test-support/request.rs"]
 mod test_requests;
+
+#[cfg(test)]
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

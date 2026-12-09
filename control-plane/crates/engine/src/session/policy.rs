@@ -823,9 +823,9 @@ mod tests {
         AgentExecution, AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement,
         AgentStatus,
     };
-    use domain::idea::{Idea, IdeaStatus};
+    use domain::idea::Idea;
     use domain::ids::{AgentExecutionId, IdeaId, RunId};
-    use domain::run::{Run, RunStatus};
+    use domain::run::Run;
     use domain::session::{
         SessionEventType, SessionGeneration, SessionGenerationStatus, SessionLineage,
         SessionReuseDisposition,
@@ -854,10 +854,7 @@ mod tests {
             &Idea {
                 id: idea_id,
                 title: "Policy idea".into(),
-                body: "body".into(),
-                status: IdeaStatus::Active,
-                created_at: Utc::now(),
-                ..crate::test_records::idea()
+                ..crate::test_records::test_idea()
             },
         )
         .await
@@ -868,14 +865,7 @@ mod tests {
                 id: "00000000-0000-0000-0000-000000000001"
                     .parse::<RunId>()
                     .unwrap(),
-                idea_id,
-                status: RunStatus::Running,
-                workflow_id: "wf".into(),
-                workflow_title: "Workflow".into(),
-                workspace_root: "/tmp/ws".into(),
-                artifact_root: "/tmp/artifacts".into(),
-                started_at: Utc::now(),
-                ..crate::test_records::run()
+                ..crate::test_records::test_run(idea_id)
             },
         )
         .await
@@ -889,14 +879,12 @@ mod tests {
     ) -> SessionLineage {
         SessionLineage {
             id: id.into(),
-            run_id: "00000000-0000-0000-0000-000000000001".into(),
             agent_id: "proposal_writer".into(),
-            lineage_id: "proposal-loop".into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
             session_family_id: Some("proposal-loop".into()),
             active_generation_id: active_generation.map(str::to_owned),
             created_at: now,
             closed_at: None,
+            ..crate::test_records::test_lineage("00000000-0000-0000-0000-000000000001".into())
         }
     }
 
@@ -916,10 +904,9 @@ mod tests {
             workspace_mode: "read_only".into(),
             runtime_provider: "claude".into(),
             runtime_model: "sonnet".into(),
-            status: SessionGenerationStatus::Active,
             turn_count: 1,
             created_at: now,
-            ..crate::test_records::session_generation()
+            ..crate::test_records::test_generation()
         }
     }
 

@@ -1393,17 +1393,12 @@ mod tests {
     fn expected_output(name: &str) -> domain::discovery::ExpectedOutputSpec {
         domain::discovery::ExpectedOutputSpec {
             output_name: name.into(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: format!("/tmp/{name}.json"),
-            companion_of: None,
             display_label: name.into(),
             contract_id: Some(format!("{name}_v1")),
-            required: true,
-            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
             max_bytes: 128 * 1024,
             aggregate_acceptance_cap_bytes: 256 * 1024,
-            authorized_roots: Vec::new(),
-            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         }
     }
 
@@ -1508,17 +1503,12 @@ mod tests {
             prompt: "audit".into(),
             expected_outputs: vec![domain::discovery::ExpectedOutputSpec {
                 output_name: "audit_report".into(),
-                output_role: domain::discovery::ExpectedOutputRole::Machine,
                 target_path: output_path_string.clone(),
-                companion_of: None,
                 display_label: "Audit report".into(),
                 contract_id: Some("audit_report_v1".into()),
-                required: true,
-                reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
                 max_bytes: 128 * 1024,
                 aggregate_acceptance_cap_bytes: 256 * 1024,
-                authorized_roots: Vec::new(),
-                source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+                ..crate::test_records::test_expected_output()
             }],
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
             owner_kind: "stage_execution".to_string(),

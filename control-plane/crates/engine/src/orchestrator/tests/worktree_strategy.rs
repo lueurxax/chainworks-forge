@@ -48,24 +48,10 @@ impl Fixture {
         ideas::insert(&pool, &idea).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
         let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id: run.id,
             stage_id: run.current_state.clone().unwrap(),
             label: "Implementation reviewed".into(),
-            status: StageStatus::Running,
-            iteration: 1,
             attempt_number: 2,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::test_stage(run.id)
         };
         stages::insert(&pool, &stage).await.unwrap();
         let orchestrator = Orchestrator::new(
@@ -341,9 +327,7 @@ async fn worktree_strategy_v1_advance_after_preflight_failure_schedules_p058_ret
         &f.pool,
         &domain::escalation::EscalationLedger {
             id: "worktree-strategy-ledger".into(),
-            run_id: f.run.id,
             stage_id: f.stage.stage_id.clone(),
-            stage_execution_id: None,
             agent_id: "security_checker".into(),
             policy_id: policy.policy_id.clone(),
             policy_hash: policy.policy_hash.clone(),
@@ -352,11 +336,9 @@ async fn worktree_strategy_v1_advance_after_preflight_failure_schedules_p058_ret
             current_tier_kind_raw: Some(next.kind.clone()),
             chain_attempt_index: 1,
             trigger_raw: Some("contract_output_failure".into()),
-            pause_reason_raw: None,
-            operator_action_hint: None,
-            runbook_anchor: None,
             created_at: now,
             updated_at: now,
+            ..crate::test_records::test_escalation_ledger(f.run.id)
         },
     )
     .await
@@ -368,15 +350,10 @@ async fn worktree_strategy_v1_advance_after_preflight_failure_schedules_p058_ret
             escalation_ledger_id: "worktree-strategy-ledger".into(),
             tier_id: primary.tier_id.clone(),
             tier_kind_raw: primary.kind.clone(),
-            tier_attempt_index: 0,
-            trigger_raw: Some("contract_output_failure".into()),
             digest_version: None,
-            capacity_probe_counter: 0,
             created_at: now,
             updated_at: now,
-            would_select_tier_id: None,
-            would_select_trigger_raw: None,
-            would_select_decision_json: None,
+            ..crate::test_records::test_escalation_metadata()
         },
     )
     .await

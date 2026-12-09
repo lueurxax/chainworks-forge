@@ -14,3 +14,7 @@ pub mod xcode_shim_socket;
 // P042: the lifecycle reporter lives in `engine` so graphql-server can
 // share it. Re-export for callers that were already importing from daemon.
 pub use engine::lifecycle_reporter;
+
+#[cfg(test)]
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

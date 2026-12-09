@@ -5,11 +5,11 @@ use auth::{Principal, PrincipalClass};
 use chrono::Utc;
 use db::pool::create_pool;
 use db::repos::{ideas, runs, side_effects, stages};
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{IdeaId, RunId, StageExecutionId};
-use domain::run::{Run, RunStatus};
+use domain::run::Run;
 use domain::side_effect::{EffectKind, SideEffect, SideEffectId, SideEffectStatus};
-use domain::stage::{StageExecution, StageStatus};
+use domain::stage::StageExecution;
 use domain::CapabilityToolId;
 use mcp_server::{request_context, tools};
 use std::sync::Arc;
@@ -18,29 +18,20 @@ use tempfile::TempDir;
 fn make_run(run_id: RunId, idea_id: IdeaId, artifact_root: &str) -> Run {
     Run {
         id: run_id,
-        idea_id,
-        status: RunStatus::Running,
         workflow_id: "proposal-078".into(),
         workflow_title: "P078".into(),
-        workspace_root: "/tmp/ws".into(),
         artifact_root: artifact_root.into(),
-        started_at: Utc::now(),
         current_state: Some("state_1".into()),
-        ..test_records::run()
+        ..crate::test_records::test_run(idea_id)
     }
 }
 
 fn make_stage(stage_execution_id: StageExecutionId, run_id: RunId) -> StageExecution {
     StageExecution {
         id: stage_execution_id,
-        run_id,
         stage_id: "state_1".into(),
         label: "State 1".into(),
-        status: StageStatus::Running,
-        iteration: 1,
-        attempt_number: 1,
-        started_at: Utc::now(),
-        ..test_records::stage_execution()
+        ..crate::test_records::test_stage(run_id)
     }
 }
 
@@ -66,9 +57,7 @@ async fn seed_effect(
             id: idea_id,
             title: "P078 idea".into(),
             body: "Body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await

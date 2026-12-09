@@ -3,6 +3,8 @@
 //! Use a struct update to supply the test's identities, timestamps, statuses,
 //! and other relevant values. These bases perform no I/O and use no clock or
 //! random identifier generation.
+//! The `test_*` scenario constructors instead own ordinary fresh IDs/clocks.
+//! Fixed values and clock relationships remain explicit at callers.
 
 // Each integration target imports this module independently and uses a subset.
 #![allow(dead_code)]
@@ -290,5 +292,267 @@ pub(crate) fn artifact_generation() -> ActiveArtifactGenerationInput {
         output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
         partial: false,
         warnings: Vec::new(),
+    }
+}
+
+// boundary-no-op: Test-only setup preserves case inputs/assertions; APIs are unchanged.
+// Scenario records own ordinary fresh identities and clocks. Explicit case values remain at callers.
+
+pub(crate) fn test_run(idea_id: domain::ids::IdeaId) -> domain::run::Run {
+    domain::run::Run {
+        id: domain::ids::RunId::new(),
+        idea_id: idea_id,
+        status: domain::run::RunStatus::Running,
+        workflow_id: "wf".into(),
+        workflow_title: "Workflow".into(),
+        workspace_root: "/tmp/ws".into(),
+        artifact_root: "/tmp/artifacts".into(),
+        started_at: chrono::Utc::now(),
+        ..run()
+    }
+}
+
+pub(crate) fn test_stage(run_id: domain::ids::RunId) -> domain::stage::StageExecution {
+    domain::stage::StageExecution {
+        id: domain::ids::StageExecutionId::new(),
+        run_id: run_id,
+        status: domain::stage::StageStatus::Running,
+        iteration: 1,
+        attempt_number: 1,
+        started_at: chrono::Utc::now(),
+        ..stage_execution()
+    }
+}
+
+pub(crate) fn test_artifact(run_id: domain::ids::RunId) -> domain::artifact::Artifact {
+    domain::artifact::Artifact {
+        id: domain::ids::ArtifactId::new(),
+        run_id: run_id,
+        created_at: chrono::Utc::now(),
+        ..artifact()
+    }
+}
+
+pub(crate) fn test_execution(
+    stage_execution_id: Option<domain::ids::StageExecutionId>,
+) -> domain::agent::AgentExecution {
+    domain::agent::AgentExecution {
+        id: domain::ids::AgentExecutionId::new(),
+        stage_execution_id: stage_execution_id,
+        agent_id: "code_writer".into(),
+        provider: "claude".into(),
+        model: Some("sonnet".into()),
+        started_at: chrono::Utc::now(),
+        ..agent_execution()
+    }
+}
+
+pub(crate) fn test_idea() -> domain::idea::Idea {
+    domain::idea::Idea {
+        id: domain::ids::IdeaId::new(),
+        body: "body".into(),
+        status: domain::idea::IdeaStatus::Active,
+        created_at: chrono::Utc::now(),
+        ..idea()
+    }
+}
+
+pub(crate) fn test_generation() -> domain::session::SessionGeneration {
+    domain::session::SessionGeneration {
+        created_at: chrono::Utc::now(),
+        ..session_generation()
+    }
+}
+
+pub(crate) fn test_escalation_ledger(
+    run_id: domain::ids::RunId,
+) -> domain::escalation::EscalationLedger {
+    domain::escalation::EscalationLedger {
+        run_id: run_id,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        ..escalation_ledger()
+    }
+}
+
+pub(crate) fn test_approval(run_id: domain::ids::RunId) -> domain::approval::Approval {
+    domain::approval::Approval {
+        id: domain::ids::ApprovalId::new(),
+        run_id: run_id,
+        stage_id: "stage_1".into(),
+        decision: domain::approval::ApprovalDecision::Pending,
+        requested_at: chrono::Utc::now(),
+        decided_at: None,
+        comment: None,
+        expires_at: None,
+    }
+}
+
+pub(crate) fn test_completion_receipt(
+    run_id: domain::ids::RunId,
+) -> domain::code_writer_completion::CodeWriterCompletionReceiptRecord {
+    domain::code_writer_completion::CodeWriterCompletionReceiptRecord {
+        id: "p088-receipt".into(),
+        run_id: run_id,
+        stage_execution_id: domain::ids::StageExecutionId::new(),
+        agent_execution_id: domain::ids::AgentExecutionId::new(),
+        session_generation_id: Some("generation-1".into()),
+        original_runtime_receipt_id: Some("rr-original".into()),
+        completion_repair_runtime_receipt_id: None,
+        provider: "claude".into(),
+        model: Some("sonnet".into()),
+        completion_mode: Some("code_writer_completion_repair_turn".into()),
+        published_at: None,
+        activation_source: "declared_output_settlement_failed".into(),
+        ingestion_boundary_failure: Some("none".into()),
+        work_change_kind: Some("current_attempt_diff".into()),
+        pre_prompt_worktree_fingerprint_path: None,
+        post_prompt_worktree_fingerprint_path: None,
+        pre_prompt_worktree_fingerprint_sha256: None,
+        post_prompt_worktree_fingerprint_sha256: None,
+        current_attempt_changed_path_count: 1,
+        preexisting_dirty_path_count: 0,
+        completion_status: "missing_required_outputs".into(),
+        failure_class: None,
+        provider_runtime_family: Some("claude_acp".into()),
+        completion_boundary_subtype: Some("none".into()),
+        final_payload_status: Some("present".into()),
+        progress_before_handoff: Some("none".into()),
+        runtime_preflight_phase: Some("ready".into()),
+        runtime_tool_path_preflight_json: None,
+        final_completion_payload_capture_json: None,
+        engine_failure_envelope_json: None,
+        repair_failure_envelope_json: None,
+        repair_materialization_summary_json: None,
+        repair_materialization_mode: Some("legacy_all_or_nothing".into()),
+        strict_final_payload_enabled: false,
+        staged_repair_settlement_enabled: false,
+        terminal_response_status: Some("completed".into()),
+        completion_turn_attempted: true,
+        completion_turn_result: Some("not_attempted".into()),
+        completion_text_capture_count: 1,
+        completion_text_absence_count: 0,
+        completion_repair_text_status: Some("captured".into()),
+        completion_repair_raw_text_artifact_path: None,
+        completion_repair_redacted_text_artifact_path: None,
+        completion_repair_text_absence_reason: None,
+        fresh_required_output_count: 1,
+        stale_required_output_count: 0,
+        missing_required_output_count: 1,
+        control_plane_output_count: 0,
+        completion_repair_turn_count: 1,
+        generic_repair_turn_count: 0,
+        missing_outputs: vec![],
+        stale_outputs: Vec::new(),
+        transcript_status: Some("unavailable".into()),
+        transcript_absence_reason: Some("provider_did_not_supply".into()),
+        receipt_artifact_path: None,
+        failed_stage_evidence_path: None,
+        created_at: chrono::Utc::now(),
+    }
+}
+
+pub(crate) fn test_transition_evaluation(
+) -> domain::workflow_conflict::CandidateTransitionEvaluation {
+    domain::workflow_conflict::CandidateTransitionEvaluation {
+        transition_id: "review_to_refine".into(),
+        from_state_id: "state_4_proposal_reviewed".into(),
+        to_state_id: "state_5_proposal_refined".into(),
+        condition_expression_id: Some("implementation_self_assessment_needs_code_fixes".into()),
+        result: domain::workflow_conflict::CandidateTransitionResult::NotMatched,
+        required_artifacts: Vec::new(),
+        missing_artifacts: vec![],
+        missing_fields: vec![],
+        source_artifact_ids: vec![],
+        source_agent_execution_id: None,
+        sanitized_diagnostic: None,
+    }
+}
+
+pub(crate) fn test_lineage(run_id: String) -> domain::session::SessionLineage {
+    domain::session::SessionLineage {
+        id: "session-lineage-1".into(),
+        run_id: run_id,
+        agent_id: "code_writer".into(),
+        lineage_id: "proposal-loop".into(),
+        session_reuse_scope: "same_agent_family_within_run".into(),
+        session_family_id: None,
+        active_generation_id: None,
+        created_at: chrono::Utc::now(),
+        closed_at: None,
+    }
+}
+
+pub(crate) fn test_expected_output() -> domain::discovery::ExpectedOutputSpec {
+    domain::discovery::ExpectedOutputSpec {
+        output_name: "proposal_review".to_string(),
+        output_role: domain::discovery::ExpectedOutputRole::Machine,
+        target_path: "/tmp/run/implementation/tests-result.json".to_string(),
+        companion_of: None,
+        display_label: "Proposal review".to_string(),
+        contract_id: None,
+        required: true,
+        reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
+        max_bytes: 10 * 1024 * 1024,
+        aggregate_acceptance_cap_bytes: 64 * 1024 * 1024,
+        authorized_roots: Vec::new(),
+        source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+    }
+}
+
+pub(crate) fn test_discovery_decision() -> domain::discovery::OutputDiscoveryDecision {
+    domain::discovery::OutputDiscoveryDecision {
+        output_name: "proposal_review".into(),
+        output_role: domain::discovery::ExpectedOutputRole::Machine,
+        target_path: "implementation/self-assessment.json".into(),
+        companion_of: None,
+        status: domain::discovery::OutputDiscoveryStatus::Accepted,
+        reason: domain::discovery::OutputDiscoveryReason::StaleExpectedOutput,
+        provenance: None,
+        canonical_path: None,
+        root_class: None,
+        baseline_status: None,
+        size_bytes: None,
+        content_digest: None,
+        max_bytes_applied: None,
+        aggregate_bytes_after_acceptance: None,
+        accepted_payload_ref: None,
+        accepted_bytes_sha256: None,
+        generated_by: None,
+        diagnostics: std::collections::BTreeMap::new(),
+        decision_at: chrono::Utc::now(),
+    }
+}
+
+pub(crate) fn test_escalation_metadata() -> domain::escalation::EscalationExecutionMetadata {
+    domain::escalation::EscalationExecutionMetadata {
+        agent_execution_id: domain::ids::AgentExecutionId::new(),
+        escalation_ledger_id: "ledger-runtime-advance".into(),
+        tier_id: "primary_retry".into(),
+        tier_kind_raw: "same_backend_retry".into(),
+        tier_attempt_index: 0,
+        trigger_raw: Some("contract_output_failure".into()),
+        digest_version: Some("escalation_blocker_digest_v1".into()),
+        capacity_probe_counter: 0,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        would_select_tier_id: None,
+        would_select_trigger_raw: None,
+        would_select_decision_json: None,
+    }
+}
+
+pub(crate) fn test_escalation_event() -> domain::escalation::EscalationEvent {
+    domain::escalation::EscalationEvent {
+        id: "event-p058-graphql-live-fields".into(),
+        escalation_ledger_id: "ledger-p058-late-frame".into(),
+        event_kind_raw: "escalation.tier_selected".to_string(),
+        tier_id: Some("primary_retry".to_string()),
+        tier_kind_raw: Some("same_backend_retry".to_string()),
+        trigger_raw: Some("contract_output_failure".to_string()),
+        pause_reason_raw: None,
+        payload_json: None,
+        redaction_version: Some("redaction_v1".to_string()),
+        created_at: chrono::Utc::now(),
     }
 }

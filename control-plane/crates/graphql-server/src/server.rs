@@ -511,9 +511,9 @@ mod tests {
     use axum::http::{Request, StatusCode};
 
     use db::repos::{approvals, ideas, runs, stages};
-    use domain::approval::{Approval, ApprovalDecision};
-    use domain::idea::{Idea, IdeaStatus};
-    use domain::ids::{ApprovalId, IdeaId, RunId, StageExecutionId};
+    use domain::approval::Approval;
+    use domain::idea::Idea;
+    use domain::ids::{ApprovalId, IdeaId, RunId};
     use domain::lifecycle::{DaemonLifecycleState, DegradedKind};
     use domain::run::{Run, RunStatus};
     use domain::stage::{StageExecution, StageStatus};
@@ -1135,52 +1135,34 @@ mod tests {
         Idea {
             id,
             title: "GraphQL route idea".into(),
-            body: "body".into(),
-            status: IdeaStatus::Active,
-            created_at: chrono::Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         }
     }
 
     fn make_run(id: RunId, idea_id: IdeaId) -> Run {
         Run {
             id,
-            idea_id,
             status: RunStatus::Ready,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
-            workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
-            started_at: chrono::Utc::now(),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         }
     }
 
     fn make_manual_gate_stage(run_id: RunId, stage_id: &str) -> StageExecution {
         StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: stage_id.to_string(),
             label: stage_id.to_string(),
             status: StageStatus::WaitingApproval,
             iteration: 0,
-            attempt_number: 1,
-            started_at: chrono::Utc::now(),
             stage_type: Some("manual_gate".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         }
     }
 
     fn make_approval(run_id: RunId, stage_id: &str) -> Approval {
         Approval {
-            id: ApprovalId::new(),
-            run_id,
             stage_id: stage_id.to_string(),
-            decision: ApprovalDecision::Pending,
-            requested_at: chrono::Utc::now(),
-            decided_at: None,
-            comment: None,
-            expires_at: None,
+            ..crate::test_records::test_approval(run_id)
         }
     }
 

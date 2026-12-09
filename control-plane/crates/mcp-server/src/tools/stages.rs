@@ -481,14 +481,13 @@ mod tests {
     use chrono::Utc;
     use db::pool::create_pool;
     use db::repos::{ideas, runs, stages, workflow_conflicts};
-    use domain::idea::{Idea, IdeaStatus};
+    use domain::idea::Idea;
     use domain::ids::{IdeaId, StageExecutionId};
     use domain::run::{Run, RunStatus};
     use domain::stage::{StageExecution, StageStatus};
     use domain::workflow_conflict::{
         candidate_transition_hash, workflow_conflict_fingerprint, CandidateTransitionEvaluation,
-        CandidateTransitionResult, WorkflowConflictReason, WorkflowConflictRecord,
-        WorkflowConflictStatus,
+        WorkflowConflictReason, WorkflowConflictRecord, WorkflowConflictStatus,
     };
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
@@ -575,25 +574,19 @@ mod tests {
             &Idea {
                 id: idea_id,
                 title: "Test idea".into(),
-                body: "body".into(),
-                status: IdeaStatus::Active,
-                created_at: Utc::now(),
-                ..crate::test_records::idea()
+                ..crate::test_records::test_idea()
             },
         )
         .await
         .unwrap();
         let run = Run {
             id: run_id,
-            idea_id,
             status: RunStatus::Blocked,
             workflow_id: "wf-test".into(),
             workflow_title: "Test Workflow".into(),
-            workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
             current_state: Some(state_id.into()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         };
         runs::insert(&pool, &run).await.unwrap();
 
@@ -602,15 +595,13 @@ mod tests {
             &pool,
             &StageExecution {
                 id: completed_stage_id,
-                run_id,
                 stage_id: state_id.into(),
                 label: "Implementation Continued".into(),
                 status: StageStatus::Completed,
                 iteration: 50,
-                attempt_number: 1,
                 started_at: Utc::now(),
                 completed_at: Some(Utc::now()),
-                ..crate::test_records::stage_execution()
+                ..crate::test_records::test_stage(run_id)
             },
         )
         .await
@@ -620,16 +611,14 @@ mod tests {
             transition_id: transition_id.into(),
             from_state_id: state_id.into(),
             to_state_id: state_id.into(),
-            condition_expression_id: Some("implementation_self_assessment_needs_code_fixes".into()),
-            result: CandidateTransitionResult::NotMatched,
             required_artifacts: vec!["implementation_self_assessment_v2".into()],
             missing_artifacts: Vec::new(),
             missing_fields: Vec::new(),
             source_artifact_ids: vec!["implementation_self_assessment_v2".into()],
-            source_agent_execution_id: None,
             sanitized_diagnostic: Some(
                 "Loop budget exhausted for implementation_progress_count: 50/50 iterations".into(),
             ),
+            ..crate::test_records::test_transition_evaluation()
         }];
         let reason = WorkflowConflictReason::NoDeclarativeTransitionMatched;
         let candidate_hash = candidate_transition_hash(&candidates);

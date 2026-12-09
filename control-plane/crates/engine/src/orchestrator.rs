@@ -9462,7 +9462,7 @@ mod tests {
     use domain::agent::{
         AgentExecution, AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement,
     };
-    use domain::idea::{Idea, IdeaStatus};
+    use domain::idea::Idea;
     use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
     use domain::routing::{
         AgentSelectionPlanV1, InputSnapshotHashes, ReviewRoutingMode, ScoreTerms, SelectedAgent,
@@ -9529,10 +9529,6 @@ mod tests {
         let now = Utc::now();
         let execution = AgentExecution {
             id: execution_id,
-            stage_execution_id: Some(stage_execution_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
             status: AgentStatus::Completed,
             started_at: now - Duration::minutes(10),
             completed_at: Some(now),
@@ -9543,7 +9539,7 @@ mod tests {
             session_reuse_scope: Some("same_agent_family_within_run".into()),
             session_family_id: Some("family-1".into()),
             session_reuse_disposition: Some("reused".into()),
-            ..crate::test_records::agent_execution()
+            ..crate::test_records::test_execution(Some(stage_execution_id))
         };
         let facts_by_execution = HashMap::new();
 
@@ -9589,15 +9585,9 @@ mod tests {
         .unwrap();
 
         let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "state_5_implementation_ready".into(),
             label: "Implementation ready".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         let mut plan = test_plan();
         plan.artifact_paths.insert(
@@ -9605,17 +9595,13 @@ mod tests {
             "${CHAINWORKS_META_ROOT:-.chainworks}/proposals/approved/proposal.json".into(),
         );
         let source_artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "state_4_proposal_reviewed".into(),
             agent_id: "proposal_writer".into(),
             name: "proposal_current".into(),
             contract_id: "proposal_current".into(),
-            format: ArtifactFormat::Json,
             file_path: source_rel,
             provider: "test".into(),
-            created_at: Utc::now(),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         };
 
         let snapshot = orchestrator
@@ -9657,15 +9643,9 @@ mod tests {
         .unwrap();
 
         let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "state_5_implementation_ready".into(),
             label: "Implementation ready".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         let mut plan = test_plan();
         plan.artifact_paths.insert(
@@ -9693,16 +9673,11 @@ mod tests {
     fn test_run(run_id: RunId) -> Run {
         Run {
             id: run_id,
-            idea_id: IdeaId::new(),
-            status: RunStatus::Running,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
             workspace_root: "/workspace".into(),
             artifact_root: "/artifact-root".into(),
-            started_at: Utc::now(),
             current_state: Some("review".into()),
             chainworks_meta_root: Some(format!(".chainworks/runs/{run_id}")),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(IdeaId::new())
         }
     }
 
@@ -9796,14 +9771,9 @@ mod tests {
 
         let approval_stage_execution_id = StageExecutionId::new();
         let approval = Approval {
-            id: ApprovalId::new(),
-            run_id,
             stage_id: "state_9_blocker_boundary_approval".into(),
             decision: ApprovalDecision::Requested,
-            requested_at: Utc::now(),
-            decided_at: None,
-            comment: None,
-            expires_at: None,
+            ..crate::test_records::test_approval(run_id)
         };
         orchestrator
             .link_p094_boundary_approval_request(&approval, approval_stage_execution_id)
@@ -9917,16 +9887,12 @@ mod tests {
         .await
         .unwrap();
         let mut refine_stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "state_10_implementation_refined".into(),
             label: "Implementation refined".into(),
             status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         stages::insert(&pool, &refine_stage).await.unwrap();
         refine_stage.id = StageExecutionId::new();
@@ -10018,10 +9984,7 @@ mod tests {
         Idea {
             id,
             title: "Test idea".into(),
-            body: "body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         }
     }
 
@@ -10046,15 +10009,12 @@ mod tests {
         let stage_id = StageExecutionId::new();
         let stage = StageExecution {
             id: stage_id,
-            run_id: run.id,
             stage_id: stage_name.into(),
             label: stage_label.into(),
             status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run.id)
         };
         stages::insert(pool, &stage).await.unwrap();
 
@@ -10706,15 +10666,9 @@ mod tests {
         ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
         let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "review".into(),
             label: "Review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         stages::insert(&pool, &stage).await.unwrap();
         let execution_id = AgentExecutionId::new();
@@ -11186,12 +11140,10 @@ mod tests {
         now: chrono::DateTime<Utc>,
     ) -> Run {
         let idea = domain::idea::Idea {
-            id: IdeaId::new(),
             title: title.into(),
             body: body.into(),
-            status: domain::idea::IdeaStatus::Active,
             created_at: now,
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         };
         db::repos::ideas::insert(pool, &idea).await.unwrap();
 
@@ -11208,19 +11160,15 @@ mod tests {
         now: chrono::DateTime<Utc>,
     ) -> StageExecution {
         let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "review".into(),
             label: "Review".into(),
             status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some(owner.into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         db::repos::stages::insert(pool, &stage).await.unwrap();
         stage
@@ -11346,15 +11294,10 @@ mod tests {
     fn p060_dynamic_materialization_epoch_changes_on_loop_reentry() {
         let run_id = RunId::new();
         let mut first_review = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "state_4_proposal_reviewed".into(),
             label: "Proposal reviewed".into(),
-            status: StageStatus::Running,
             iteration: 8,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         let first_epoch = dynamic_materialization_epoch(&first_review);
 
@@ -11371,19 +11314,13 @@ mod tests {
 
     fn running_stage_for_state(run_id: RunId, state: &CompiledState) -> StageExecution {
         StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: state.id.clone(),
             label: state.label.clone(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
             owner_agent: Some(state.owner.agent_id.clone()),
             provider: Some(state.owner.provider.clone()),
             model: state.owner.model.clone(),
             stage_type: state.state_type.clone(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         }
     }
 
@@ -11509,11 +11446,8 @@ mod tests {
         let stage = running_stage_for_state(run_id, state);
         let oversized = Idea {
             id: run.idea_id,
-            title: String::new(),
             body: "x".repeat(crate::agent_mission_context::MAX_IDEA_CONTEXT_BYTES + 1),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         };
         ideas::insert(&pool, &oversized).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
@@ -11817,15 +11751,9 @@ mod tests {
         let run_id = RunId::new();
         let run = test_run(run_id);
         let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "dynamic_review".into(),
             label: "Dynamic review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
@@ -12662,7 +12590,6 @@ mod tests {
         };
         let execution = AgentExecution {
             id: agent_execution_id,
-            stage_execution_id: Some(stage_execution_id),
             agent_id: "proposal_reviewer_macos".into(),
             provider: "claude_acp".into(),
             model: Some("opus".into()),
@@ -12674,7 +12601,7 @@ mod tests {
             session_generation_id: Some("generation-1".into()),
             invocation_owner_key: Some("owner-key".into()),
             session_reuse_scope: Some("none".into()),
-            ..crate::test_records::agent_execution()
+            ..crate::test_records::test_execution(Some(stage_execution_id))
         };
         let facts_by_execution = HashMap::new();
 
@@ -12863,9 +12790,7 @@ mod tests {
                 id: idea_id,
                 title: "Idea".into(),
                 body: "Body".into(),
-                status: domain::idea::IdeaStatus::Active,
-                created_at: Utc::now(),
-                ..crate::test_records::idea()
+                ..crate::test_records::test_idea()
             },
         )
         .await
@@ -12930,9 +12855,7 @@ mod tests {
                 id: run.idea_id,
                 title: "Fixture".into(),
                 body: "Fixture".into(),
-                status: domain::idea::IdeaStatus::Active,
-                created_at: Utc::now(),
-                ..crate::test_records::idea()
+                ..crate::test_records::test_idea()
             },
         )
         .await
@@ -12994,9 +12917,7 @@ mod tests {
                 id: idea_id,
                 title: "Idea".into(),
                 body: "Body".into(),
-                status: domain::idea::IdeaStatus::Active,
-                created_at: Utc::now(),
-                ..crate::test_records::idea()
+                ..crate::test_records::test_idea()
             },
         )
         .await
@@ -13110,12 +13031,10 @@ mod tests {
         let (pool, orchestrator) = orchestration_db().await;
         let now = Utc::now();
         let idea = domain::idea::Idea {
-            id: IdeaId::new(),
             title: "Stale failed stage".into(),
             body: "re-entry should ignore old failed stages if a newer stage from another state exists".into(),
-            status: domain::idea::IdeaStatus::Active,
             created_at: now,
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         };
         db::repos::ideas::insert(&pool, &idea).await.unwrap();
 
@@ -13180,19 +13099,15 @@ permission_profiles:
 
         // 1. Failed stage for state_9 (old)
         let failed_state_9 = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "state_9".into(),
             label: "Review".into(),
             status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
             started_at: now - chrono::Duration::minutes(10),
             completed_at: Some(now - chrono::Duration::minutes(9)),
             owner_agent: Some("reviewer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         db::repos::stages::insert(&pool, &failed_state_9)
             .await
@@ -13200,19 +13115,15 @@ permission_profiles:
 
         // 2. Successful stage for state_10 (more recent)
         let completed_state_10 = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "state_10".into(),
             label: "Refine".into(),
             status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
             started_at: now - chrono::Duration::minutes(5),
             completed_at: Some(now - chrono::Duration::minutes(4)),
             owner_agent: Some("refiner".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         db::repos::stages::insert(&pool, &completed_state_10)
             .await
@@ -13246,20 +13157,16 @@ permission_profiles:
         runs::insert(&pool, &run).await.unwrap();
 
         let skipped = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "refine".into(),
             label: "Refine".into(),
             status: StageStatus::Skipped,
-            iteration: 1,
-            attempt_number: 1,
             started_at: Utc::now() - Duration::seconds(2),
             completed_at: Some(Utc::now() - Duration::seconds(1)),
             owner_agent: Some("code_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
             retry_reason: Some("superseded_by_retry".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         let mut completed_retry = skipped.clone();
         completed_retry.id = StageExecutionId::new();
@@ -13312,23 +13219,17 @@ permission_profiles:
             .insert("review".into(), compiled_state("review", Vec::new(), false));
 
         let first = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "refine".into(),
             label: "Refine".into(),
             status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
             started_at: now - chrono::Duration::seconds(10),
             completed_at: Some(now - chrono::Duration::seconds(9)),
             owner_agent: Some("proposal_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         let latest = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "refine".into(),
             label: "Refine".into(),
             status: StageStatus::Completed,
@@ -13339,7 +13240,7 @@ permission_profiles:
             owner_agent: Some("proposal_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         db::repos::stages::insert(&pool, &first).await.unwrap();
         db::repos::stages::insert(&pool, &latest).await.unwrap();
@@ -13386,65 +13287,51 @@ permission_profiles:
         plan.states.insert("refine".into(), refine);
 
         let review = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "review".into(),
             label: "Review".into(),
             status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("lead_orchestrator".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         let skipped_retry = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "refine".into(),
             label: "Refine".into(),
             status: StageStatus::Skipped,
-            iteration: 1,
-            attempt_number: 1,
             started_at: now - chrono::Duration::seconds(20),
             completed_at: Some(now - chrono::Duration::seconds(19)),
             owner_agent: Some("proposal_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
             retry_reason: Some("retry superseded prior attempt".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         let first = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "refine".into(),
             label: "Refine".into(),
             status: StageStatus::Completed,
-            iteration: 1,
             attempt_number: 2,
             started_at: now - chrono::Duration::seconds(18),
             completed_at: Some(now - chrono::Duration::seconds(17)),
             owner_agent: Some("proposal_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         let second = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "refine".into(),
             label: "Refine".into(),
             status: StageStatus::Completed,
             iteration: 2,
-            attempt_number: 1,
             started_at: now - chrono::Duration::seconds(10),
             completed_at: Some(now - chrono::Duration::seconds(9)),
             owner_agent: Some("proposal_writer".into()),
             provider: Some("codex".into()),
             model: Some("test".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         for stage in [&review, &skipped_retry, &first, &second] {
             db::repos::stages::insert(&pool, stage).await.unwrap();
@@ -14119,15 +14006,10 @@ permission_profiles:
         ideas::insert(&pool, &idea).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
         let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id: run.id,
             stage_id: state.id.clone(),
             label: state.label.clone(),
-            status: StageStatus::Running,
-            iteration: 1,
             attempt_number: 2,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run.id)
         };
         stages::insert(&pool, &stage).await.unwrap();
         let prompt = crate::agent_mission_context::finalize_task_prompt_v1(

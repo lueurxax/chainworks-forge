@@ -81,34 +81,25 @@ impl ReviewerScenario {
         runs::insert(pool, &run).await.unwrap();
         if matches!(case, ReviewCase::DurableTier { .. }) {
             stages::insert(pool, &StageExecution {
-                id: StageExecutionId::new(),
-                run_id: run.id,
                 stage_id: "review".into(),
                 label: "review".into(),
                 status: StageStatus::Failed,
-                iteration: 1,
-                attempt_number: 1,
                 settlement_kind: Some(StageSettlementKind::Failed),
                 started_at: Utc::now(),
                 completed_at: Some(Utc::now()),
                 retry_reason: Some("p058_escalation_retry:proposal_reviewer_product_owner:codex_tier:ledger-prior".into()),
-                ..crate::test_records::stage_execution()
+                ..crate::test_records::test_stage(run.id)
             }).await.unwrap();
         }
         let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id: run.id,
             stage_id: "review".into(),
             label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
             attempt_number: if matches!(case, ReviewCase::DurableTier { .. }) {
                 2
             } else {
                 1
             },
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run.id)
         };
         stages::insert(pool, &stage).await.unwrap();
         let execution_id = AgentExecutionId::new();
@@ -190,7 +181,6 @@ impl ReviewerScenario {
                 pool,
                 &domain::escalation::EscalationLedger {
                     id: id.clone(),
-                    run_id: run.id,
                     stage_id: "review".into(),
                     agent_id: "proposal_reviewer_product_owner".into(),
                     policy_id: "reviewer_escalation".into(),
@@ -208,7 +198,7 @@ impl ReviewerScenario {
                     runbook_anchor: paused.then(|| "escalation/chain-exhausted".into()),
                     created_at: at,
                     updated_at: at,
-                    ..crate::test_records::escalation_ledger()
+                    ..crate::test_records::test_escalation_ledger(run.id)
                 },
             )
             .await
@@ -221,14 +211,10 @@ impl ReviewerScenario {
                     tier_id: tier_id.into(),
                     tier_kind_raw: tier_kind.into(),
                     tier_attempt_index: if paused { 1 } else { 0 },
-                    trigger_raw: Some("contract_output_failure".into()),
-                    digest_version: Some("escalation_blocker_digest_v1".into()),
                     capacity_probe_counter: budget.map_or(0, |case| case.capacity_probes),
                     created_at: at,
                     updated_at: at,
-                    would_select_tier_id: None,
-                    would_select_trigger_raw: None,
-                    would_select_decision_json: None,
+                    ..crate::test_records::test_escalation_metadata()
                 },
             )
             .await

@@ -213,16 +213,13 @@ async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_
         &pool,
         &Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: "wf-p057-contract-import".into(),
             workflow_title: "P057 Contract Import Workflow".into(),
             workspace_root: workspace_root.clone(),
             artifact_root: workspace_root.clone(),
-            started_at: chrono::Utc::now(),
             current_state: Some("state_review".into()),
             chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await
@@ -355,16 +352,13 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
         &pool,
         &Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: "wf-p057-degraded-import".into(),
             workflow_title: "P057 Degraded Import Workflow".into(),
             workspace_root: workspace_root.clone(),
             artifact_root: workspace_root.clone(),
-            started_at: chrono::Utc::now(),
             current_state: Some("state_review".into()),
             chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await
@@ -586,12 +580,11 @@ sys.exit(0)
 #[tokio::test]
 async fn malformed_implementation_self_assessment_import_persists_invalid_active_summary() {
     use acp::AcpRuntimeManager;
-    use domain::artifact::{Artifact, ArtifactFormat};
+    use domain::artifact::Artifact;
     use domain::artifact_contracts::{
         ImplementationSelfAssessmentStatus, IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
         IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
     };
-    use domain::ids::ArtifactId;
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -610,17 +603,13 @@ async fn malformed_implementation_self_assessment_import_persists_invalid_active
     let artifact_path = artifact_root.join(IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH);
     std::fs::write(&artifact_path, br#"{ "implementation_complete": true, "#).unwrap();
     let artifact = Artifact {
-        id: ArtifactId::new(),
-        run_id,
         stage_id: "state_8_implementation_continued".into(),
         agent_id: "code_writer".into(),
         name: "implementation_self_assessment".into(),
         contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
-        format: ArtifactFormat::Json,
         file_path: artifact_path.to_string_lossy().into_owned(),
         provider: "test".into(),
-        created_at: Utc::now(),
-        ..crate::test_records::artifact()
+        ..crate::test_records::test_artifact(run_id)
     };
     artifacts::insert(&pool, &artifact).await.unwrap();
 
@@ -658,13 +647,12 @@ async fn malformed_implementation_self_assessment_import_persists_invalid_active
 
 #[tokio::test]
 async fn blocked_implementation_assessment_routes_back_to_refinement() {
-    use domain::artifact::{Artifact, ArtifactFormat};
+    use domain::artifact::Artifact;
     use domain::artifact_contracts::{
         parse_implementation_self_assessment_v2, ContractParseContext,
         ImplementationSelfAssessmentStatus, IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
         IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
     };
-    use domain::ids::ArtifactId;
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -710,17 +698,13 @@ async fn blocked_implementation_assessment_routes_back_to_refinement() {
     )
     .unwrap();
     let artifact = Artifact {
-        id: ArtifactId::new(),
-        run_id,
         stage_id: "state_8_implementation_continued".into(),
         agent_id: "code_writer".into(),
         name: "implementation_self_assessment".into(),
         contract_id: IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into(),
-        format: ArtifactFormat::Json,
         file_path: self_assessment_path.to_string_lossy().into_owned(),
         provider: "test".into(),
-        created_at: Utc::now(),
-        ..crate::test_records::artifact()
+        ..crate::test_records::test_artifact(run_id)
     };
     artifacts::insert(&pool, &artifact).await.unwrap();
     let summary = parse_implementation_self_assessment_v2(

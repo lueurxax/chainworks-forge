@@ -9314,14 +9314,10 @@ reviewer_override:
         let frozen = crate::test_workflow::full_mvp_plan();
 
         let run = Run {
-            id: RunId::new(),
-            idea_id: IdeaId::new(),
-            status: RunStatus::Running,
             workflow_id: "full-mvp-live".into(),
             workflow_title: "Full MVP Live".into(),
             workspace_root: "/tmp".into(),
             artifact_root: "/tmp".into(),
-            started_at: Utc::now(),
             current_state: Some("state_11_manual_release".into()),
             workflow_yaml_path: Some("/definitely/missing/workflow.yaml".into()),
             agent_catalog_yaml_path: Some("/definitely/missing/agents.yaml".into()),
@@ -9329,7 +9325,7 @@ reviewer_override:
             catalog_snapshot_hash: Some(frozen.catalog_snapshot_hash.clone()),
             workflow_snapshot_json: Some(frozen.workflow_snapshot_json.clone()),
             catalog_snapshot_json: Some(frozen.catalog_snapshot_json.clone()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(IdeaId::new())
         };
 
         let plan = compile_run_plan_for_run(&run)
@@ -9667,16 +9663,13 @@ reviewer_override:
             from_state_id: "state_9_implementation_reviewed".into(),
             to_state_id: "state_10_implementation_refined".into(),
             condition_expression_id: Some("transition_condition_1".into()),
-            result: CandidateTransitionResult::NotMatched,
             required_artifacts: vec!["implementation_review_summary".into()],
-            missing_artifacts: vec![],
-            missing_fields: vec![],
             source_artifact_ids: vec!["implementation_review_summary".into()],
-            source_agent_execution_id: None,
             sanitized_diagnostic: Some(
                 "implementation_review_summary.status=needs_code_fixes requires refinement, but loop budget exhausted for implementation_revision_count: 12/12 iterations"
                     .into(),
             ),
+            ..crate::test_records::test_transition_evaluation()
         };
 
         validate_operator_selected_candidate(&candidate)
@@ -9736,17 +9729,13 @@ reviewer_override:
         let legacy_root = workspace.path().join(".chainworks/legacy-artifacts");
         let meta_root = workspace.path().join(".chainworks/runs/run-1");
         let run = Run {
-            id: RunId::new(),
-            idea_id: IdeaId::new(),
             status: RunStatus::Blocked,
             workflow_id: "workflow".into(),
-            workflow_title: "Workflow".into(),
             workspace_root: workspace.path().to_string_lossy().into_owned(),
             artifact_root: legacy_root.to_string_lossy().into_owned(),
-            started_at: Utc::now(),
             current_state: Some("finalize".into()),
             chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(IdeaId::new())
         };
         let escaped = legacy_root.join("../outside.json");
         let mut payload = serde_json::json!({

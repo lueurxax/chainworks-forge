@@ -8,7 +8,7 @@ use chrono::Utc;
 use db::pool::create_pool;
 use db::repos::{ideas, projections, runs, stages};
 use domain::commands::{CallerContext, CancelRunCmd, Command, PrincipalClass, StartRunCmd};
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, IdeaId, RunId};
 use engine::command_handler::{CommandHandler, CommandResult};
 use engine::event_bus;
@@ -387,9 +387,7 @@ fn make_idea(id: IdeaId, fixture_id: &str) -> Idea {
         title: format!("P041 parity fixture {fixture_id}"),
         body: "fixture-backed parity replay".into(),
         project_key: Some("p041".into()),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..crate::test_records::idea()
+        ..crate::test_records::test_idea()
     }
 }
 

@@ -28,7 +28,6 @@ fn active_ledger(
 ) -> EscalationLedger {
     EscalationLedger {
         id: id.into(),
-        run_id,
         stage_id: "state_3".into(),
         agent_id: "code_writer".into(),
         policy_id: policy_id.into(),
@@ -36,7 +35,7 @@ fn active_ledger(
         status_raw: "active".into(),
         created_at: now,
         updated_at: now,
-        ..crate::test_records::escalation_ledger()
+        ..crate::test_records::test_escalation_ledger(run_id)
     }
 }
 
@@ -44,14 +43,11 @@ fn tier_event(id: &str, ledger_id: &str, now: chrono::DateTime<Utc>) -> Escalati
     EscalationEvent {
         id: id.into(),
         escalation_ledger_id: ledger_id.into(),
-        event_kind_raw: "escalation.tier_selected".into(),
         tier_id: None,
         tier_kind_raw: None,
         trigger_raw: None,
-        pause_reason_raw: None,
-        payload_json: None,
-        redaction_version: Some("redaction_v1".into()),
         created_at: now,
+        ..crate::test_records::test_escalation_event()
     }
 }
 
@@ -64,14 +60,10 @@ fn running_stage(
 ) -> domain::stage::StageExecution {
     domain::stage::StageExecution {
         id,
-        run_id,
         stage_id: stage_id.into(),
         label: label.into(),
-        status: domain::stage::StageStatus::Running,
-        iteration: 1,
-        attempt_number: 1,
         started_at: now,
-        ..crate::test_records::stage_execution()
+        ..crate::test_records::test_stage(run_id)
     }
 }
 
@@ -82,12 +74,9 @@ fn code_writer_execution(
 ) -> AgentExecution {
     AgentExecution {
         id,
-        stage_execution_id: Some(stage),
-        agent_id: "code_writer".into(),
-        provider: "claude".into(),
-        status: domain::agent::AgentStatus::Running,
         started_at: now,
-        ..crate::test_records::agent_execution()
+        model: crate::test_records::agent_execution().model,
+        ..crate::test_records::test_execution(Some(stage))
     }
 }
 
@@ -100,27 +89,22 @@ fn retry_metadata(
     EscalationExecutionMetadata {
         agent_execution_id,
         escalation_ledger_id: ledger_id.into(),
-        tier_id: "primary_retry".into(),
         tier_kind_raw: EscalationTierKind::SameBackendRetry.to_string(),
         tier_attempt_index,
         trigger_raw: None,
         digest_version: None,
-        capacity_probe_counter: 0,
         created_at: now,
         updated_at: now,
-        would_select_tier_id: None,
-        would_select_trigger_raw: None,
-        would_select_decision_json: None,
+        ..crate::test_records::test_escalation_metadata()
     }
 }
 
 async fn insert_minimal_run(pool: &sqlx::SqlitePool, run_id: RunId) {
-    use chrono::Utc;
     use db::repos::{ideas, runs};
     use db::writer::{register_shared_writer, DbWriter};
-    use domain::idea::{Idea, IdeaStatus};
+    use domain::idea::Idea;
     use domain::ids::IdeaId;
-    use domain::run::{Run, RunStatus};
+    use domain::run::Run;
     use std::sync::Arc;
     // P075 DbWriter must be registered before calling repos that use execute_repository_write!.
     let writer = Arc::new(DbWriter::new(pool.clone()));
@@ -132,9 +116,7 @@ async fn insert_minimal_run(pool: &sqlx::SqlitePool, run_id: RunId) {
             id: idea_id,
             title: "P058 escalation".into(),
             body: "schema test".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -143,15 +125,10 @@ async fn insert_minimal_run(pool: &sqlx::SqlitePool, run_id: RunId) {
         pool,
         &Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
             workspace_root: "/tmp".into(),
             artifact_root: "/tmp".into(),
-            started_at: Utc::now(),
             current_state: Some("implementation".into()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await

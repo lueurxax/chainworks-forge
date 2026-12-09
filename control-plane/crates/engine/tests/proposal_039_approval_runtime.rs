@@ -528,8 +528,7 @@ async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
             &f.pool,
             "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'",
             f.run.id.to_string(),
-        )
-            > 0
+        ) > 0
     );
 }
 
@@ -1009,14 +1008,13 @@ async fn altered_seed_or_manifest_cannot_commit_an_ordinary_decision() {
 async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
     let f = Fixture::new().await;
     let historical_grant = domain::approval::Approval {
-        id: domain::ids::ApprovalId::new(),
-        run_id: f.run.id,
         stage_id: GATE.into(),
         decision: ApprovalDecision::Granted,
         requested_at: Utc::now() - chrono::Duration::days(1),
         decided_at: Some(Utc::now() - chrono::Duration::hours(1)),
         comment: Some("Historical grant is not this gate's authority".into()),
         expires_at: None,
+        ..crate::test_records::test_approval(f.run.id)
     };
     approvals::insert(&f.pool, &historical_grant).await.unwrap();
     let first = f.enter_gate().await;
@@ -1151,8 +1149,7 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
             &f.pool,
             "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'",
             f.run.id.to_string(),
-        )
-            > 0,
+        ) > 0,
         "linear-fork fixture must first admit real ordinary successor work"
     );
     let run = runs::find_by_id(&f.pool, f.run.id).await.unwrap().unwrap();
@@ -1308,3 +1305,6 @@ async fn rollout_preflight_rejects_external_forged_and_tampered_approval_snapsho
         "matching bytes behind a symlink are not operation-owned snapshot evidence"
     );
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

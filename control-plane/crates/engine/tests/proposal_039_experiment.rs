@@ -3,7 +3,7 @@ use chrono::Utc;
 use db::repos::{approvals, ideas, runs};
 use domain::{
     approval::{Approval, ApprovalDecision},
-    idea::{Idea, IdeaStatus},
+    idea::Idea,
     ids::{ApprovalId, IdeaId, RunId, StageExecutionId},
     run::{Run, RunStatus},
     run_carry_forward::{canonical_digest, ApprovalBindingV1, ApprovalEvidenceV1, ContentDigest},
@@ -106,9 +106,7 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
             title: "P039 disposable source".into(),
             body: "Fixture".into(),
             workspace_root_path: Some(source.display().to_string()),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -123,14 +121,12 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
     })).unwrap();
     runs::insert(&pool, &old_run).await.unwrap();
     let old_approval = Approval {
-        id: ApprovalId::new(),
-        run_id: source_id,
         stage_id: "state_6_implementation_approval".into(),
         decision: ApprovalDecision::Granted,
         requested_at: Utc::now(),
         decided_at: Some(Utc::now()),
-        comment: None,
         expires_at: None,
+        ..crate::test_records::test_approval(source_id)
     };
     approvals::insert(&pool, &old_approval).await.unwrap();
     let before =

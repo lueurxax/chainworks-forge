@@ -109,12 +109,7 @@ mod tests {
 
     fn run(project_key: &str, stack: &str) -> Run {
         Run {
-            id: RunId::new(),
-            idea_id: IdeaId::new(),
             status: RunStatus::Completed,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
-            workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
@@ -126,7 +121,7 @@ mod tests {
             catalog_snapshot_hash: Some("b".repeat(64)),
             workflow_snapshot_json: Some("{}".into()),
             catalog_snapshot_json: Some("{}".into()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(IdeaId::new())
         }
     }
 

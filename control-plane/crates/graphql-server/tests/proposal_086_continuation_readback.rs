@@ -18,26 +18,21 @@ use chrono::Utc;
 use db::repos::{agent_work_continuations, ideas, runs, sessions, stages};
 use domain::agent::{AgentExecution, AgentStatus};
 use domain::continuation::ResurrectionPhase;
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
-use domain::run::{Run, RunStatus};
-use domain::session::{SessionGeneration, SessionGenerationStatus, SessionLineage};
+use domain::run::Run;
+use domain::session::{SessionGeneration, SessionLineage};
 use domain::stage::{StageExecution, StageStatus};
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
         id: run_id,
-        idea_id,
-        status: RunStatus::Running,
         workflow_id: "proposal-086".into(),
         workflow_title: "P086".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
         current_state: Some("state_10_implementation_refined".into()),
         worktree_root: Some("/tmp/ws/.chainworks/worktrees/p086".into()),
         chainworks_meta_root: Some("/tmp/ws/.chainworks/runs/p086".into()),
-        ..test_records::run()
+        ..crate::test_records::test_run(idea_id)
     }
 }
 
@@ -59,9 +54,8 @@ async fn seed_continuation_readback(
             id: idea_id,
             title: "P086 idea".into(),
             body: "Body".into(),
-            status: IdeaStatus::Active,
             created_at: now,
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -73,19 +67,17 @@ async fn seed_continuation_readback(
         pool,
         &StageExecution {
             id: stage_execution_id,
-            run_id,
             stage_id: "state_10_implementation_refined".into(),
             label: "Implementation refined".into(),
             status: StageStatus::Completed,
             iteration: 10,
-            attempt_number: 1,
             started_at: now,
             completed_at: Some(now),
             owner_agent: Some("code_writer".into()),
             provider: Some("claude".into()),
             model: Some("claude-sonnet".into()),
             stage_type: Some("agent".into()),
-            ..test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await
@@ -94,14 +86,13 @@ async fn seed_continuation_readback(
         pool,
         &SessionLineage {
             id: session_lineage_id.clone(),
-            run_id: run_id.to_string(),
-            agent_id: "code_writer".into(),
             lineage_id: "lineage-code-writer".into(),
             session_reuse_scope: "run".into(),
             session_family_id: Some("family-code-writer".into()),
             active_generation_id: Some(session_generation_id.clone()),
             created_at: now,
             closed_at: None,
+            ..crate::test_records::test_lineage(run_id.to_string())
         },
     )
     .await
@@ -119,7 +110,6 @@ async fn seed_continuation_readback(
             workspace_mode: "worktree".into(),
             runtime_provider: "claude".into(),
             runtime_model: "claude-sonnet".into(),
-            status: SessionGenerationStatus::Active,
             turn_count: 1,
             estimated_input_tokens: 100,
             latest_output_tokens: Some(20),
@@ -127,7 +117,7 @@ async fn seed_continuation_readback(
             cumulative_cost_cents: 1,
             created_at: now,
             last_activity_at: Some(now),
-            ..crate::test_records::session_generation()
+            ..crate::test_records::test_generation()
         },
     )
     .await
@@ -136,9 +126,6 @@ async fn seed_continuation_readback(
         pool,
         &AgentExecution {
             id: agent_execution_id,
-            stage_execution_id: Some(stage_execution_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
             model: Some("claude-sonnet".into()),
             started_at: now,
             completed_at: Some(now),
@@ -151,7 +138,7 @@ async fn seed_continuation_readback(
             backend_profile_id: Some("claude_code_writer_acp".into()),
             owner_kind: Some("stage_execution".into()),
             owner_id: Some(stage_execution_id.to_string()),
-            ..test_records::agent_execution()
+            ..crate::test_records::test_execution(Some(stage_execution_id))
         },
     )
     .await

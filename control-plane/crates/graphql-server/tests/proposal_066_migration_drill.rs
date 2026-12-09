@@ -21,13 +21,12 @@ use pool_fixture::test_pool;
 use std::sync::Arc;
 
 use async_graphql::Request;
-use chrono::Utc;
 use db::repos::{agent_executions, ideas, runs, stages};
-use domain::agent::{AgentExecution, AgentStatus};
-use domain::idea::{Idea, IdeaStatus};
-use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
-use domain::run::{Run, RunStatus};
-use domain::stage::{StageExecution, StageStatus};
+use domain::agent::AgentExecution;
+use domain::idea::Idea;
+use domain::ids::{IdeaId, RunId, StageExecutionId};
+use domain::run::Run;
+use domain::stage::StageExecution;
 use domain::toolchain_diagnostics::ToolchainMappingDiagnosticsV1;
 use engine::command_handler::CommandHandler;
 use engine::event_bus;
@@ -40,30 +39,20 @@ use graphql_server::schema::build_schema;
 fn make_run_record(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
         id: run_id,
-        idea_id,
-        status: RunStatus::Running,
         workflow_id: "wf-p066-drill".into(),
         workflow_title: "P066 Migration Drill".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
         current_state: Some("state_1".into()),
-        ..test_records::run()
+        ..crate::test_records::test_run(idea_id)
     }
 }
 
 fn make_execution(stage_id: StageExecutionId) -> AgentExecution {
+    // insert() does not include this column; call update_toolchain_mapping_diagnostics
+    // separately to simulate the post-migration write path.
     AgentExecution {
-        id: AgentExecutionId::new(),
-        stage_execution_id: Some(stage_id),
         agent_id: "drill_agent".to_string(),
-        provider: "claude".to_string(),
         model: Some("claude-sonnet-4-6".to_string()),
-        started_at: Utc::now(),
-        status: AgentStatus::Running,
-        // insert() does not include this column; call update_toolchain_mapping_diagnostics
-        // separately to simulate the post-migration write path.
-        ..test_records::agent_execution()
+        ..crate::test_records::test_execution(Some(stage_id))
     }
 }
 
@@ -87,9 +76,7 @@ async fn seed_drill_corpus(
             id: idea_id,
             title: "P066 migration drill".into(),
             body: "drill".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -105,14 +92,9 @@ async fn seed_drill_corpus(
         pool,
         &StageExecution {
             id: legacy_stage_id,
-            run_id,
             stage_id: "state_legacy".into(),
             label: "Legacy Stage".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await
@@ -124,14 +106,9 @@ async fn seed_drill_corpus(
         pool,
         &StageExecution {
             id: post_stage_id,
-            run_id,
             stage_id: "state_post_migration".into(),
             label: "Post-Migration Stage".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await

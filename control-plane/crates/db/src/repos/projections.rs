@@ -1355,34 +1355,29 @@ async fn pending_invalidation_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use domain::idea::{Idea, IdeaStatus};
-    use domain::run::{Run, RunStatus};
+    use domain::idea::Idea;
+    use domain::run::Run;
 
     fn make_idea(idea_id: domain::ids::IdeaId) -> Idea {
         Idea {
             id: idea_id,
             title: "P087 projection drain".to_string(),
             body: "exercise projection invalidation consumer".to_string(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         }
     }
 
     fn make_run(run_id: RunId, idea_id: domain::ids::IdeaId) -> Run {
         Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: "wf-p087".to_string(),
             workflow_title: "P087".to_string(),
             workspace_root: "/tmp/p087".to_string(),
             artifact_root: "/tmp/p087/artifacts".to_string(),
-            started_at: Utc::now(),
             current_state: Some("state_implementation".to_string()),
             workflow_yaml_path: Some("examples/workflows/full-mvp-live.yaml".to_string()),
             agent_catalog_yaml_path: Some("examples/agents/agents.yaml".to_string()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         }
     }
 

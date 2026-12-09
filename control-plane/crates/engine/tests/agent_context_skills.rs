@@ -6,7 +6,7 @@ use domain::escalation::EscalationLedger;
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{IdeaId, RunId};
 use domain::mediation::{LeadConflictMediationRecord, LeadMediationStatus};
-use domain::run::{Run, RunStatus};
+use domain::run::Run;
 use domain::workflow_conflict::{
     WorkflowConflictReason, WorkflowConflictRecord, WorkflowConflictStatus,
 };
@@ -78,26 +78,20 @@ fn task_for_name<'a>(
 
 fn idea(title: String, body: String) -> Idea {
     Idea {
-        id: IdeaId::new(),
         title,
         body,
         workspace_root_path: Some("/workspace".into()),
         status: IdeaStatus::Draft,
-        created_at: Utc::now(),
-        ..crate::test_records::idea()
+        ..crate::test_records::test_idea()
     }
 }
 
 fn run(plan: &RunPlan, idea: &Idea, state_id: &str) -> Run {
     Run {
-        id: RunId::new(),
-        idea_id: idea.id,
-        status: RunStatus::Running,
         workflow_id: "full-mvp-live".into(),
         workflow_title: "Full MVP".into(),
         workspace_root: "/workspace".into(),
         artifact_root: "/workspace/.chainworks".into(),
-        started_at: Utc::now(),
         current_state: Some(state_id.into()),
         worktree_root: Some("/workspace/.chainworks/worktrees/implementation".into()),
         workflow_family: plan.workflow_family.clone(),
@@ -108,7 +102,7 @@ fn run(plan: &RunPlan, idea: &Idea, state_id: &str) -> Run {
         workflow_snapshot_json: Some(plan.workflow_snapshot_json.clone()),
         catalog_snapshot_json: Some(plan.catalog_snapshot_json.clone()),
         chainworks_meta_root: Some("/workspace/.chainworks/runs/test".into()),
-        ..crate::test_records::run()
+        ..crate::test_records::test_run(idea.id)
     }
 }
 
@@ -2264,7 +2258,6 @@ fn persisted_mediation_copy_validation_rejects_coordinated_frozen_authority_subs
         .expect("active frozen plan should contain a P058 lead tier");
     let ledger = EscalationLedger {
         id: "ledger-canonical".into(),
-        run_id: run.id,
         stage_id: lead_state.id.clone(),
         agent_id: "code_writer".into(),
         policy_id: policy.policy_id.clone(),
@@ -2276,7 +2269,7 @@ fn persisted_mediation_copy_validation_rejects_coordinated_frozen_authority_subs
         trigger_raw: Some("contract_output_failure".into()),
         created_at: now,
         updated_at: now,
-        ..crate::test_records::escalation_ledger()
+        ..crate::test_records::test_escalation_ledger(run.id)
     };
     let p058_truth = p058_mediation_copy_truth(&plan, &run, &ledger).unwrap();
 

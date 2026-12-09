@@ -6928,15 +6928,10 @@ mod tests {
             output_name: String::new(),
             target_path: String::new(),
             display_label: String::new(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
-            companion_of: None,
-            contract_id: None,
-            required: true,
-            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
             max_bytes: 1024,
             aggregate_acceptance_cap_bytes: 4096,
             authorized_roots: vec![],
-            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         }
     }
 

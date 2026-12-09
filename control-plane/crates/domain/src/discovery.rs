@@ -2071,11 +2071,10 @@ fn ends_with_components(path: &Path, expected: &[&str]) -> bool {
 mod tests {
     use super::{
         AuthorizedRoot, BoundedMetaRootDiscovery, DiscoveryFilesystem, DiscoveryOperationKind,
-        ExpectedOutputRole, ExpectedOutputSpec, ExpectedPathBaseline, ExpectedPathBaselineStatus,
+        ExpectedOutputSpec, ExpectedPathBaseline, ExpectedPathBaselineStatus,
         FakeDiscoveryFilesystem, OutputDiscoveryDecision, OutputDiscoveryProvenance,
-        OutputDiscoveryReason, OutputDiscoveryStatus, OutputReusePolicy, OutputRootClass,
-        PrePromptExpectedOutputContext, PrePromptMetadataBounds,
-        RecordingDiscoveryOperationRecorder, SourceGenerationOwner, StdDiscoveryFilesystem,
+        OutputDiscoveryStatus, OutputReusePolicy, OutputRootClass, PrePromptExpectedOutputContext,
+        PrePromptMetadataBounds, RecordingDiscoveryOperationRecorder, StdDiscoveryFilesystem,
     };
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -2219,21 +2218,12 @@ mod tests {
         let output = root.join("proposal_review.json");
         std::fs::write(&output, br#"{"status":"green"}"#).unwrap();
         let spec = ExpectedOutputSpec {
-            output_name: "proposal_review".to_string(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: output.to_string_lossy().into_owned(),
-            companion_of: None,
-            display_label: "Proposal review".to_string(),
-            contract_id: None,
-            required: true,
-            reuse_policy: OutputReusePolicy::MustProduce,
-            max_bytes: 10 * 1024 * 1024,
-            aggregate_acceptance_cap_bytes: 64 * 1024 * 1024,
             authorized_roots: vec![AuthorizedRoot {
                 root_class: OutputRootClass::ChainworksMetaRoot,
                 root_path: root.to_string_lossy().into_owned(),
             }],
-            source_generation_owner: SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         };
         let context = PrePromptExpectedOutputContext {
             agent_execution_id: "agent-exec-1".to_string(),
@@ -2279,20 +2269,13 @@ mod tests {
         std::fs::write(articles.join("one.md"), b"# One").unwrap();
         let spec = ExpectedOutputSpec {
             output_name: "system_articles".to_string(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: articles.to_string_lossy().into_owned(),
-            companion_of: None,
             display_label: "System articles".to_string(),
-            contract_id: None,
-            required: true,
-            reuse_policy: OutputReusePolicy::MustProduce,
-            max_bytes: 10 * 1024 * 1024,
-            aggregate_acceptance_cap_bytes: 64 * 1024 * 1024,
             authorized_roots: vec![AuthorizedRoot {
                 root_class: OutputRootClass::Workspace,
                 root_path: root.to_string_lossy().into_owned(),
             }],
-            source_generation_owner: SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         };
         let context = PrePromptExpectedOutputContext {
             agent_execution_id: "agent-exec-1".to_string(),
@@ -2435,20 +2418,14 @@ mod tests {
     fn expected_output_spec_serializes_p053_policy_fields() {
         let spec = ExpectedOutputSpec {
             output_name: "implementation_self_assessment".to_string(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: "/tmp/run/implementation/self-assessment.json".to_string(),
-            companion_of: None,
             display_label: "Implementation self-assessment".to_string(),
             contract_id: Some("implementation_self_assessment_v2".to_string()),
-            required: true,
-            reuse_policy: OutputReusePolicy::MustProduce,
-            max_bytes: 10 * 1024 * 1024,
-            aggregate_acceptance_cap_bytes: 64 * 1024 * 1024,
             authorized_roots: vec![AuthorizedRoot {
                 root_class: OutputRootClass::ChainworksMetaRoot,
                 root_path: "/tmp/run".to_string(),
             }],
-            source_generation_owner: SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         };
 
         let json = serde_json::to_value(&spec).expect("spec serializes");
@@ -2470,21 +2447,13 @@ mod tests {
         let output = root.join("proposal_review.json");
         std::fs::write(&output, br#"{"summary":"ok","status":"green"}"#).unwrap();
         let spec = ExpectedOutputSpec {
-            output_name: "proposal_review".to_string(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: output.to_string_lossy().into_owned(),
-            companion_of: None,
-            display_label: "Proposal review".to_string(),
-            contract_id: None,
-            required: true,
             reuse_policy: OutputReusePolicy::AllowUnchangedExisting,
-            max_bytes: 10 * 1024 * 1024,
-            aggregate_acceptance_cap_bytes: 64 * 1024 * 1024,
             authorized_roots: vec![AuthorizedRoot {
                 root_class: OutputRootClass::ChainworksMetaRoot,
                 root_path: root.to_string_lossy().into_owned(),
             }],
-            source_generation_owner: SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         };
         let context = PrePromptExpectedOutputContext {
             agent_execution_id: "agent-exec-1".to_string(),
@@ -2525,20 +2494,14 @@ mod tests {
                 std::fs::write(&output, br#"{"status":"green"}"#).unwrap();
                 ExpectedOutputSpec {
                     output_name: format!("output_{index}"),
-                    output_role: ExpectedOutputRole::Machine,
                     target_path: output.to_string_lossy().into_owned(),
-                    companion_of: None,
                     display_label: format!("Output {index}"),
-                    contract_id: None,
-                    required: true,
                     reuse_policy: OutputReusePolicy::AllowUnchangedExisting,
-                    max_bytes: 10 * 1024 * 1024,
-                    aggregate_acceptance_cap_bytes: 64 * 1024 * 1024,
                     authorized_roots: vec![AuthorizedRoot {
                         root_class: OutputRootClass::ChainworksMetaRoot,
                         root_path: root.to_string_lossy().into_owned(),
                     }],
-                    source_generation_owner: SourceGenerationOwner::Agent,
+                    ..crate::test_records::test_expected_output()
                 }
             })
             .collect();
@@ -2591,20 +2554,14 @@ mod tests {
             .into_iter()
             .map(|(name, output)| ExpectedOutputSpec {
                 output_name: name.to_string(),
-                output_role: ExpectedOutputRole::Machine,
                 target_path: output.to_string_lossy().into_owned(),
-                companion_of: None,
                 display_label: name.to_string(),
-                contract_id: None,
-                required: true,
                 reuse_policy: OutputReusePolicy::AllowUnchangedExisting,
-                max_bytes: 10 * 1024 * 1024,
-                aggregate_acceptance_cap_bytes: 64 * 1024 * 1024,
                 authorized_roots: vec![AuthorizedRoot {
                     root_class: OutputRootClass::ChainworksMetaRoot,
                     root_path: root.to_string_lossy().into_owned(),
                 }],
-                source_generation_owner: SourceGenerationOwner::Agent,
+                ..crate::test_records::test_expected_output()
             })
             .collect();
         let context = PrePromptExpectedOutputContext {
@@ -2648,21 +2605,13 @@ mod tests {
         let output = root.join("proposal_review.json");
         std::fs::write(&output, br#"{"status":"green"}"#).unwrap();
         let spec = ExpectedOutputSpec {
-            output_name: "proposal_review".to_string(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: output.to_string_lossy().into_owned(),
-            companion_of: None,
-            display_label: "Proposal review".to_string(),
-            contract_id: None,
-            required: true,
             reuse_policy: OutputReusePolicy::AllowUnchangedExisting,
-            max_bytes: 10 * 1024 * 1024,
-            aggregate_acceptance_cap_bytes: 64 * 1024 * 1024,
             authorized_roots: vec![AuthorizedRoot {
                 root_class: OutputRootClass::ChainworksMetaRoot,
                 root_path: root.to_string_lossy().into_owned(),
             }],
-            source_generation_owner: SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         };
         let context = PrePromptExpectedOutputContext {
             agent_execution_id: "agent-exec-1".to_string(),
@@ -2700,21 +2649,13 @@ mod tests {
         let output = outside.join("proposal_review.json");
         std::fs::write(&output, br#"{"summary":"ok","status":"green"}"#).unwrap();
         let spec = ExpectedOutputSpec {
-            output_name: "proposal_review".to_string(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: output.to_string_lossy().into_owned(),
-            companion_of: None,
-            display_label: "Proposal review".to_string(),
-            contract_id: None,
-            required: true,
             reuse_policy: OutputReusePolicy::AllowUnchangedExisting,
-            max_bytes: 10 * 1024 * 1024,
-            aggregate_acceptance_cap_bytes: 64 * 1024 * 1024,
             authorized_roots: vec![AuthorizedRoot {
                 root_class: OutputRootClass::ChainworksMetaRoot,
                 root_path: root.to_string_lossy().into_owned(),
             }],
-            source_generation_owner: SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         };
         let context = PrePromptExpectedOutputContext {
             agent_execution_id: "agent-exec-1".to_string(),
@@ -2741,12 +2682,8 @@ mod tests {
     #[test]
     fn output_discovery_decision_names_rejection_reasons() {
         let decision = OutputDiscoveryDecision {
-            output_name: "proposal_review".to_string(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: "/tmp/proposal_review.json".to_string(),
-            companion_of: None,
             status: OutputDiscoveryStatus::Rejected,
-            reason: OutputDiscoveryReason::StaleExpectedOutput,
             provenance: Some(OutputDiscoveryProvenance::ExactPath),
             canonical_path: Some("/tmp/proposal_review.json".to_string()),
             root_class: Some(OutputRootClass::ChainworksMetaRoot),
@@ -2754,12 +2691,8 @@ mod tests {
             size_bytes: Some(18),
             content_digest: Some("sha256:before".to_string()),
             max_bytes_applied: Some(10 * 1024 * 1024),
-            aggregate_bytes_after_acceptance: None,
-            accepted_payload_ref: None,
-            accepted_bytes_sha256: None,
-            generated_by: None,
             diagnostics: [("freshness".to_string(), "digest_unchanged".to_string())].into(),
-            decision_at: chrono::Utc::now(),
+            ..crate::test_records::test_discovery_decision()
         };
 
         assert!(!decision.is_accepted());

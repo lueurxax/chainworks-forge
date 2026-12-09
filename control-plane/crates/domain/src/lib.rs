@@ -91,3 +91,9 @@ mod tests {
 #[cfg(test)]
 #[path = "../../db/build-support/materialize.rs"]
 mod migration_inventory;
+
+#[cfg(test)]
+#[path = "../test-support/records.rs"]
+mod test_records;
+#[cfg(test)]
+extern crate self as domain;

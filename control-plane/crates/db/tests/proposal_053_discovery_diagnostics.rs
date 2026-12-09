@@ -10,14 +10,12 @@ use db::repos::{
     agent_execution_discovery_diagnostics, agent_execution_runtime_facts, agent_executions,
     command_journal, ideas, legacy_discovery_overrides, runs, stages,
 };
-use domain::agent::{
-    AgentExecution, AgentExecutionRuntimeFacts, AgentOutputSettlement, AgentStatus,
-};
+use domain::agent::{AgentExecution, AgentExecutionRuntimeFacts, AgentOutputSettlement};
 use domain::discovery::{
     AgentExecutionDiscoveryDiagnostics, BoundedMetaRootDiscovery, DiscoveryDiagnosticsV1,
-    ExpectedOutputRole, LegacyBroadDiscoveryPolicy, LegacyDiscoveryOverrideInput,
-    LegacyDiscoveryOverrideStatus, OutputDiscoveryDecision, OutputDiscoveryProvenance,
-    OutputDiscoveryReason, OutputDiscoveryStatus, DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION,
+    LegacyBroadDiscoveryPolicy, LegacyDiscoveryOverrideInput, LegacyDiscoveryOverrideStatus,
+    OutputDiscoveryDecision, OutputDiscoveryProvenance, OutputDiscoveryReason,
+    OutputDiscoveryStatus, DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION,
 };
 use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
@@ -63,14 +61,8 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> (RunId, AgentExecutionId) {
         pool,
         &AgentExecution {
             id: agent_execution_id,
-            stage_execution_id: Some(stage_execution_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            started_at: Utc::now(),
-            status: AgentStatus::Running,
             owner_execution_lineage_id: Some(stage_execution_id.to_string()),
-            ..test_records::agent_execution()
+            ..crate::test_records::test_execution(Some(stage_execution_id))
         },
     )
     .await
@@ -81,69 +73,39 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> (RunId, AgentExecutionId) {
 fn missing_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision {
     OutputDiscoveryDecision {
         output_name: "implementation_self_assessment".into(),
-        output_role: ExpectedOutputRole::Machine,
-        target_path: "implementation/self-assessment.json".into(),
-        companion_of: None,
         status: OutputDiscoveryStatus::Missing,
         reason: OutputDiscoveryReason::MissingAfterPrompt,
-        provenance: None,
-        canonical_path: None,
-        root_class: None,
-        baseline_status: None,
-        size_bytes: None,
-        content_digest: None,
         max_bytes_applied: Some(10 * 1024 * 1024),
-        aggregate_bytes_after_acceptance: None,
-        accepted_payload_ref: None,
-        accepted_bytes_sha256: None,
-        generated_by: None,
         diagnostics: BTreeMap::from([(
             "agent_execution_id".to_string(),
             agent_execution_id.to_string(),
         )]),
-        decision_at: Utc::now(),
+        ..crate::test_records::test_discovery_decision()
     }
 }
 
 fn stale_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision {
     OutputDiscoveryDecision {
-        output_name: "proposal_review".into(),
-        output_role: ExpectedOutputRole::Machine,
         target_path: "proposal_review.json".into(),
-        companion_of: None,
         status: OutputDiscoveryStatus::Missing,
-        reason: OutputDiscoveryReason::StaleExpectedOutput,
         provenance: Some(OutputDiscoveryProvenance::ExactPath),
         canonical_path: Some("/tmp/artifacts/proposal_review.json".into()),
-        root_class: None,
-        baseline_status: None,
         size_bytes: Some(128),
         content_digest: Some("sha256:stale".into()),
         max_bytes_applied: Some(10 * 1024 * 1024),
-        aggregate_bytes_after_acceptance: None,
-        accepted_payload_ref: None,
-        accepted_bytes_sha256: None,
-        generated_by: None,
         diagnostics: BTreeMap::from([(
             "agent_execution_id".to_string(),
             agent_execution_id.to_string(),
         )]),
-        decision_at: Utc::now(),
+        ..crate::test_records::test_discovery_decision()
     }
 }
 
 fn accepted_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision {
     OutputDiscoveryDecision {
         output_name: "implementation_self_assessment".into(),
-        output_role: ExpectedOutputRole::Machine,
-        target_path: "implementation/self-assessment.json".into(),
-        companion_of: None,
-        status: OutputDiscoveryStatus::Accepted,
         reason: OutputDiscoveryReason::ExactPathNew,
-        provenance: None,
         canonical_path: Some("/tmp/artifacts/implementation/self-assessment.json".into()),
-        root_class: None,
-        baseline_status: None,
         size_bytes: Some(128),
         content_digest: Some("sha256:accepted".into()),
         max_bytes_applied: Some(10 * 1024 * 1024),
@@ -152,7 +114,7 @@ fn accepted_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDec
         accepted_bytes_sha256: Some("accepted".into()),
         generated_by: Some(agent_execution_id.to_string()),
         diagnostics: BTreeMap::new(),
-        decision_at: Utc::now(),
+        ..crate::test_records::test_discovery_decision()
     }
 }
 

@@ -19,9 +19,9 @@ use async_graphql::{futures_util::StreamExt, Request};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use db::repos::{ideas, runs};
 use domain::events::DomainEvent;
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{IdeaId, RunId};
-use domain::run::{Run, RunStatus};
+use domain::run::Run;
 use domain::session::{
     SessionEvent, SessionEventType, SessionGeneration, SessionGenerationStatus, SessionLineage,
 };
@@ -128,12 +128,9 @@ async fn seed_run(pool: &sqlx::SqlitePool, run_id: &str) {
         &Idea {
             id: idea_id,
             title: "P046 session observability test".to_string(),
-            body: "body".to_string(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
             created_at: fixed_time(0),
             archived_at: None,
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -143,14 +140,10 @@ async fn seed_run(pool: &sqlx::SqlitePool, run_id: &str) {
         pool,
         &Run {
             id: run_id.parse::<RunId>().unwrap(),
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: "wf-p046".to_string(),
             workflow_title: "P046".to_string(),
-            workspace_root: "/tmp/ws".to_string(),
-            artifact_root: "/tmp/artifacts".to_string(),
             started_at: fixed_time(0),
-            ..test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await
@@ -184,14 +177,12 @@ fn lineage_fixture(
 ) -> SessionLineage {
     SessionLineage {
         id: id.to_string(),
-        run_id: run_id.to_string(),
         agent_id: agent_id.to_string(),
         lineage_id: lineage_key.to_string(),
         session_reuse_scope: "run".to_string(),
-        session_family_id: None,
-        active_generation_id: None,
         created_at: fixed_time(created_offset),
         closed_at: None,
+        ..crate::test_records::test_lineage(run_id.to_string())
     }
 }
 
@@ -208,12 +199,10 @@ fn generation_fixture(
         invocation_owner_key: "stage:raw-owner-key".to_string(),
         provider_session_id: Some("provider-session-secret-123".to_string()),
         binding_fingerprint: "binding-fingerprint-secret-456".to_string(),
-        rehydrated_from_checkpoint_artifact_id: None,
         working_directory: "/Users/user/Documents/Chainworks Forge/private-workdir".to_string(),
         workspace_mode: "worktree".to_string(),
         runtime_provider: "codex".to_string(),
         runtime_model: "gpt-5.3-codex".to_string(),
-        status: SessionGenerationStatus::Active,
         turn_count: 2,
         estimated_input_tokens: 42,
         latest_cached_input_tokens: Some(10),
@@ -224,7 +213,7 @@ fn generation_fixture(
         created_at: fixed_time(created_offset),
         last_activity_at: Some(fixed_time(created_offset + 1)),
         ended_at: None,
-        end_reason: None,
+        ..crate::test_records::test_generation()
     }
 }
 

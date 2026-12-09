@@ -291,15 +291,12 @@ sys.exit(0)
         &pool,
         &Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: "wf-cancel".into(),
             workflow_title: "Cancel Workflow".into(),
             workspace_root: workspace_root.clone(),
             artifact_root: workspace_root,
             chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            started_at: Utc::now(),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await
@@ -352,12 +349,7 @@ sys.exit(0)
         .expect("active generation should exist after priming session");
 
     let running_exec = AgentExecution {
-        id: AgentExecutionId::new(),
-        stage_execution_id: Some(stage_exec_id),
         agent_id: "reuse-agent".into(),
-        provider: "claude".into(),
-        started_at: Utc::now(),
-        status: AgentStatus::Running,
         owner_execution_lineage_id: Some(stage_exec_id.to_string()),
         session_lineage_id: Some(lineage.id.clone()),
         session_generation_id: Some(generation.id.clone()),
@@ -365,7 +357,8 @@ sys.exit(0)
         session_reuse_scope: Some("same_agent_family_within_run".into()),
         session_family_id: Some("proposal-loop".into()),
         session_reuse_disposition: Some("reused".into()),
-        ..crate::test_records::agent_execution()
+        model: crate::test_records::agent_execution().model,
+        ..crate::test_records::test_execution(Some(stage_exec_id))
     };
     agent_executions::insert(&pool, &running_exec)
         .await

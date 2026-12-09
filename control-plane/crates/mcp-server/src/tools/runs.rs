@@ -2824,19 +2824,14 @@ mod tests {
     fn make_run(id: RunId, idea_id: IdeaId) -> Run {
         Run {
             id,
-            idea_id,
             status: RunStatus::Ready,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
-            workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
             delivery_preflight_json: Some(r#"{"passed":true,"checks":[{"id":"repo_root_exists","passed":true}]}"#.into()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         }
     }
 
@@ -3545,9 +3540,9 @@ mod tests {
         runs::insert(&pool, &run).await.unwrap();
 
         // Insert a claim-start ledger: policy is configured but no trigger has fired yet.
+        // no trigger yet — first attempt underway
         let ledger = EscalationLedger {
             id: uuid::Uuid::new_v4().to_string(),
-            run_id: run.id,
             stage_id: "state_10_implementation".to_string(),
             agent_id: "code_writer".to_string(),
             policy_id: "code_writer_default_escalation".to_string(),
@@ -3555,11 +3550,9 @@ mod tests {
             status_raw: "active".to_string(),
             current_tier_id: Some("primary_retry".to_string()),
             current_tier_kind_raw: Some("same_backend_retry".to_string()),
-            chain_attempt_index: 0,
-            trigger_raw: None, // no trigger yet — first attempt underway
             created_at: Utc::now(),
             updated_at: Utc::now(),
-            ..crate::test_records::escalation_ledger()
+            ..crate::test_records::test_escalation_ledger(run.id)
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
@@ -3604,9 +3597,7 @@ mod tests {
         // Insert a paused escalation ledger.
         let ledger = EscalationLedger {
             id: uuid::Uuid::new_v4().to_string(),
-            run_id: run.id,
             stage_id: "state_10_implementation".to_string(),
-            stage_execution_id: None,
             agent_id: "code_writer".to_string(),
             policy_id: "code_writer_default_escalation".to_string(),
             policy_hash: "sha256:abc123".to_string(),
@@ -3620,6 +3611,7 @@ mod tests {
             runbook_anchor: Some("escalation/chain-exhausted".to_string()),
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            ..crate::test_records::test_escalation_ledger(run.id)
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
@@ -3670,7 +3662,6 @@ mod tests {
 
         let ledger = EscalationLedger {
             id: uuid::Uuid::new_v4().to_string(),
-            run_id: run.id,
             stage_id: "state_10_implementation".to_string(),
             agent_id: "code_writer".to_string(),
             policy_id: "policy_escalation_v1".to_string(),
@@ -3682,7 +3673,7 @@ mod tests {
             trigger_raw: Some("contract_output_failure".to_string()),
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
-            ..crate::test_records::escalation_ledger()
+            ..crate::test_records::test_escalation_ledger(run.id)
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
@@ -3693,14 +3684,8 @@ mod tests {
         let event = EscalationEvent {
             id: uuid::Uuid::new_v4().to_string(),
             escalation_ledger_id: ledger.id.clone(),
-            event_kind_raw: "escalation.tier_selected".to_string(),
-            tier_id: Some("primary_retry".to_string()),
-            tier_kind_raw: Some("same_backend_retry".to_string()),
-            trigger_raw: Some("contract_output_failure".to_string()),
-            pause_reason_raw: None,
             payload_json: Some(event_payload.to_string()),
-            redaction_version: Some("redaction_v1".to_string()),
-            created_at: chrono::Utc::now(),
+            ..crate::test_records::test_escalation_event()
         };
         db::repos::escalation::insert_event(&pool, &event)
             .await
@@ -3807,9 +3792,7 @@ mod tests {
 
         let ledger = domain::escalation::EscalationLedger {
             id: uuid::Uuid::new_v4().to_string(),
-            run_id: run.id,
             stage_id: "state_10".to_string(),
-            stage_execution_id: None,
             agent_id: "code_writer".to_string(),
             policy_id: "p1".to_string(),
             policy_hash: "sha256:abc".to_string(),
@@ -3823,6 +3806,7 @@ mod tests {
             runbook_anchor: Some("escalation/chain-exhausted".to_string()),
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            ..crate::test_records::test_escalation_ledger(run.id)
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
@@ -3887,16 +3871,14 @@ mod tests {
 
         let ledger = EscalationLedger {
             id: uuid::Uuid::new_v4().to_string(),
-            run_id: run.id,
             stage_id: "state_10".to_string(),
             agent_id: "code_writer".to_string(),
             policy_id: "p1".to_string(),
             policy_hash: "sha256:abc".to_string(),
             status_raw: "active".to_string(),
-            chain_attempt_index: 0,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
-            ..crate::test_records::escalation_ledger()
+            ..crate::test_records::test_escalation_ledger(run.id)
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
@@ -3908,14 +3890,10 @@ mod tests {
             let event = EscalationEvent {
                 id: uuid::Uuid::new_v4().to_string(),
                 escalation_ledger_id: ledger.id.clone(),
-                event_kind_raw: "escalation.tier_selected".to_string(),
                 tier_id: None,
                 tier_kind_raw: None,
                 trigger_raw: None,
-                pause_reason_raw: None,
-                payload_json: None,
-                redaction_version: Some("redaction_v1".to_string()),
-                created_at: chrono::Utc::now(),
+                ..crate::test_records::test_escalation_event()
             };
             db::repos::escalation::insert_event(&pool, &event)
                 .await
@@ -3945,13 +3923,9 @@ mod tests {
     fn make_run_with_snapshots(id: RunId, idea_id: IdeaId) -> domain::run::Run {
         domain::run::Run {
             id,
-            idea_id,
-            status: domain::run::RunStatus::Running,
             workflow_id: "wf-snap".into(),
             workflow_title: "Snapshot Run".into(),
-            workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
-            started_at: chrono::Utc::now(),
             current_state: Some("state_1".into()),
             workflow_yaml_path: Some("/workspace/workflows/main.yaml".into()),
             agent_catalog_yaml_path: Some("/workspace/agents/agents.yaml".into()),
@@ -3966,7 +3940,7 @@ mod tests {
             catalog_snapshot_json: Some(r#"{"escalation_policies":[{"policy_id":"p1","secret_tier_data":"must-not-leak"}]}"#.into()),
             drift_details_json: Some(r#"{"policy_hash_mismatch":true}"#.into()),
             chainworks_meta_root: Some("/Users/user/Documents/Chainworks Forge/.chainworks".into()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         }
     }
 

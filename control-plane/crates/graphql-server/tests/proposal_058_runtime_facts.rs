@@ -12,7 +12,7 @@ use db::repos::{
     agent_retry_budget_ledger, artifact_contracts, artifacts,
 };
 use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
-use domain::artifact::{Artifact, ArtifactFormat};
+use domain::artifact::Artifact;
 use domain::artifact_contracts::ActiveArtifactGenerationInput;
 use domain::discovery::AgentExecutionDiscoveryDiagnostics;
 use domain::escalation::{EscalationEvent, EscalationExecutionMetadata, EscalationLedger};
@@ -381,7 +381,6 @@ async fn proposal_058_graphql_run_escalation_readback_exposes_live_parity_fields
 
     let ledger = EscalationLedger {
         id: "ledger-p058-graphql-live-fields".into(),
-        run_id,
         stage_id: "state_1".into(),
         agent_id: "code_writer".into(),
         policy_id: "policy_escalation_v1".into(),
@@ -394,7 +393,7 @@ async fn proposal_058_graphql_run_escalation_readback_exposes_live_parity_fields
         trigger_raw: Some("contract_output_failure".into()),
         created_at: now,
         updated_at: now,
-        ..crate::test_records::escalation_ledger()
+        ..crate::test_records::test_escalation_ledger(run_id)
     };
     db::repos::escalation::insert_ledger(&pool, &ledger)
         .await
@@ -405,17 +404,10 @@ async fn proposal_058_graphql_run_escalation_readback_exposes_live_parity_fields
         &EscalationExecutionMetadata {
             agent_execution_id,
             escalation_ledger_id: ledger.id.clone(),
-            tier_id: "primary_retry".into(),
-            tier_kind_raw: "same_backend_retry".into(),
             tier_attempt_index: 1,
-            trigger_raw: Some("contract_output_failure".into()),
-            digest_version: Some("escalation_blocker_digest_v1".into()),
-            capacity_probe_counter: 0,
             created_at: now,
             updated_at: now,
-            would_select_tier_id: None,
-            would_select_trigger_raw: None,
-            would_select_decision_json: None,
+            ..crate::test_records::test_escalation_metadata()
         },
     )
     .await
@@ -453,16 +445,10 @@ async fn proposal_058_graphql_run_escalation_readback_exposes_live_parity_fields
     db::repos::escalation::insert_event(
         &pool,
         &EscalationEvent {
-            id: "event-p058-graphql-live-fields".into(),
             escalation_ledger_id: ledger.id.clone(),
-            event_kind_raw: "escalation.tier_selected".into(),
-            tier_id: Some("primary_retry".into()),
-            tier_kind_raw: Some("same_backend_retry".into()),
-            trigger_raw: Some("contract_output_failure".into()),
-            pause_reason_raw: None,
             payload_json: Some(event_payload.into()),
-            redaction_version: Some("redaction_v1".into()),
             created_at: now,
+            ..crate::test_records::test_escalation_event()
         },
     )
     .await
@@ -592,19 +578,16 @@ async fn proposal_058_artifact_projection_populates_source_generation_fields() {
         &pool,
         &Artifact {
             id: artifact_id,
-            run_id,
             stage_id: "state_1".into(),
             agent_id: "code_writer".into(),
             name: "prepush_review_report".into(),
             contract_id: "prepush_review_v1".into(),
-            format: ArtifactFormat::Json,
             file_path: "/tmp/artifacts/prepush.json".into(),
             checksum_sha256: Some("sha256".into()),
             size_bytes: Some(128),
             provider: "claude".into(),
             model: Some("sonnet".into()),
-            created_at: Utc::now(),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         },
     )
     .await

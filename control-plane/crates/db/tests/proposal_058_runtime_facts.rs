@@ -15,7 +15,7 @@ use domain::agent::{
     AgentExecution, AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement,
     ArtifactSourceClaimState, OperatorActionHint,
 };
-use domain::artifact::{Artifact, ArtifactFormat};
+use domain::artifact::Artifact;
 use domain::artifact_contracts::{
     ActiveArtifactGenerationInput, ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey,
     SourceGenerationImportDecision,
@@ -73,12 +73,6 @@ async fn seed_execution(
         pool,
         &AgentExecution {
             id: agent_execution_id,
-            stage_execution_id: Some(stage_execution_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            started_at: Utc::now(),
-            status: domain::agent::AgentStatus::Running,
             owner_execution_lineage_id: Some(stage_execution_id.to_string()),
             session_lineage_id: Some("lineage-1".into()),
             session_generation_id: Some("generation-1".into()),
@@ -86,7 +80,7 @@ async fn seed_execution(
             session_reuse_scope: Some("same_agent_family_within_run".into()),
             session_family_id: Some("family-1".into()),
             session_reuse_disposition: Some("fresh".into()),
-            ..test_records::agent_execution()
+            ..crate::test_records::test_execution(Some(stage_execution_id))
         },
     )
     .await
@@ -111,22 +105,17 @@ async fn seed_escalation_launch(
         pool,
         &EscalationLedger {
             id: ledger.into(),
-            run_id,
             stage_id: "state_1".into(),
-            stage_execution_id: None,
             agent_id: "code_writer".into(),
             policy_id: "policy-p058".into(),
             policy_hash: policy.into(),
             status_raw: "active".into(),
             current_tier_id: Some("primary_retry".into()),
             current_tier_kind_raw: Some("same_backend_retry".into()),
-            chain_attempt_index: 0,
             trigger_raw: Some("contract_output_failure".into()),
-            pause_reason_raw: None,
-            operator_action_hint: None,
-            runbook_anchor: None,
             created_at: now,
             updated_at: now,
+            ..crate::test_records::test_escalation_ledger(run_id)
         },
     )
     .await
@@ -136,17 +125,9 @@ async fn seed_escalation_launch(
         &EscalationExecutionMetadata {
             agent_execution_id,
             escalation_ledger_id: ledger.into(),
-            tier_id: "primary_retry".into(),
-            tier_kind_raw: "same_backend_retry".into(),
-            tier_attempt_index: 0,
-            trigger_raw: Some("contract_output_failure".into()),
-            digest_version: Some("escalation_blocker_digest_v1".into()),
-            capacity_probe_counter: 0,
             created_at: now,
             updated_at: now,
-            would_select_tier_id: None,
-            would_select_trigger_raw: None,
-            would_select_decision_json: None,
+            ..crate::test_records::test_escalation_metadata()
         },
     )
     .await
@@ -395,15 +376,11 @@ async fn proposal_058_late_frame_event_and_runtime_facts_share_transaction() {
         &mut rollback_tx,
         &EscalationEvent {
             id: "p058-late-frame-rollback".into(),
-            escalation_ledger_id: "ledger-p058-late-frame".into(),
             event_kind_raw: "escalation.provider_late_frame_after_detach".into(),
-            tier_id: Some("primary_retry".into()),
-            tier_kind_raw: Some("same_backend_retry".into()),
-            trigger_raw: Some("contract_output_failure".into()),
             pause_reason_raw: Some("provider_session_force_detached".into()),
             payload_json: Some(r#"{"event_kind_raw":"escalation.provider_late_frame_after_detach","tier_id":"primary_retry","tier_kind_raw":"same_backend_retry","trigger_raw":"contract_output_failure","digest_version":"escalation_blocker_digest_v1","redacted_evidence_ref":"sha256:abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd"}"#.into()),
-            redaction_version: Some("redaction_v1".into()),
             created_at: now,
+            ..crate::test_records::test_escalation_event()
         },
     )
     .await
@@ -439,15 +416,14 @@ async fn proposal_058_late_frame_event_and_runtime_facts_share_transaction() {
         &mut commit_tx,
         &EscalationEvent {
             id: "p058-late-frame-commit".into(),
-            escalation_ledger_id: "ledger-p058-late-frame".into(),
             event_kind_raw: "escalation.provider_late_frame_after_detach".into(),
             tier_id: Some(meta.tier_id),
             tier_kind_raw: Some(meta.tier_kind_raw),
             trigger_raw: meta.trigger_raw,
             pause_reason_raw: Some("provider_session_force_detached".into()),
             payload_json: Some(r#"{"event_kind_raw":"escalation.provider_late_frame_after_detach","tier_id":"primary_retry","tier_kind_raw":"same_backend_retry","trigger_raw":"contract_output_failure","digest_version":"escalation_blocker_digest_v1","redacted_evidence_ref":"sha256:abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd"}"#.into()),
-            redaction_version: Some("redaction_v1".into()),
             created_at: now,
+            ..crate::test_records::test_escalation_event()
         },
     )
     .await
@@ -869,22 +845,15 @@ async fn proposal_058_import_cas_and_runtime_facts_share_transaction_boundary() 
     let artifact_id = ArtifactId::new();
     let artifact = Artifact {
         id: artifact_id,
-        run_id,
         stage_id: "state_1".into(),
         agent_id: "code_writer".into(),
         name: "prepush_review_report".into(),
         contract_id: "prepush_review_v1".into(),
-        format: ArtifactFormat::Json,
         file_path: "review/prepush.json".into(),
-        checksum_sha256: None,
         size_bytes: Some(128),
         provider: "claude".into(),
         model: Some("sonnet".into()),
-        created_at: Utc::now(),
-        is_pinned: false,
-        report_kind: None,
-        report_version: None,
-        agent_execution_id: None,
+        ..crate::test_records::test_artifact(run_id)
     };
     let input = ActiveArtifactGenerationInput {
         source_agent_execution_id: Some(agent_execution_id.to_string()),

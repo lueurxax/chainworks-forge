@@ -260,14 +260,13 @@ async fn steward_metrics_tests_use_domain_decisions_and_frozen_stage_families() 
             &pool,
             &domain::session::SessionLineage {
                 id: lineage_id.clone(),
-                run_id: run_id.to_string(),
                 agent_id: "agent".into(),
                 lineage_id: stage_id.into(),
                 session_reuse_scope: "same_invocation_owner".into(),
-                session_family_id: None,
                 active_generation_id: Some(generation_id.clone()),
                 created_at: completed_at,
                 closed_at: None,
+                ..crate::test_records::test_lineage(run_id.to_string())
             },
         )
         .await

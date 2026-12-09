@@ -13,11 +13,11 @@ use db::repos::{
 use db::write_class::WriteLane;
 use db::writer::class_a_operation;
 // boundary-no-op: both transports use the same readback limits, path checks and session mapping.
-use domain::output_contract_repair::{parse_readback_json, safe_evidence_relative_path};
-use domain::session::fresh_provider_process_for_disposition;
 use domain::agent::{AgentExecution, AgentExecutionRuntimeFacts};
 use domain::artifact::Artifact;
 use domain::ids::RunId;
+use domain::output_contract_repair::{parse_readback_json, safe_evidence_relative_path};
+use domain::session::fresh_provider_process_for_disposition;
 use domain::xcode_runtime::XcodeRuntimeObservation;
 use engine::command_handler::CommandHandler;
 
@@ -2041,12 +2041,11 @@ mod tests {
     use domain::artifact::{Artifact, ArtifactFormat};
     use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
 
-    use domain::ids::{ArtifactId, IdeaId, RunId};
+    use domain::ids::{IdeaId, RunId};
 
     use domain::workflow_conflict::{
         candidate_transition_hash, workflow_conflict_fingerprint, CandidateTransitionEvaluation,
-        CandidateTransitionResult, WorkflowConflictReason, WorkflowConflictRecord,
-        WorkflowConflictStatus,
+        WorkflowConflictReason, WorkflowConflictRecord, WorkflowConflictStatus,
     };
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
@@ -2201,35 +2200,28 @@ mod tests {
     fn make_run(id: RunId, idea_id: IdeaId) -> domain::run::Run {
         domain::run::Run {
             id,
-            idea_id,
             status: domain::run::RunStatus::Ready,
             workflow_id: "wf-release".into(),
             workflow_title: "Release".into(),
-            workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-1\",\"repo_root\":\"/repo\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         }
     }
 
     fn make_artifact(run_id: RunId, name: &str, report_kind: Option<&str>) -> Artifact {
         Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "state_12_release".into(),
             agent_id: "release_agent".into(),
             name: name.into(),
             contract_id: name.into(),
-            format: ArtifactFormat::Json,
             file_path: format!("/tmp/art/{name}.json"),
             provider: "custom".into(),
-            created_at: Utc::now(),
             report_kind: report_kind.map(|s| s.to_string()),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         }
     }
 
@@ -2316,7 +2308,8 @@ mod tests {
         )
         .await
         .unwrap();
-        serde_json::from_value(result["reports"].take()).expect("reports.get must return a reports array")
+        serde_json::from_value(result["reports"].take())
+            .expect("reports.get must return a reports array")
     }
 
     #[tokio::test]
@@ -2462,19 +2455,15 @@ mod tests {
         conflict.reason = WorkflowConflictReason::NoDeclarativeTransitionMatched;
         conflict.operator_label = "No declarative workflow transition matched".into();
         conflict.candidate_transitions = vec![CandidateTransitionEvaluation {
-            transition_id: "review_to_refine".into(),
             from_state_id: "review".into(),
             to_state_id: "review".into(),
             condition_expression_id: Some("proposal_needs_refine".into()),
-            result: CandidateTransitionResult::NotMatched,
             required_artifacts: vec!["proposal_review_summary".into()],
-            missing_artifacts: vec![],
-            missing_fields: vec![],
             source_artifact_ids: vec!["proposal_review_summary".into()],
-            source_agent_execution_id: None,
             sanitized_diagnostic: Some(
                 "Loop budget exhausted for proposal_review_count: 3/3 iterations".into(),
             ),
+            ..crate::test_records::test_transition_evaluation()
         }];
         conflict.candidate_transition_hash =
             candidate_transition_hash(&conflict.candidate_transitions);
@@ -2648,8 +2637,6 @@ mod tests {
         // P017 R4 / API-002: stamp per-attempt cost + transcript on the
         // second execution so the readback proves non-null cost/transcript_ref.
         let transcript_artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "state_test".into(),
             agent_id: "lead-agent-1".into(),
             name: "session_transcript".into(),
@@ -2657,10 +2644,9 @@ mod tests {
             format: ArtifactFormat::Markdown,
             file_path: "/tmp/session_transcript.md".into(),
             provider: "claude".into(),
-            created_at: Utc::now(),
             report_kind: Some("session_transcript".into()),
             report_version: Some(1),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         };
         let transcript_artifact_id = transcript_artifact.id.to_string();
         artifacts::insert(&pool, &transcript_artifact)
@@ -2796,18 +2782,14 @@ mod tests {
                 .await;
 
         let artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "stage_1".into(),
             agent_id: "validation_agent".into(),
             name: "validation_failure_validation_agent".into(),
             contract_id: "validation_failure_record".into(),
-            format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
             provider: "system".into(),
-            created_at: Utc::now(),
             report_kind: Some("validation_failure".into()),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         validation::insert(
@@ -2956,19 +2938,15 @@ mod tests {
         artifacts::insert(
             &pool,
             &Artifact {
-                id: ArtifactId::new(),
-                run_id,
                 stage_id: "stage_1".into(),
                 agent_id: "agent_1".into(),
                 name: "failed_stage_evidence_stage_1".into(),
                 contract_id: "failed_stage_evidence".into(),
-                format: ArtifactFormat::Json,
                 file_path: payload_path.to_string_lossy().to_string(),
                 provider: "system".into(),
-                created_at: Utc::now(),
                 report_kind: Some("failed_stage_evidence".into()),
                 report_version: Some(1),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await
@@ -3015,21 +2993,17 @@ mod tests {
 
         artifacts::insert(
             &pool,
+            // Crafted to point outside artifact_root — containment must block this.
             &Artifact {
-                id: ArtifactId::new(),
-                run_id,
                 stage_id: "stage_1".into(),
                 agent_id: "agent_1".into(),
                 name: "failed_stage_evidence_stage_1".into(),
                 contract_id: "failed_stage_evidence".into(),
-                format: ArtifactFormat::Json,
-                // Crafted to point outside artifact_root — containment must block this.
                 file_path: outside_path.to_string_lossy().to_string(),
                 provider: "system".into(),
-                created_at: Utc::now(),
                 report_kind: Some("failed_stage_evidence".into()),
                 report_version: Some(1),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await

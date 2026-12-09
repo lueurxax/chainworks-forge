@@ -14,11 +14,11 @@ use pool_fixture::test_pool;
 
 use chrono::Utc;
 use db::repos::{artifact_contracts, artifacts, ideas, runs, startup_repairs};
-use domain::artifact::{Artifact, ArtifactFormat};
+use domain::artifact::Artifact;
 use domain::artifact_contracts::{ActiveArtifactGenerationInput, ArtifactContractOverrideInput};
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{ArtifactId, IdeaId, RunId};
-use domain::run::{Run, RunStatus};
+use domain::run::Run;
 use engine::command_handler::CommandHandler;
 use engine::event_bus;
 use engine::work_queue::WorkQueue;
@@ -32,15 +32,12 @@ fn command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
         id: run_id,
-        idea_id,
-        status: RunStatus::Running,
         workflow_id: "wf-p082".into(),
         workflow_title: "P082 Readback Test".into(),
         workspace_root: "cw-test/ws".into(),
         artifact_root: "cw-test/artifacts".into(),
-        started_at: Utc::now(),
         current_state: Some("implement".into()),
-        ..test_records::run()
+        ..crate::test_records::test_run(idea_id)
     }
 }
 
@@ -53,9 +50,7 @@ async fn seed_run(pool: &sqlx::SqlitePool) -> RunId {
             id: idea_id,
             title: "P082 readback".into(),
             body: "P082 readback test".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -1245,20 +1240,17 @@ async fn p082_reports_get_run_report_artifact_includes_plural_readbacks() {
     artifacts::insert(
         &run.pool,
         &Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "state_12_workflow_complete".to_string(),
             agent_id: "lead_orchestrator".to_string(),
             name: "run_report".to_string(),
             contract_id: "run_report_v1".to_string(),
-            format: ArtifactFormat::Json,
             file_path: "/tmp/p082-run-report.json".to_string(),
             size_bytes: Some(2),
             provider: "system".to_string(),
             created_at: now,
             report_kind: Some("run_report".to_string()),
             report_version: Some(1),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         },
     )
     .await
@@ -1351,20 +1343,17 @@ async fn p082_reports_get_run_report_artifact_empty_for_agent_and_observer() {
     artifacts::insert(
         &run.pool,
         &Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "state_12_workflow_complete".to_string(),
             agent_id: "lead_orchestrator".to_string(),
             name: "run_report".to_string(),
             contract_id: "run_report_v1".to_string(),
-            format: ArtifactFormat::Json,
             file_path: "/tmp/p082-run-report-agent.json".to_string(),
             size_bytes: Some(2),
             provider: "system".to_string(),
             created_at: now,
             report_kind: Some("run_report".to_string()),
             report_version: Some(1),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         },
     )
     .await
@@ -1519,17 +1508,13 @@ async fn p082_release_receipt_lane_includes_readbacks_and_no_command_affordances
 
     // Seed a delivery_receipt artifact.
     let artifact = Artifact {
-        id: ArtifactId::new(),
-        run_id,
         stage_id: "state_release".into(),
         agent_id: "release-agent".into(),
         name: "delivery_receipt".into(),
         contract_id: "delivery_receipt".into(),
-        format: ArtifactFormat::Json,
         file_path: "/tmp/p082-release-receipt-test.json".into(),
         provider: "claude".into(),
-        created_at: Utc::now(),
-        ..crate::test_records::artifact()
+        ..crate::test_records::test_artifact(run_id)
     };
     artifacts::insert(&run.pool, &artifact)
         .await
@@ -1609,8 +1594,7 @@ async fn p082_release_receipt_lane_includes_readbacks_and_no_command_affordances
 #[tokio::test]
 async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
     use db::repos::{ideas, runs};
-    use domain::idea::{Idea, IdeaStatus};
-    use domain::run::RunStatus;
+    use domain::idea::Idea;
 
     let pool = test_pool().await;
     let handler = command_handler(pool.clone());
@@ -1629,9 +1613,7 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
             id: idea_id,
             title: "SEC-HIGH-002 redaction test".into(),
             body: "sensitive run fields must be redacted".into(),
-            status: IdeaStatus::Active,
-            created_at: chrono::Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -1640,13 +1622,10 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
         &run.pool,
         &domain::run::Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: "wf-sec-high-002".into(),
             workflow_title: "SEC-HIGH-002 test".into(),
             workspace_root: "/Users/user/Documents/SecretProject".into(),
             artifact_root: "/Users/user/.chainworks/artifacts/secret".into(),
-            started_at: chrono::Utc::now(),
             cancellation_settlement_log: Some("secret settlement log".into()),
             current_state: Some("implement".into()),
             workflow_yaml_path: Some("/Users/user/workflows/secret.yaml".into()),
@@ -1664,7 +1643,7 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
             drift_details_json: Some("{\"secret\":\"drift\"}".into()),
             chainworks_meta_root: Some("/Users/user/.chainworks/runs/secret".into()),
             review_routing_json: Some("{\"secret\":\"routing\"}".into()),
-            ..test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await

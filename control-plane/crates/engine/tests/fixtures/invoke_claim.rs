@@ -1,7 +1,6 @@
-use chrono::Utc;
 use domain::commands::{Command, RetryStageCmd};
 use domain::ids::{AgentExecutionId, IdeaId, RunId};
-use domain::run::{Run, RunStatus};
+use domain::run::Run;
 use engine::{
     command_handler::CommandHandler, event_bus, recovery::RecoveryService, work_queue::WorkQueue,
 };
@@ -9,15 +8,9 @@ use engine::{
 pub(super) fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
         id: run_id,
-        idea_id,
-        status: RunStatus::Running,
-        workflow_id: "wf".into(),
-        workflow_title: "Workflow".into(),
         workspace_root: "/tmp/workspace".into(),
-        artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
         current_state: Some("implementation".into()),
-        ..crate::test_records::run()
+        ..crate::test_records::test_run(idea_id)
     }
 }
 
