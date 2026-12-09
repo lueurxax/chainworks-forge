@@ -458,6 +458,8 @@ mod tests {
         fs::write(
             &bridge,
             r#"#!/bin/sh
+/usr/bin/env > "$DEVELOPER_DIR/usr/bin/environment.txt"
+/bin/pwd > "$DEVELOPER_DIR/usr/bin/working-directory.txt"
 exec "$DEVELOPER_DIR/usr/bin/python" "$DEVELOPER_DIR/usr/bin/headless_peer.py"
 "#,
         )
@@ -528,12 +530,95 @@ exec "$DEVELOPER_DIR/usr/bin/python" "$DEVELOPER_DIR/usr/bin/headless_peer.py"
             peer.stop().await;
             assert!(peer.child.is_none());
         }
+        let environment = fs::read_to_string(bin.join("environment.txt")).unwrap();
+        let variables: std::collections::BTreeMap<String, String> = environment
+            .lines()
+            .map(|line| {
+                let (key, value) = line.split_once('=').unwrap();
+                (key.to_owned(), value.to_owned())
+            })
+            .collect();
+        for (key, value) in [
+            ("HOME", host.operator_home.to_str().unwrap()),
+            ("TMPDIR", host.darwin_tmpdir.to_str().unwrap()),
+            (
+                "DEVELOPER_DIR",
+                host.generation.developer_dir.to_str().unwrap(),
+            ),
+            ("USER", "fixture"),
+            ("LOGNAME", "fixture"),
+            ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+            ("MCP_XCODE_PID", "17"),
+        ] {
+            assert_eq!(variables[key], value, "{key}");
+        }
+        assert_eq!(
+            fs::read_to_string(bin.join("working-directory.txt"))
+                .unwrap()
+                .trim(),
+            "/"
+        );
+        assert!(variables.keys().all(|key| matches!(
+            key.as_str(),
+            "HOME"
+                | "TMPDIR"
+                | "DEVELOPER_DIR"
+                | "USER"
+                | "LOGNAME"
+                | "PATH"
+                | "MCP_XCODE_PID"
+                | "PWD"
+                | "SHLVL"
+                | "_"
+        )));
+        assert!(!variables.keys().any(|key| key.starts_with("CHAINWORKS_")));
         let calls = fs::read_to_string(bin.join("calls")).unwrap();
         assert_eq!(
             calls.lines().filter(|n| *n == "XcodeOpenWorkspace").count(),
             2
         );
         assert_eq!(calls.lines().filter(|n| *n == "XcodeRead").count(), 6);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_and_drop_reap_bridge_and_its_live_descendant_process_group() {
+        for use_drop in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("descendant.pid");
+            let mut command = Command::new("/bin/sh");
+            command
+                .args([
+                    "-c",
+                    "sleep 60 & echo $! > \"$1\"; wait",
+                    "headless-descendant-test",
+                ])
+                .arg(&path);
+            let mut peer =
+                ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(30)).unwrap();
+            let bridge = peer.child.as_ref().unwrap().id().unwrap();
+            let descendant = timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Ok(text) = tokio::fs::read_to_string(&path).await {
+                        if let Ok(pid) = text.trim().parse::<u32>() {
+                            break pid;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(unsafe { libc::kill(descendant as i32, 0) }, 0);
+            if use_drop {
+                drop(peer);
+            } else {
+                peer.stop().await;
+                drop(peer);
+            }
+            assert_reaped(bridge).await;
+            assert_reaped(descendant).await;
+        }
     }
 
     #[cfg(unix)]

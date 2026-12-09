@@ -1,6 +1,4 @@
-use acp::{
-    HostProbeContext, XcodeMcpBridgePoolConfig, XcodeProcessCandidate, XcodeRuntimeObservationSink,
-};
+use acp::{XcodeMcpBridgePoolConfig, XcodeRuntimeObservationSink};
 use domain::ids::AgentExecutionId;
 use domain::xcode_runtime::XcodeRuntimeObservationUpdate;
 use std::time::Duration;
@@ -23,25 +21,6 @@ impl XcodeRuntimeObservationSink for CollectingSink {
     }
 }
 
-pub(super) fn host_for_workspace(workspace: String) -> HostProbeContext {
-    HostProbeContext {
-        expected_gui_uid: Some(501),
-        operator_home: Some("/Users/gui".to_string()),
-        darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-        developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-        candidate_xcodes: vec![XcodeProcessCandidate {
-            pid: 4242,
-            uid: 501,
-            workspace_identity: Some(workspace),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive: true,
-        }],
-    }
-}
-
 pub(super) fn config() -> XcodeMcpBridgePoolConfig {
     XcodeMcpBridgePoolConfig {
         pool_id: "fixture-pool".to_string(),
@@ -53,7 +32,5 @@ pub(super) fn config() -> XcodeMcpBridgePoolConfig {
         first_connect_timeout: Duration::from_secs(60),
         broker_disabled: false,
         tool_allowlists_by_hash: Default::default(),
-        target_probe_context: None,
-        use_local_host_probe: false,
     }
 }

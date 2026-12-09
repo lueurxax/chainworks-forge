@@ -956,15 +956,15 @@ async fn run_daemon() -> Result<()> {
             .fetch_one(&pool)
             .await
             .context("resolve canonical Xcode journal database")?;
-    let (xcode_authority, xcode_authority_failure) = match acp::xcode_coordinator::JournalAuthority::open(
-        std::path::Path::new(&xcode_database),
-    ) {
-        Ok(authority) => (Some(authority), None),
-        Err(reason) => {
-            warn!(reason = %reason,"Headless Xcode admission held; operator bootstrap or recovery required");
-            (None, Some(reason))
-        }
-    };
+    let (xcode_authority, xcode_authority_failure) =
+        match acp::xcode_coordinator::JournalAuthority::open(std::path::Path::new(&xcode_database))
+        {
+            Ok(authority) => (Some(authority), None),
+            Err(reason) => {
+                warn!(reason = %reason,"Headless Xcode admission held; operator bootstrap or recovery required");
+                (None, Some(reason))
+            }
+        };
     let xcode_effects_recovered = if xcode_authority.is_some() {
         recovery
             .recover_xcode_effects_before_admission()
@@ -1422,7 +1422,6 @@ fn spawn_xcode_broker_health_publisher(reporter: LifecycleReporter, pool: Arc<Xc
         loop {
             interval.tick().await;
             let _ = pool.cleanup_first_connect_timeouts().await;
-            let _ = pool.cleanup_pid_drift().await;
             let _ = pool.cleanup_idle_active_leases().await;
             reporter.set_xcode_broker_health(xcode_broker_health_for_lifecycle(
                 pool.health_snapshot().await,
@@ -1523,7 +1522,6 @@ fn new_daemon_xcode_broker_pool(
                     warn!(error = %err, "Failed to load Xcode broker tool allowlists from MCP registry");
                     Default::default()
                 }),
-            use_local_host_probe: false,
             ..Default::default()
         };
     Arc::new(match runtime {
@@ -1531,9 +1529,10 @@ fn new_daemon_xcode_broker_pool(
             XcodeMcpBridgePool::new_with_headless_runtime(config, observation_sink, runtime)
         }
         None => XcodeMcpBridgePool::new_with_sink(config, observation_sink)
-            .with_journal_authority_failure(authority_failure.unwrap_or(
-                acp::xcode_coordinator::CoordinatorError::AuthorityMissing,
-            )),
+            .with_journal_authority_failure(
+                authority_failure
+                    .unwrap_or(acp::xcode_coordinator::CoordinatorError::AuthorityMissing),
+            ),
     })
 }
 
@@ -2231,6 +2230,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn xcode_authority_failure_allows_non_xcode_warmup() {
+        use acp::XcodeBrokerLeaseAttacher;
+        use domain::ids::AgentExecutionId;
+        use domain::xcode_runtime::XcodeRuntimeObservationUpdate;
+
+        #[derive(Default)]
+        struct Observations(tokio::sync::Mutex<Vec<XcodeRuntimeObservationUpdate>>);
+
+        #[async_trait::async_trait]
+        impl XcodeRuntimeObservationSink for Observations {
+            async fn append_xcode_runtime_observation(
+                &self,
+                _agent_execution_id: AgentExecutionId,
+                update: XcodeRuntimeObservationUpdate,
+            ) -> anyhow::Result<()> {
+                self.0.lock().await.push(update);
+                Ok(())
+            }
+        }
+
+        let request: acp::ExecutionRequest = serde_json::from_value(serde_json::json!({
+            "agent_execution_id": AgentExecutionId::new(),
+            "run_id": domain::ids::RunId::new(),
+            "stage_id": "ordinary-stage",
+            "agent_id": "ordinary-agent",
+            "provider": "claude",
+            "workspace_root": "/tmp/non-xcode-workspace",
+            "prompt": "ordinary task",
+            "mcp_servers": []
+        }))
+        .unwrap();
+        let expected_request = serde_json::to_value(&request).unwrap();
+        for failure in [
+            None,
+            Some(acp::xcode_coordinator::CoordinatorError::AuthorityMismatch),
+        ] {
+            let observations = Arc::new(Observations::default());
+            let pool = new_daemon_xcode_broker_pool(41234, observations.clone(), None, failure);
+            let health = pool.health_snapshot().await;
+            assert_eq!(health.reason_code, "xcode_journal_authority_unavailable");
+            assert!(!health.can_acquire_new_xcode_leases);
+            assert!(!pool.has_backend());
+
+            let attachment = pool.attach_brokered_xcode_leases(&request).await.unwrap();
+            assert_eq!(
+                serde_json::to_value(&attachment.request).unwrap(),
+                expected_request
+            );
+            assert!(attachment.request.approved_metadata_root.is_none());
+            assert!(attachment.lease_ids.is_empty());
+            pool.warm_up_brokered_xcode_leases(&attachment.lease_ids)
+                .await
+                .unwrap();
+            assert_eq!(pool.active_lease_count().await, 0);
+            assert_eq!(pool.queued_lease_count(), 0);
+            assert!(observations.0.lock().await.is_empty());
+        }
+    }
+    #[tokio::test]
     async fn daemon_xcode_broker_pool_without_authority_has_no_ide_fallback() {
         let pool = new_daemon_xcode_broker_pool(
             41234,
@@ -2243,7 +2301,9 @@ mod tests {
         let health = xcode_broker_health_for_lifecycle(pool.health_snapshot().await);
         assert_eq!(health.reason_code, "xcode_journal_authority_unavailable");
         assert!(health.operator_message.contains("authority_mismatch"));
-        assert!(!health.operator_message.contains("CHAINWORKS_XCODE_BROKER_DISABLED"));
+        assert!(!health
+            .operator_message
+            .contains("CHAINWORKS_XCODE_BROKER_DISABLED"));
         assert!(!health.can_acquire_new_xcode_leases);
     }
 

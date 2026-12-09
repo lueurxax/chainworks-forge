@@ -33,8 +33,8 @@ Tokens are hashed in broker state. Reuse retains its real endpoint/token only
 after one-to-one runtime matching, current binding revalidation and exact
 generation/policy agreement. Otherwise the provider session must reset. Shim
 sessions are fresh-only. Broker warmup revalidates the prepared binding; it does
-not perform an additional open. Old PID-keyed backend code remains fixture and
-historical compatibility machinery, not the daemon's production selection.
+not perform an additional open. The old IDE PID resolver, process backend and
+per-IDE initialize/warmup path have been retired; they had no daemon execution root.
 
 ## Routes And Tools
 
@@ -73,6 +73,16 @@ effects, including after a daemon restart. Process-group settlement is required
 before a gate result clears its hold. No Apple permission is granted automatically.
 
 ## Observations And Compatibility
+
+This cleanup changes workspace-internal Rust source APIs: `XcodeMcpProcessBackend`
+and its config/new/Default construction, `probe_local_xcode_host`,
+`XcodeTargetResolver`, `target_resolver_failure_class` and `LocalXcodeHostProbeConfig`
+are removed. Pool config fields `target_probe_context`/`use_local_host_probe`,
+methods `lease_target_snapshot`/`replace_target_probe_context`/`cleanup_pid_drift`,
+and `XcodeMcpBackendRequestContext.target_snapshot` are removed too. No active
+CLI, daemon mode or provider route selects these APIs. Historical serializable
+host/target/input/candidate/confidence DTOs, their defaults, and stored observation
+vocabulary remain readable; generic lease/auth/tool/queue and headless APIs remain.
 
 `AgentExecution.actual_xcode_runtime_observation_json` remains the owner of
 ordinary broker/shim observations. GraphQL, MCP reports, daemon status and the
