@@ -608,29 +608,6 @@ pub async fn has_pending_approval_for_run(pool: &SqlitePool, run_id: &str) -> Re
     Ok(count > 0)
 }
 
-/// P086: Find the most recent continuation row matching the given idempotency scope+key.
-/// Used for replay detection (same scope+key+fingerprint) and conflict detection
-/// (same scope+key, different fingerprint → -32044).
-pub async fn find_by_idempotency(
-    pool: &SqlitePool,
-    idempotency_scope: &str,
-    idempotency_key: &str,
-) -> Result<Option<ContinuationRecord>> {
-    let query = format!(
-        "SELECT {SELECT_COLS} FROM agent_work_continuations \
-         WHERE idempotency_scope = ? AND idempotency_key = ? \
-         ORDER BY created_at DESC LIMIT 1"
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(idempotency_scope)
-        .bind(idempotency_key)
-        .fetch_optional(pool)
-        .await
-        .context("find_by_idempotency: query")?;
-
-    Ok(row.as_ref().map(row_to_record))
-}
-
 /// P086: Seconds before an accepted/queued/starting row is swept to failed=admission_timeout.
 /// Matches proposal architecture.admission_backpressure max_admission_to_start_seconds.
 pub const MAX_ADMISSION_TO_START_SECONDS: i64 = 300;

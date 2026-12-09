@@ -66,24 +66,6 @@ pub fn compact_with_config(
     }))?)
 }
 
-/// Callers authorize the queried Run and each linked source/successor before
-/// serializing this value. The shared projection itself grants no access.
-pub async fn links(
-    pool: &SqlitePool,
-    run_id: RunId,
-    admission_enabled: bool,
-) -> Result<RunCarryForwardLinksV1> {
-    links_with_config(
-        pool,
-        run_id,
-        ReadbackConfig {
-            enabled: admission_enabled,
-            reconcile_available: false,
-        },
-    )
-    .await
-}
-
 pub async fn links_with_config(
     pool: &SqlitePool,
     run_id: RunId,

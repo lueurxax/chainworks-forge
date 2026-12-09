@@ -25,6 +25,10 @@ fn proposal_058_failure_and_settlement_enums_round_trip_snake_case() {
             "provider_internal_error",
         ),
         (
+            AgentFailureKind::ToolOutputBudgetPreflightDenied,
+            "tool_output_budget_preflight_denied",
+        ),
+        (
             AgentFailureKind::ToolOutputBudgetExceeded,
             "tool_output_budget_exceeded",
         ),
@@ -43,6 +47,7 @@ fn proposal_058_failure_and_settlement_enums_round_trip_snake_case() {
             AgentFailureKind::XcodeHostEnvironmentError,
             "xcode_host_environment_error",
         ),
+        (AgentFailureKind::HostInterruption, "host_interruption"),
         (
             AgentFailureKind::MissingRequiredOutputs,
             "missing_required_outputs",

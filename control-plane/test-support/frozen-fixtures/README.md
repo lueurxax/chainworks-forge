@@ -1,8 +1,13 @@
 # Complete historical fixtures
 
 `sources/` owns the complete captured legacy catalog and raw MCP exchange.
-Readable YAML anchors share identical collections; they do not project or compile
-new catalog data. `sha256.json` pins the exact original JSON bytes, including
+Readable YAML anchors share identical collections. Versioned
+`legacy_captures_frozen_templates_v1` envelopes additionally use the same `$use`,
+`$replace` and ordered `$include` expansion as the operator-readback source below.
+Each envelope owns one complete capture and its frozen definitions; neither
+projects nor compiles new catalog data. Ordinary intentional recapture writes
+uncompressed YAML and preserves the other source owner. `sha256.json` pins the
+exact original JSON bytes, including
 object order, Unicode escaping and final-newline conventions.
 
 The crate's build script restores both original JSON paths before domain,

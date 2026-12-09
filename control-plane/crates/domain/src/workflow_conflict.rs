@@ -2,42 +2,19 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkflowConflictReason {
-    InvalidNextStageHint,
-    NoDeclarativeTransitionMatched,
-    MultipleDeclarativeTransitionsMatchedWithoutTieBreak,
-    RequiredArtifactOrFieldMissingForTransition,
-    AggregateTransitionTruthConflicted,
-    WorkflowConflictUnverifiable,
-    ImplementationHandoffUnavailable,
-}
-
-impl std::fmt::Display for WorkflowConflictReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            WorkflowConflictReason::InvalidNextStageHint => "invalid_next_stage_hint",
-            WorkflowConflictReason::NoDeclarativeTransitionMatched => {
-                "no_declarative_transition_matched"
-            }
-            WorkflowConflictReason::MultipleDeclarativeTransitionsMatchedWithoutTieBreak => {
-                "multiple_declarative_transitions_matched_without_tie_break"
-            }
-            WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition => {
-                "required_artifact_or_field_missing_for_transition"
-            }
-            WorkflowConflictReason::AggregateTransitionTruthConflicted => {
-                "aggregate_transition_truth_conflicted"
-            }
-            WorkflowConflictReason::WorkflowConflictUnverifiable => {
-                "workflow_conflict_unverifiable"
-            }
-            WorkflowConflictReason::ImplementationHandoffUnavailable => {
-                "implementation_handoff_unavailable"
-            }
-        })
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum WorkflowConflictReason {
+        InvalidNextStageHint => "invalid_next_stage_hint",
+        NoDeclarativeTransitionMatched => "no_declarative_transition_matched",
+        MultipleDeclarativeTransitionsMatchedWithoutTieBreak => "multiple_declarative_transitions_matched_without_tie_break",
+        RequiredArtifactOrFieldMissingForTransition => "required_artifact_or_field_missing_for_transition",
+        AggregateTransitionTruthConflicted => "aggregate_transition_truth_conflicted",
+        WorkflowConflictUnverifiable => "workflow_conflict_unverifiable",
+        ImplementationHandoffUnavailable => "implementation_handoff_unavailable",
     }
+    parse_error("Unknown WorkflowConflictReason: ");
 }
 
 impl WorkflowConflictReason {
@@ -66,59 +43,18 @@ impl WorkflowConflictReason {
     }
 }
 
-impl std::str::FromStr for WorkflowConflictReason {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "invalid_next_stage_hint" => WorkflowConflictReason::InvalidNextStageHint,
-            "no_declarative_transition_matched" => {
-                WorkflowConflictReason::NoDeclarativeTransitionMatched
-            }
-            "multiple_declarative_transitions_matched_without_tie_break" => {
-                WorkflowConflictReason::MultipleDeclarativeTransitionsMatchedWithoutTieBreak
-            }
-            "required_artifact_or_field_missing_for_transition" => {
-                WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition
-            }
-            "aggregate_transition_truth_conflicted" => {
-                WorkflowConflictReason::AggregateTransitionTruthConflicted
-            }
-            "workflow_conflict_unverifiable" => {
-                WorkflowConflictReason::WorkflowConflictUnverifiable
-            }
-            "implementation_handoff_unavailable" => {
-                WorkflowConflictReason::ImplementationHandoffUnavailable
-            }
-            other => return Err(format!("Unknown WorkflowConflictReason: {other}")),
-        })
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum WorkflowConflictStatus {
+        Unresolved => "unresolved",
+        LeadMediationPending => "lead_mediation_pending",
+        OperatorConfirmationRequired => "operator_confirmation_required",
+        Resolved => "resolved",
+        Superseded => "superseded",
+        TerminalUnverifiable => "terminal_unverifiable",
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkflowConflictStatus {
-    Unresolved,
-    LeadMediationPending,
-    OperatorConfirmationRequired,
-    Resolved,
-    Superseded,
-    TerminalUnverifiable,
-}
-
-impl std::fmt::Display for WorkflowConflictStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            WorkflowConflictStatus::Unresolved => "unresolved",
-            WorkflowConflictStatus::LeadMediationPending => "lead_mediation_pending",
-            WorkflowConflictStatus::OperatorConfirmationRequired => {
-                "operator_confirmation_required"
-            }
-            WorkflowConflictStatus::Resolved => "resolved",
-            WorkflowConflictStatus::Superseded => "superseded",
-            WorkflowConflictStatus::TerminalUnverifiable => "terminal_unverifiable",
-        })
-    }
+    parse_error("Unknown WorkflowConflictStatus: ");
 }
 
 impl WorkflowConflictStatus {
@@ -159,24 +95,6 @@ impl WorkflowConflictStatus {
     }
 }
 
-impl std::str::FromStr for WorkflowConflictStatus {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "unresolved" => WorkflowConflictStatus::Unresolved,
-            "lead_mediation_pending" => WorkflowConflictStatus::LeadMediationPending,
-            "operator_confirmation_required" => {
-                WorkflowConflictStatus::OperatorConfirmationRequired
-            }
-            "resolved" => WorkflowConflictStatus::Resolved,
-            "superseded" => WorkflowConflictStatus::Superseded,
-            "terminal_unverifiable" => WorkflowConflictStatus::TerminalUnverifiable,
-            other => return Err(format!("Unknown WorkflowConflictStatus: {other}")),
-        })
-    }
-}
-
 crate::enum_text::impl_text_codec! {
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -187,6 +105,7 @@ crate::enum_text::impl_text_codec! {
         InvalidExpression => "invalid_expression",
         EvaluationError => "evaluation_error",
     }
+    parse_error("Unknown CandidateTransitionResult: ");
 }
 
 impl CandidateTransitionResult {
@@ -198,21 +117,6 @@ impl CandidateTransitionResult {
             CandidateTransitionResult::InvalidExpression => "INVALID_EXPRESSION",
             CandidateTransitionResult::EvaluationError => "EVALUATION_ERROR",
         }
-    }
-}
-
-impl std::str::FromStr for CandidateTransitionResult {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "matched" => CandidateTransitionResult::Matched,
-            "not_matched" => CandidateTransitionResult::NotMatched,
-            "missing_input" => CandidateTransitionResult::MissingInput,
-            "invalid_expression" => CandidateTransitionResult::InvalidExpression,
-            "evaluation_error" => CandidateTransitionResult::EvaluationError,
-            other => return Err(format!("Unknown CandidateTransitionResult: {other}")),
-        })
     }
 }
 
@@ -442,20 +346,7 @@ crate::enum_text::impl_text_codec! {
         ContradictionBearing => "contradiction_bearing",
         NonAuthoritative => "non_authoritative",
     }
-}
-
-impl std::str::FromStr for AggregateFieldAuthority {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "transition_authoritative" => AggregateFieldAuthority::TransitionAuthoritative,
-            "advisory_only" => AggregateFieldAuthority::AdvisoryOnly,
-            "contradiction_bearing" => AggregateFieldAuthority::ContradictionBearing,
-            "non_authoritative" => AggregateFieldAuthority::NonAuthoritative,
-            other => return Err(format!("Unknown AggregateFieldAuthority: {other}")),
-        })
-    }
+    parse_error("Unknown AggregateFieldAuthority: ");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

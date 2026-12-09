@@ -43,24 +43,7 @@ crate::enum_text::impl_text_codec! {
         Unknown => "unknown",
     }
     as_str(&self);
-}
-
-impl std::str::FromStr for ImplementationSelfAssessmentStatus {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "invalid" => Ok(ImplementationSelfAssessmentStatus::Invalid),
-            "needs_code_fixes" => Ok(ImplementationSelfAssessmentStatus::NeedsCodeFixes),
-            "blocked" => Ok(ImplementationSelfAssessmentStatus::Blocked),
-            "handoff_required" => Ok(ImplementationSelfAssessmentStatus::HandoffRequired),
-            "complete" => Ok(ImplementationSelfAssessmentStatus::Complete),
-            "unknown" => Ok(ImplementationSelfAssessmentStatus::Unknown),
-            other => Err(format!(
-                "unknown implementation self-assessment status: {other}"
-            )),
-        }
-    }
+    parse_error("unknown implementation self-assessment status: ");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

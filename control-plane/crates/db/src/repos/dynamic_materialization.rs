@@ -40,30 +40,6 @@ pub async fn insert_idempotent_tx(
     Ok(result.rows_affected() > 0)
 }
 
-/// List all materialization records for a stage attempt.
-pub async fn list_by_stage(
-    pool: &SqlitePool,
-    run_id: RunId,
-    stage_id: &str,
-    attempt_id: i64,
-) -> Result<Vec<DynamicMaterializationRecord>> {
-    let rows = sqlx::query(
-        "SELECT id, run_id, stage_id, attempt_id, phase_id, plan_hash, \
-         binding_id, agent_execution_id, idempotency_key, created_at \
-         FROM dynamic_materialization_records \
-         WHERE run_id = ?1 AND stage_id = ?2 AND attempt_id = ?3 \
-         ORDER BY created_at",
-    )
-    .bind(run_id.to_string())
-    .bind(stage_id)
-    .bind(attempt_id)
-    .fetch_all(pool)
-    .await
-    .context("list dynamic_materialization_records by stage")?;
-
-    rows.iter().map(parse_row).collect()
-}
-
 /// Check if a binding has already been materialized for a given plan hash.
 pub async fn is_materialized(
     pool: &SqlitePool,

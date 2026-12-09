@@ -17,134 +17,43 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown EscalationTierKind: ");
 }
 
-/// Stable trigger vocabulary for escalation_policy_v1.
-/// Raw strings are authoritative for wire/readback; unknown values pass through as-is.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EscalationTrigger {
-    RepeatedSameBlockerDigest,
-    ContractOutputFailure,
-    StaleNoOutput,
-    ProviderQuotaExhausted,
-    TransportFailure,
-    LoopBudgetThreshold,
-    OperatorForcedReservedRejected,
-}
-
-impl std::fmt::Display for EscalationTrigger {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            EscalationTrigger::RepeatedSameBlockerDigest => {
-                write!(f, "repeated_same_blocker_digest")
-            }
-            EscalationTrigger::ContractOutputFailure => write!(f, "contract_output_failure"),
-            EscalationTrigger::StaleNoOutput => write!(f, "stale_no_output"),
-            EscalationTrigger::ProviderQuotaExhausted => write!(f, "provider_quota_exhausted"),
-            EscalationTrigger::TransportFailure => write!(f, "transport_failure"),
-            EscalationTrigger::LoopBudgetThreshold => write!(f, "loop_budget_threshold"),
-            EscalationTrigger::OperatorForcedReservedRejected => {
-                write!(f, "operator_forced_reserved_rejected")
-            }
-        }
+crate::enum_text::impl_text_codec! {
+    /// Stable trigger vocabulary for escalation_policy_v1.
+    /// Raw strings are authoritative for wire/readback; unknown values pass through as-is.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum EscalationTrigger {
+        RepeatedSameBlockerDigest => "repeated_same_blocker_digest",
+        ContractOutputFailure => "contract_output_failure",
+        StaleNoOutput => "stale_no_output",
+        ProviderQuotaExhausted => "provider_quota_exhausted",
+        TransportFailure => "transport_failure",
+        LoopBudgetThreshold => "loop_budget_threshold",
+        OperatorForcedReservedRejected => "operator_forced_reserved_rejected",
     }
 }
 
-/// Stable pause reason vocabulary for escalation_policy_v1.
-/// Raw strings are authoritative; this enum provides typed helpers for Phase 0 compile validation.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EscalationPauseReason {
-    EscalationPolicyUnknownBackendProfile,
-    EscalationPolicyAmbiguousAtCompile,
-    EscalationPolicyUnsafeForSideEffectStage,
-    EscalationPolicyDisabled,
-    EscalationKillSwitchEngaged,
-    EscalationChainExhausted,
-    CapacityProbeFailed,
-    ProviderSessionForceDetached,
-    EscalationRecoveryInconsistent,
-    EscalationRepeatedDigestNoProgress,
-    EscalationDeadlineElapsed,
-    HumanTierDeadlineElapsed,
-    EscalationPolicyDrift,
-}
-
-impl std::fmt::Display for EscalationPauseReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            EscalationPauseReason::EscalationPolicyUnknownBackendProfile => {
-                write!(f, "escalation_policy_unknown_backend_profile")
-            }
-            EscalationPauseReason::EscalationPolicyAmbiguousAtCompile => {
-                write!(f, "escalation_policy_ambiguous_at_compile")
-            }
-            EscalationPauseReason::EscalationPolicyUnsafeForSideEffectStage => {
-                write!(f, "escalation_policy_unsafe_for_side_effect_stage")
-            }
-            EscalationPauseReason::EscalationPolicyDisabled => {
-                write!(f, "escalation_policy_disabled")
-            }
-            EscalationPauseReason::EscalationKillSwitchEngaged => {
-                write!(f, "escalation_kill_switch_engaged")
-            }
-            EscalationPauseReason::EscalationChainExhausted => {
-                write!(f, "escalation_chain_exhausted")
-            }
-            EscalationPauseReason::CapacityProbeFailed => write!(f, "capacity_probe_failed"),
-            EscalationPauseReason::ProviderSessionForceDetached => {
-                write!(f, "provider_session_force_detached")
-            }
-            EscalationPauseReason::EscalationRecoveryInconsistent => {
-                write!(f, "escalation_recovery_inconsistent")
-            }
-            EscalationPauseReason::EscalationRepeatedDigestNoProgress => {
-                write!(f, "escalation_repeated_digest_no_progress")
-            }
-            EscalationPauseReason::EscalationDeadlineElapsed => {
-                write!(f, "escalation_deadline_elapsed")
-            }
-            EscalationPauseReason::HumanTierDeadlineElapsed => {
-                write!(f, "human_tier_deadline_elapsed")
-            }
-            EscalationPauseReason::EscalationPolicyDrift => write!(f, "escalation_policy_drift"),
-        }
+crate::enum_text::impl_text_codec! {
+    /// Stable pause reason vocabulary for escalation_policy_v1.
+    /// Raw strings are authoritative; this enum provides typed helpers for Phase 0 compile validation.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum EscalationPauseReason {
+        EscalationPolicyUnknownBackendProfile => "escalation_policy_unknown_backend_profile",
+        EscalationPolicyAmbiguousAtCompile => "escalation_policy_ambiguous_at_compile",
+        EscalationPolicyUnsafeForSideEffectStage => "escalation_policy_unsafe_for_side_effect_stage",
+        EscalationPolicyDisabled => "escalation_policy_disabled",
+        EscalationKillSwitchEngaged => "escalation_kill_switch_engaged",
+        EscalationChainExhausted => "escalation_chain_exhausted",
+        CapacityProbeFailed => "capacity_probe_failed",
+        ProviderSessionForceDetached => "provider_session_force_detached",
+        EscalationRecoveryInconsistent => "escalation_recovery_inconsistent",
+        EscalationRepeatedDigestNoProgress => "escalation_repeated_digest_no_progress",
+        EscalationDeadlineElapsed => "escalation_deadline_elapsed",
+        HumanTierDeadlineElapsed => "human_tier_deadline_elapsed",
+        EscalationPolicyDrift => "escalation_policy_drift",
     }
-}
-
-impl std::str::FromStr for EscalationPauseReason {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "escalation_policy_unknown_backend_profile" => {
-                Ok(EscalationPauseReason::EscalationPolicyUnknownBackendProfile)
-            }
-            "escalation_policy_ambiguous_at_compile" => {
-                Ok(EscalationPauseReason::EscalationPolicyAmbiguousAtCompile)
-            }
-            "escalation_policy_unsafe_for_side_effect_stage" => {
-                Ok(EscalationPauseReason::EscalationPolicyUnsafeForSideEffectStage)
-            }
-            "escalation_policy_disabled" => Ok(EscalationPauseReason::EscalationPolicyDisabled),
-            "escalation_kill_switch_engaged" => {
-                Ok(EscalationPauseReason::EscalationKillSwitchEngaged)
-            }
-            "escalation_chain_exhausted" => Ok(EscalationPauseReason::EscalationChainExhausted),
-            "capacity_probe_failed" => Ok(EscalationPauseReason::CapacityProbeFailed),
-            "provider_session_force_detached" => {
-                Ok(EscalationPauseReason::ProviderSessionForceDetached)
-            }
-            "escalation_recovery_inconsistent" => {
-                Ok(EscalationPauseReason::EscalationRecoveryInconsistent)
-            }
-            "escalation_repeated_digest_no_progress" => {
-                Ok(EscalationPauseReason::EscalationRepeatedDigestNoProgress)
-            }
-            "escalation_deadline_elapsed" => Ok(EscalationPauseReason::EscalationDeadlineElapsed),
-            "human_tier_deadline_elapsed" => Ok(EscalationPauseReason::HumanTierDeadlineElapsed),
-            "escalation_policy_drift" => Ok(EscalationPauseReason::EscalationPolicyDrift),
-            other => Err(format!("Unknown EscalationPauseReason: {other}")),
-        }
-    }
+    parse_error("Unknown EscalationPauseReason: ");
 }
 
 /// Persisted record for one escalation chain.

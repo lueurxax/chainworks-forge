@@ -972,12 +972,7 @@ pub async fn run_unresolved_effects_preflight(
     ))
 }
 
-/// Backward-compatible entry point used by CancelRun command handling.
-pub async fn run_cancel_preflight(pool: &SqlitePool, run_id: &RunId) -> Result<()> {
-    run_unresolved_effects_preflight(pool, run_id, "cancel").await
-}
-
-/// Transaction-scoped variant of `run_cancel_preflight`. Callers that hold an
+/// Cancel preflight for callers that hold an
 /// open `BEGIN IMMEDIATE` transaction on a single-connection pool must use this
 /// to avoid deadlocking on pool acquire (see `retry_preflight_within_tx`).
 pub async fn run_cancel_preflight_within_tx(

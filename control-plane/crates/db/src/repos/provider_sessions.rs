@@ -145,18 +145,6 @@ pub async fn find_by_id(
     Ok(row.map(super::decode_row))
 }
 
-/// Find all provider sessions for a run.
-pub async fn find_by_run_id(pool: &SqlitePool, run_id: &str) -> Result<Vec<ProviderSession>> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{SESSION_SELECT} WHERE run_id = ?1 ORDER BY created_at"
-    )))
-    .bind(run_id)
-    .fetch_all(pool)
-    .await
-    .context("provider_sessions: find_by_run_id")?;
-    Ok(rows.into_iter().map(super::decode_row).collect())
-}
-
 /// Find all provider sessions with process_fate='identity_ambiguous'.
 /// Used by recovery to surface manual_process_identity_check holds.
 pub async fn find_identity_ambiguous(pool: &SqlitePool) -> Result<Vec<ProviderSession>> {

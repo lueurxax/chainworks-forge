@@ -117,10 +117,6 @@ impl HostInterruptionRuntimeCleanup for AcpRuntimeManager {
 }
 
 impl HostInterruptionDetector {
-    pub fn new(service: HostInterruptionService) -> Self {
-        Self::with_config(service, HostInterruptionDetectorConfig::default())
-    }
-
     pub fn with_config(
         service: HostInterruptionService,
         config: HostInterruptionDetectorConfig,

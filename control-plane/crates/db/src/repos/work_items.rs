@@ -12,7 +12,7 @@ use domain::retry_authority::AdvanceRunPayloadV1;
 
 use crate::pool::log_write_transaction;
 use crate::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
-use crate::writer::{begin_registered_immediate_transaction, begin_repository_transaction};
+use crate::writer::begin_repository_transaction;
 
 use super::scheduler;
 
@@ -1213,35 +1213,6 @@ pub async fn requeue_stale_running_advance_items_tx(
             }
         }
     }
-    Ok(requeued)
-}
-
-pub async fn requeue_running_advance_work_item_by_id(
-    pool: &SqlitePool,
-    id: &str,
-    scheduled_at: DateTime<Utc>,
-    reason: &str,
-) -> Result<u64> {
-    let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_running_advance_work_item_by_id",
-            crate::write_class::WriteLane::CriticalBarrier,
-            format!("work_items.requeue_running_advance_work_item_by_id:{id}"),
-        ),
-        "work_items.requeue_running_advance_work_item_by_id",
-    )
-    .await?;
-    let requeued =
-        requeue_running_advance_work_item_by_id_tx(&mut tx, id, scheduled_at, reason).await?;
-    tx.commit()
-        .await
-        .context("commit requeue running AdvanceRun work item by id")?;
-    log_write_transaction(
-        "work_items.requeue_running_advance_work_item_by_id",
-        tx_started,
-    );
     Ok(requeued)
 }
 
