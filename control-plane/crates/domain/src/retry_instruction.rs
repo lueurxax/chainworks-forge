@@ -10,36 +10,15 @@ use crate::ids::{AgentExecutionId, RunId, StageExecutionId};
 
 // ── Scope kind ────────────────────────────────────────────────────────
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RetryInstructionScopeKind {
-    FullStageRetry,
-    TargetedRetry,
-    TargetedRetryFallbackFullStage,
-}
-
-impl std::fmt::Display for RetryInstructionScopeKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::FullStageRetry => write!(f, "full_stage_retry"),
-            Self::TargetedRetry => write!(f, "targeted_retry"),
-            Self::TargetedRetryFallbackFullStage => {
-                write!(f, "targeted_retry_fallback_full_stage")
-            }
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RetryInstructionScopeKind {
+        FullStageRetry => "full_stage_retry",
+        TargetedRetry => "targeted_retry",
+        TargetedRetryFallbackFullStage => "targeted_retry_fallback_full_stage",
     }
-}
-
-impl std::str::FromStr for RetryInstructionScopeKind {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "full_stage_retry" => Ok(Self::FullStageRetry),
-            "targeted_retry" => Ok(Self::TargetedRetry),
-            "targeted_retry_fallback_full_stage" => Ok(Self::TargetedRetryFallbackFullStage),
-            _ => Err(format!("unknown retry instruction scope kind: {s}")),
-        }
-    }
+    parse_error("unknown retry instruction scope kind: ");
 }
 
 // ── Delivery status ───────────────────────────────────────────────────
@@ -52,18 +31,7 @@ crate::enum_text::impl_text_codec! {
         Delivered => "delivered",
         Failed => "failed",
     }
-}
-
-impl std::str::FromStr for RetryInstructionDeliveryStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "pending" => Ok(Self::Pending),
-            "delivered" => Ok(Self::Delivered),
-            "failed" => Ok(Self::Failed),
-            _ => Err(format!("unknown retry instruction delivery status: {s}")),
-        }
-    }
+    parse_error("unknown retry instruction delivery status: ");
 }
 
 // ── Parent binding row ────────────────────────────────────────────────

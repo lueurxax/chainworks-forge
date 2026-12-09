@@ -307,22 +307,6 @@ pub async fn abandon(
     Ok(rows.rows_affected() > 0)
 }
 
-/// Expire pending leases whose expires_at is before now.
-/// Returns the number of leases moved to 'abandoned'.
-pub async fn expire_stale(pool: &SqlitePool) -> Result<u64> {
-    let now = Utc::now().to_rfc3339();
-    let rows = sqlx::query(
-        r#"UPDATE command_idempotency
-           SET lease_state = 'abandoned'
-           WHERE lease_state = 'pending' AND expires_at < ?1"#,
-    )
-    .bind(&now)
-    .execute(pool)
-    .await
-    .context("command_idempotency: expire_stale")?;
-    Ok(rows.rows_affected())
-}
-
 /// CAS reacquire for an expired pending lease.
 /// Per command_idempotency_contract_v1 recovery rule "pending_expired_no_side_effect_receipt":
 /// mark the prior generation abandoned and acquire generation+1 in one transaction.

@@ -56,22 +56,13 @@ impl std::fmt::Display for ByteCountString {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ByteCountStringError {
-    Empty,
-    Negative,
-    NonDecimal,
-    LeadingZero,
-}
-
-impl std::fmt::Display for ByteCountStringError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Empty => f.write_str("byte count string must not be empty"),
-            Self::Negative => f.write_str("byte count string must not be negative"),
-            Self::NonDecimal => f.write_str("byte count string must contain only decimal digits"),
-            Self::LeadingZero => f.write_str("byte count string must not have leading zeros"),
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum ByteCountStringError {
+        Empty => "byte count string must not be empty",
+        Negative => "byte count string must not be negative",
+        NonDecimal => "byte count string must contain only decimal digits",
+        LeadingZero => "byte count string must not have leading zeros",
     }
 }
 
@@ -118,40 +109,20 @@ crate::enum_text::impl_text_codec! {
     as_str(self);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DryRunRecommendation {
-    WouldKeepActive,
-    WouldKeepRecent,
-    WouldPreserveFailureEvidence,
-    WouldDeleteAfterFutureApproval,
-    WouldMigrateLegacyManifestAfterFutureMigrationEnabled,
-    NeedsOperatorReview,
-    NoRecommendation,
-    Unknown,
-}
-
-impl DryRunRecommendation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::WouldKeepActive => "would_keep_active",
-            Self::WouldKeepRecent => "would_keep_recent",
-            Self::WouldPreserveFailureEvidence => "would_preserve_failure_evidence",
-            Self::WouldDeleteAfterFutureApproval => "would_delete_after_future_approval",
-            Self::WouldMigrateLegacyManifestAfterFutureMigrationEnabled => {
-                "would_migrate_legacy_manifest_after_future_migration_enabled"
-            }
-            Self::NeedsOperatorReview => "needs_operator_review",
-            Self::NoRecommendation => "no_recommendation",
-            Self::Unknown => "unknown",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum DryRunRecommendation {
+        WouldKeepActive => "would_keep_active",
+        WouldKeepRecent => "would_keep_recent",
+        WouldPreserveFailureEvidence => "would_preserve_failure_evidence",
+        WouldDeleteAfterFutureApproval => "would_delete_after_future_approval",
+        WouldMigrateLegacyManifestAfterFutureMigrationEnabled => "would_migrate_legacy_manifest_after_future_migration_enabled",
+        NeedsOperatorReview => "needs_operator_review",
+        NoRecommendation => "no_recommendation",
+        Unknown => "unknown",
     }
-}
-
-impl std::fmt::Display for DryRunRecommendation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
+    as_str(self);
 }
 
 crate::enum_text::impl_text_codec! {

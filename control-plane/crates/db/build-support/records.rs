@@ -64,7 +64,7 @@ pub struct Record {
     pub source: &'static str,
     pub name: &'static str,
     pub module: &'static str,
-    pub mapper: &'static str,
+    pub mapper: Option<&'static str>,
     pub shape: &'static str,
     pub owned: bool,
     pub infallible: bool,
@@ -90,7 +90,7 @@ impl Record {
             source,
             name,
             module,
-            mapper,
+            mapper: Some(mapper),
             shape,
             owned: false,
             infallible: false,
@@ -327,6 +327,9 @@ fn decode(record: &Record, field: &Field) -> String {
 }
 
 fn mapper(record: &Record, fields: &[Field]) -> String {
+    let Some(mapper) = record.mapper else {
+        return String::new();
+    };
     let result = if record.infallible {
         record.name.into()
     } else {
@@ -334,7 +337,7 @@ fn mapper(record: &Record, fields: &[Field]) -> String {
     };
     let mut out = format!(
         "fn {}(row: {}sqlx::sqlite::SqliteRow) -> {result} {{ use sqlx::Row; {}{} {{",
-        record.mapper,
+        mapper,
         if record.owned { "" } else { "&" },
         if record.infallible { "" } else { "Ok(" },
         record.name
@@ -465,7 +468,9 @@ pub fn generate(root: &Path, output: &Path) {
     for record in policies::records() {
         let fields = fields(root, &record);
         let source = modules.entry(record.module).or_default();
-        for name in std::iter::once(record.mapper)
+        for name in record
+            .mapper
+            .into_iter()
             .chain(record.writes.iter().map(|w| w.name))
             .chain(record.select.as_ref().map(|select| match select {
                 Select::Columns(name) | Select::Macro(name, _) => *name,

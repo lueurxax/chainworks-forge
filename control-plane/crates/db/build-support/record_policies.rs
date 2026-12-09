@@ -55,6 +55,7 @@ pub fn records() -> Vec<Record> {
             )
         },
         Record {
+            mapper: None,
             flat_dates: true,
             flat_ids: true,
             writes: vec![Write {
@@ -100,6 +101,7 @@ pub fn records() -> Vec<Record> {
             )
         },
         Record {
+            mapper: None,
             flat_dates: true,
             flat_ids: true,
             parse_types: &["SystemExecutionStatus"],
@@ -784,6 +786,7 @@ pub fn records() -> Vec<Record> {
             )
         },
         Record {
+            mapper: None,
             flat_dates: true,
             flat_ids: true,
             parse_types: &["RoutingReceiptStatus"],

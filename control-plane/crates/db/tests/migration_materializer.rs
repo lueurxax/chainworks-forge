@@ -69,6 +69,22 @@ fn check_relocated_entrypoint(test_name: &str, run: fn(), records: bool) {
                     .count(),
                 32
             );
+            for (file, insert) in [
+                ("routing_receipts.rs", "insert_routing_receipt_query"),
+                ("system_executions.rs", "insert_system_execution_query"),
+                (
+                    "dynamic_materialization.rs",
+                    "insert_dynamic_materialization_record_query",
+                ),
+            ] {
+                let adapter =
+                    fs::read_to_string(output.join("record-adapters").join(file)).unwrap();
+                assert!(adapter.contains(&format!("fn {insert}<'a>")), "{file}");
+                assert!(
+                    !adapter.contains("fn parse_row("),
+                    "write-only adapter: {file}"
+                );
+            }
         }
         let manifest = fs::read_to_string(source.join("sha384.txt")).unwrap();
         for entry in manifest.lines() {

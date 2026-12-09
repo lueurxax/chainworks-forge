@@ -160,43 +160,6 @@ pub async fn record_overflow_latch(
     Ok(())
 }
 
-/// Look up the most recent cancellation_epoch for a provider session.
-/// Returns 0 if no cancellation intent exists (treated as epoch 0 latch).
-pub async fn latest_cancellation_epoch(
-    pool: &SqlitePool,
-    provider_session_id: &str,
-) -> Result<i64> {
-    let epoch: Option<i64> = sqlx::query_scalar(
-        r#"SELECT cancellation_epoch
-             FROM provider_cancellation_intents
-            WHERE provider_session_id = ?1
-            ORDER BY cancellation_epoch DESC
-            LIMIT 1"#,
-    )
-    .bind(provider_session_id)
-    .fetch_optional(pool)
-    .await
-    .context("cancel_late_output_overflow: latest_cancellation_epoch")?;
-    Ok(epoch.unwrap_or(0))
-}
-
-/// Look up the provider_session_id for a session generation.
-pub async fn provider_session_id_for_generation(
-    pool: &SqlitePool,
-    session_generation_id: &str,
-) -> Result<Option<String>> {
-    let id: Option<String> = sqlx::query_scalar(
-        r#"SELECT provider_session_id
-             FROM session_generations
-            WHERE id = ?1"#,
-    )
-    .bind(session_generation_id)
-    .fetch_optional(pool)
-    .await
-    .context("cancel_late_output_overflow: provider_session_id_for_generation")?;
-    Ok(id)
-}
-
 /// A readback row from cancel_late_output_overflow.
 /// Per post_cancel_late_output_contract_v1.readback_fields.
 #[derive(Debug, Clone)]
@@ -237,29 +200,6 @@ pub async fn find_by_run_id(
     .fetch_all(pool)
     .await
     .context("cancel_late_output_overflow: find_by_run_id")?;
-    Ok(rows.into_iter().map(map_overflow_row).collect())
-}
-
-/// Find all cancel_late_output_overflow rows for a provider session.
-/// Used for session-scoped readback.
-pub async fn find_by_provider_session_id(
-    pool: &SqlitePool,
-    provider_session_id: &str,
-) -> Result<Vec<CancelLateOutputOverflowRow>> {
-    let rows = sqlx::query(
-        r#"SELECT overflow_id, scope, run_id, provider_session_id,
-                  cancellation_epoch, overflow_kind, dropped_message_count,
-                  dropped_byte_count, quarantine_uri, reservation_release_state,
-                  projection_mutation_blocked, normalized_run_id,
-                  normalized_provider_session_id, latched_at
-           FROM cancel_late_output_overflow
-           WHERE provider_session_id = ?1
-           ORDER BY latched_at"#,
-    )
-    .bind(provider_session_id)
-    .fetch_all(pool)
-    .await
-    .context("cancel_late_output_overflow: find_by_provider_session_id")?;
     Ok(rows.into_iter().map(map_overflow_row).collect())
 }
 

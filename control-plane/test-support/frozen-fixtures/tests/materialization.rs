@@ -460,3 +460,172 @@ fn changed_legacy_capture_with_bad_operator_data_preserves_canonical_files() {
         }
     }
 }
+
+fn capture_outputs(root: &Path) -> Vec<PathBuf> {
+    let pins: std::collections::BTreeMap<String, String> = serde_json::from_slice(
+        &fs::read(root.join(SOURCES).join("operator-readback.sha256.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pins.len(), 47);
+    let mut paths = vec![root.join(LEGACY), root.join(MCP)];
+    paths.extend(pins.keys().map(|name| root.join(name)));
+    assert_eq!(paths.len(), 49);
+    paths
+}
+
+fn capture_fault(root: &Path, kind: &str) -> &'static str {
+    let path = root.join(SOURCES).join("mcp-2025-06-18.yaml");
+    if kind == "missing" {
+        fs::remove_file(path).unwrap();
+        return "";
+    }
+    if kind == "yaml" {
+        fs::write(path, "broken: [").unwrap();
+        return "";
+    }
+    let mut source: serde_yaml::Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        source["schema_version"],
+        "legacy_captures_frozen_templates_v1"
+    );
+    let expected = match kind {
+        "schema" => {
+            source["schema_version"] = "legacy_captures_frozen_templates_v2".into();
+            "unsupported historical fixture source schema"
+        }
+        "templates" => {
+            source["templates"] = serde_yaml::Value::Null;
+            "historical fixture templates required"
+        }
+        "capture" => {
+            source.as_mapping_mut().unwrap().shift_remove("capture");
+            "historical fixture capture required"
+        }
+        "unknown" | "cycle" | "collision" | "use-type" => {
+            let (node, definition, error) = match kind {
+                "unknown" => (r#"{"$use":"missing"}"#, "{}", "unknown fixture template"),
+                "cycle" => (
+                    r#"{"$use":"fault"}"#,
+                    r#"{"$include:fault":{}}"#,
+                    "fixture template cycle",
+                ),
+                "collision" => (
+                    r#"{"$include:fault":{},"duplicate":2}"#,
+                    r#"{"duplicate":1}"#,
+                    "duplicate expanded fixture field",
+                ),
+                _ => (r#"{"$use":[]}"#, "{}", "fixture string required"),
+            };
+            source["templates"]["fault"] = serde_yaml::from_str(definition).unwrap();
+            source["capture"] = serde_yaml::from_str(node).unwrap();
+            error
+        }
+        "data" => {
+            source["capture"]["scope"] = "unexpected_capture".into();
+            "historical fixture checksum mismatch"
+        }
+        _ => unreachable!(),
+    };
+    fs::write(path, serde_yaml::to_string(&source).unwrap()).unwrap();
+    expected
+}
+
+#[test]
+fn late_capture_faults_preserve_all_outputs_and_both_authoring_paths() {
+    for kind in [
+        "missing",
+        "yaml",
+        "schema",
+        "templates",
+        "capture",
+        "unknown",
+        "cycle",
+        "collision",
+        "use-type",
+        "data",
+    ] {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        prepare(root);
+        frozen_fixtures::materialize(root).unwrap();
+        let original = fs::read_to_string(root.join(LEGACY)).unwrap();
+        let changed = original.replace(
+            "465fa72a880333347fbc0988f788f0f82d8b2523",
+            "explicit-reviewable-historical-capture",
+        );
+        assert_ne!(original, changed);
+        for (index, path) in capture_outputs(root).iter().enumerate() {
+            if index % 2 == 0 {
+                fs::write(path, format!("sentinel {index}")).unwrap();
+            } else {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        let expected = capture_fault(root, kind);
+        let paths = frozen_fixtures::watched_paths(root);
+        assert_eq!(paths.len(), 55);
+        let before = paths
+            .iter()
+            .map(|path| fs::read(path).ok())
+            .collect::<Vec<_>>();
+        for capture in [None, Some(original.as_bytes()), Some(changed.as_bytes())] {
+            let result = match capture {
+                None => frozen_fixtures::materialize(root),
+                Some(bytes) => frozen_fixtures::record_legacy(root, bytes),
+            };
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(expected), "{kind}: {error}");
+            for (path, bytes) in paths.iter().zip(&before) {
+                assert_eq!(fs::read(path).ok(), *bytes, "{kind}: {}", path.display());
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_recapture_preserves_mcp_owner_and_all_cold_and_warm_outputs() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    prepare(root);
+    frozen_fixtures::materialize(root).unwrap();
+    check_outputs(root);
+    let mcp_source = root.join(SOURCES).join("mcp-2025-06-18.yaml");
+    let original_source = fs::read(&mcp_source).unwrap();
+    let outputs = capture_outputs(root);
+    let mut expected = outputs
+        .iter()
+        .map(|path| fs::read(path).unwrap())
+        .collect::<Vec<_>>();
+    let captured = String::from_utf8(expected[0].clone()).unwrap().replace(
+        "465fa72a880333347fbc0988f788f0f82d8b2523",
+        "explicit-reviewable-historical-capture",
+    );
+    assert_ne!(captured.as_bytes(), expected[0].as_slice());
+    frozen_fixtures::record_legacy(root, captured.as_bytes()).unwrap();
+    let source: serde_yaml::Value = serde_yaml::from_slice(
+        &fs::read(root.join(SOURCES).join("legacy-catalog-v2.yaml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        source["schema_version"],
+        "security_prepush_catalog_v2_fixture_v1"
+    );
+    assert!(source.get("capture").is_none());
+    assert!(source.get("templates").is_none());
+    assert_eq!(fs::read(&mcp_source).unwrap(), original_source);
+    expected[0] = captured.into_bytes();
+    for path in &outputs {
+        fs::remove_file(path).unwrap();
+    }
+    frozen_fixtures::materialize(root).unwrap();
+    let times = outputs
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().modified().unwrap())
+        .collect::<Vec<_>>();
+    frozen_fixtures::materialize(root).unwrap();
+    for ((path, bytes), modified) in outputs.iter().zip(expected).zip(times) {
+        assert_eq!(fs::read(path).unwrap(), bytes, "{}", path.display());
+        assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
+    }
+    assert_eq!(fs::read(mcp_source).unwrap(), original_source);
+}

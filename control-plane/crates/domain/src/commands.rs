@@ -725,93 +725,70 @@ pub struct RunStewardAnalysisCmd {
 
 // ── P083 HARDEN-001/002: Shared typed denial vocabulary ─────────────────────
 
-/// P083 lifecycle denial codes shared between GraphQL error extensions and MCP
-/// `denial_code` response fields. Per implementation_hardening_requirements_v1
-/// P083-HARDEN-001 and P083-HARDEN-002: this enum is the canonical denial
-/// vocabulary referenced by both API surfaces.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum P083LifecycleDenialCode {
-    /// Required caller request id is absent.
-    MissingCallerRequestId,
-    /// Request-id format does not match lowercase UUIDv4 pattern.
-    MalformedRequestId,
-    /// Caller principal class is not permitted for this lifecycle command.
-    PrincipalClassNotAllowed,
-    /// Lifecycle state or target mode is invalid for the requested command.
-    LifecycleStateInvalid,
-    /// Request body failed the published schema contract.
-    SchemaInvalid,
-    /// Request body included properties outside the published schema contract.
-    AdditionalPropertiesRejected,
-    /// Rollback target field is absent.
-    RollbackTargetRequired,
-    /// Rollback target field is invalid.
-    RollbackTargetInvalid,
-    /// Same request_id, different command or intent_hash.
-    RequestIntentMismatch,
-    /// Same request_id and intent_hash with a still-pending lease (retry_after_seconds applies).
-    IdempotencyInFlight,
-    /// Committed outcome replayed for same or aliased request.
-    IdempotencyReplayed,
-    /// Expired pending lease reacquired by a concurrent caller; current caller lost the race.
-    IdempotencyExpiredReacquired,
-    /// Caller principal class is not operator.
-    OperatorRequired,
-    /// P083 operator class required specifically for P083 lifecycle commands.
-    P083OperatorRequired,
-    /// Provider session not found in authoritative table.
-    ProviderSessionNotFound,
-    /// Run not found or in terminal state.
-    RunNotFound,
-    /// Stage execution not found or not retryable.
-    StageNotRetryable,
-    /// Approval not found or not actionable.
-    ApprovalNotActionable,
-    /// Side effect not found or not force-reconcilable.
-    SideEffectNotReconcilable,
-    /// Enforcement mode transition is not permitted from the current mode.
-    EnforcementModeTransitionDenied,
-    /// Process identity ambiguous — manual_process_identity_check required.
-    IdentityAmbiguous,
-    /// Committed idempotency row exists but outcome_json is absent or unparseable.
-    IdempotencyReplayCorrupt,
-    /// Terminal failure for this command/intent; retry not allowed by per-command policy.
-    IdempotencyTerminalFailure,
-    /// Internal error — details logged server-side; not surfaced to caller.
-    Internal,
+crate::enum_text::impl_text_codec! {
+    /// P083 lifecycle denial codes shared between GraphQL error extensions and MCP
+    /// `denial_code` response fields. Per implementation_hardening_requirements_v1
+    /// P083-HARDEN-001 and P083-HARDEN-002: this enum is the canonical denial
+    /// vocabulary referenced by both API surfaces.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum P083LifecycleDenialCode {
+        /// Required caller request id is absent.
+        MissingCallerRequestId => "missing_caller_request_id",
+        /// Request-id format does not match lowercase UUIDv4 pattern.
+        MalformedRequestId => "malformed_request_id",
+        /// Caller principal class is not permitted for this lifecycle command.
+        PrincipalClassNotAllowed => "principal_class_not_allowed",
+        /// Lifecycle state or target mode is invalid for the requested command.
+        LifecycleStateInvalid => "lifecycle_state_invalid",
+        /// Request body failed the published schema contract.
+        SchemaInvalid => "schema_invalid",
+        /// Request body included properties outside the published schema contract.
+        AdditionalPropertiesRejected => "additional_properties_rejected",
+        /// Rollback target field is absent.
+        RollbackTargetRequired => "rollback_target_required",
+        /// Rollback target field is invalid.
+        RollbackTargetInvalid => "rollback_target_invalid",
+        /// Same request_id, different command or intent_hash.
+        RequestIntentMismatch => "request_intent_mismatch",
+        /// Same request_id and intent_hash with a still-pending lease (retry_after_seconds applies).
+        IdempotencyInFlight => "idempotency_in_flight",
+        /// Committed outcome replayed for same or aliased request.
+        IdempotencyReplayed => "idempotency_replayed",
+        /// Expired pending lease reacquired by a concurrent caller; current caller lost the race.
+        IdempotencyExpiredReacquired => "idempotency_expired_reacquired",
+        /// Caller principal class is not operator.
+        OperatorRequired => "operator_required",
+        /// P083 operator class required specifically for P083 lifecycle commands.
+        P083OperatorRequired => "p083_operator_required",
+        /// Provider session not found in authoritative table.
+        ProviderSessionNotFound => "provider_session_not_found",
+        /// Run not found or in terminal state.
+        RunNotFound => "run_not_found",
+        /// Stage execution not found or not retryable.
+        StageNotRetryable => "stage_not_retryable",
+        /// Approval not found or not actionable.
+        ApprovalNotActionable => "approval_not_actionable",
+        /// Side effect not found or not force-reconcilable.
+        SideEffectNotReconcilable => "side_effect_not_reconcilable",
+        /// Enforcement mode transition is not permitted from the current mode.
+        EnforcementModeTransitionDenied => "enforcement_mode_transition_denied",
+        /// Process identity ambiguous — manual_process_identity_check required.
+        IdentityAmbiguous => "identity_ambiguous",
+        /// Committed idempotency row exists but outcome_json is absent or unparseable.
+        IdempotencyReplayCorrupt => "idempotency_replay_corrupt",
+        /// Terminal failure for this command/intent; retry not allowed by per-command policy.
+        IdempotencyTerminalFailure => "idempotency_terminal_failure",
+        /// Internal error — details logged server-side; not surfaced to caller.
+        Internal => "internal",
+    }
 }
 
 impl P083LifecycleDenialCode {
     /// The bounded string value used in MCP `denial_code` fields and GraphQL
     /// error extension `code` values. All values are lowercase_snake_case.
     pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::MissingCallerRequestId => "missing_caller_request_id",
-            Self::MalformedRequestId => "malformed_request_id",
-            Self::PrincipalClassNotAllowed => "principal_class_not_allowed",
-            Self::LifecycleStateInvalid => "lifecycle_state_invalid",
-            Self::SchemaInvalid => "schema_invalid",
-            Self::AdditionalPropertiesRejected => "additional_properties_rejected",
-            Self::RollbackTargetRequired => "rollback_target_required",
-            Self::RollbackTargetInvalid => "rollback_target_invalid",
-            Self::RequestIntentMismatch => "request_intent_mismatch",
-            Self::IdempotencyInFlight => "idempotency_in_flight",
-            Self::IdempotencyReplayed => "idempotency_replayed",
-            Self::IdempotencyExpiredReacquired => "idempotency_expired_reacquired",
-            Self::OperatorRequired => "operator_required",
-            Self::P083OperatorRequired => "p083_operator_required",
-            Self::ProviderSessionNotFound => "provider_session_not_found",
-            Self::RunNotFound => "run_not_found",
-            Self::StageNotRetryable => "stage_not_retryable",
-            Self::ApprovalNotActionable => "approval_not_actionable",
-            Self::SideEffectNotReconcilable => "side_effect_not_reconcilable",
-            Self::EnforcementModeTransitionDenied => "enforcement_mode_transition_denied",
-            Self::IdentityAmbiguous => "identity_ambiguous",
-            Self::IdempotencyReplayCorrupt => "idempotency_replay_corrupt",
-            Self::IdempotencyTerminalFailure => "idempotency_terminal_failure",
-            Self::Internal => "internal",
-        }
+        self.wire_text()
     }
 
     /// All denial code strings for use in bounded metric label validation and
@@ -842,12 +819,6 @@ impl P083LifecycleDenialCode {
         "idempotency_terminal_failure",
         "internal",
     ];
-}
-
-impl std::fmt::Display for P083LifecycleDenialCode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
 }
 
 // ── P083 HARDEN-011: Per-command recommended minimum TTL ────────────────────

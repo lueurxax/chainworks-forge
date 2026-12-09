@@ -104,145 +104,53 @@ pub struct AgentExecution {
     pub escalation_ledger_id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentFailureKind {
-    ProviderQuota,
-    ProviderPermissionRequired,
-    ProviderPermissionRejected,
-    ProviderTimeout,
-    ProviderInternalError,
-    ToolOutputBudgetPreflightDenied,
-    ToolOutputBudgetExceeded,
-    TransportEpipe,
-    TransportProtocolError,
-    TransportClosed,
-    McpStartupTimeout,
-    McpPermissionModalStall,
-    XcodeHostEnvironmentError,
-    HostInterruption,
-    MissingRequiredOutputs,
-    InvalidOutputContract,
-    CancelledByOperator,
-    SupersededByRetry,
-    Unknown,
-}
-
-impl std::fmt::Display for AgentFailureKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            AgentFailureKind::ProviderQuota => "provider_quota",
-            AgentFailureKind::ProviderPermissionRequired => "provider_permission_required",
-            AgentFailureKind::ProviderPermissionRejected => "provider_permission_rejected",
-            AgentFailureKind::ProviderTimeout => "provider_timeout",
-            AgentFailureKind::ProviderInternalError => "provider_internal_error",
-            AgentFailureKind::ToolOutputBudgetPreflightDenied => {
-                "tool_output_budget_preflight_denied"
-            }
-            AgentFailureKind::ToolOutputBudgetExceeded => "tool_output_budget_exceeded",
-            AgentFailureKind::TransportEpipe => "transport_epipe",
-            AgentFailureKind::TransportProtocolError => "transport_protocol_error",
-            AgentFailureKind::TransportClosed => "transport_closed",
-            AgentFailureKind::McpStartupTimeout => "mcp_startup_timeout",
-            AgentFailureKind::McpPermissionModalStall => "mcp_permission_modal_stall",
-            AgentFailureKind::XcodeHostEnvironmentError => "xcode_host_environment_error",
-            AgentFailureKind::HostInterruption => "host_interruption",
-            AgentFailureKind::MissingRequiredOutputs => "missing_required_outputs",
-            AgentFailureKind::InvalidOutputContract => "invalid_output_contract",
-            AgentFailureKind::CancelledByOperator => "cancelled_by_operator",
-            AgentFailureKind::SupersededByRetry => "superseded_by_retry",
-            AgentFailureKind::Unknown => "unknown",
-        })
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AgentFailureKind {
+        ProviderQuota => "provider_quota",
+        ProviderPermissionRequired => "provider_permission_required",
+        ProviderPermissionRejected => "provider_permission_rejected",
+        ProviderTimeout => "provider_timeout",
+        ProviderInternalError => "provider_internal_error",
+        ToolOutputBudgetPreflightDenied => "tool_output_budget_preflight_denied",
+        ToolOutputBudgetExceeded => "tool_output_budget_exceeded",
+        TransportEpipe => "transport_epipe",
+        TransportProtocolError => "transport_protocol_error",
+        TransportClosed => "transport_closed",
+        McpStartupTimeout => "mcp_startup_timeout",
+        McpPermissionModalStall => "mcp_permission_modal_stall",
+        XcodeHostEnvironmentError => "xcode_host_environment_error",
+        HostInterruption => "host_interruption",
+        MissingRequiredOutputs => "missing_required_outputs",
+        InvalidOutputContract => "invalid_output_contract",
+        CancelledByOperator => "cancelled_by_operator",
+        SupersededByRetry => "superseded_by_retry",
+        Unknown => "unknown",
     }
+    parse_error("Unknown AgentFailureKind: ");
 }
 
-impl std::str::FromStr for AgentFailureKind {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "provider_quota" => AgentFailureKind::ProviderQuota,
-            "provider_permission_required" => AgentFailureKind::ProviderPermissionRequired,
-            "provider_permission_rejected" => AgentFailureKind::ProviderPermissionRejected,
-            "provider_timeout" => AgentFailureKind::ProviderTimeout,
-            "provider_internal_error" => AgentFailureKind::ProviderInternalError,
-            "tool_output_budget_preflight_denied" => {
-                AgentFailureKind::ToolOutputBudgetPreflightDenied
-            }
-            "tool_output_budget_exceeded" => AgentFailureKind::ToolOutputBudgetExceeded,
-            "transport_epipe" => AgentFailureKind::TransportEpipe,
-            "transport_protocol_error" => AgentFailureKind::TransportProtocolError,
-            "transport_closed" => AgentFailureKind::TransportClosed,
-            "mcp_startup_timeout" => AgentFailureKind::McpStartupTimeout,
-            "mcp_permission_modal_stall" => AgentFailureKind::McpPermissionModalStall,
-            "xcode_host_environment_error" => AgentFailureKind::XcodeHostEnvironmentError,
-            "host_interruption" => AgentFailureKind::HostInterruption,
-            "missing_required_outputs" => AgentFailureKind::MissingRequiredOutputs,
-            "invalid_output_contract" => AgentFailureKind::InvalidOutputContract,
-            "cancelled_by_operator" => AgentFailureKind::CancelledByOperator,
-            "superseded_by_retry" => AgentFailureKind::SupersededByRetry,
-            "unknown" => AgentFailureKind::Unknown,
-            other => return Err(format!("Unknown AgentFailureKind: {other}")),
-        })
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AgentOutputSettlement {
+        None => "none",
+        MissingRequiredOutputs => "missing_required_outputs",
+        InvalidRequiredOutputs => "invalid_required_outputs",
+        ValidOutputsFromCompletedExecution => "valid_outputs_from_completed_execution",
+        ValidOutputsFromFailedExecution => "valid_outputs_from_failed_execution",
+        IgnoredLateOutputs => "ignored_late_outputs",
+        /// P079: output was not produced by the original turn but was recovered via a
+        /// same-session repair turn. The P079 evidence row carries the typed settlement.
+        ValidOutputsFromRepair => "valid_outputs_from_repair",
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentOutputSettlement {
-    None,
-    MissingRequiredOutputs,
-    InvalidRequiredOutputs,
-    ValidOutputsFromCompletedExecution,
-    ValidOutputsFromFailedExecution,
-    IgnoredLateOutputs,
-    /// P079: output was not produced by the original turn but was recovered via a
-    /// same-session repair turn. The P079 evidence row carries the typed settlement.
-    ValidOutputsFromRepair,
+    parse_error("Unknown AgentOutputSettlement: ");
 }
 
 impl Default for AgentOutputSettlement {
     fn default() -> Self {
         AgentOutputSettlement::None
-    }
-}
-
-impl std::fmt::Display for AgentOutputSettlement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            AgentOutputSettlement::None => "none",
-            AgentOutputSettlement::MissingRequiredOutputs => "missing_required_outputs",
-            AgentOutputSettlement::InvalidRequiredOutputs => "invalid_required_outputs",
-            AgentOutputSettlement::ValidOutputsFromCompletedExecution => {
-                "valid_outputs_from_completed_execution"
-            }
-            AgentOutputSettlement::ValidOutputsFromFailedExecution => {
-                "valid_outputs_from_failed_execution"
-            }
-            AgentOutputSettlement::IgnoredLateOutputs => "ignored_late_outputs",
-            AgentOutputSettlement::ValidOutputsFromRepair => "valid_outputs_from_repair",
-        })
-    }
-}
-
-impl std::str::FromStr for AgentOutputSettlement {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "none" => AgentOutputSettlement::None,
-            "missing_required_outputs" => AgentOutputSettlement::MissingRequiredOutputs,
-            "invalid_required_outputs" => AgentOutputSettlement::InvalidRequiredOutputs,
-            "valid_outputs_from_completed_execution" => {
-                AgentOutputSettlement::ValidOutputsFromCompletedExecution
-            }
-            "valid_outputs_from_failed_execution" => {
-                AgentOutputSettlement::ValidOutputsFromFailedExecution
-            }
-            "ignored_late_outputs" => AgentOutputSettlement::IgnoredLateOutputs,
-            "valid_outputs_from_repair" => AgentOutputSettlement::ValidOutputsFromRepair,
-            other => return Err(format!("Unknown AgentOutputSettlement: {other}")),
-        })
     }
 }
 
@@ -259,24 +167,7 @@ crate::enum_text::impl_text_codec! {
         IgnoreStaleOutput => "ignore_stale_output",
         InspectLogs => "inspect_logs",
     }
-}
-
-impl std::str::FromStr for OperatorActionHint {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "retry" => OperatorActionHint::Retry,
-            "wait_until_retry_after" => OperatorActionHint::WaitUntilRetryAfter,
-            "switch_provider" => OperatorActionHint::SwitchProvider,
-            "authorize_xcode" => OperatorActionHint::AuthorizeXcode,
-            "recovering_from_system_sleep" => OperatorActionHint::RecoveringFromSystemSleep,
-            "resuming_after_network_change" => OperatorActionHint::ResumingAfterNetworkChange,
-            "ignore_stale_output" => OperatorActionHint::IgnoreStaleOutput,
-            "inspect_logs" => OperatorActionHint::InspectLogs,
-            other => return Err(format!("Unknown OperatorActionHint: {other}")),
-        })
-    }
+    parse_error("Unknown OperatorActionHint: ");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,19 +270,5 @@ crate::enum_text::impl_text_codec! {
         Closed => "closed",
         LegacyUnowned => "legacy_unowned",
     }
-}
-
-impl std::str::FromStr for ArtifactSourceClaimState {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "active" => ArtifactSourceClaimState::Active,
-            "superseded_pending_retry" => ArtifactSourceClaimState::SupersededPendingRetry,
-            "superseded" => ArtifactSourceClaimState::Superseded,
-            "closed" => ArtifactSourceClaimState::Closed,
-            "legacy_unowned" => ArtifactSourceClaimState::LegacyUnowned,
-            other => return Err(format!("Unknown ArtifactSourceClaimState: {other}")),
-        })
-    }
+    parse_error("Unknown ArtifactSourceClaimState: ");
 }

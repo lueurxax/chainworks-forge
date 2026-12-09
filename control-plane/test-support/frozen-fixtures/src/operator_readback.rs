@@ -65,7 +65,11 @@ fn merge(base: &Value, patch: &Value) -> Result<Value> {
     Ok(patch.clone())
 }
 
-fn expand(value: &Value, definitions: &Mapping, stack: &mut Vec<String>) -> Result<Value> {
+pub(super) fn expand(
+    value: &Value,
+    definitions: &Mapping,
+    stack: &mut Vec<String>,
+) -> Result<Value> {
     match value {
         Value::Mapping(fields) => {
             if let Some(name) = fields.get(Value::String("$use".into())) {

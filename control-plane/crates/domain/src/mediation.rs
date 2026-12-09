@@ -18,18 +18,7 @@ crate::enum_text::impl_text_codec! {
         StageExecution => "stage_execution",
         LeadConflictMediation => "lead_conflict_mediation",
     }
-}
-
-impl std::str::FromStr for OwnerKind {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "stage_execution" => OwnerKind::StageExecution,
-            "lead_conflict_mediation" => OwnerKind::LeadConflictMediation,
-            other => return Err(format!("Unknown OwnerKind: {other}")),
-        })
-    }
+    parse_error("Unknown OwnerKind: ");
 }
 
 // ── Lead conflict mediation lifecycle ──────────────────────────────────
@@ -49,25 +38,7 @@ crate::enum_text::impl_text_codec! {
         Canceled => "canceled",
         Superseded => "superseded",
     }
-}
-
-impl std::str::FromStr for LeadMediationStatus {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "pending" => LeadMediationStatus::Pending,
-            "queued" => LeadMediationStatus::Queued,
-            "running" => LeadMediationStatus::Running,
-            "awaiting_output_validation" => LeadMediationStatus::AwaitingOutputValidation,
-            "operator_confirmation_required" => LeadMediationStatus::OperatorConfirmationRequired,
-            "settled" => LeadMediationStatus::Settled,
-            "terminal_unverifiable" => LeadMediationStatus::TerminalUnverifiable,
-            "canceled" => LeadMediationStatus::Canceled,
-            "superseded" => LeadMediationStatus::Superseded,
-            other => return Err(format!("Unknown LeadMediationStatus: {other}")),
-        })
-    }
+    parse_error("Unknown LeadMediationStatus: ");
 }
 
 impl LeadMediationStatus {
@@ -136,21 +107,7 @@ crate::enum_text::impl_text_codec! {
         Expired => "expired",
         Canceled => "canceled",
     }
-}
-
-impl std::str::FromStr for MediationConfirmationStatus {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "pending" => MediationConfirmationStatus::Pending,
-            "resolved" => MediationConfirmationStatus::Resolved,
-            "superseded" => MediationConfirmationStatus::Superseded,
-            "expired" => MediationConfirmationStatus::Expired,
-            "canceled" => MediationConfirmationStatus::Canceled,
-            other => return Err(format!("Unknown MediationConfirmationStatus: {other}")),
-        })
-    }
+    parse_error("Unknown MediationConfirmationStatus: ");
 }
 
 /// Durable mediation confirmation record (separate store from stage approvals).
@@ -184,18 +141,7 @@ crate::enum_text::impl_text_codec! {
         Confirm => "confirm",
         ManualFallback => "manual_fallback",
     }
-}
-
-impl std::str::FromStr for MediationConfirmationDecision {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "confirm" => MediationConfirmationDecision::Confirm,
-            "manual_fallback" => MediationConfirmationDecision::ManualFallback,
-            other => return Err(format!("Unknown MediationConfirmationDecision: {other}")),
-        })
-    }
+    parse_error("Unknown MediationConfirmationDecision: ");
 }
 
 // ── MCP inbox union types ──────────────────────────────────────────────

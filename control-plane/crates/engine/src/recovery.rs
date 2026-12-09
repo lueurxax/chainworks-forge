@@ -30,7 +30,6 @@ use domain::code_writer_completion::{
     CodeWriterCompletionTextCaptureRecord,
 };
 use domain::escalation::EscalationEvent;
-use domain::provider::InvokeAgentCapacityConfig;
 use domain::retry_authority::{RetryAuthorityState, RetryPayloadRecoveryEvent};
 use domain::run::{Run, RunStatus};
 use domain::session::{SessionEvent, SessionEventType, SessionGenerationStatus};
@@ -843,27 +842,6 @@ impl RecoveryService {
             events,
             db_writer,
             acp: Some(acp),
-        }
-    }
-
-    pub fn new_with_capacity(
-        pool: SqlitePool,
-        _work_queue: WorkQueue,
-        events: EventSender,
-        invoke_agent_capacity: InvokeAgentCapacityConfig,
-    ) -> Self {
-        let work_queue = WorkQueue::with_events_and_capacity(
-            pool.clone(),
-            events.clone(),
-            invoke_agent_capacity,
-        );
-        let db_writer = Arc::new(DbWriter::new(pool.clone()));
-        Self {
-            pool,
-            work_queue,
-            events,
-            db_writer,
-            acp: None,
         }
     }
 

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use sqlx::{Row, SqlitePool};
 
-use domain::ids::{ArtifactId, RunId};
+use domain::ids::ArtifactId;
 use domain::validation::{ValidationFailureClass, ValidationFailureRecord};
 
 pub async fn insert(pool: &SqlitePool, record: &ValidationFailureRecord) -> Result<()> {
@@ -52,26 +52,6 @@ pub async fn find_by_artifact_id(
         serde_json::from_str(&raw).context("decode ValidationFailureRecord")
     })
     .transpose()
-}
-
-pub async fn list_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<ValidationFailureRecord>> {
-    let rows = sqlx::query(
-        r#"SELECT record_json
-           FROM validation_failure_records
-           WHERE run_id = ?1
-           ORDER BY timestamp ASC"#,
-    )
-    .bind(run_id.to_string())
-    .fetch_all(pool)
-    .await
-    .context("list validation_failure_records by run")?;
-
-    rows.into_iter()
-        .map(|r| {
-            let raw: String = r.get("record_json");
-            serde_json::from_str(&raw).context("decode ValidationFailureRecord")
-        })
-        .collect()
 }
 
 fn validation_failure_class_to_str(class: &ValidationFailureClass) -> &'static str {

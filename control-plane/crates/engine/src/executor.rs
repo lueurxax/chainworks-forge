@@ -1,3 +1,4 @@
+// boundary-no-op: Remove unused APIs while preserving wire and historical readback contracts.
 mod output_discovery;
 mod output_repair;
 
@@ -14436,28 +14437,6 @@ fn validation_summary_requires_output_contract_repair(summary: &TaskValidationSu
                 | domain::validation::ValidationFailureClass::ProviderModeMismatch
         )
     )
-}
-
-fn output_discovery_decision_counts(
-    decisions: &[OutputDiscoveryDecision],
-) -> (usize, usize, usize, usize) {
-    let found = decisions
-        .iter()
-        .filter(|decision| decision.status == OutputDiscoveryStatus::Accepted)
-        .count();
-    let missing = decisions
-        .iter()
-        .filter(|decision| decision.status == OutputDiscoveryStatus::Missing)
-        .count();
-    let stale = decisions
-        .iter()
-        .filter(|decision| decision.reason == OutputDiscoveryReason::StaleExpectedOutput)
-        .count();
-    let rejected = decisions
-        .iter()
-        .filter(|decision| decision.status == OutputDiscoveryStatus::Rejected)
-        .count();
-    (found, missing, stale, rejected)
 }
 
 async fn persist_p088_worktree_fingerprint(

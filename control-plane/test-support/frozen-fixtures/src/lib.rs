@@ -64,6 +64,27 @@ fn pins(root: &Path) -> Result<BTreeMap<String, String>> {
 }
 
 fn encode(value: &serde_yaml::Value, ascii_line: bool) -> Result<Vec<u8>> {
+    let expanded;
+    let value = match value
+        .get("schema_version")
+        .and_then(serde_yaml::Value::as_str)
+    {
+        Some("legacy_captures_frozen_templates_v1") => {
+            let definitions = value
+                .get("templates")
+                .and_then(serde_yaml::Value::as_mapping)
+                .ok_or("historical fixture templates required")?;
+            let capture = value
+                .get("capture")
+                .ok_or("historical fixture capture required")?;
+            expanded = operator_readback::expand(capture, definitions, &mut Vec::new())?;
+            &expanded
+        }
+        Some(schema) if schema.starts_with("legacy_captures_frozen_templates_") => {
+            return Err("unsupported historical fixture source schema".into());
+        }
+        _ => value,
+    };
     // Serializing the YAML mapping directly retains the captured MCP key order.
     Ok(finish_json(
         serde_json::to_string_pretty(value)?,
@@ -223,4 +244,34 @@ pub fn record_legacy(root: &Path, bytes: &[u8]) -> Result<()> {
     )?;
     write_if_changed(&root.join(SOURCE_DIRECTORY).join(PINS), &manifest)?;
     materialize(root)
+}
+
+#[cfg(test)]
+mod capture_template_tests {
+    use super::*;
+
+    #[test]
+    fn captured_record_envelopes_preserve_both_historical_json_profiles() {
+        let value: serde_yaml::Value = serde_yaml::from_str(
+            "schema_version: legacy_captures_frozen_templates_v1\ntemplates:\n  base:\n    text: 雪😀\n    items: [1, 2]\ncapture:\n  $use: base\n",
+        ).unwrap();
+        assert_eq!(
+            encode(&value, false).unwrap(),
+            "{\n  \"text\": \"雪😀\",\n  \"items\": [\n    1,\n    2\n  ]\n}".as_bytes()
+        );
+        assert_eq!(
+            encode(&value, true).unwrap(),
+            concat!(
+                r#"{
+  "text": "\u96ea\ud83d\ude00",
+  "items": [
+    1,
+    2
+  ]
+}"#,
+                "\n"
+            )
+            .as_bytes()
+        );
+    }
 }

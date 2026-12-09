@@ -161,36 +161,6 @@ pub async fn update_repair_event_subobjects(
     Ok(())
 }
 
-/// Promote the top-level initial_failure_subtype for unsafe_continuation and similar
-/// terminal cases where the subtype is known only after the repair turn completes.
-pub async fn update_initial_failure_subtype(
-    pool: &SqlitePool,
-    repair_attempt_id: &str,
-    initial_failure_subtype: &str,
-    updated_at: &str,
-) -> Result<()> {
-    let rows_affected = sqlx::query(
-        r#"
-        UPDATE output_contract_repair_events
-        SET initial_failure_subtype = ?,
-            evidence_version = evidence_version + 1,
-            updated_at = ?
-        WHERE repair_attempt_id = ?
-        "#,
-    )
-    .bind(initial_failure_subtype)
-    .bind(updated_at)
-    .bind(repair_attempt_id)
-    .execute(pool)
-    .await?
-    .rows_affected();
-
-    if rows_affected == 0 {
-        bail!("update_initial_failure_subtype: no row found for repair_attempt_id={repair_attempt_id}");
-    }
-    Ok(())
-}
-
 pub async fn get_repair_event_by_agent_execution_id(
     pool: &SqlitePool,
     agent_execution_id: &str,

@@ -1,36 +1,15 @@
 use serde::{Deserialize, Serialize};
 
-/// P086: How the continuation attaches to the provider session.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContinuationMode {
-    LiveHandleContinuation,
-    ProviderSessionResurrection,
-    OutputOnlyRecovery,
-}
-
-impl std::fmt::Display for ContinuationMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ContinuationMode::LiveHandleContinuation => write!(f, "live_handle_continuation"),
-            ContinuationMode::ProviderSessionResurrection => {
-                write!(f, "provider_session_resurrection")
-            }
-            ContinuationMode::OutputOnlyRecovery => write!(f, "output_only_recovery"),
-        }
+crate::enum_text::impl_text_codec! {
+    /// P086: How the continuation attaches to the provider session.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ContinuationMode {
+        LiveHandleContinuation => "live_handle_continuation",
+        ProviderSessionResurrection => "provider_session_resurrection",
+        OutputOnlyRecovery => "output_only_recovery",
     }
-}
-
-impl std::str::FromStr for ContinuationMode {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "live_handle_continuation" => Ok(ContinuationMode::LiveHandleContinuation),
-            "provider_session_resurrection" => Ok(ContinuationMode::ProviderSessionResurrection),
-            "output_only_recovery" => Ok(ContinuationMode::OutputOnlyRecovery),
-            other => Err(format!("unknown ContinuationMode: {other}")),
-        }
-    }
+    parse_error("unknown ContinuationMode: ");
 }
 
 crate::enum_text::impl_text_codec! {
@@ -44,25 +23,28 @@ crate::enum_text::impl_text_codec! {
     parse_error("unknown ContinuationTriggerKind: ");
 }
 
-/// P086: Lifecycle status of a continuation row.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContinuationStatus {
-    Accepted,
-    Queued,
-    Starting,
-    Running,
-    PreflightPassed,
-    PromptSent,
-    Observing,
-    WorktreeObserved,
-    NeedsContinuationReconciliation,
-    Finalizing,
-    Cancelling,
-    Succeeded,
-    NoProgress,
-    Failed,
-    Cancelled,
+crate::enum_text::impl_text_codec! {
+    /// P086: Lifecycle status of a continuation row.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ContinuationStatus {
+        Accepted => "accepted",
+        Queued => "queued",
+        Starting => "starting",
+        Running => "running",
+        PreflightPassed => "preflight_passed",
+        PromptSent => "prompt_sent",
+        Observing => "observing",
+        WorktreeObserved => "worktree_observed",
+        NeedsContinuationReconciliation => "needs_continuation_reconciliation",
+        Finalizing => "finalizing",
+        Cancelling => "cancelling",
+        Succeeded => "succeeded",
+        NoProgress => "no_progress",
+        Failed => "failed",
+        Cancelled => "cancelled",
+    }
+    parse_error("unknown ContinuationStatus: ");
 }
 
 impl ContinuationStatus {
@@ -74,57 +56,6 @@ impl ContinuationStatus {
                 | ContinuationStatus::Failed
                 | ContinuationStatus::Cancelled
         )
-    }
-}
-
-impl std::fmt::Display for ContinuationStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            ContinuationStatus::Accepted => "accepted",
-            ContinuationStatus::Queued => "queued",
-            ContinuationStatus::Starting => "starting",
-            ContinuationStatus::Running => "running",
-            ContinuationStatus::PreflightPassed => "preflight_passed",
-            ContinuationStatus::PromptSent => "prompt_sent",
-            ContinuationStatus::Observing => "observing",
-            ContinuationStatus::WorktreeObserved => "worktree_observed",
-            ContinuationStatus::NeedsContinuationReconciliation => {
-                "needs_continuation_reconciliation"
-            }
-            ContinuationStatus::Finalizing => "finalizing",
-            ContinuationStatus::Cancelling => "cancelling",
-            ContinuationStatus::Succeeded => "succeeded",
-            ContinuationStatus::NoProgress => "no_progress",
-            ContinuationStatus::Failed => "failed",
-            ContinuationStatus::Cancelled => "cancelled",
-        };
-        write!(f, "{s}")
-    }
-}
-
-impl std::str::FromStr for ContinuationStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "accepted" => Ok(ContinuationStatus::Accepted),
-            "queued" => Ok(ContinuationStatus::Queued),
-            "starting" => Ok(ContinuationStatus::Starting),
-            "running" => Ok(ContinuationStatus::Running),
-            "preflight_passed" => Ok(ContinuationStatus::PreflightPassed),
-            "prompt_sent" => Ok(ContinuationStatus::PromptSent),
-            "observing" => Ok(ContinuationStatus::Observing),
-            "worktree_observed" => Ok(ContinuationStatus::WorktreeObserved),
-            "needs_continuation_reconciliation" => {
-                Ok(ContinuationStatus::NeedsContinuationReconciliation)
-            }
-            "finalizing" => Ok(ContinuationStatus::Finalizing),
-            "cancelling" => Ok(ContinuationStatus::Cancelling),
-            "succeeded" => Ok(ContinuationStatus::Succeeded),
-            "no_progress" => Ok(ContinuationStatus::NoProgress),
-            "failed" => Ok(ContinuationStatus::Failed),
-            "cancelled" => Ok(ContinuationStatus::Cancelled),
-            other => Err(format!("unknown ContinuationStatus: {other}")),
-        }
     }
 }
 
