@@ -1,252 +1,97 @@
 /// P080 GraphQL types — read-only diagnostics projection.
 ///
-/// Mirrors the MCP p080_readback_v1 shape on the GraphQL surface.
-/// All enum variants follow the SDL in the P080 proposal (SCREAMING_SNAKE_CASE
-/// for GraphQL, snake_case for JSON/MCP).
-///
-/// V1 shared vocabulary includes an `Unknown` sentinel for forward-compatibility
-/// per the proposal shared vocabulary (P080 §6 enum contract).  Resolvers that
-/// encounter an unrecognised DB string return the Unknown variant rather than Err.
+/// Mirrors the MCP p080_readback_v1 shape on the GraphQL surface, delegating
+/// wire-string parsing to `domain::p080`.
 use async_graphql::*;
 use chrono::{DateTime, Utc};
 use tracing::warn;
 
+macro_rules! gql_p080_enum {
+    // Forward-compatible enum: unrecognised DB strings warn and decode to `Unknown`.
+    (forward_compat $name:ident, graphql = $gql_name:literal, field = $field:literal, domain = $dom:ty {
+        $($variant:ident),+ $(,)?
+    }) => {
+        #[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
+        #[graphql(name = $gql_name)]
+        pub enum $name {
+            $($variant,)+
+            Unknown,
+        }
+
+        impl From<&str> for $name {
+            fn from(s: &str) -> Self {
+                match s.parse::<$dom>() {
+                    $(Ok(<$dom>::$variant) => Self::$variant,)+
+                    Ok(<$dom>::Unknown) => Self::Unknown,
+                    Err(_) => {
+                        warn!(
+                            db_value = s,
+                            concat!("p080: unrecognised DB ", $field, "; using Unknown forward-compat sentinel")
+                        );
+                        Self::Unknown
+                    }
+                }
+            }
+        }
+    };
+    // Strict enum: unrecognised DB strings return `Err(())`.
+    (strict $name:ident, graphql = $gql_name:literal, domain = $dom:ty {
+        $($variant:ident),+ $(,)?
+    }) => {
+        #[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
+        #[graphql(name = $gql_name)]
+        pub enum $name {
+            $($variant,)+
+        }
+
+        impl TryFrom<&str> for $name {
+            type Error = ();
+            fn try_from(s: &str) -> std::result::Result<Self, ()> {
+                match s.parse::<$dom>() {
+                    $(Ok(<$dom>::$variant) => Ok(Self::$variant),)+
+                    Err(_) => Err(()),
+                }
+            }
+        }
+    };
+}
+
 // ── GraphQL Enums ─────────────────────────────────────────────────────────────
 
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "P080StaleClass")]
-pub enum GqlP080StaleClass {
-    Useful,
-    WarmupPending,
-    AcpStartupStale,
-    AcpPromptStale,
-    SchedulerOwnershipDrift,
-    HelperOrphanDrift,
-    ReleaseSideEffectDrift,
-    AmbiguousOwner,
-    /// Forward-compatibility sentinel for DB values not yet in this enum (proposal §6).
-    Unknown,
-}
+gql_p080_enum!(forward_compat GqlP080StaleClass, graphql = "P080StaleClass", field = "stale_class", domain = domain::p080::P080StaleClass {
+    Useful, WarmupPending, AcpStartupStale, AcpPromptStale,
+    SchedulerOwnershipDrift, HelperOrphanDrift, ReleaseSideEffectDrift, AmbiguousOwner,
+});
 
-impl From<&str> for GqlP080StaleClass {
-    fn from(s: &str) -> Self {
-        match s {
-            "useful" => Self::Useful,
-            "warmup_pending" => Self::WarmupPending,
-            "acp_startup_stale" => Self::AcpStartupStale,
-            "acp_prompt_stale" => Self::AcpPromptStale,
-            "scheduler_ownership_drift" => Self::SchedulerOwnershipDrift,
-            "helper_orphan_drift" => Self::HelperOrphanDrift,
-            "release_side_effect_drift" => Self::ReleaseSideEffectDrift,
-            "ambiguous_owner" => Self::AmbiguousOwner,
-            other => {
-                // Unknown on a valid v1 row is a decode failure (transport bug or future
-                // schema value); surface it explicitly so it is not silently swallowed.
-                warn!(
-                    db_value = other,
-                    "p080: unrecognised DB stale_class; using Unknown forward-compat sentinel"
-                );
-                Self::Unknown
-            }
-        }
-    }
-}
+gql_p080_enum!(forward_compat GqlP080RunningTruth, graphql = "P080RunningTruth", field = "running_truth", domain = domain::p080::P080RunningTruth {
+    Useful, WarmupPending, StaleSuspected, NeedsOperator, NeedsEffectReconciliation, StaleRepaired,
+});
 
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "P080RunningTruth")]
-pub enum GqlP080RunningTruth {
-    Useful,
-    WarmupPending,
-    StaleSuspected,
-    NeedsOperator,
-    NeedsEffectReconciliation,
-    StaleRepaired,
-    /// Forward-compatibility sentinel for DB values not yet in this enum (proposal §6).
-    Unknown,
-}
+gql_p080_enum!(strict GqlP080RepairAction, graphql = "P080RepairAction", domain = domain::p080::P080RepairAction {
+    None, DiagnoseOnly, AcpSessionReset, SchedulerLeaseReclaim,
+    HelperReap, DelegatedToP037, DelegatedToP076, Hold, ClearPermanentHold,
+});
 
-impl From<&str> for GqlP080RunningTruth {
-    fn from(s: &str) -> Self {
-        match s {
-            "useful" => Self::Useful,
-            "warmup_pending" => Self::WarmupPending,
-            "stale_suspected" => Self::StaleSuspected,
-            "needs_operator" => Self::NeedsOperator,
-            "needs_effect_reconciliation" => Self::NeedsEffectReconciliation,
-            "stale_repaired" => Self::StaleRepaired,
-            other => {
-                warn!(
-                    db_value = other,
-                    "p080: unrecognised DB running_truth; using Unknown forward-compat sentinel"
-                );
-                Self::Unknown
-            }
-        }
-    }
-}
+gql_p080_enum!(forward_compat GqlP080HoldReason, graphql = "P080HoldReason", field = "hold_reason", domain = domain::p080::P080HoldReason {
+    None, CooldownActive, PermanentHoldActive, AmbiguousOwner, SideEffectDriftUnsafe,
+    DependencyReadFailure, GatewaySaturated, LiveDisable, WarmupPending, RolloutDisabled,
+});
 
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "P080RepairAction")]
-pub enum GqlP080RepairAction {
-    None,
-    DiagnoseOnly,
-    AcpSessionReset,
-    SchedulerLeaseReclaim,
-    HelperReap,
-    DelegatedToP037,
-    DelegatedToP076,
-    Hold,
-    ClearPermanentHold,
-}
+gql_p080_enum!(forward_compat GqlP080SideEffectStatus, graphql = "P080SideEffectStatus", field = "side_effect_status", domain = domain::p080::P080SideEffectStatus {
+    NotApplicable, RetrySafe, Unsafe,
+});
 
-impl TryFrom<&str> for GqlP080RepairAction {
-    type Error = ();
-    fn try_from(s: &str) -> Result<Self, ()> {
-        match s {
-            "none" => Ok(Self::None),
-            "diagnose_only" => Ok(Self::DiagnoseOnly),
-            "acp_session_reset" => Ok(Self::AcpSessionReset),
-            "scheduler_lease_reclaim" => Ok(Self::SchedulerLeaseReclaim),
-            "helper_reap" => Ok(Self::HelperReap),
-            "delegated_to_p037" => Ok(Self::DelegatedToP037),
-            "delegated_to_p076" => Ok(Self::DelegatedToP076),
-            "hold" => Ok(Self::Hold),
-            "clear_permanent_hold" => Ok(Self::ClearPermanentHold),
-            _ => Err(()),
-        }
-    }
-}
+gql_p080_enum!(strict GqlP080RolloutDisablement, graphql = "P080RolloutDisablement", domain = domain::p080::P080RolloutDisablement {
+    None, PhaseNotReached, ClassDisabled, LiveDisabled,
+});
 
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "P080HoldReason")]
-pub enum GqlP080HoldReason {
-    None,
-    CooldownActive,
-    PermanentHoldActive,
-    AmbiguousOwner,
-    SideEffectDriftUnsafe,
-    DependencyReadFailure,
-    GatewaySaturated,
-    LiveDisable,
-    WarmupPending,
-    RolloutDisabled,
-    /// Forward-compatibility sentinel for DB values not yet in this enum (proposal §6).
-    Unknown,
-}
+gql_p080_enum!(strict GqlP080ProjectionIntegrity, graphql = "P080ProjectionIntegrity", domain = domain::p080::P080ProjectionIntegrity {
+    Valid, Stale, TamperDetected,
+});
 
-impl From<&str> for GqlP080HoldReason {
-    fn from(s: &str) -> Self {
-        match s {
-            "none" => Self::None,
-            "cooldown_active" => Self::CooldownActive,
-            "permanent_hold_active" => Self::PermanentHoldActive,
-            "ambiguous_owner" => Self::AmbiguousOwner,
-            "side_effect_drift_unsafe" => Self::SideEffectDriftUnsafe,
-            "dependency_read_failure" => Self::DependencyReadFailure,
-            "gateway_saturated" => Self::GatewaySaturated,
-            "live_disable" => Self::LiveDisable,
-            "warmup_pending" => Self::WarmupPending,
-            "rollout_disabled" => Self::RolloutDisabled,
-            other => {
-                warn!(
-                    db_value = other,
-                    "p080: unrecognised DB hold_reason; using Unknown forward-compat sentinel"
-                );
-                Self::Unknown
-            }
-        }
-    }
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "P080SideEffectStatus")]
-pub enum GqlP080SideEffectStatus {
-    NotApplicable,
-    RetrySafe,
-    Unsafe,
-    /// Forward-compatibility sentinel for DB values not yet in this enum (proposal §6).
-    Unknown,
-}
-
-impl From<&str> for GqlP080SideEffectStatus {
-    fn from(s: &str) -> Self {
-        match s {
-            "not_applicable" => Self::NotApplicable,
-            "retry_safe" => Self::RetrySafe,
-            "unsafe" => Self::Unsafe,
-            other => {
-                warn!(db_value = other, "p080: unrecognised DB side_effect_status; using Unknown forward-compat sentinel");
-                Self::Unknown
-            }
-        }
-    }
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "P080RolloutDisablement")]
-pub enum GqlP080RolloutDisablement {
-    None,
-    PhaseNotReached,
-    ClassDisabled,
-    LiveDisabled,
-}
-
-impl TryFrom<&str> for GqlP080RolloutDisablement {
-    type Error = ();
-    fn try_from(s: &str) -> Result<Self, ()> {
-        match s {
-            "none" => Ok(Self::None),
-            "phase_not_reached" => Ok(Self::PhaseNotReached),
-            "class_disabled" => Ok(Self::ClassDisabled),
-            "live_disabled" => Ok(Self::LiveDisabled),
-            _ => Err(()),
-        }
-    }
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "P080ProjectionIntegrity")]
-pub enum GqlP080ProjectionIntegrity {
-    Valid,
-    Stale,
-    TamperDetected,
-}
-
-impl TryFrom<&str> for GqlP080ProjectionIntegrity {
-    type Error = ();
-    fn try_from(s: &str) -> Result<Self, ()> {
-        match s {
-            "valid" => Ok(Self::Valid),
-            "stale" => Ok(Self::Stale),
-            "tamper_detected" => Ok(Self::TamperDetected),
-            _ => Err(()),
-        }
-    }
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "P080ExecutorReregistrationState")]
-pub enum GqlP080ExecutorReregistrationState {
-    Expected,
-    Seen,
-    Missing,
-    Stale,
-    Recovered,
-}
-
-impl TryFrom<&str> for GqlP080ExecutorReregistrationState {
-    type Error = ();
-    fn try_from(s: &str) -> Result<Self, ()> {
-        match s {
-            "expected" => Ok(Self::Expected),
-            "seen" => Ok(Self::Seen),
-            "missing" => Ok(Self::Missing),
-            "stale" => Ok(Self::Stale),
-            "recovered" => Ok(Self::Recovered),
-            _ => Err(()),
-        }
-    }
-}
+gql_p080_enum!(strict GqlP080ExecutorReregistrationState, graphql = "P080ExecutorReregistrationState", domain = domain::p080::P080ExecutorReregistrationState {
+    Expected, Seen, Missing, Stale, Recovered,
+});
 
 #[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
 #[graphql(name = "P080DiagnosticsEventType")]
