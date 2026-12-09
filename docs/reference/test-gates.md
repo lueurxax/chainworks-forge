@@ -2073,7 +2073,8 @@ Recovery and retry state-machine matrix gate for cancellation convergence, start
 Scope:
 
 - static matrix checks require every P082 scenario id (`P082-R01` through `P082-R17`) to have named tests and retained recovery-matrix/readback evidence hooks
-- DB and engine recovery matrix tests cover durable readback and scenario evidence
+- domain recovery-matrix tests own wire vocabularies, builder/parser contracts and all 17 named row proofs; the gate runs the domain unit and contract targets
+- DB recovery-matrix tests cover durable readback and restart/concurrency boundaries; the engine matrix target retains direct Cargo fixture generation and schema validation
 - engine integration tests cover P082 production behavior, including cancellation convergence, startup repair cancellation convergence, cancel-late-output quarantine, provider cleanup, and R08 no-mutation validation
 - auth tests cover live principal revalidation for revoked, disabled, and re-scoped credentials
 - MCP server tests cover P082 report/readback redaction, MCP HTTP live-principal revocation, and recovery readback resources
