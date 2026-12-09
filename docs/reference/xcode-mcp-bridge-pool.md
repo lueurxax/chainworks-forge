@@ -96,7 +96,7 @@ results carry their own schema identity, independently of tools admitted for new
 dispatch. Restricted operators cannot acquire diagnostics or reconciliation
 merely by having the Operator class.
 
-The P051 dogfood records under `docs/evidence/051-shared-xcode-mcp-bridge-pool/`
+The P051 dogfood records under [`docs/evidence/051-shared-xcode-mcp-bridge-pool/`](https://github.com/lueurxax/chainworks-forge/tree/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/051-shared-xcode-mcp-bridge-pool)
 preserve the recorded broker run and its archived workflow inputs. The archived inputs describe a retired provider. The active offline checks use supported fixture backends.
 Historical `p051-scaffold`, `proposal-051` and `p051` gate aliases remain available.
 New offline proof gates are `xcode-headless-shim`, `xcode-headless-catalog`,

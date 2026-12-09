@@ -5,7 +5,7 @@
 | Created / revised | 2026-04-12 / 2026-09-27 |
 | Revision | `p039-r2` |
 | Status | I1-I3 baseline accepted and deployed. Last live P095 preview holds on the historical-reference budget; the 512-reference follow-up is isolated and not deployed. Migration and full closeout incomplete |
-| Implementation | See [audit R2](039-blocked-run-fork-and-canonical-carry-forward_IMPLEMENTATION_AUDIT_R2.md), [offline evidence](../evidence/p039-durable-integration.md), [live rollout](../evidence/p039-live-rollout-2026-09-21.md) and [authorized correction](../evidence/p095-legacy-reconciliation-2026-09-21.md). No successor was reserved or activated; proposal retirement remains pending live acceptance |
+| Implementation | See [audit R2](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/proposals/039-blocked-run-fork-and-canonical-carry-forward_IMPLEMENTATION_AUDIT_R2.md), [offline evidence](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/p039-durable-integration.md), [live rollout](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/p039-live-rollout-2026-09-21.md) and [authorized correction](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/p095-legacy-reconciliation-2026-09-21.md). No successor was reserved or activated; proposal retirement remains pending live acceptance |
 | Owner | Rust control plane; SwiftUI is a read/approval client |
 | First supported case | P095-like blocked implementation run, same repository and idea |
 | Decision | New run with verified inputs, current compiled definitions, fresh review and approval |
@@ -29,9 +29,9 @@ The approved proposal was preserved with SHA-256
 `04ecdd50e44cbcae1d0f1ce1dab6cc31280cce615551cda0dd61c25ba4523d44`.
 The private preservation includes worktree/run/artifact files, historical
 approvals and command records. It is not an importable execution snapshot.
-See [integration context](039-blocked-run-fork-and-canonical-carry-forward.review/integration-context.md).
+See [integration context](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/proposals/039-blocked-run-fork-and-canonical-carry-forward.review/integration-context.md).
 
-The [2026-09-27 follow-up](../evidence/p039-expanded-history-2026-09-27.md)
+The [2026-09-27 follow-up](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/p039-expanded-history-2026-09-27.md)
 addresses the measured 215-reference hold across storage, readback and agent
 context without deleting history. It does not establish live P095 eligibility
 after the count check or replace the required fresh preview and approval.
@@ -79,9 +79,9 @@ reset, source edit or cleanup is allowed.
 This parent owns scope, invariants, workflow semantics and readiness. Normative
 children share revision `p039-r2` and do not authorize deployment independently:
 
-- [Runtime and wire](039/runtime-and-wire-contract.md): admission, APIs, schemas,
+- [Runtime and wire](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/proposals/039/runtime-and-wire-contract.md): admission, APIs, schemas,
   persistence, materialization, fences, replay and recovery.
-- [Verification and rollout](039/verification-and-rollout.md): implementation
+- [Verification and rollout](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/proposals/039/verification-and-rollout.md): implementation
   slices, acceptance matrix, migration, gates and separate live P095 proof.
 - [Rollout declaration](../evidence/rollout-contract/p039-rollout-contract.json):
   machine-readable design intent; future gates are not existing proof.
@@ -224,7 +224,7 @@ fresh review and human approval precede implementation.
 
 First proof is provider-free Rust integration against isolated temporary DBs and
 repositories. No real P095, production DB, Apple service, provider or remote host.
-The [verification contract](039/verification-and-rollout.md) owns the full matrix.
+The [verification contract](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/proposals/039/verification-and-rollout.md) owns the full matrix.
 
 Minimum implementation acceptance:
 
@@ -245,7 +245,7 @@ P095 implementation approval or authorization to delete the source.
 
 Five independent specialists reviewed the candidate; targeted rechecks closed
 all their findings at specification level. See the
-[readiness review](039-blocked-run-fork-and-canonical-carry-forward.review/proposal-readiness-review.md)
+[readiness review](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/proposals/039-blocked-run-fork-and-canonical-carry-forward.review/proposal-readiness-review.md)
 for dispositions, final fingerprints and the reviewer-cap coverage gap.
 
 Proceed with an I1 task-level plan, then I2/I3 integration against its measured

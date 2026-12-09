@@ -33,9 +33,9 @@ The following historical designs and plans have current implementation reference
 - P081 was retired after its R8 audit. The [boundary and authorization contract](reference/boundary-first-api-auth-contract.md) owns the implemented matrix. The earlier proposal-blocker [design](https://github.com/lueurxax/chainworks-forge/blob/d5a4f53e2de8ca83b3899a4adedd7006b408f4f4/docs/superpowers/specs/2026-05-09-p081-proposal-blockers-design.md) and [implementation plan](https://github.com/lueurxax/chainworks-forge/blob/d5a4f53e2de8ca83b3899a4adedd7006b408f4f4/docs/superpowers/plans/2026-05-09-p081-proposal-blockers.md) cover the pre-implementation review.
 - The [Agent Skills runtime reference](reference/skill-resolution-and-runtime-integration.md) covers the merged security and pre-push migration and its provider-free gate. The original [design](https://github.com/lueurxax/chainworks-forge/blob/d5a4f53e2de8ca83b3899a4adedd7006b408f4f4/docs/superpowers/specs/2026-08-29-security-prepush-review-skills-design.md) and [implementation plan](https://github.com/lueurxax/chainworks-forge/blob/d5a4f53e2de8ca83b3899a4adedd7006b408f4f4/docs/superpowers/plans/2026-08-29-security-prepush-review-skills.md) distinguish deterministic proof from optional observation on a later run.
 
-Current implementation audits for open proposals include
-[P037 R2](proposals/037-acp-execution-supervision-and-idle-watchdog_IMPLEMENTATION_AUDIT_R2.md) and
-[P077 R6](proposals/077-bounded-implementation-closeout-readiness-gates_IMPLEMENTATION_AUDIT_R6.md).
+Open implementation audits for unretired proposals (both currently hold `Partial` conformance / `Not Ready` readiness pending full remote UI regression proof) include
+[P037 R2](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/proposals/037-acp-execution-supervision-and-idle-watchdog_IMPLEMENTATION_AUDIT_R2.md) and
+[P077 R6](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/proposals/077-bounded-implementation-closeout-readiness-gates_IMPLEMENTATION_AUDIT_R6.md).
 Earlier revisions remain available in Git.
 
 - P037 [R1](https://github.com/lueurxax/chainworks-forge/blob/8196204054ed8f6208153d36acddabfc5715dbb7/docs/proposals/037-acp-execution-supervision-and-idle-watchdog_IMPLEMENTATION_AUDIT_R1.md)
@@ -44,9 +44,9 @@ Earlier revisions remain available in Git.
 For offline lookup, take the commit and original path from an archive link and
 run `git show '<commit>:<path>'` from the repository.
 
-The [September engineering reports](evidence/september-2026-engineering-reports.md) index the original Xcode, run-triage and recovery verification records.
+The [September engineering reports](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/september-2026-engineering-reports.md) index the original Xcode, run-triage and recovery verification records.
 
-The [P111 proof archive](evidence/111-gemini-cli-to-antigravity-acp-migration/historical-proof-archive.md) locates the original migration and R1 receipts, their retained manifests, and offline verification instructions. Final R2 and main-integration receipts remain in the current tree; the detailed historical structural snapshot is pinned in Git with a complete offline checksum workflow.
+The [P111 proof archive](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/111-gemini-cli-to-antigravity-acp-migration/historical-proof-archive.md) locates the original migration and R1 receipts, their retained manifests, and offline verification instructions. Final R2 and main-integration receipts remain pinned in Git alongside the full historical structural snapshot and its offline checksum workflow.
 
 ## Features
 
@@ -100,7 +100,7 @@ Design intent and work-in-progress lives under [`proposals/`](proposals). When a
 
 - [Proposal 106: Local Model Execution via OpenCode ACP and Ollama](proposals/106-local-model-execution-via-opencode-acp-and-ollama.md) - Draft / deferred; opt-in local execution design only, implementation not authorized.
 
-- [Proposal 110: Agent Evidence Automation](proposals/110-agent-evidence-automation/README.md) - Draft design only; implementation, owner decisions, and acceptance cases remain open.
+- [Proposal 110: Agent Evidence Automation](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/proposals/110-agent-evidence-automation/README.md) - Draft design only (`PASS_DESIGN_COHERENCE_ONLY`, not implementation-ready); implementation, owner decisions (`OPEN D1–D6`), and 38 `NOT_RUN_PROPOSED` acceptance cases remain open.
 
 The durable thin UI boundary lives in [`reference/query-projections-and-client-consumption-contract.md`](reference/query-projections-and-client-consumption-contract.md). New macOS UI proposals should depend on that reference contract and the UI action boundary, not on retired proposal text.
 
