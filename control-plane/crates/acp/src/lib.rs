@@ -25,8 +25,7 @@ pub use session::{AcpSession, AcpSessionHandle};
 pub use xcode_broker::{
     BrokerMcpPolicy, BrokerMcpPolicyDecision, XcodeBrokerHealthSnapshot, XcodeBrokerHealthState,
     XcodeBrokerHttpRouteState, XcodeMcpBackend, XcodeMcpBackendRequestContext, XcodeMcpBridgePool,
-    XcodeMcpBridgePoolConfig, XcodeMcpLeaseState, XcodeMcpProcessBackend,
-    XcodeMcpProcessBackendConfig,
+    XcodeMcpBridgePoolConfig, XcodeMcpLeaseState,
 };
 pub use xcode_effect_journal::{
     XcodeDispatchDecision, XcodeEffectJournal, XcodeJournalError, XcodeJournalResult,
@@ -50,9 +49,8 @@ pub use xcode_shim::{
     XcodeShimSocketDispatchRequest,
 };
 pub use xcode_target::{
-    probe_local_xcode_host, target_resolver_failure_class, HostProbeContext,
-    LocalXcodeHostProbeConfig, XcodeProcessCandidate, XcodeTargetResolver,
-    XcodeTargetSelectionConfidence, XcodeTargetSelectionInput, XcodeTargetSnapshot,
+    HostProbeContext, XcodeProcessCandidate, XcodeTargetSelectionConfidence,
+    XcodeTargetSelectionInput, XcodeTargetSnapshot,
 };
 
 pub mod execution_root;

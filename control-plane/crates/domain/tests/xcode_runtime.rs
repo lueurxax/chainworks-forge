@@ -175,3 +175,80 @@ fn runtime_observation_redacts_existing_payload_before_readback_surfaces() {
     assert!(serialized.contains("token=<redacted>"));
     assert!(serialized.contains("xcode-lease-<redacted>"));
 }
+
+#[test]
+fn historical_ide_backend_observations_preserve_complete_json_and_envelope() {
+    let completed = serde_json::json!({
+        "source": "xcode_mcp_broker",
+        "backend_start_disposition": "backend_request_completed",
+        "pool_id": "fixture-pool",
+        "lease_id": "lease-historical",
+        "xcode_pid": "4242",
+        "backend_process_id": 54321,
+        "http_endpoint": "http://127.0.0.1:8123/xcode-mcp/lease-historical",
+        "xcode_home_disposition": "host_operator_home_available",
+        "xcode_tmpdir_disposition": "darwin_tmpdir_available",
+        "simulator_selection": null,
+        "sibling_leases_at_spawn": null,
+        "backend_initialize_wait_ms": null,
+        "backend_startup_latency_ms": 7,
+        "http_session_startup_latency_ms": null,
+        "backend_failure_class": null,
+        "originating_execution_id": "00000000-0000-0000-0000-000000000001",
+        "prompt_cycle_index": null,
+        "status_update": "Brokered Xcode MCP backend completed method 'initialize' for lease 'lease-historical' in 7 ms"
+    });
+    let failed = serde_json::json!({
+        "source": "xcode_mcp_broker",
+        "backend_start_disposition": "backend_request_failed",
+        "pool_id": "fixture-pool",
+        "lease_id": "lease-historical",
+        "xcode_pid": "4242",
+        "backend_process_id": 54321,
+        "http_endpoint": "http://127.0.0.1:8123/xcode-mcp/lease-historical",
+        "xcode_home_disposition": "host_operator_home_available",
+        "xcode_tmpdir_disposition": "darwin_tmpdir_available",
+        "simulator_selection": null,
+        "sibling_leases_at_spawn": null,
+        "backend_initialize_wait_ms": null,
+        "backend_startup_latency_ms": 11,
+        "http_session_startup_latency_ms": null,
+        "backend_failure_class": "per_lease_backend",
+        "originating_execution_id": "00000000-0000-0000-0000-000000000001",
+        "prompt_cycle_index": null,
+        "status_update": "Brokered Xcode MCP backend failed method 'tools/list' for lease 'lease-historical' after 11 ms: xcode_mcp_backend_crashed: fixture backend stopped"
+    });
+    for (wire, failure_class) in [
+        (completed.clone(), None),
+        (
+            failed.clone(),
+            Some(XcodeRuntimeFailureClass::PerLeaseBackend),
+        ),
+    ] {
+        let observation: McpBrokerObservation = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(observation.xcode_pid.as_deref(), Some("4242"));
+        assert_eq!(observation.backend_process_id, Some(54321));
+        assert_eq!(observation.backend_failure_class, failure_class);
+        assert_eq!(serde_json::to_value(observation).unwrap(), wire);
+    }
+    let envelope_wire = serde_json::json!({
+        "version": 1,
+        "mcp_broker_observations": [completed, failed],
+        "xcode_shim_events": [],
+        "xcode_host_executor_events": [],
+        "storage": {
+            "max_events": 1000,
+            "max_bytes": 1048576,
+            "truncated": false,
+            "total_events_dropped": 0,
+            "mcp_broker_observations_dropped": 0,
+            "xcode_shim_events_dropped": 0,
+            "xcode_host_executor_events_dropped": 0,
+            "corrupt_json_recovery_count": 0,
+            "corrupt_json_quarantined_bytes": 0
+        }
+    });
+    let envelope: XcodeRuntimeObservation = serde_json::from_value(envelope_wire.clone()).unwrap();
+    assert_eq!(envelope.mcp_broker_observations.len(), 2);
+    assert_eq!(serde_json::to_value(envelope).unwrap(), envelope_wire);
+}

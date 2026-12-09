@@ -5249,6 +5249,14 @@ PY
       cargo test -p domain --test artifact_contracts -- --nocapture &&
       cargo test -p workflow --test integration p051_ -- --nocapture &&
       cargo test -p db --test integration proposal_051_xcode_runtime_observation -- --nocapture &&
+      cargo test -p domain --test xcode_contract -- --nocapture &&
+      cargo test -p domain --test xcode_runtime -- --nocapture &&
+      cargo test -p acp --lib xcode_target::tests -- --nocapture &&
+      cargo test -p acp --lib xcode_broker::tests::headless_ -- --nocapture &&
+      cargo test -p acp --lib xcode_headless_host::tests -- --nocapture &&
+      cargo test -p engine --test xcode_headless_preparation -- --nocapture &&
+      cargo test -p acp --lib xcode_headless_transport::tests -- --nocapture &&
+      cargo test -p acp --test xcode_headless_host -- --nocapture &&
       cargo test -p acp --test integration xcode_mcp_bridge_pool_ -- --nocapture &&
       cargo test -p engine --test integration xcode_broker_fail_closed_observation_is_persisted_from_acp_sink -- --exact --nocapture &&
       cargo check -p graphql-server &&

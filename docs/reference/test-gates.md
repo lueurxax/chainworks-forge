@@ -1177,6 +1177,8 @@ Important:
 
 ### `proposal-051|p051`
 
+The active bridge is the committed HeadlessRuntime. This gate runs canonical headless lease, transport environment/process-group, workspace/service fencing and warmup deadline checks, plus historical target DTO, broker-observation JSON/envelope and Apple-contract readers. The retired IDE PID probe/process backend has no production root.
+
 Historical gate aliases for the shared Xcode MCP bridge pool fixture/readback gate.
 
 Scope:

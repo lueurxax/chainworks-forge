@@ -1,11 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use async_trait::async_trait;
 use chrono::Utc;
 use domain::ids::{AgentExecutionId, RunId};
@@ -15,21 +13,14 @@ use domain::xcode_runtime::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, Notify};
 use tracing::{error, warn};
 use uuid::Uuid;
 
 use crate::manager::{BrokeredXcodeLeaseAttachment, XcodeBrokerLeaseAttacher};
 use crate::xcode_headless_runtime::HeadlessRuntime;
-use crate::xcode_target::{
-    probe_local_xcode_host, target_resolver_failure_class, HostProbeContext,
-    LocalXcodeHostProbeConfig, XcodeTargetResolver, XcodeTargetSelectionConfidence,
-    XcodeTargetSelectionInput, XcodeTargetSnapshot,
-};
 use crate::{
-    AcpMcpServerPayload, BrokeredXcodeMcpIntent, ExecutionRequest, NoopXcodeRuntimeObservationSink,
+    AcpMcpServerPayload, ExecutionRequest, NoopXcodeRuntimeObservationSink,
     ResolvedMcpServerTransport, XcodeRuntimeObservationSink,
 };
 
@@ -37,10 +28,6 @@ const XCODE_MCP_SLOW_REQUEST_AFTER: Duration = Duration::from_secs(5);
 const XCODE_MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const XCODE_MCP_FIRST_CONNECT_TIMEOUT: Duration = Duration::from_secs(12 * 60);
 const XCODE_MCP_ACTIVE_LEASE_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-#[cfg(test)]
-const XCODE_MCP_BACKEND_SHUTDOWN_WAIT: Duration = Duration::from_millis(250);
-#[cfg(not(test))]
-const XCODE_MCP_BACKEND_SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct XcodeMcpBridgePoolConfig {
@@ -53,8 +40,6 @@ pub struct XcodeMcpBridgePoolConfig {
     pub first_connect_timeout: Duration,
     pub broker_disabled: bool,
     pub tool_allowlists_by_hash: BTreeMap<String, BTreeSet<String>>,
-    pub target_probe_context: Option<HostProbeContext>,
-    pub use_local_host_probe: bool,
 }
 
 impl Default for XcodeMcpBridgePoolConfig {
@@ -69,8 +54,6 @@ impl Default for XcodeMcpBridgePoolConfig {
             first_connect_timeout: XCODE_MCP_FIRST_CONNECT_TIMEOUT,
             broker_disabled: false,
             tool_allowlists_by_hash: BTreeMap::new(),
-            target_probe_context: None,
-            use_local_host_probe: false,
         }
     }
 }
@@ -92,7 +75,6 @@ struct LeaseRecord {
     last_activity_at: Instant,
     first_connect_deadline: Instant,
     mcp_policy: BrokerMcpPolicy,
-    target_snapshot: Option<XcodeTargetSnapshot>,
     headless_binding: Option<HeadlessLeaseBinding>,
 }
 
@@ -106,7 +88,6 @@ struct HeadlessLeaseBinding {
 #[derive(Default)]
 struct XcodeMcpBridgePoolState {
     leases: HashMap<String, LeaseRecord>,
-    target_probe_context: Option<HostProbeContext>,
     health_last_state: Option<XcodeBrokerHealthState>,
     health_last_transition_at: String,
     helper_cleanup_reaped_leases_total: u64,
@@ -115,7 +96,6 @@ struct XcodeMcpBridgePoolState {
 pub struct XcodeMcpBridgePool {
     config: XcodeMcpBridgePoolConfig,
     state: Mutex<XcodeMcpBridgePoolState>,
-    initialize_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     queued_leases: AtomicUsize,
     queue_notify: Notify,
     observation_sink: Arc<dyn XcodeRuntimeObservationSink>,
@@ -143,46 +123,6 @@ impl XcodeMcpBackend for HeadlessMcpBackend {
     fn manages_request_timeout(&self) -> bool {
         true
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct XcodeMcpProcessBackendConfig {
-    pub command: String,
-    pub args: Vec<String>,
-    pub request_timeout: Duration,
-}
-
-impl Default for XcodeMcpProcessBackendConfig {
-    fn default() -> Self {
-        Self {
-            command: "xcrun".to_string(),
-            args: vec!["mcpbridge".to_string()],
-            request_timeout: XCODE_MCP_REQUEST_TIMEOUT,
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct XcodeMcpProcessBackend {
-    config: XcodeMcpProcessBackendConfig,
-    registry: Mutex<XcodeMcpProcessBackendRegistry>,
-}
-
-#[derive(Default)]
-struct XcodeMcpProcessBackendRegistry {
-    sessions: HashMap<String, Arc<Mutex<XcodeMcpProcessBackendSession>>>,
-    lease_to_session: HashMap<String, String>,
-    session_ref_counts: HashMap<String, usize>,
-    backend_process_ids: HashMap<String, i64>,
-}
-
-struct XcodeMcpProcessBackendSession {
-    child: Child,
-    stdin: ChildStdin,
-    reader: BufReader<ChildStdout>,
-    next_backend_id: u64,
-    cached_initialize_result: Option<serde_json::Value>,
-    initialized_notification_forwarded: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,7 +168,6 @@ pub struct XcodeMcpBackendRequestContext {
     pub lease_id: String,
     pub endpoint: String,
     pub agent_execution_id: Option<AgentExecutionId>,
-    pub target_snapshot: Option<XcodeTargetSnapshot>,
 }
 
 #[async_trait]
@@ -254,299 +193,6 @@ pub trait XcodeMcpBackend: Send + Sync {
     async fn active_backend_session_count(&self) -> Option<usize> {
         None
     }
-}
-
-impl XcodeMcpProcessBackend {
-    pub fn new(config: XcodeMcpProcessBackendConfig) -> Self {
-        Self {
-            config,
-            registry: Mutex::new(XcodeMcpProcessBackendRegistry::default()),
-        }
-    }
-
-    async fn session_for(
-        &self,
-        context: &XcodeMcpBackendRequestContext,
-    ) -> Result<Arc<Mutex<XcodeMcpProcessBackendSession>>> {
-        let session_key = backend_session_key(context);
-        let mut registry = self.registry.lock().await;
-        if let Some(session) = registry.sessions.get(&session_key).cloned() {
-            if !registry.lease_to_session.contains_key(&context.lease_id) {
-                registry
-                    .lease_to_session
-                    .insert(context.lease_id.clone(), session_key.clone());
-                *registry.session_ref_counts.entry(session_key).or_default() += 1;
-            }
-            return Ok(session.clone());
-        }
-        let session = XcodeMcpProcessBackendSession::spawn(&self.config, context).await?;
-        let backend_process_id = session.child.id().map(|pid| pid as i64);
-        let session = Arc::new(Mutex::new(session));
-        registry
-            .sessions
-            .insert(session_key.clone(), session.clone());
-        registry
-            .lease_to_session
-            .insert(context.lease_id.clone(), session_key.clone());
-        registry.session_ref_counts.insert(session_key.clone(), 1);
-        if let Some(backend_process_id) = backend_process_id {
-            registry
-                .backend_process_ids
-                .insert(session_key.clone(), backend_process_id);
-        }
-        Ok(session)
-    }
-
-    async fn remove_session_after_failure(&self, lease_id: &str) {
-        let session = {
-            let mut registry = self.registry.lock().await;
-            let Some(session_key) = registry.lease_to_session.remove(lease_id) else {
-                return;
-            };
-            registry
-                .lease_to_session
-                .retain(|_, mapped_key| mapped_key != &session_key);
-            registry.session_ref_counts.remove(&session_key);
-            registry.backend_process_ids.remove(&session_key);
-            registry.sessions.remove(&session_key)
-        };
-        if let Some(session) = session {
-            let _ = session.lock().await.close().await;
-        }
-    }
-}
-
-#[async_trait]
-impl XcodeMcpBackend for XcodeMcpProcessBackend {
-    async fn forward_json_rpc(
-        &self,
-        context: XcodeMcpBackendRequestContext,
-        request: serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        let session = self.session_for(&context).await?;
-        let result = {
-            let mut session = session.lock().await;
-            match tokio::time::timeout(self.config.request_timeout, session.forward(request)).await
-            {
-                Ok(result) => result,
-                Err(_) => Err(anyhow::anyhow!(
-                    "xcode_mcp_initialize_timeout: timed out after {:?} waiting for backend response for lease '{}'",
-                    self.config.request_timeout,
-                    context.lease_id
-                )),
-            }
-        };
-        if result.is_err() {
-            self.remove_session_after_failure(&context.lease_id).await;
-        }
-        result
-    }
-
-    async fn backend_process_id(&self, lease_id: &str) -> Option<i64> {
-        let registry = self.registry.lock().await;
-        let session_key = registry.lease_to_session.get(lease_id)?;
-        registry.backend_process_ids.get(session_key).copied()
-    }
-
-    fn manages_request_timeout(&self) -> bool {
-        true
-    }
-
-    async fn release_lease(&self, lease_id: &str) -> Result<()> {
-        {
-            let mut registry = self.registry.lock().await;
-            let Some(session_key) = registry.lease_to_session.remove(lease_id) else {
-                return Ok(());
-            };
-            let remaining = registry
-                .session_ref_counts
-                .get(&session_key)
-                .copied()
-                .unwrap_or(1)
-                .saturating_sub(1);
-            // Keep initialized backends warm across lease churn/retry for the
-            // same run/Xcode target. Closing the process on every lease
-            // release forces Xcode to ask for MCP consent again on each retry.
-            registry.session_ref_counts.insert(session_key, remaining);
-        }
-        Ok(())
-    }
-
-    async fn active_backend_session_count(&self) -> Option<usize> {
-        Some(self.registry.lock().await.sessions.len())
-    }
-}
-
-impl XcodeMcpProcessBackendSession {
-    async fn spawn(
-        config: &XcodeMcpProcessBackendConfig,
-        context: &XcodeMcpBackendRequestContext,
-    ) -> Result<Self> {
-        let Some(target_snapshot) = context.target_snapshot.as_ref() else {
-            bail!(
-                "host_env_unavailable: cannot spawn Xcode MCP backend for lease '{}' without a resolved Xcode target snapshot",
-                context.lease_id
-            );
-        };
-
-        let mut command = Command::new(&config.command);
-        command
-            .env_clear()
-            .args(&config.args)
-            .env("HOME", &target_snapshot.operator_home)
-            .env("TMPDIR", &target_snapshot.darwin_tmpdir)
-            .env("DEVELOPER_DIR", &target_snapshot.developer_dir)
-            .env(
-                "USER",
-                operator_account_name(&target_snapshot.operator_home),
-            )
-            .env(
-                "LOGNAME",
-                operator_account_name(&target_snapshot.operator_home),
-            )
-            .env("PATH", xcode_backend_path(&target_snapshot.developer_dir))
-            .env("MCP_XCODE_PID", target_snapshot.xcode_pid.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        crate::transport::isolate_process_group(&mut command);
-
-        let mut child = command.spawn().with_context(|| {
-            format!(
-                "xcode_mcp_backend_spawn_failed: spawn Xcode MCP backend for lease '{}' with command '{}'",
-                context.lease_id, config.command
-            )
-        })?;
-        let stdin = child
-            .stdin
-            .take()
-            .context("xcode_mcp_backend_spawn_failed: backend process has no stdin pipe")?;
-        let stdout = child
-            .stdout
-            .take()
-            .context("xcode_mcp_backend_spawn_failed: backend process has no stdout pipe")?;
-
-        Ok(Self {
-            child,
-            stdin,
-            reader: BufReader::new(stdout),
-            next_backend_id: 0,
-            cached_initialize_result: None,
-            initialized_notification_forwarded: false,
-        })
-    }
-
-    async fn forward(&mut self, mut request: serde_json::Value) -> Result<serde_json::Value> {
-        let method = request
-            .get("method")
-            .and_then(|method| method.as_str())
-            .map(str::to_string);
-        let original_id = request.get("id").cloned();
-        if original_id.is_none() {
-            if method.as_deref() == Some("notifications/initialized")
-                && self.initialized_notification_forwarded
-            {
-                return Ok(serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": serde_json::Value::Null,
-                    "result": serde_json::Value::Null
-                }));
-            }
-            write_json_line(&mut self.stdin, &request)
-                .await
-                .context("xcode_mcp_backend_write_failed: send notification to backend process")?;
-            if method.as_deref() == Some("notifications/initialized") {
-                self.initialized_notification_forwarded = true;
-            }
-            return Ok(serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": serde_json::Value::Null,
-                "result": serde_json::Value::Null
-            }));
-        }
-
-        let original_id = original_id.unwrap_or(serde_json::Value::Null);
-        if method.as_deref() == Some("initialize") {
-            if let Some(cached_result) = self.cached_initialize_result.clone() {
-                return Ok(serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": original_id,
-                    "result": cached_result
-                }));
-            }
-        }
-        self.next_backend_id += 1;
-        let backend_id = self.next_backend_id;
-        request["id"] = serde_json::Value::from(backend_id);
-
-        write_json_line(&mut self.stdin, &request)
-            .await
-            .context("xcode_mcp_backend_write_failed: send request to backend process")?;
-
-        loop {
-            let mut line = String::new();
-            let read = self
-                .reader
-                .read_line(&mut line)
-                .await
-                .context("xcode_mcp_backend_read_failed: read response from backend process")?;
-            if read == 0 {
-                bail!("xcode_mcp_backend_crashed: backend process stdout closed");
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let mut response: serde_json::Value = serde_json::from_str(trimmed)
-                .context("xcode_mcp_backend_read_failed: parse backend JSON-RPC response")?;
-            if response.get("id").and_then(|id| id.as_u64()) != Some(backend_id) {
-                continue;
-            }
-            if method.as_deref() == Some("initialize") {
-                if let Some(result) = response.get("result").cloned() {
-                    self.cached_initialize_result = Some(result);
-                }
-            }
-            response["id"] = original_id;
-            return Ok(response);
-        }
-    }
-
-    async fn close(&mut self) -> Result<()> {
-        let child_pid = self.child.id();
-        let _ = self.stdin.shutdown().await;
-        match tokio::time::timeout(XCODE_MCP_BACKEND_SHUTDOWN_WAIT, self.child.wait()).await {
-            Ok(Ok(_status)) => Ok(()),
-            _ => {
-                #[cfg(unix)]
-                if let Some(pid) = child_pid {
-                    crate::transport::signal_process_group(pid, libc::SIGTERM);
-                }
-                if tokio::time::timeout(XCODE_MCP_BACKEND_SHUTDOWN_WAIT, self.child.wait())
-                    .await
-                    .is_ok_and(|result| result.is_ok())
-                {
-                    return Ok(());
-                }
-                #[cfg(unix)]
-                if let Some(pid) = child_pid {
-                    crate::transport::signal_process_group(pid, libc::SIGKILL);
-                }
-                let _ = self.child.kill().await;
-                let _ = self.child.wait().await;
-                Ok(())
-            }
-        }
-    }
-}
-
-async fn write_json_line(stdin: &mut ChildStdin, msg: &serde_json::Value) -> Result<()> {
-    let mut line = serde_json::to_vec(msg)?;
-    line.push(b'\n');
-    stdin.write_all(&line).await?;
-    stdin.flush().await?;
-    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -632,12 +278,10 @@ impl Drop for QueueLeasePermit<'_> {
 impl XcodeMcpBridgePool {
     /// Production admission uses committed headless authority, never the IDE resolver.
     pub fn new_with_headless_runtime(
-        mut config: XcodeMcpBridgePoolConfig,
+        config: XcodeMcpBridgePoolConfig,
         observation_sink: Arc<dyn XcodeRuntimeObservationSink>,
         runtime: Arc<HeadlessRuntime>,
     ) -> Self {
-        config.use_local_host_probe = false;
-        config.target_probe_context = None;
         let mut pool = Self::new_with_sink_and_backend(
             config,
             observation_sink,
@@ -671,14 +315,11 @@ impl XcodeMcpBridgePool {
         observation_sink: Arc<dyn XcodeRuntimeObservationSink>,
         backend: Option<Arc<dyn XcodeMcpBackend>>,
     ) -> Self {
-        let target_probe_context = config.target_probe_context.clone();
         Self {
             config,
             state: Mutex::new(XcodeMcpBridgePoolState {
-                target_probe_context,
                 ..XcodeMcpBridgePoolState::default()
             }),
-            initialize_locks: Mutex::new(HashMap::new()),
             queued_leases: AtomicUsize::new(0),
             queue_notify: Notify::new(),
             observation_sink,
@@ -726,19 +367,6 @@ impl XcodeMcpBridgePool {
             .leases
             .get(lease_id)
             .map(|lease| lease.state)
-    }
-
-    pub async fn lease_target_snapshot(&self, lease_id: &str) -> Option<XcodeTargetSnapshot> {
-        self.state
-            .lock()
-            .await
-            .leases
-            .get(lease_id)
-            .and_then(|lease| lease.target_snapshot.clone())
-    }
-
-    pub async fn replace_target_probe_context(&self, host: Option<HostProbeContext>) {
-        self.state.lock().await.target_probe_context = host;
     }
 
     pub async fn health_snapshot(&self) -> XcodeBrokerHealthSnapshot {
@@ -964,121 +592,20 @@ impl XcodeMcpBridgePool {
                 lease_id: lease_id.to_string(),
                 endpoint: lease.endpoint.clone(),
                 agent_execution_id: lease.agent_execution_id,
-                target_snapshot: lease.target_snapshot.clone(),
             }
         };
         let method = request
             .get("method")
             .and_then(|method| method.as_str())
             .map(str::to_string);
-        let response = if method.as_deref() == Some("initialize") && self.headless_runtime.is_none()
-        {
-            self.forward_initialize_json_rpc_request(backend, context, request)
-                .await?
-        } else {
-            self.forward_backend_json_rpc_request(backend, context, request, method.as_deref())
-                .await?
-        };
+        let response = self
+            .forward_backend_json_rpc_request(backend, context, request, method.as_deref())
+            .await?;
         if method.as_deref() == Some("tools/list") {
             self.filter_tools_list_response(lease_id, response).await
         } else {
             Ok(response)
         }
-    }
-
-    async fn forward_initialize_json_rpc_request(
-        &self,
-        backend: Arc<dyn XcodeMcpBackend>,
-        context: XcodeMcpBackendRequestContext,
-        request: serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        let lock_key = initialize_lock_key(&context);
-        let lock = self.initialize_lock_for(&lock_key).await;
-        let wait_started = Instant::now();
-        let lock_guard = if self.config.spawn_init_timeout <= XCODE_MCP_SLOW_REQUEST_AFTER {
-            match tokio::time::timeout(self.config.spawn_init_timeout, lock.lock()).await {
-                Ok(lock_guard) => lock_guard,
-                Err(_) => {
-                    let observation = self.initialize_observation(
-                        &context,
-                        "initialize_lock_timeout",
-                        Some(XcodeRuntimeFailureClass::XcodeMcpInitializeTimeout),
-                        self.config.spawn_init_timeout.as_millis() as i64,
-                        format!("Timed out waiting for Xcode MCP initialize lock '{lock_key}'"),
-                    );
-                    self.record_observation(context.agent_execution_id, observation)
-                        .await;
-                    bail!(
-                        "xcode_mcp_initialize_timeout: timed out after {:?} waiting for initialize lock '{}'",
-                        self.config.spawn_init_timeout,
-                        lock_key
-                    );
-                }
-            }
-        } else {
-            tokio::select! {
-                lock_guard = lock.lock() => lock_guard,
-                _ = tokio::time::sleep(XCODE_MCP_SLOW_REQUEST_AFTER) => {
-                    let wait_ms = wait_started.elapsed().as_millis() as i64;
-                    let observation = self.initialize_observation(
-                        &context,
-                        "initialize_slow",
-                        None,
-                        wait_ms,
-                        format!(
-                            "Brokered Xcode MCP initialize is still waiting after {} ms for lock '{}'",
-                            wait_ms, lock_key
-                        ),
-                    );
-                    self.record_observation(context.agent_execution_id, observation)
-                        .await;
-
-                    let remaining = self
-                        .config
-                        .spawn_init_timeout
-                        .saturating_sub(wait_started.elapsed());
-                    match tokio::time::timeout(remaining, lock.lock()).await {
-                        Ok(lock_guard) => lock_guard,
-                        Err(_) => {
-                            let observation = self.initialize_observation(
-                                &context,
-                                "initialize_lock_timeout",
-                                Some(XcodeRuntimeFailureClass::XcodeMcpInitializeTimeout),
-                                self.config.spawn_init_timeout.as_millis() as i64,
-                                format!("Timed out waiting for Xcode MCP initialize lock '{lock_key}'"),
-                            );
-                            self.record_observation(context.agent_execution_id, observation)
-                                .await;
-                            bail!(
-                                "xcode_mcp_initialize_timeout: timed out after {:?} waiting for initialize lock '{}'",
-                                self.config.spawn_init_timeout,
-                                lock_key
-                            );
-                        }
-                    }
-                }
-            }
-        };
-
-        let wait_ms = wait_started.elapsed().as_millis() as i64;
-        let observation = self.initialize_observation(
-            &context,
-            "initialize_lock_acquired",
-            None,
-            wait_ms,
-            format!(
-                "Forwarding brokered Xcode MCP initialize for lease '{}' after waiting {} ms",
-                context.lease_id, wait_ms
-            ),
-        );
-        self.record_observation(context.agent_execution_id, observation)
-            .await;
-
-        let response = self
-            .forward_backend_json_rpc_request(backend, context, request, Some("initialize"))
-            .await;
-        drop(lock_guard);
-        response
     }
 
     async fn forward_backend_json_rpc_request(
@@ -1236,51 +763,6 @@ impl XcodeMcpBridgePool {
             }
             return Ok(());
         }
-        for lease_id in lease_ids {
-            self.forward_json_rpc_request(
-                lease_id,
-                serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": format!("chainworks-xcode-warmup-initialize-{lease_id}"),
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2024-11-05",
-                        "capabilities": {},
-                        "clientInfo": {
-                            "name": "chainworks-xcode-broker",
-                            "version": "1"
-                        }
-                    }
-                }),
-            )
-            .await
-            .with_context(|| format!("xcode_mcp_warmup_failed: initialize lease '{lease_id}'"))?;
-            self.forward_json_rpc_request(
-                lease_id,
-                serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "method": "notifications/initialized",
-                    "params": {}
-                }),
-            )
-            .await
-            .with_context(|| {
-                format!("xcode_mcp_warmup_failed: notifications/initialized lease '{lease_id}'")
-            })?;
-            self.forward_json_rpc_request(
-                lease_id,
-                serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": format!("chainworks-xcode-warmup-tools-list-{lease_id}"),
-                    "method": "tools/list",
-                    "params": {}
-                }),
-            )
-            .await
-            .with_context(|| format!("xcode_mcp_warmup_failed: tools/list lease '{lease_id}'"))?;
-            self.refresh_reserved_first_connect_deadline(lease_id)
-                .await?;
-        }
         Ok(())
     }
 
@@ -1294,14 +776,6 @@ impl XcodeMcpBridgePool {
             lease.last_activity_at = Instant::now();
         }
         Ok(())
-    }
-
-    async fn initialize_lock_for(&self, lock_key: &str) -> Arc<Mutex<()>> {
-        let mut locks = self.initialize_locks.lock().await;
-        locks
-            .entry(lock_key.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
     }
 
     async fn filter_tools_list_response(
@@ -1405,70 +879,6 @@ impl XcodeMcpBridgePool {
         Ok(expired_lease_ids)
     }
 
-    pub async fn cleanup_pid_drift(&self) -> Result<Vec<String>> {
-        if self.headless_runtime.is_some() {
-            return Ok(Vec::new());
-        }
-        let host = {
-            let state = self.state.lock().await;
-            state.target_probe_context.clone()
-        };
-        let Some(host) = host else {
-            return Ok(Vec::new());
-        };
-
-        let mut observations = Vec::new();
-        let mut drifted_lease_ids = Vec::new();
-        {
-            let mut state = self.state.lock().await;
-            let drifted = state
-                .leases
-                .iter()
-                .filter_map(|(lease_id, lease)| {
-                    lease
-                        .target_snapshot
-                        .as_ref()
-                        .is_some_and(|snapshot| !target_snapshot_matches_host(snapshot, &host))
-                        .then(|| lease_id.clone())
-                })
-                .collect::<Vec<_>>();
-
-            for lease_id in drifted {
-                let Some(lease) = state.leases.remove(&lease_id) else {
-                    continue;
-                };
-                observations.push((
-                    lease.agent_execution_id,
-                    self.lease_observation_with_target(
-                        lease_id.clone(),
-                        lease.endpoint,
-                        lease.agent_execution_id,
-                        "pool_pid_drift",
-                        Some(XcodeRuntimeFailureClass::PoolPidDrift),
-                        format!(
-                            "Closed brokered Xcode MCP lease '{lease_id}' because selected Xcode pid drifted"
-                        ),
-                        Some(state.leases.len() as i64),
-                        lease.target_snapshot.as_ref(),
-                    ),
-                ));
-                drifted_lease_ids.push(lease_id);
-            }
-        }
-
-        for (agent_execution_id, observation) in observations {
-            self.record_observation(agent_execution_id, observation)
-                .await;
-        }
-
-        if !drifted_lease_ids.is_empty() {
-            self.release_backend_leases(&drifted_lease_ids).await;
-            self.queue_notify.notify_waiters();
-        }
-
-        Ok(drifted_lease_ids)
-    }
-
     pub async fn cleanup_idle_active_leases(&self) -> Result<Vec<String>> {
         self.cleanup_idle_active_leases_older_than(XCODE_MCP_ACTIVE_LEASE_IDLE_TIMEOUT)
             .await
@@ -1500,7 +910,7 @@ impl XcodeMcpBridgePool {
                 let idle_ms = now.duration_since(lease.last_activity_at).as_millis() as i64;
                 observations.push((
                     lease.agent_execution_id,
-                    self.lease_observation_with_target(
+                    self.lease_observation(
                         lease_id.clone(),
                         lease.endpoint,
                         lease.agent_execution_id,
@@ -1510,7 +920,6 @@ impl XcodeMcpBridgePool {
                             "Released brokered Xcode MCP lease '{lease_id}' after {idle_ms} ms without provider activity"
                         ),
                         Some(state.leases.len() as i64),
-                        lease.target_snapshot.as_ref(),
                     ),
                 ));
                 stale_lease_ids.push(lease_id);
@@ -1541,14 +950,22 @@ impl XcodeMcpBridgePool {
         if let Some(reason) = &self.journal_authority_failure {
             return (
                 "xcode_journal_authority_unavailable",
-                format!("Xcode journal authority unavailable: {reason}; operator recovery required"),
+                format!(
+                    "Xcode journal authority unavailable: {reason}; operator recovery required"
+                ),
             );
         }
         if self.config.broker_disabled {
-            return ("xcode_mcp_broker_disabled", "Xcode broker disabled by configuration".into());
+            return (
+                "xcode_mcp_broker_disabled",
+                "Xcode broker disabled by configuration".into(),
+            );
         }
         if env_flag_enabled("CHAINWORKS_XCODE_BROKER_DISABLED") {
-            return ("xcode_mcp_broker_disabled", "Xcode broker disabled by CHAINWORKS_XCODE_BROKER_DISABLED".into());
+            return (
+                "xcode_mcp_broker_disabled",
+                "Xcode broker disabled by CHAINWORKS_XCODE_BROKER_DISABLED".into(),
+            );
         }
         ("xcode_mcp_broker_disabled", "Xcode broker disabled".into())
     }
@@ -1656,52 +1073,6 @@ impl XcodeMcpBridgePool {
         }
     }
 
-    fn lease_observation_with_target(
-        &self,
-        lease_id: String,
-        endpoint: String,
-        agent_execution_id: Option<AgentExecutionId>,
-        disposition: impl Into<String>,
-        failure_class: Option<XcodeRuntimeFailureClass>,
-        status_update: impl Into<String>,
-        sibling_leases_at_spawn: Option<i64>,
-        target_snapshot: Option<&XcodeTargetSnapshot>,
-    ) -> McpBrokerObservation {
-        let mut observation = self.lease_observation(
-            lease_id,
-            endpoint,
-            agent_execution_id,
-            disposition,
-            failure_class,
-            status_update,
-            sibling_leases_at_spawn,
-        );
-        apply_target_snapshot_to_observation(&mut observation, target_snapshot);
-        observation
-    }
-
-    fn initialize_observation(
-        &self,
-        context: &XcodeMcpBackendRequestContext,
-        disposition: impl Into<String>,
-        failure_class: Option<XcodeRuntimeFailureClass>,
-        wait_ms: i64,
-        status_update: impl Into<String>,
-    ) -> McpBrokerObservation {
-        let mut observation = self.lease_observation_with_target(
-            context.lease_id.clone(),
-            context.endpoint.clone(),
-            context.agent_execution_id,
-            disposition,
-            failure_class,
-            status_update,
-            None,
-            context.target_snapshot.as_ref(),
-        );
-        observation.backend_initialize_wait_ms = Some(wait_ms);
-        observation
-    }
-
     fn capacity_observation(
         &self,
         agent_execution_id: Option<AgentExecutionId>,
@@ -1805,36 +1176,6 @@ impl XcodeMcpBridgePool {
         }
     }
 
-    fn target_resolution_failed_observation(
-        &self,
-        agent_execution_id: Option<AgentExecutionId>,
-        failure_class: XcodeRuntimeFailureClass,
-        error: &anyhow::Error,
-    ) -> McpBrokerObservation {
-        McpBrokerObservation {
-            source: "xcode_mcp_broker".to_string(),
-            backend_start_disposition: "target_resolution_failed".to_string(),
-            pool_id: Some(self.config.pool_id.clone()),
-            lease_id: None,
-            xcode_pid: None,
-            backend_process_id: None,
-            http_endpoint: None,
-            xcode_home_disposition: None,
-            xcode_tmpdir_disposition: None,
-            simulator_selection: None,
-            sibling_leases_at_spawn: None,
-            backend_initialize_wait_ms: None,
-            backend_startup_latency_ms: None,
-            http_session_startup_latency_ms: None,
-            backend_failure_class: Some(failure_class),
-            originating_execution_id: agent_execution_id.map(|id| id.to_string()),
-            prompt_cycle_index: None,
-            status_update: Some(format!(
-                "Failed to resolve Xcode target before reserving broker lease: {error}"
-            )),
-        }
-    }
-
     fn backend_request_observation(
         &self,
         context: &XcodeMcpBackendRequestContext,
@@ -1844,7 +1185,7 @@ impl XcodeMcpBridgePool {
         backend_process_id: Option<i64>,
         status_update: impl Into<String>,
     ) -> McpBrokerObservation {
-        let mut observation = self.lease_observation_with_target(
+        let mut observation = self.lease_observation(
             context.lease_id.clone(),
             context.endpoint.clone(),
             context.agent_execution_id,
@@ -1852,50 +1193,10 @@ impl XcodeMcpBridgePool {
             failure_class,
             status_update,
             None,
-            context.target_snapshot.as_ref(),
         );
         observation.backend_startup_latency_ms = Some(latency_ms);
         observation.backend_process_id = backend_process_id;
         observation
-    }
-
-    async fn resolve_target_snapshots(
-        &self,
-        req: &ExecutionRequest,
-        requested: &[&BrokeredXcodeMcpIntent],
-    ) -> Result<Vec<Option<XcodeTargetSnapshot>>> {
-        let host = if self.config.use_local_host_probe {
-            Some(probe_local_xcode_host(LocalXcodeHostProbeConfig {
-                workspace_roots: workspace_roots_for_target_probe(req, requested),
-                ..LocalXcodeHostProbeConfig::default()
-            }))
-        } else {
-            let state = self.state.lock().await;
-            state.target_probe_context.clone()
-        };
-        let Some(host) = host else {
-            return Ok(vec![None; requested.len()]);
-        };
-        let broker_contract_hash = broker_contract_hash_for_intents(requested);
-        let resolver = XcodeTargetResolver;
-        requested
-            .iter()
-            .map(|intent| {
-                let input = XcodeTargetSelectionInput {
-                    workspace_root: intent
-                        .workspace_root
-                        .clone()
-                        .unwrap_or_else(|| req.workspace_root.clone()),
-                    runtime_profile_id: intent.runtime_profile_id.clone(),
-                    xcode_pid_selector: intent.xcode_pid_selector.clone(),
-                    permission_profile_id: intent.permission_profile_id.clone(),
-                    broker_contract_hash: broker_contract_hash.clone(),
-                };
-                resolver.resolve(&input, &host).map(Some).map_err(|err| {
-                    anyhow::anyhow!("{}; {}", err, xcode_target_probe_diagnostics(&input, &host))
-                })
-            })
-            .collect()
     }
 }
 
@@ -1933,25 +1234,6 @@ impl XcodeBrokerLeaseAttacher for XcodeMcpBridgePool {
             }
             None => None,
         };
-        let target_snapshots = match if self.headless_runtime.is_some() {
-            Ok(vec![None; requested_count])
-        } else {
-            self.resolve_target_snapshots(req, &requested).await
-        } {
-            Ok(target_snapshots) => target_snapshots,
-            Err(err) => {
-                let failure_class = target_resolver_failure_class(&err);
-                let observation = self.target_resolution_failed_observation(
-                    req.agent_execution_id,
-                    failure_class,
-                    &err,
-                );
-                self.record_observation(req.agent_execution_id, observation)
-                    .await;
-                return Err(err);
-            }
-        };
-
         let mut replacements: HashMap<usize, AcpMcpServerPayload> = HashMap::new();
         let mut observations = Vec::new();
         let mut lease_ids = Vec::new();
@@ -2037,14 +1319,11 @@ impl XcodeBrokerLeaseAttacher for XcodeMcpBridgePool {
                 continue;
             }
 
-            let mut target_index = 0usize;
             for (index, server) in req.mcp_servers.iter().enumerate() {
                 let ResolvedMcpServerTransport::XcodeBrokerIntent { intent } = &server.transport
                 else {
                     continue;
                 };
-                let target_snapshot = target_snapshots.get(target_index).cloned().flatten();
-                target_index += 1;
                 let lease_id = format!("lease-{}", Uuid::new_v4());
                 let endpoint = self.endpoint_for(&lease_id);
                 let bearer_token = format!("xcode-lease-{}", Uuid::new_v4());
@@ -2068,7 +1347,6 @@ impl XcodeBrokerLeaseAttacher for XcodeMcpBridgePool {
                             intent,
                             &self.config.tool_allowlists_by_hash,
                         ),
-                        target_snapshot: target_snapshot.clone(),
                         headless_binding: binding_digest.as_ref().map(|digest| {
                             HeadlessLeaseBinding {
                                 digest: digest.clone(),
@@ -2079,15 +1357,14 @@ impl XcodeBrokerLeaseAttacher for XcodeMcpBridgePool {
                     },
                 );
                 let sibling_leases = state.leases.len().saturating_sub(1) as i64;
-                observations.push(self.lease_observation_with_target(
+                observations.push(self.lease_observation(
                     lease_id.clone(),
                     endpoint.clone(),
                     req.agent_execution_id,
                     "lease_reserved",
                     None,
-                    lease_reserved_status(&lease_id, &intent.runtime_id, target_snapshot.as_ref()),
+                    lease_reserved_status(&lease_id, &intent.runtime_id),
                     Some(sibling_leases),
-                    target_snapshot.as_ref(),
                 ));
                 lease_ids.push(lease_id);
                 replacements.insert(
@@ -2280,97 +1557,8 @@ fn authorization_hash_from_header(header: Option<&str>) -> Option<String> {
     (!token.is_empty()).then(|| hash_secret(token))
 }
 
-fn broker_contract_hash_for_intents(intents: &[&BrokeredXcodeMcpIntent]) -> String {
-    let mut intents = intents
-        .iter()
-        .map(|intent| (*intent).clone())
-        .collect::<Vec<_>>();
-    intents.sort_by(|a, b| {
-        (
-            &a.extension_id,
-            &a.runtime_id,
-            &a.server_id,
-            &a.workspace_root,
-            &a.xcode_pid_selector,
-            &a.runtime_profile_id,
-            &a.permission_profile_id,
-            &a.resolved_tool_allowlist_hash,
-            a.provider_http_required,
-        )
-            .cmp(&(
-                &b.extension_id,
-                &b.runtime_id,
-                &b.server_id,
-                &b.workspace_root,
-                &b.xcode_pid_selector,
-                &b.runtime_profile_id,
-                &b.permission_profile_id,
-                &b.resolved_tool_allowlist_hash,
-                b.provider_http_required,
-            ))
-    });
-    let raw = serde_json::to_vec(&serde_json::json!({
-        "version": 1,
-        "xcode_broker_intents": intents,
-    }))
-    .expect("Xcode broker contract payload should serialize");
-    format!("{:x}", Sha256::digest(raw))
-}
-
-fn workspace_roots_for_target_probe(
-    req: &ExecutionRequest,
-    intents: &[&BrokeredXcodeMcpIntent],
-) -> Vec<String> {
-    let mut roots = BTreeSet::new();
-    if !req.workspace_root.is_empty() {
-        roots.insert(req.workspace_root.clone());
-    }
-    for intent in intents {
-        if let Some(workspace_root) = intent
-            .workspace_root
-            .as_ref()
-            .filter(|workspace_root| !workspace_root.is_empty())
-        {
-            roots.insert(workspace_root.clone());
-        }
-        if let Some(workspace_identity) = intent
-            .xcode_pid_selector
-            .as_deref()
-            .and_then(|selector| selector.strip_prefix("workspace:"))
-            .filter(|workspace_identity| !workspace_identity.is_empty())
-        {
-            roots.insert(workspace_identity.to_string());
-        }
-    }
-    roots.into_iter().collect()
-}
-
-fn lease_reserved_status(
-    lease_id: &str,
-    runtime_id: &str,
-    target_snapshot: Option<&XcodeTargetSnapshot>,
-) -> String {
-    match target_snapshot {
-        Some(snapshot) => format!(
-            "Reserved brokered Xcode MCP lease '{lease_id}' for runtime '{runtime_id}' targeting Xcode pid {} workspace '{}'",
-            snapshot.xcode_pid, snapshot.workspace_identity
-        ),
-        None => {
-            format!("Reserved brokered Xcode MCP lease '{lease_id}' for runtime '{runtime_id}'")
-        }
-    }
-}
-
-fn apply_target_snapshot_to_observation(
-    observation: &mut McpBrokerObservation,
-    target_snapshot: Option<&XcodeTargetSnapshot>,
-) {
-    let Some(snapshot) = target_snapshot else {
-        return;
-    };
-    observation.xcode_pid = Some(snapshot.xcode_pid.to_string());
-    observation.xcode_home_disposition = Some("host_operator_home_available".to_string());
-    observation.xcode_tmpdir_disposition = Some("darwin_tmpdir_available".to_string());
+fn lease_reserved_status(lease_id: &str, runtime_id: &str) -> String {
+    format!("Reserved brokered Xcode MCP lease '{lease_id}' for runtime '{runtime_id}'")
 }
 
 fn xcode_failure_class_from_backend_error(error: &anyhow::Error) -> XcodeRuntimeFailureClass {
@@ -2393,105 +1581,6 @@ fn xcode_failure_class_from_backend_error(error: &anyhow::Error) -> XcodeRuntime
     } else {
         XcodeRuntimeFailureClass::BrokerInfrastructure
     }
-}
-
-fn initialize_lock_key(context: &XcodeMcpBackendRequestContext) -> String {
-    context
-        .target_snapshot
-        .as_ref()
-        .map(|snapshot| format!("xcode-pid:{}", snapshot.xcode_pid))
-        .unwrap_or_else(|| "xcode-pid:unresolved".to_string())
-}
-
-fn backend_session_key(context: &XcodeMcpBackendRequestContext) -> String {
-    context
-        .target_snapshot
-        .as_ref()
-        .map(|snapshot| {
-            format!(
-                "xcode-pid:{}:developer-dir:{}",
-                snapshot.xcode_pid, snapshot.developer_dir
-            )
-        })
-        .unwrap_or_else(|| format!("lease:{}", context.lease_id))
-}
-
-fn target_snapshot_matches_host(snapshot: &XcodeTargetSnapshot, host: &HostProbeContext) -> bool {
-    host.candidate_xcodes.iter().any(|candidate| {
-        candidate.alive
-            && candidate.pid == snapshot.xcode_pid
-            && host
-                .expected_gui_uid
-                .is_none_or(|expected_uid| candidate.uid == expected_uid)
-            && match snapshot.selection_confidence {
-                XcodeTargetSelectionConfidence::ExplicitPid => candidate
-                    .workspace_identity
-                    .as_deref()
-                    .is_none_or(|workspace| workspace == snapshot.workspace_identity),
-                XcodeTargetSelectionConfidence::WorkspaceMatch => candidate
-                    .workspace_identity
-                    .as_deref()
-                    .is_some_and(|workspace| workspace == snapshot.workspace_identity),
-                XcodeTargetSelectionConfidence::SingleLiveFallback => candidate
-                    .workspace_identity
-                    .as_deref()
-                    .is_none_or(|workspace| workspace == snapshot.workspace_identity),
-            }
-    })
-}
-
-fn xcode_target_probe_diagnostics(
-    input: &XcodeTargetSelectionInput,
-    host: &HostProbeContext,
-) -> String {
-    let live_candidates = host
-        .candidate_xcodes
-        .iter()
-        .filter(|candidate| candidate.alive)
-        .map(|candidate| {
-            format!(
-                "pid={} uid={} workspace={} app={}",
-                candidate.pid,
-                candidate.uid,
-                candidate
-                    .workspace_identity
-                    .as_deref()
-                    .unwrap_or("<unresolved>"),
-                candidate.app_path.as_deref().unwrap_or("<unknown>")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    format!(
-        "xcode_target_probe_diagnostics: requested_workspace='{}' selector={} live_candidate_count={} live_candidates=[{}] host_env={{expected_gui_uid={}, operator_home={}, darwin_tmpdir={}, developer_dir={}}}",
-        input.workspace_root,
-        input.xcode_pid_selector.as_deref().unwrap_or("<none>"),
-        host.candidate_xcodes
-            .iter()
-            .filter(|candidate| candidate.alive)
-            .count(),
-        live_candidates,
-        host.expected_gui_uid
-            .map(|uid| uid.to_string())
-            .unwrap_or_else(|| "<unknown>".to_string()),
-        host.operator_home.as_deref().unwrap_or("<missing>"),
-        host.darwin_tmpdir.as_deref().unwrap_or("<missing>"),
-        host.developer_dir.as_deref().unwrap_or("<missing>")
-    )
-}
-
-fn operator_account_name(operator_home: &str) -> String {
-    Path::new(operator_home)
-        .file_name()
-        .and_then(|value| value.to_str())
-        .filter(|value| !value.is_empty())
-        .unwrap_or("operator")
-        .to_string()
-}
-
-fn xcode_backend_path(developer_dir: &str) -> String {
-    let developer_dir = developer_dir.trim_end_matches('/');
-    format!("/usr/bin:/bin:/usr/sbin:/sbin:{developer_dir}/usr/bin")
 }
 
 fn xcode_broker_health_reason(
@@ -2819,7 +1908,7 @@ pub(crate) mod headless_fixture {
                 id: "fixture".into(),
                 extension_id: "xcode".into(),
                 transport: ResolvedMcpServerTransport::XcodeBrokerIntent {
-                    intent: BrokeredXcodeMcpIntent {
+                    intent: crate::BrokeredXcodeMcpIntent {
                         extension_id: "xcode".into(),
                         runtime_id: "fixture".into(),
                         server_id: "xcode".into(),
@@ -2840,7 +1929,6 @@ pub(crate) mod headless_fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xcode_target::XcodeProcessCandidate;
 
     fn auth_fixture_lease() -> LeaseRecord {
         LeaseRecord {
@@ -2852,7 +1940,6 @@ mod tests {
             last_activity_at: Instant::now(),
             first_connect_deadline: Instant::now() + Duration::from_secs(60),
             mcp_policy: BrokerMcpPolicy::allow_all(),
-            target_snapshot: None,
             headless_binding: None,
         }
     }
@@ -2983,7 +2070,6 @@ mod tests {
     fn headless_pool(fixture: &headless_fixture::Fixture) -> XcodeMcpBridgePool {
         XcodeMcpBridgePool::new_with_headless_runtime(
             XcodeMcpBridgePoolConfig {
-                target_probe_context: Some(host(vec![])),
                 ..Default::default()
             },
             Arc::new(NoopXcodeRuntimeObservationSink),
@@ -3008,10 +2094,9 @@ mod tests {
         fixture.runtime.commit(&prepared, &req).unwrap();
         let attachment = pool.attach_brokered_xcode_leases(&req).await.unwrap();
         assert_eq!(attachment.lease_ids.len(), 1);
-        assert!(pool
-            .lease_target_snapshot(&attachment.lease_ids[0])
-            .await
-            .is_none());
+        assert!(pool.state.lock().await.leases[&attachment.lease_ids[0]]
+            .headless_binding
+            .is_some());
     }
 
     #[tokio::test]
@@ -3038,6 +2123,43 @@ mod tests {
             .await
             .is_err());
         drop(prepared);
+    }
+
+    #[tokio::test]
+    async fn headless_warmup_refreshes_expired_first_connect_deadline() {
+        let fixture = headless_fixture::Fixture::new();
+        let req = fixture.request();
+        let _prepared = fixture.prepare(&req).await;
+        let pool = XcodeMcpBridgePool::new_with_headless_runtime(
+            XcodeMcpBridgePoolConfig {
+                first_connect_timeout: Duration::from_millis(200),
+                ..Default::default()
+            },
+            Arc::new(NoopXcodeRuntimeObservationSink),
+            fixture.runtime.clone(),
+        );
+        let attached = pool.attach_brokered_xcode_leases(&req).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(210)).await;
+        assert!(
+            pool.state.lock().await.leases[&attached.lease_ids[0]].first_connect_deadline
+                <= Instant::now()
+        );
+        pool.warm_up_brokered_xcode_leases(&attached.lease_ids)
+            .await
+            .unwrap();
+        assert!(pool
+            .cleanup_first_connect_timeouts()
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(pool.active_lease_count().await, 1);
+        assert_eq!(fixture.host.opens.load(Ordering::SeqCst), 1);
+        tokio::time::sleep(Duration::from_millis(210)).await;
+        assert_eq!(
+            pool.cleanup_first_connect_timeouts().await.unwrap(),
+            attached.lease_ids
+        );
+        assert_eq!(pool.active_lease_count().await, 0);
     }
 
     #[tokio::test]
@@ -3148,26 +2270,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn headless_pool_cleanup_ignores_legacy_ide_pid_snapshots() {
-        let fixture = headless_fixture::Fixture::new();
-        let req = fixture.request();
-        let _prepared = fixture.prepare(&req).await;
-        let pool = headless_pool(&fixture);
-        let attachment = pool.attach_brokered_xcode_leases(&req).await.unwrap();
-        pool.state
-            .lock()
-            .await
-            .leases
-            .get_mut(&attachment.lease_ids[0])
-            .unwrap()
-            .target_snapshot = Some(target_snapshot(XcodeTargetSelectionConfidence::ExplicitPid));
-        pool.replace_target_probe_context(Some(host(vec![]))).await;
-        assert!(pool.cleanup_pid_drift().await.unwrap().is_empty());
-        assert_eq!(pool.active_lease_count().await, 1);
-        assert_eq!(pool.health_snapshot().await.active_lease_count, 1);
-    }
-
     struct FailingObservationSink;
 
     #[async_trait]
@@ -3253,102 +2355,6 @@ mod tests {
         assert!(health.backend_available);
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn process_backend_close_reaps_backend_process_group() {
-        let temp = tempfile::tempdir().unwrap();
-        let child_pid_path = temp.path().join("backend-child.pid");
-        let mut snapshot = target_snapshot(XcodeTargetSelectionConfidence::ExplicitPid);
-        snapshot.operator_home = temp.path().to_string_lossy().to_string();
-        snapshot.darwin_tmpdir = temp.path().to_string_lossy().to_string();
-        snapshot.developer_dir = "/usr".to_string();
-        let context = XcodeMcpBackendRequestContext {
-            run_id: RunId::new(),
-            lease_id: "lease-process-group".to_string(),
-            endpoint: "http://127.0.0.1:0/xcode-mcp/lease-process-group".to_string(),
-            agent_execution_id: None,
-            target_snapshot: Some(snapshot),
-        };
-        let config = XcodeMcpProcessBackendConfig {
-            command: "/bin/sh".to_string(),
-            args: vec![
-                "-c".to_string(),
-                "sleep 60 & echo $! > \"$1\"; wait".to_string(),
-                "xcode-broker-test".to_string(),
-                child_pid_path.to_string_lossy().to_string(),
-            ],
-            request_timeout: Duration::from_secs(1),
-        };
-
-        let mut session = XcodeMcpProcessBackendSession::spawn(&config, &context)
-            .await
-            .unwrap();
-        let child_pid = wait_for_pid_file(&child_pid_path).await;
-
-        session.close().await.unwrap();
-
-        assert!(
-            wait_for_process_exit(child_pid).await,
-            "backend close must reap child processes in the backend process group"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn process_backend_pid_lookup_does_not_wait_for_hung_backend_request() {
-        let temp = tempfile::tempdir().unwrap();
-        let request_started_path = temp.path().join("request-started");
-
-        let mut snapshot = target_snapshot(XcodeTargetSelectionConfidence::ExplicitPid);
-        snapshot.operator_home = temp.path().to_string_lossy().to_string();
-        snapshot.darwin_tmpdir = temp.path().to_string_lossy().to_string();
-        snapshot.developer_dir = "/usr".to_string();
-        let context = XcodeMcpBackendRequestContext {
-            run_id: RunId::new(),
-            lease_id: "lease-hung-backend".to_string(),
-            endpoint: "http://127.0.0.1:0/xcode-mcp/lease-hung-backend".to_string(),
-            agent_execution_id: None,
-            target_snapshot: Some(snapshot),
-        };
-        let backend = Arc::new(XcodeMcpProcessBackend::new(XcodeMcpProcessBackendConfig {
-            command: "/bin/sh".to_string(),
-            args: vec![
-                "-c".to_string(),
-                format!(
-                    "while IFS= read -r _line; do printf started > {:?}; sleep 60; done",
-                    request_started_path.to_string_lossy()
-                ),
-            ],
-            request_timeout: Duration::from_secs(60),
-        }));
-
-        let forward_backend = backend.clone();
-        let forward_context = context.clone();
-        let forward = tokio::spawn(async move {
-            forward_backend
-                .forward_json_rpc(
-                    forward_context,
-                    serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
-                )
-                .await
-        });
-        wait_for_file(&request_started_path).await;
-
-        let pid = tokio::time::timeout(
-            Duration::from_millis(100),
-            backend.backend_process_id(&context.lease_id),
-        )
-        .await
-        .expect("backend pid lookup must not wait for the hung session mutex");
-
-        assert!(
-            pid.is_some(),
-            "backend pid should be known while request is hung"
-        );
-        forward.abort();
-        backend.release_lease(&context.lease_id).await.unwrap();
-    }
-
     #[tokio::test]
     async fn stale_active_leases_degrade_broker_health_with_helper_metrics() {
         let backend = Arc::new(RecordingBackend {
@@ -3374,7 +2380,6 @@ mod tests {
                     - Duration::from_secs(1),
                 first_connect_deadline: now + Duration::from_secs(60),
                 mcp_policy: BrokerMcpPolicy::allow_all(),
-                target_snapshot: None,
                 headless_binding: None,
             },
         );
@@ -3412,7 +2417,6 @@ mod tests {
                 last_activity_at: now - Duration::from_secs(60),
                 first_connect_deadline: now + Duration::from_secs(60),
                 mcp_policy: BrokerMcpPolicy::allow_all(),
-                target_snapshot: None,
                 headless_binding: None,
             },
         );
@@ -3431,123 +2435,5 @@ mod tests {
         let health = pool.health_snapshot().await;
         assert_eq!(health.stale_lease_count, 0);
         assert_eq!(health.helper_cleanup_reaped_leases_total, 1);
-    }
-
-    #[test]
-    fn explicit_pid_snapshot_stays_valid_when_workspace_identity_is_unavailable() {
-        let snapshot = target_snapshot(XcodeTargetSelectionConfidence::ExplicitPid);
-        let host = host(vec![candidate(4242, None, 501, true)]);
-
-        assert!(target_snapshot_matches_host(&snapshot, &host));
-    }
-
-    #[test]
-    fn workspace_match_snapshot_requires_matching_workspace_identity() {
-        let snapshot = target_snapshot(XcodeTargetSelectionConfidence::WorkspaceMatch);
-        let host = host(vec![candidate(4242, None, 501, true)]);
-
-        assert!(!target_snapshot_matches_host(&snapshot, &host));
-    }
-
-    #[test]
-    fn target_snapshot_drift_rejects_dead_or_wrong_uid_candidates() {
-        let snapshot = target_snapshot(XcodeTargetSelectionConfidence::ExplicitPid);
-
-        assert!(!target_snapshot_matches_host(
-            &snapshot,
-            &host(vec![candidate(4242, Some("/workspace"), 501, false)])
-        ));
-        assert!(!target_snapshot_matches_host(
-            &snapshot,
-            &host(vec![candidate(4242, Some("/workspace"), 502, true)])
-        ));
-    }
-
-    fn target_snapshot(
-        selection_confidence: XcodeTargetSelectionConfidence,
-    ) -> XcodeTargetSnapshot {
-        XcodeTargetSnapshot {
-            xcode_pid: 4242,
-            workspace_identity: "/workspace".to_string(),
-            developer_dir: "/Applications/Xcode.app/Contents/Developer".to_string(),
-            operator_home: "/Users/gui".to_string(),
-            darwin_tmpdir: "/var/folders/t/tmp".to_string(),
-            selection_confidence,
-            runtime_profile_id: Some("runtime-profile".to_string()),
-            permission_profile_id: Some("permission-profile".to_string()),
-            broker_contract_hash: "contract-hash".to_string(),
-        }
-    }
-
-    fn host(candidate_xcodes: Vec<XcodeProcessCandidate>) -> HostProbeContext {
-        HostProbeContext {
-            expected_gui_uid: Some(501),
-            operator_home: Some("/Users/gui".to_string()),
-            darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-            developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-            candidate_xcodes,
-        }
-    }
-
-    fn candidate(
-        pid: i64,
-        workspace_identity: Option<&str>,
-        uid: u32,
-        alive: bool,
-    ) -> XcodeProcessCandidate {
-        XcodeProcessCandidate {
-            pid,
-            uid,
-            workspace_identity: workspace_identity.map(str::to_string),
-            app_path: Some("/Applications/Xcode.app".to_string()),
-            developer_dir: None,
-            operator_home: None,
-            darwin_tmpdir: None,
-            alive,
-        }
-    }
-
-    #[cfg(unix)]
-    async fn wait_for_pid_file(path: &Path) -> libc::pid_t {
-        for _ in 0..50 {
-            if let Ok(raw) = std::fs::read_to_string(path) {
-                if let Ok(pid) = raw.trim().parse::<libc::pid_t>() {
-                    return pid;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("timed out waiting for child pid file at {}", path.display());
-    }
-
-    #[cfg(unix)]
-    async fn wait_for_file(path: &Path) {
-        for _ in 0..50 {
-            if path.exists() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("timed out waiting for file at {}", path.display());
-    }
-
-    #[cfg(unix)]
-    async fn wait_for_process_exit(pid: libc::pid_t) -> bool {
-        for _ in 0..100 {
-            if !process_exists(pid) {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        false
-    }
-
-    #[cfg(unix)]
-    fn process_exists(pid: libc::pid_t) -> bool {
-        let rc = unsafe { libc::kill(pid, 0) };
-        if rc == 0 {
-            return true;
-        }
-        std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
 }

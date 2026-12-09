@@ -109,7 +109,6 @@ async fn handle_xcode_mcp_post(
     body: Bytes,
 ) -> Response {
     let _ = pool.cleanup_first_connect_timeouts().await;
-    let _ = pool.cleanup_pid_drift().await;
     let _ = pool.cleanup_idle_active_leases().await;
     let authorization = headers
         .get("authorization")
@@ -347,17 +346,22 @@ fn valid_initialize_params(params: &Value) -> bool {
             &[],
         )
         .is_some_and(|capabilities| {
-            capabilities.iter().all(|(name, value)| match name.as_str() {
-                "roots" => closed_object(value, &["listChanged"], &[])
-                    .is_some_and(|roots| roots.get("listChanged").is_none_or(Value::is_boolean)),
-                // These advertisements carry no callback permission.
-                "elicitation" => closed_object(value, &["form", "url"], &[]).is_some_and(|modes| {
-                    modes
-                        .values()
-                        .all(|mode| closed_object(mode, &[], &[]).is_some())
-                }),
-                _ => closed_object(value, &[], &[]).is_some(),
-            })
+            capabilities
+                .iter()
+                .all(|(name, value)| match name.as_str() {
+                    "roots" => closed_object(value, &["listChanged"], &[]).is_some_and(|roots| {
+                        roots.get("listChanged").is_none_or(Value::is_boolean)
+                    }),
+                    // These advertisements carry no callback permission.
+                    "elicitation" => {
+                        closed_object(value, &["form", "url"], &[]).is_some_and(|modes| {
+                            modes
+                                .values()
+                                .all(|mode| closed_object(mode, &[], &[]).is_some())
+                        })
+                    }
+                    _ => closed_object(value, &[], &[]).is_some(),
+                })
         })
 }
 
@@ -514,10 +518,10 @@ mod tests {
     use super::*;
 
     use acp::{
-        AcpMcpServerPayload, BrokeredXcodeMcpIntent, ExecutionRequest, HostProbeContext,
+        AcpMcpServerPayload, BrokeredXcodeMcpIntent, ExecutionRequest,
         NoopXcodeRuntimeObservationSink, ResolvedMcpServerTransport, XcodeBrokerHealthState,
         XcodeBrokerLeaseAttacher, XcodeMcpBackend, XcodeMcpBackendRequestContext,
-        XcodeMcpBridgePoolConfig, XcodeMcpLeaseState, XcodeProcessCandidate,
+        XcodeMcpBridgePoolConfig, XcodeMcpLeaseState,
     };
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
@@ -1214,72 +1218,6 @@ mod tests {
             serde_json::from_value::<XcodeBrokerHealthState>(body["state"].clone()).unwrap(),
             XcodeBrokerHealthState::Disabled
         );
-    }
-
-    #[tokio::test]
-    async fn xcode_mcp_route_closes_pid_drift_before_forwarding() {
-        let host = HostProbeContext {
-            expected_gui_uid: Some(501),
-            operator_home: Some("/Users/gui".to_string()),
-            darwin_tmpdir: Some("/var/folders/t/tmp".to_string()),
-            developer_dir: Some("/Applications/Xcode.app/Contents/Developer".to_string()),
-            candidate_xcodes: vec![XcodeProcessCandidate {
-                pid: 4242,
-                uid: 501,
-                workspace_identity: Some("/tmp/workspace".to_string()),
-                app_path: Some("/Applications/Xcode.app".to_string()),
-                developer_dir: None,
-                operator_home: None,
-                darwin_tmpdir: None,
-                alive: true,
-            }],
-        };
-        let pool = Arc::new(XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig {
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            first_connect_timeout: Duration::from_secs(60),
-            target_probe_context: Some(host.clone()),
-            ..Default::default()
-        }));
-        let req = brokered_xcode_request();
-        let attachment = pool.attach_brokered_xcode_leases(&req).await.unwrap();
-        let lease_id = attachment.lease_ids[0].clone();
-        let auth_header = match &attachment.request.mcp_servers[0].transport {
-            ResolvedMcpServerTransport::Http { headers, .. } => {
-                headers.get("Authorization").cloned().unwrap()
-            }
-            _ => panic!("expected broker lease to become HTTP transport"),
-        };
-        pool.mark_lease_active(&lease_id).await.unwrap();
-
-        pool.replace_target_probe_context(Some(HostProbeContext {
-            candidate_xcodes: vec![XcodeProcessCandidate {
-                pid: 5252,
-                workspace_identity: Some("/tmp/workspace".to_string()),
-                ..host.candidate_xcodes[0].clone()
-            }],
-            ..host
-        }))
-        .await;
-
-        let response = routes(pool.clone())
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/xcode-mcp/{lease_id}"))
-                    .header("authorization", auth_header)
-                    .body(Body::from(
-                        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(pool.active_lease_count().await, 0);
-        assert_eq!(pool.lease_state(&lease_id).await, None);
-        let body = response_json(response).await;
-        assert_wire_error(&body, json!(null), -32000, "unauthorized");
     }
 
     #[tokio::test]
