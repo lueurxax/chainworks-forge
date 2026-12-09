@@ -245,35 +245,6 @@ pub(super) enum RepairNotes {
     FirstGeneration(serde_json::Value),
 }
 
-pub(super) async fn record_readback_notes(
-    pool: &sqlx::SqlitePool,
-    repair_id: &str,
-    run_id: &str,
-    action: &str,
-    now: chrono::DateTime<Utc>,
-    notes: RepairNotes,
-) -> anyhow::Result<()> {
-    let notes = match notes {
-        RepairNotes::Readback(readback) => serde_json::json!({
-            "p082_recovery_matrix_readback": readback,
-        }),
-        RepairNotes::FirstGeneration(readback) => serde_json::json!({
-            "requeue_generation": 1,
-            "max_requeue_generation": 1,
-            "p082_recovery_matrix_readback": readback,
-        }),
-    };
-    startup_repairs::record(
-        pool,
-        repair_id,
-        run_id,
-        action,
-        now,
-        Some(&notes.to_string()),
-    )
-    .await
-}
-
 /// A running execution whose first session generation has no recorded activity.
 pub(super) struct RunningSession<'a> {
     pub(super) agent: &'a str,
@@ -335,45 +306,6 @@ impl RunningSession<'_> {
         .await
         .expect("insert running agent execution");
     }
-}
-
-pub(super) async fn insert_stage_snapshot(
-    pool: &sqlx::SqlitePool,
-    stage: &str,
-    run: &str,
-    status: &str,
-    started_at: &str,
-    snapshot: String,
-) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
-    sqlx::query(
-        r#"INSERT OR IGNORE INTO stage_executions
-           (id, run_id, stage_id, label, status, iteration, attempt_number,
-            started_at, owner_agent, provider, model, stage_type,
-            recovery_snapshot_json)
-           VALUES (?1, ?2, 'implement', 'impl', ?5, 1, 1,
-                   ?3, 'agent-1', 'provider-1', 'model-1', 'standard', ?4)"#,
-    )
-    .bind(stage)
-    .bind(run)
-    .bind(started_at)
-    .bind(snapshot)
-    .bind(status)
-    .execute(pool)
-    .await
-}
-
-pub(super) async fn set_cancellation_log(
-    pool: &sqlx::SqlitePool,
-    run: &str,
-    log: &str,
-    requested_at: &str,
-) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
-    sqlx::query("UPDATE runs SET cancellation_settlement_log = ?1, cancellation_requested_at = ?2 WHERE id = ?3")
-        .bind(log)
-        .bind(requested_at)
-        .bind(run)
-        .execute(pool)
-        .await
 }
 
 /// Owns the database, run identity and clock shared by the writes and restart in one scenario.
@@ -439,6 +371,69 @@ impl RecoveryRun {
         .await
     }
 
+    pub(super) async fn insert_stage_snapshot(
+        &self,
+        stage: &str,
+        status: &str,
+        snapshot: String,
+    ) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
+        sqlx::query(
+            r#"INSERT OR IGNORE INTO stage_executions
+           (id, run_id, stage_id, label, status, iteration, attempt_number,
+            started_at, owner_agent, provider, model, stage_type,
+            recovery_snapshot_json)
+           VALUES (?1, ?2, 'implement', 'impl', ?5, 1, 1,
+                   ?3, 'agent-1', 'provider-1', 'model-1', 'standard', ?4)"#,
+        )
+        .bind(stage)
+        .bind(self.id.to_string())
+        .bind(self.now.to_rfc3339())
+        .bind(snapshot)
+        .bind(status)
+        .execute(&self.pool)
+        .await
+    }
+
+    pub(super) async fn set_cancellation_log(
+        &self,
+        log: &str,
+    ) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
+        sqlx::query("UPDATE runs SET cancellation_settlement_log = ?1, cancellation_requested_at = ?2 WHERE id = ?3")
+            .bind(log)
+            .bind(self.now.to_rfc3339())
+            .bind(self.id.to_string())
+            .execute(&self.pool)
+            .await
+    }
+
+    pub(super) async fn record_readback_notes(
+        &self,
+        repair_id: &str,
+        action: &str,
+        now: chrono::DateTime<Utc>,
+        notes: RepairNotes,
+    ) -> anyhow::Result<()> {
+        let notes = match notes {
+            RepairNotes::Readback(readback) => serde_json::json!({
+                "p082_recovery_matrix_readback": readback,
+            }),
+            RepairNotes::FirstGeneration(readback) => serde_json::json!({
+                "requeue_generation": 1,
+                "max_requeue_generation": 1,
+                "p082_recovery_matrix_readback": readback,
+            }),
+        };
+        startup_repairs::record(
+            &self.pool,
+            repair_id,
+            &self.id.to_string(),
+            action,
+            now,
+            Some(&notes.to_string()),
+        )
+        .await
+    }
+
     /// The caller sets up the precise crash boundary before advancing this run's clock.
     pub(super) async fn restart_after_seconds(&self, seconds: i64) -> anyhow::Result<u64> {
         db::repos::work_items::requeue_running_invoke_agent_on_startup(
@@ -454,15 +449,8 @@ impl RecoveryRun {
         key: &str,
         notes: RepairNotes,
     ) -> anyhow::Result<()> {
-        record_readback_notes(
-            &self.pool,
-            key,
-            &self.id.to_string(),
-            "requeue_once",
-            self.now,
-            notes,
-        )
-        .await
+        self.record_readback_notes(key, "requeue_once", self.now, notes)
+            .await
     }
 
     pub(super) async fn readbacks_expecting(&self, context: &str) -> Vec<serde_json::Value> {

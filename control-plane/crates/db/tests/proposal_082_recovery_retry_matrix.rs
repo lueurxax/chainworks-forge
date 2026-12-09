@@ -503,13 +503,10 @@ async fn p082_legacy_plain_text_error_produces_unavailable_fallback_row() {
     let run_id_str = case.id.to_string();
     let journal_id = format!("p082-legacy-fallback-{run_id_str}");
 
-    record_recovery_journal(
-        &case.pool,
+    case.journal_command(
         &journal_id,
-        &run_id_str,
-        case.now,
-        &format!(r#"{{"run_id":"{run_id_str}","stage_id":"deploy"}}"#),
         RecoveryJournalOrigin::LegacyRetry,
+        Some("deploy"),
     )
     .await
     .expect("record command journal");
@@ -724,13 +721,10 @@ async fn p082_r07_db_held_state_readback_has_non_null_blocking_status() {
     let run_id_str = case.id.to_string();
     let journal_id = format!("p082-r07-db-journal-{run_id_str}");
 
-    record_recovery_journal(
-        &case.pool,
+    case.journal_command(
         &journal_id,
-        &run_id_str,
-        case.now,
-        &serde_json::json!({"run_id": &run_id_str, "stage_id": "release"}).to_string(),
         RecoveryJournalOrigin::McpRetry,
+        Some("release"),
     )
     .await
     .expect("record command journal entry");
@@ -1522,10 +1516,8 @@ async fn p082_r15_replayed_startup_repair_accessor_derives_crash_resume_readback
         summary,
         None,
     );
-    record_readback_notes(
-        &case.pool,
+    case.record_readback_notes(
         &repair_id,
-        &run_id_str,
         "p082_requeue_once",
         case.now,
         RepairNotes::Readback(readback),
@@ -1589,10 +1581,8 @@ async fn p082_r15_crash_after_idempotency_row_insert_replays_idempotently() {
     // This simulates a crash between step 1 (idempotency key write) and step 2 (work_item update).
     let r01_readback = case.first_invoke_readback(&repair_id, &work_item_id, &journal_id);
     // Simulate: idempotency row was written but crash happened before work_item update.
-    record_readback_notes(
-        &case.pool,
+    case.record_readback_notes(
         &repair_id,
-        &run_id_str,
         "p082_requeue_once",
         case.now,
         RepairNotes::Readback(r01_readback),
@@ -1898,13 +1888,10 @@ async fn p082_malformed_typed_command_error_produces_tamper_fallback_row() {
     let run_id_str = case.id.to_string();
     let journal_id = format!("p082-malformed-typed-{run_id_str}");
 
-    record_recovery_journal(
-        &case.pool,
+    case.journal_command(
         &journal_id,
-        &run_id_str,
-        case.now,
-        &format!(r#"{{"run_id":"{run_id_str}","stage_id":"deploy"}}"#),
         RecoveryJournalOrigin::LegacyRetry,
+        Some("deploy"),
     )
     .await
     .expect("record command journal");
@@ -1981,16 +1968,9 @@ async fn p082_tampered_stage_snapshot_fallback_row_validates_readback_shape() {
         "p082_recovery_matrix_readback": readback,
     });
 
-    insert_stage_snapshot(
-        &case.pool,
-        &stage_exec_id,
-        &run_id_str,
-        "completed",
-        &case.now.to_rfc3339(),
-        snapshot.to_string(),
-    )
-    .await
-    .expect("insert stage_execution with tampered recovery_snapshot_json");
+    case.insert_stage_snapshot(&stage_exec_id, "completed", snapshot.to_string())
+        .await
+        .expect("insert stage_execution with tampered recovery_snapshot_json");
 
     let readbacks = case
         .readbacks_expecting("readbacks_for_run must not fail for tampered stage snapshot")
@@ -2492,7 +2472,7 @@ async fn p082_r11_cancellation_settlement_log_accessor_reads_readback() {
     );
     let log = serde_json::json!([entry]).to_string();
 
-    set_cancellation_log(&case.pool, &run_id_str, &log, &case.now.to_rfc3339())
+    case.set_cancellation_log(&log)
         .await
         .expect("update cancellation settlement log");
 
@@ -2541,7 +2521,7 @@ async fn p082_r11_cancellation_settlement_log_allows_parallel_entries_with_share
     ])
     .to_string();
 
-    set_cancellation_log(&case.pool, &run_id_str, &log, &case.now.to_rfc3339())
+    case.set_cancellation_log(&log)
         .await
         .expect("update cancellation settlement log");
 
@@ -2608,7 +2588,7 @@ async fn p082_r11_cancellation_settlement_log_missing_or_duplicate_action_id_tam
     let log =
         serde_json::json!([missing_action_entry, duplicate_entry_1, duplicate_entry_2]).to_string();
 
-    set_cancellation_log(&case.pool, &run_id_str, &log, &case.now.to_rfc3339())
+    case.set_cancellation_log(&log)
         .await
         .expect("update cancellation settlement log");
 
@@ -2675,16 +2655,9 @@ async fn p082_r03_stage_recovery_snapshot_json_accessor_reads_readback() {
         "p082_recovery_matrix_readback": readback_with_settlement,
     });
 
-    insert_stage_snapshot(
-        &case.pool,
-        &stage_exec_id,
-        &run_id_str,
-        "completed",
-        &case.now.to_rfc3339(),
-        snapshot.to_string(),
-    )
-    .await
-    .expect("insert stage_execution with recovery_snapshot_json");
+    case.insert_stage_snapshot(&stage_exec_id, "completed", snapshot.to_string())
+        .await
+        .expect("insert stage_execution with recovery_snapshot_json");
 
     let readbacks = case.readbacks().await;
 
@@ -2737,16 +2710,9 @@ async fn p082_r03_tampered_stage_recovery_snapshot_produces_valid_tamper_fallbac
         "p082_recovery_matrix_readback": tampered_readback,
     });
 
-    insert_stage_snapshot(
-        &case.pool,
-        &stage_exec_id,
-        &run_id_str,
-        "completed",
-        &case.now.to_rfc3339(),
-        snapshot.to_string(),
-    )
-    .await
-    .expect("insert stage_execution with tampered recovery_snapshot_json");
+    case.insert_stage_snapshot(&stage_exec_id, "completed", snapshot.to_string())
+        .await
+        .expect("insert stage_execution with tampered recovery_snapshot_json");
 
     let readbacks = case
         .readbacks_expecting("readbacks_for_run must not fail for tampered stage snapshot")
@@ -2841,10 +2807,8 @@ async fn p082_r01_production_startup_repair_with_summary_stores_p082_readback() 
     // Simulate what the production path does: build summary+readback, store in notes.
     let readback =
         case.first_invoke_readback(&repair_id, &work_item_id, &source_command_journal_id);
-    record_readback_notes(
-        &case.pool,
+    case.record_readback_notes(
         &repair_id,
-        &run_id_str,
         "p082_requeue_once",
         case.now,
         RepairNotes::Readback(readback),
@@ -3365,16 +3329,9 @@ async fn p082_r17_cancelled_provider_late_output_accessor_reads_readback() {
     );
     let snapshot = serde_json::json!({ "p082_recovery_matrix_readback": readback });
 
-    insert_stage_snapshot(
-        &case.pool,
-        &stage_exec_id,
-        &run_id_str,
-        "cancelled",
-        &case.now.to_rfc3339(),
-        snapshot.to_string(),
-    )
-    .await
-    .expect("insert stage_execution with R17 recovery_snapshot_json");
+    case.insert_stage_snapshot(&stage_exec_id, "cancelled", snapshot.to_string())
+        .await
+        .expect("insert stage_execution with R17 recovery_snapshot_json");
 
     let readbacks = case.readbacks().await;
 
@@ -4507,14 +4464,9 @@ async fn p082_r15_crash_after_cancellation_settlement_log_update_readback_access
     .to_string();
 
     // Write the cancellation settlement log (simulates log update completed before crash).
-    set_cancellation_log(
-        &case.pool,
-        &run_id_str,
-        &settlement_log,
-        &case.now.to_rfc3339(),
-    )
-    .await
-    .expect("set cancellation_settlement_log on run");
+    case.set_cancellation_log(&settlement_log)
+        .await
+        .expect("set cancellation_settlement_log on run");
 
     // Recovery: readbacks_for_run must surface the P082-R11 readback.
     let readbacks = case
@@ -4613,10 +4565,8 @@ async fn p082_r15_crash_after_readback_projection_write_no_duplicate_rows() {
 
     // Full repair cycle completed — startup_repairs has readback notes.
     let r01_readback = case.first_invoke_readback(&repair_id, &work_item_id, &journal_id);
-    record_readback_notes(
-        &case.pool,
+    case.record_readback_notes(
         &repair_id,
-        &run_id_str,
         "p082_requeue_once",
         case.now + chrono::Duration::seconds(5),
         RepairNotes::Readback(r01_readback),
@@ -4855,10 +4805,8 @@ async fn p082_r16_exhausted_hold_not_classified_as_r15_crash_resume() {
         held_summary,
         Some("Startup requeue exhausted. Use existing recovery inspection or cancellation paths."),
     );
-    record_readback_notes(
-        &case.pool,
+    case.record_readback_notes(
         &repair_id,
-        &run_id_str,
         "p082_requeue_once",
         case.now,
         RepairNotes::Readback(held_readback),
