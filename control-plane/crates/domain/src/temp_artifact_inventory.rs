@@ -1,4 +1,4 @@
-/// P089 Managed Temporary Artifact Inventory — domain types.
+/// P089 Managed Temporary Artifact Inventory — domain types and canonical payload.
 ///
 /// Read-only inventory and advisory dry-run slice. No deletion, cleanup,
 /// pruning, persisted rows, or durable mutations exist in this module.
@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
 pub const TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION: &str = "temp_artifact_inventory_v1";
+pub const TEMP_ARTIFACT_DRY_RUN_SCHEMA_VERSION: &str = "temp_artifact_dry_run_v1";
 
 /// Unsigned decimal byte count string. Accepts "0" or positive decimal digits
 /// only; no numeric values, negatives, leading zeros except "0", empty strings.
@@ -45,6 +46,10 @@ impl ByteCountString {
         Ok(Self(s))
     }
 
+    pub fn zero() -> Self {
+        Self("0".to_string())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -66,7 +71,7 @@ crate::enum_text::impl_text_codec! {
     }
 }
 
-// ── Closed-vocabulary enums ───────────────────────────────────────────────────
+// ── Closed-vocabulary & externally-evolvable enums ────────────────────────────
 
 crate::enum_text::impl_text_codec! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +84,7 @@ crate::enum_text::impl_text_codec! {
         Error => "error",
         Disabled => "disabled",
         ResourceExhausted => "resource_exhausted",
+        #[serde(other)]
         Unknown => "unknown",
     }
     as_str(self);
@@ -90,6 +96,7 @@ crate::enum_text::impl_text_codec! {
     pub enum EnabledState {
         Enabled => "enabled",
         Disabled => "disabled",
+        #[serde(other)]
         Unknown => "unknown",
     }
     as_str(self);
@@ -104,6 +111,7 @@ crate::enum_text::impl_text_codec! {
         OrphanCandidate => "orphan_candidate",
         LegacyUnmanaged => "legacy_unmanaged",
         ScanError => "scan_error",
+        #[serde(other)]
         Unknown => "unknown",
     }
     as_str(self);
@@ -120,6 +128,7 @@ crate::enum_text::impl_text_codec! {
         WouldMigrateLegacyManifestAfterFutureMigrationEnabled => "would_migrate_legacy_manifest_after_future_migration_enabled",
         NeedsOperatorReview => "needs_operator_review",
         NoRecommendation => "no_recommendation",
+        #[serde(other)]
         Unknown => "unknown",
     }
     as_str(self);
@@ -132,6 +141,7 @@ crate::enum_text::impl_text_codec! {
         Pass => "pass",
         Fail => "fail",
         Skipped => "skipped",
+        #[serde(other)]
         Unknown => "unknown",
     }
     as_str(self);
@@ -146,6 +156,7 @@ crate::enum_text::impl_text_codec! {
         ProviderHomeCopy => "provider_home_copy",
         LegacyChainworksTmp => "legacy_chainworks_tmp",
         DiagnosticTestRoot => "diagnostic_test_root",
+        #[serde(other)]
         Unknown => "unknown",
     }
     as_str(self);
@@ -164,6 +175,7 @@ crate::enum_text::impl_text_codec! {
         InternalError => "internal_error",
         MutationGuardFailed => "mutation_guard_failed",
         ResourceExhausted => "resource_exhausted",
+        #[serde(other)]
         Unknown => "unknown",
     }
     as_str(self);
@@ -202,6 +214,262 @@ impl Default for InventoryMode {
     }
 }
 
+/// Returns the current inventory mode from `CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE`,
+/// defaulting to `InventoryMode::Disabled` when absent or unrecognized.
+pub fn current_inventory_mode() -> InventoryMode {
+    std::env::var("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE")
+        .ok()
+        .and_then(|s| InventoryMode::from_env_str(&s))
+        .unwrap_or(InventoryMode::Disabled)
+}
+
+// ── Canonical temp_artifact_inventory_v1 wire payload ─────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TempArtifactLimitsApplied {
+    pub limit: i32,
+    pub timeout_ms: i32,
+    pub scan_deadline_at: Option<String>,
+    pub queue_wait_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TempArtifactSummary {
+    pub artifact_tree_count: usize,
+    pub estimated_bytes: ByteCountString,
+    pub active_or_recent_count: usize,
+    pub terminal_candidate_count: usize,
+    pub orphan_candidate_count: usize,
+    pub legacy_unmanaged_count: usize,
+    pub scan_error_count: usize,
+    pub dry_run_candidate_count: usize,
+    pub truncated: bool,
+    pub queue_wait_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TempArtifactRow {
+    pub path_display: String,
+    pub path_hash: String,
+    pub path_hash_short: String,
+    pub correlation_key: String,
+    pub root_kind: RootKind,
+    pub artifact_kind: Option<String>,
+    pub manifest_state: Option<String>,
+    pub lifecycle_classification: LifecycleClassification,
+    pub dry_run_recommendation: Option<DryRunRecommendation>,
+    pub estimated_size_bytes: ByteCountString,
+    pub last_touched_at: Option<String>,
+    pub active_process_evidence: Option<String>,
+    pub owner: Option<String>,
+    pub owner_inference: Option<String>,
+    pub status_token: String,
+    pub generated_at: String,
+    pub partial_errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TempArtifactError {
+    pub code: InventoryErrorCode,
+    pub message: String,
+    pub root_kind: Option<RootKind>,
+    pub phase: Option<String>,
+}
+
+impl TempArtifactError {
+    pub fn redacted(code: InventoryErrorCode) -> Self {
+        Self {
+            code,
+            message: "<redacted>".to_string(),
+            root_kind: None,
+            phase: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TempArtifactDryRunMutationGuard {
+    pub status: MutationGuardStatus,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TempArtifactDryRun {
+    pub schema_version: String,
+    pub generated_at: Option<String>,
+    pub recommendation_counts: serde_json::Map<String, serde_json::Value>,
+    pub mutation_guard: TempArtifactDryRunMutationGuard,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TempArtifactMutationGuard {
+    pub status: MutationGuardStatus,
+    pub checked_at: String,
+    pub no_delete: bool,
+    pub no_prune: bool,
+    pub no_chmod: bool,
+    pub no_persist: bool,
+    pub no_retry: bool,
+}
+
+impl TempArtifactMutationGuard {
+    pub fn new(status: MutationGuardStatus, checked_at: String, no_mutations: bool) -> Self {
+        Self {
+            status,
+            checked_at,
+            no_delete: no_mutations,
+            no_prune: no_mutations,
+            no_chmod: no_mutations,
+            no_persist: no_mutations,
+            no_retry: no_mutations,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TempArtifactInventoryPayload {
+    pub schema_version: String,
+    pub status: InventoryStatus,
+    pub enabled_state: EnabledState,
+    pub mode: InventoryMode,
+    pub disabled_reason_code: Option<String>,
+    pub generated_at: String,
+    pub limits_applied: TempArtifactLimitsApplied,
+    pub summary: TempArtifactSummary,
+    pub rows: Vec<TempArtifactRow>,
+    pub errors: Vec<TempArtifactError>,
+    pub dry_run: Option<TempArtifactDryRun>,
+    pub mutation_guard: TempArtifactMutationGuard,
+}
+
+impl TempArtifactInventoryPayload {
+    /// Single shared constructor for non-scan envelopes (disabled, error,
+    /// timeout, resource_exhausted, integrity_error, and not_wired).
+    pub fn envelope(
+        status: InventoryStatus,
+        enabled_state: EnabledState,
+        mode: InventoryMode,
+        disabled_reason_code: Option<&str>,
+        errors: Vec<TempArtifactError>,
+        include_dry_run: bool,
+        no_mutations: bool,
+    ) -> Self {
+        let now = chrono::Utc::now().to_rfc3339();
+        let guard_status = MutationGuardStatus::Skipped;
+        Self {
+            schema_version: TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION.to_string(),
+            status,
+            enabled_state,
+            mode,
+            disabled_reason_code: disabled_reason_code.map(ToString::to_string),
+            generated_at: now.clone(),
+            limits_applied: TempArtifactLimitsApplied {
+                limit: 0,
+                timeout_ms: 0,
+                scan_deadline_at: None,
+                queue_wait_ms: 0,
+            },
+            summary: TempArtifactSummary {
+                artifact_tree_count: 0,
+                estimated_bytes: ByteCountString::zero(),
+                active_or_recent_count: 0,
+                terminal_candidate_count: 0,
+                orphan_candidate_count: 0,
+                legacy_unmanaged_count: 0,
+                scan_error_count: 0,
+                dry_run_candidate_count: 0,
+                truncated: false,
+                queue_wait_ms: 0,
+            },
+            rows: Vec::new(),
+            errors,
+            dry_run: include_dry_run.then(|| TempArtifactDryRun {
+                schema_version: TEMP_ARTIFACT_DRY_RUN_SCHEMA_VERSION.to_string(),
+                generated_at: Some(now.clone()),
+                recommendation_counts: serde_json::Map::new(),
+                mutation_guard: TempArtifactDryRunMutationGuard {
+                    status: guard_status,
+                    checked_at: now.clone(),
+                },
+            }),
+            mutation_guard: TempArtifactMutationGuard::new(guard_status, now, no_mutations),
+        }
+    }
+
+    pub fn disabled(mode: InventoryMode, include_dry_run: bool) -> Self {
+        Self::envelope(
+            InventoryStatus::Disabled,
+            EnabledState::Disabled,
+            mode,
+            Some("mode_disabled"),
+            Vec::new(),
+            include_dry_run,
+            true,
+        )
+    }
+
+    pub fn not_wired(include_dry_run: bool) -> Self {
+        Self::envelope(
+            InventoryStatus::Disabled,
+            EnabledState::Disabled,
+            InventoryMode::Disabled,
+            Some("backend_not_wired"),
+            Vec::new(),
+            include_dry_run,
+            true,
+        )
+    }
+
+    pub fn error(
+        mode: InventoryMode,
+        code: InventoryErrorCode,
+        include_dry_run: bool,
+        no_mutations: bool,
+    ) -> Self {
+        Self::envelope(
+            InventoryStatus::Error,
+            EnabledState::Unknown,
+            mode,
+            None,
+            vec![TempArtifactError::redacted(code)],
+            include_dry_run,
+            no_mutations,
+        )
+    }
+
+    pub fn timeout(mode: InventoryMode, include_dry_run: bool) -> Self {
+        Self::envelope(
+            InventoryStatus::Timeout,
+            EnabledState::Unknown,
+            mode,
+            None,
+            vec![TempArtifactError::redacted(
+                InventoryErrorCode::DeadlineExceeded,
+            )],
+            include_dry_run,
+            false,
+        )
+    }
+
+    pub fn resource_exhausted(mode: InventoryMode, include_dry_run: bool) -> Self {
+        Self::envelope(
+            InventoryStatus::ResourceExhausted,
+            EnabledState::Unknown,
+            mode,
+            None,
+            vec![TempArtifactError::redacted(
+                InventoryErrorCode::ResourceExhausted,
+            )],
+            include_dry_run,
+            true,
+        )
+    }
+
+    pub fn integrity_error(mode: InventoryMode) -> Self {
+        Self::error(mode, InventoryErrorCode::InternalError, false, true)
+    }
+}
+
 // ── Request bounds ────────────────────────────────────────────────────────────
 
 pub const INVENTORY_LIMIT_MIN: i32 = 0;
@@ -227,14 +495,10 @@ pub const SCAN_PARTIAL_ERRORS_MAX_PER_ROW: usize = 10;
 /// Maximum directory identities tracked per scan (cycle guard).
 pub const SCAN_MAX_VISITED_DIRS: usize = 10_000;
 /// Maximum simultaneous ancestor depth the size-estimation walker will descend.
-/// The walker holds one open directory descriptor per depth level of the active
-/// path (O(depth), not O(breadth) — see scanner::estimate_dir_size), so this bounds
-/// per-scan descriptor use to `SCAN_MAX_DIR_DEPTH` and, with `SCAN_GLOBAL_PERMIT_MAX`
-/// concurrent scans, total feature descriptor use to `SCAN_MAX_DIR_DEPTH *
-/// SCAN_GLOBAL_PERMIT_MAX`, safely below typical process RLIMIT_NOFILE values.
+/// Bounds per-scan descriptor use to `SCAN_MAX_DIR_DEPTH` and total feature
+/// descriptor use to `SCAN_MAX_DIR_DEPTH * SCAN_GLOBAL_PERMIT_MAX`.
 pub const SCAN_MAX_DIR_DEPTH: usize = 128;
 /// Maximum cumulative logical path length (bytes) the walker will descend past.
-/// Bounds per-entry PathBuf growth against a pathologically deep or wide tree.
 pub const SCAN_MAX_PATH_BYTES: usize = 4096;
 
 // ── Path hash constants ───────────────────────────────────────────────────────
@@ -246,13 +510,11 @@ pub const PATH_HASH_SHORT_MAX_LEN: usize = 20;
 // ── Path hash infrastructure ──────────────────────────────────────────────────
 
 /// Process-scoped 256-bit HMAC key. Materialized eagerly at daemon startup via
-/// `init_process_path_hash_key`; never serialized or shared outside the
-/// daemon process.
+/// `init_process_path_hash_key`; never serialized or shared outside the daemon process.
 static PROCESS_PATH_HASH_KEY: OnceLock<[u8; 32]> = OnceLock::new();
 
 fn get_process_path_hash_key() -> &'static [u8; 32] {
     PROCESS_PATH_HASH_KEY.get_or_init(|| {
-        // Two UUID v4 values provide 256 bits of OS-sourced entropy.
         let u1 = uuid::Uuid::new_v4();
         let u2 = uuid::Uuid::new_v4();
         let mut key = [0u8; 32];
@@ -262,58 +524,39 @@ fn get_process_path_hash_key() -> &'static [u8; 32] {
     })
 }
 
-/// Eagerly materializes the process-scoped redaction key. Callers (the daemon
-/// startup path) must invoke this before any inventory scan can reach
-/// `compute_path_hash`, so key generation happens deterministically at
-/// startup rather than racing the first hash use. Idempotent — the
-/// underlying `OnceLock` only ever runs the generator once per process.
+/// Eagerly materializes the process-scoped redaction key before any inventory
+/// scan can trigger lazy first-use initialization.
 pub fn init_process_path_hash_key() {
     get_process_path_hash_key();
 }
 
-/// Returns `true` once the process-scoped redaction key has been materialized,
-/// by eager startup init or an earlier `compute_path_hash` call.
+/// Returns `true` once the process-scoped redaction key has been materialized.
 pub fn process_path_hash_key_initialized() -> bool {
     PROCESS_PATH_HASH_KEY.get().is_some()
 }
 
-/// HMAC-SHA256 using the sha2 crate. Key must be exactly 32 bytes (≤ SHA-256
-/// block size of 64), so no key-hash step is needed.
+/// HMAC-SHA256 using the sha2 crate (32-byte key <= 64-byte SHA-256 block size).
 fn hmac_sha256(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
     const BLOCK: usize = 64;
-    let mut key_block = [0u8; BLOCK];
-    key_block[..32].copy_from_slice(key);
-
-    let mut ipad = key_block;
-    let mut opad = key_block;
-    for i in 0..BLOCK {
-        ipad[i] ^= 0x36;
-        opad[i] ^= 0x5C;
+    let mut ipad = [0x36u8; BLOCK];
+    let mut opad = [0x5Cu8; BLOCK];
+    for (i, &k) in key.iter().enumerate() {
+        ipad[i] ^= k;
+        opad[i] ^= k;
     }
-
     let mut inner = Sha256::new();
     inner.update(ipad);
     inner.update(message);
-    let inner_hash = inner.finalize();
-
     let mut outer = Sha256::new();
     outer.update(opad);
-    outer.update(inner_hash);
+    outer.update(inner.finalize());
     outer.finalize().into()
 }
 
-fn bytes_to_lower_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Computes the HMAC-SHA256 path hash for a normalized absolute path and root_kind.
+/// Computes the HMAC-SHA256 path hash for raw OS path bytes and `root_kind`.
 ///
-/// Input message: raw OS bytes of `normalized_path` + NUL separator + `root_kind.as_str()`.
-/// Callers must pass the path's native byte representation (e.g. `OsStrExt::as_bytes()`
-/// on Unix), not a lossy UTF-8 conversion, so that distinct non-UTF-8 paths never
-/// collapse onto the same correlation identity (SR-LOW-001).
-/// The process-scoped key is never serialized.
-/// Returns a 64-character lowercase hex string.
+/// Uses raw OS bytes + NUL separator + `root_kind.as_str()` so distinct non-UTF-8
+/// paths never collapse onto the same correlation identity (SR-LOW-001).
 pub fn compute_path_hash(normalized_path_bytes: &[u8], root_kind: RootKind) -> String {
     let key = get_process_path_hash_key();
     let mut message =
@@ -321,15 +564,14 @@ pub fn compute_path_hash(normalized_path_bytes: &[u8], root_kind: RootKind) -> S
     message.extend_from_slice(normalized_path_bytes);
     message.push(0x00);
     message.extend_from_slice(root_kind.as_str().as_bytes());
-    bytes_to_lower_hex(&hmac_sha256(key, &message))
+    hmac_sha256(key, &message)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
-/// Derives the short path hash (12–20 chars) from a full 64-char hash.
-///
-/// Starts at `PATH_HASH_SHORT_MIN_LEN` (12). If the candidate is already in
-/// `existing_short_hashes`, extends by 2 chars until unique or the cap of
-/// `PATH_HASH_SHORT_MAX_LEN` (20) is reached (at which point the cap is returned
-/// regardless of collision).
+/// Derives the short path hash (12–20 chars) from a full 64-char hash,
+/// extending by 2 chars on collision up to `PATH_HASH_SHORT_MAX_LEN`.
 pub fn compute_path_hash_short(full_hash: &str, existing_short_hashes: &[&str]) -> String {
     debug_assert_eq!(full_hash.len(), PATH_HASH_HEX_LEN);
     let mut len = PATH_HASH_SHORT_MIN_LEN;
@@ -345,64 +587,42 @@ pub fn compute_path_hash_short(full_hash: &str, existing_short_hashes: &[&str]) 
 
 // ── Request validation ────────────────────────────────────────────────────────
 
-/// Validates a `test_root_override` path per the P089 contract.
-///
-/// Rules enforced here (lexical only; containment against a server-side allowlist
-/// is enforced by the scanner, not by this function):
-/// - Not empty.
-/// - UTF-8 byte length ≤ `INVENTORY_TEST_ROOT_MAX_UTF8_BYTES` (4096).
-/// - No NUL bytes.
-/// - Absolute path (starts with '/').
-/// - No traversal component (`..`) after splitting on '/'.
+/// Validates a `test_root_override` path lexically (not empty, ≤ 4096 bytes,
+/// no NUL bytes, absolute '/', no '..' component).
 pub fn validate_test_root_override(path: &str) -> Result<(), InventoryErrorCode> {
-    if path.is_empty() {
+    if path.is_empty()
+        || path.len() > INVENTORY_TEST_ROOT_MAX_UTF8_BYTES
+        || path.contains('\x00')
+        || !path.starts_with('/')
+        || path.split('/').any(|c| c == "..")
+    {
         return Err(InventoryErrorCode::InvalidRootOverride);
-    }
-    if path.len() > INVENTORY_TEST_ROOT_MAX_UTF8_BYTES {
-        return Err(InventoryErrorCode::InvalidRootOverride);
-    }
-    if path.contains('\x00') {
-        return Err(InventoryErrorCode::InvalidRootOverride);
-    }
-    if !path.starts_with('/') {
-        return Err(InventoryErrorCode::InvalidRootOverride);
-    }
-    for component in path.split('/') {
-        if component == ".." {
-            return Err(InventoryErrorCode::InvalidRootOverride);
-        }
     }
     Ok(())
 }
 
-/// Validates the `limit` parameter (must be in `INVENTORY_LIMIT_MIN..=INVENTORY_LIMIT_MAX`).
+/// Validates `limit` in `INVENTORY_LIMIT_MIN..=INVENTORY_LIMIT_MAX`.
 pub fn validate_inventory_limit(limit: i32) -> Result<(), &'static str> {
-    if limit < INVENTORY_LIMIT_MIN || limit > INVENTORY_LIMIT_MAX {
-        Err("limit must be between 0 and 500 inclusive")
-    } else {
+    if (INVENTORY_LIMIT_MIN..=INVENTORY_LIMIT_MAX).contains(&limit) {
         Ok(())
+    } else {
+        Err("limit must be between 0 and 500 inclusive")
     }
 }
 
-/// Validates the `timeout_ms` parameter (must be in `INVENTORY_TIMEOUT_MS_MIN..=INVENTORY_TIMEOUT_MS_MAX`).
+/// Validates `timeout_ms` in `INVENTORY_TIMEOUT_MS_MIN..=INVENTORY_TIMEOUT_MS_MAX`.
 pub fn validate_inventory_timeout_ms(timeout_ms: i32) -> Result<(), &'static str> {
-    if timeout_ms < INVENTORY_TIMEOUT_MS_MIN || timeout_ms > INVENTORY_TIMEOUT_MS_MAX {
-        Err("timeout_ms must be between 1 and 5000 inclusive")
-    } else {
+    if (INVENTORY_TIMEOUT_MS_MIN..=INVENTORY_TIMEOUT_MS_MAX).contains(&timeout_ms) {
         Ok(())
+    } else {
+        Err("timeout_ms must be between 1 and 5000 inclusive")
     }
 }
 
 /// Maximum byte length for a canonical UUID run_id string.
 pub const RUN_ID_MAX_BYTES: usize = 36;
 
-/// Validates a `run_id` string before it can influence filesystem scope.
-///
-/// Rules enforced (SEC-P089-005):
-/// - Canonical Chainworks run identifiers are UUID strings.
-/// - Byte length ≤ `RUN_ID_MAX_BYTES`.
-/// - Rejects paths, traversal syntax, NUL bytes, and overlong values by
-///   requiring UUID parsing rather than accepting arbitrary path components.
+/// Validates a `run_id` as a canonical UUID string (SEC-P089-005).
 pub fn validate_run_id(run_id: &str) -> Result<(), ()> {
     if run_id.is_empty() || run_id.len() > RUN_ID_MAX_BYTES {
         return Err(());
@@ -415,24 +635,73 @@ pub fn validate_run_id(run_id: &str) -> Result<(), ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Debug;
+
+    fn assert_enum_wire<T: Serialize + for<'de> Deserialize<'de> + PartialEq + Debug>(
+        cases: &[(T, &str)],
+        as_str_fn: fn(T) -> &'static str,
+        check_roundtrip: bool,
+    ) where
+        T: Copy,
+    {
+        for &(val, expected) in cases {
+            assert_eq!(as_str_fn(val), expected, "as_str mismatch for {val:?}");
+            let json = serde_json::to_string(&val).expect("serialize");
+            assert_eq!(json, format!("\"{expected}\""));
+            if check_roundtrip {
+                let back: T = serde_json::from_str(&json).expect("deserialize");
+                assert_eq!(val, back);
+            }
+        }
+    }
+
+    fn strs<T: Copy>(items: &[T], as_str_fn: fn(T) -> &'static str) -> Vec<&'static str> {
+        items.iter().map(|&v| as_str_fn(v)).collect()
+    }
+
+    fn reject_override(path: &str) {
+        assert_eq!(
+            validate_test_root_override(path),
+            Err(InventoryErrorCode::InvalidRootOverride)
+        );
+    }
+
+    fn load_status_by_field_matrix_fixture() -> serde_json::Value {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../docs/evidence/089/temp-inventory/contracts/status-by-field-matrix.fixture.json");
+        let raw = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        serde_json::from_str(&raw).expect("fixture must be valid JSON")
+    }
+
+    fn fixture_domain_values(fixture: &serde_json::Value, domain: &str) -> Vec<String> {
+        fixture["enum_domains"][domain]
+            .as_array()
+            .unwrap_or_else(|| panic!("enum_domains.{domain} must be an array"))
+            .iter()
+            .map(|v| v.as_str().expect("enum value must be a string").to_string())
+            .collect()
+    }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_accepts_zero() {
-        let s = ByteCountString::new("0").expect("zero must be valid");
-        assert_eq!(s.as_str(), "0");
+        assert_eq!(ByteCountString::new("0").expect("zero").as_str(), "0");
     }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_accepts_positive() {
-        let s = ByteCountString::new("12345").expect("positive decimal must be valid");
-        assert_eq!(s.as_str(), "12345");
+        assert_eq!(
+            ByteCountString::new("12345").expect("positive").as_str(),
+            "12345"
+        );
     }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_accepts_over_2gb() {
-        let over_2gb = "3000000000";
-        let s = ByteCountString::new(over_2gb).expect("value >2GB must be valid");
-        assert_eq!(s.as_str(), over_2gb);
+        assert_eq!(
+            ByteCountString::new("3000000000").expect(">2GB").as_str(),
+            "3000000000"
+        );
     }
 
     #[test]
@@ -450,30 +719,22 @@ mod tests {
 
     #[test]
     fn p089_temp_inventory_byte_count_string_rejects_non_decimal() {
-        assert_eq!(
-            ByteCountString::new("1.5"),
-            Err(ByteCountStringError::NonDecimal)
-        );
-        assert_eq!(
-            ByteCountString::new("1e9"),
-            Err(ByteCountStringError::NonDecimal)
-        );
-        assert_eq!(
-            ByteCountString::new("abc"),
-            Err(ByteCountStringError::NonDecimal)
-        );
+        for bad in ["1.5", "1e9", "abc"] {
+            assert_eq!(
+                ByteCountString::new(bad),
+                Err(ByteCountStringError::NonDecimal)
+            );
+        }
     }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_rejects_leading_zero() {
-        assert_eq!(
-            ByteCountString::new("01"),
-            Err(ByteCountStringError::LeadingZero)
-        );
-        assert_eq!(
-            ByteCountString::new("007"),
-            Err(ByteCountStringError::LeadingZero)
-        );
+        for bad in ["01", "007"] {
+            assert_eq!(
+                ByteCountString::new(bad),
+                Err(ByteCountStringError::LeadingZero)
+            );
+        }
     }
 
     #[test]
@@ -481,215 +742,179 @@ mod tests {
         let s = ByteCountString::new("1099511627776").expect("valid");
         let json = serde_json::to_string(&s).expect("serialize");
         assert_eq!(json, "\"1099511627776\"");
-        let back: ByteCountString = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(s, back);
+        assert_eq!(serde_json::from_str::<ByteCountString>(&json).unwrap(), s);
     }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_serde_rejects_empty() {
-        let result: Result<ByteCountString, _> = serde_json::from_str("\"\"");
-        assert!(result.is_err(), "serde must reject empty ByteCountString");
+        assert!(serde_json::from_str::<ByteCountString>("\"\"").is_err());
     }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_serde_rejects_negative() {
-        let result: Result<ByteCountString, _> = serde_json::from_str("\"-1\"");
-        assert!(
-            result.is_err(),
-            "serde must reject negative ByteCountString"
-        );
+        assert!(serde_json::from_str::<ByteCountString>("\"-1\"").is_err());
     }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_serde_rejects_leading_zero() {
-        let result: Result<ByteCountString, _> = serde_json::from_str("\"07\"");
-        assert!(
-            result.is_err(),
-            "serde must reject leading-zero ByteCountString"
-        );
+        assert!(serde_json::from_str::<ByteCountString>("\"07\"").is_err());
     }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_serde_rejects_non_decimal() {
-        for s in &["\"1e9\"", "\"1.5\"", "\"0x1\"", "\"abc\""] {
-            let result: Result<ByteCountString, _> = serde_json::from_str(s);
+        for s in ["\"1e9\"", "\"1.5\"", "\"0x1\"", "\"abc\""] {
             assert!(
-                result.is_err(),
-                "serde must reject non-decimal ByteCountString: {s}"
+                serde_json::from_str::<ByteCountString>(s).is_err(),
+                "must reject {s}"
             );
         }
     }
 
     #[test]
     fn p089_temp_inventory_byte_count_string_serde_rejects_numeric_value() {
-        // A bare JSON number (not a string) must be rejected.
-        let result: Result<ByteCountString, _> = serde_json::from_str("42");
-        assert!(
-            result.is_err(),
-            "serde must reject numeric JSON value for ByteCountString"
-        );
+        assert!(serde_json::from_str::<ByteCountString>("42").is_err());
     }
 
     #[test]
     fn p089_temp_inventory_inventory_status_serde_roundtrip() {
-        let statuses = [
-            (InventoryStatus::Complete, "complete"),
-            (InventoryStatus::Partial, "partial"),
-            (InventoryStatus::Timeout, "timeout"),
-            (InventoryStatus::Cancelled, "cancelled"),
-            (InventoryStatus::Error, "error"),
-            (InventoryStatus::Disabled, "disabled"),
-            (InventoryStatus::ResourceExhausted, "resource_exhausted"),
-            (InventoryStatus::Unknown, "unknown"),
-        ];
-        for (status, expected) in &statuses {
-            assert_eq!(
-                status.as_str(),
-                *expected,
-                "as_str mismatch for {:?}",
-                status
-            );
-            let json = serde_json::to_string(status).expect("serialize");
-            assert_eq!(json, format!("\"{}\"", expected));
-            let back: InventoryStatus = serde_json::from_str(&json).expect("deserialize");
-            assert_eq!(status, &back);
-        }
+        assert_enum_wire(
+            &[
+                (InventoryStatus::Complete, "complete"),
+                (InventoryStatus::Partial, "partial"),
+                (InventoryStatus::Timeout, "timeout"),
+                (InventoryStatus::Cancelled, "cancelled"),
+                (InventoryStatus::Error, "error"),
+                (InventoryStatus::Disabled, "disabled"),
+                (InventoryStatus::ResourceExhausted, "resource_exhausted"),
+                (InventoryStatus::Unknown, "unknown"),
+            ],
+            InventoryStatus::as_str,
+            true,
+        );
     }
 
     #[test]
     fn p089_temp_inventory_enabled_state_serde_roundtrip() {
-        let cases = [
-            (EnabledState::Enabled, "enabled"),
-            (EnabledState::Disabled, "disabled"),
-            (EnabledState::Unknown, "unknown"),
-        ];
-        for (state, expected) in &cases {
-            assert_eq!(state.as_str(), *expected);
-            let json = serde_json::to_string(state).expect("serialize");
-            assert_eq!(json, format!("\"{}\"", expected));
-        }
+        assert_enum_wire(
+            &[
+                (EnabledState::Enabled, "enabled"),
+                (EnabledState::Disabled, "disabled"),
+                (EnabledState::Unknown, "unknown"),
+            ],
+            EnabledState::as_str,
+            false,
+        );
     }
 
     #[test]
     fn p089_temp_inventory_lifecycle_classification_serde_roundtrip() {
-        let cases = [
-            (LifecycleClassification::ActiveOrRecent, "active_or_recent"),
-            (
-                LifecycleClassification::TerminalCandidate,
-                "terminal_candidate",
-            ),
-            (LifecycleClassification::OrphanCandidate, "orphan_candidate"),
-            (LifecycleClassification::LegacyUnmanaged, "legacy_unmanaged"),
-            (LifecycleClassification::ScanError, "scan_error"),
-            (LifecycleClassification::Unknown, "unknown"),
-        ];
-        for (cls, expected) in &cases {
-            assert_eq!(cls.as_str(), *expected);
-            let json = serde_json::to_string(cls).expect("serialize");
-            assert_eq!(json, format!("\"{}\"", expected));
-            let back: LifecycleClassification = serde_json::from_str(&json).expect("deserialize");
-            assert_eq!(cls, &back);
-        }
+        assert_enum_wire(
+            &[
+                (LifecycleClassification::ActiveOrRecent, "active_or_recent"),
+                (
+                    LifecycleClassification::TerminalCandidate,
+                    "terminal_candidate",
+                ),
+                (LifecycleClassification::OrphanCandidate, "orphan_candidate"),
+                (LifecycleClassification::LegacyUnmanaged, "legacy_unmanaged"),
+                (LifecycleClassification::ScanError, "scan_error"),
+                (LifecycleClassification::Unknown, "unknown"),
+            ],
+            LifecycleClassification::as_str,
+            true,
+        );
     }
 
     #[test]
     fn p089_temp_inventory_dry_run_recommendation_serde_roundtrip() {
-        let cases = [
-            (DryRunRecommendation::WouldKeepActive, "would_keep_active"),
-            (DryRunRecommendation::WouldKeepRecent, "would_keep_recent"),
-            (
-                DryRunRecommendation::WouldPreserveFailureEvidence,
-                "would_preserve_failure_evidence",
-            ),
-            (
-                DryRunRecommendation::WouldDeleteAfterFutureApproval,
-                "would_delete_after_future_approval",
-            ),
-            (
-                DryRunRecommendation::WouldMigrateLegacyManifestAfterFutureMigrationEnabled,
-                "would_migrate_legacy_manifest_after_future_migration_enabled",
-            ),
-            (
-                DryRunRecommendation::NeedsOperatorReview,
-                "needs_operator_review",
-            ),
-            (DryRunRecommendation::NoRecommendation, "no_recommendation"),
-            (DryRunRecommendation::Unknown, "unknown"),
-        ];
-        for (rec, expected) in &cases {
-            assert_eq!(rec.as_str(), *expected);
-            let json = serde_json::to_string(rec).expect("serialize");
-            assert_eq!(json, format!("\"{}\"", expected));
-            let back: DryRunRecommendation = serde_json::from_str(&json).expect("deserialize");
-            assert_eq!(rec, &back);
-        }
+        assert_enum_wire(
+            &[
+                (DryRunRecommendation::WouldKeepActive, "would_keep_active"),
+                (DryRunRecommendation::WouldKeepRecent, "would_keep_recent"),
+                (
+                    DryRunRecommendation::WouldPreserveFailureEvidence,
+                    "would_preserve_failure_evidence",
+                ),
+                (
+                    DryRunRecommendation::WouldDeleteAfterFutureApproval,
+                    "would_delete_after_future_approval",
+                ),
+                (
+                    DryRunRecommendation::WouldMigrateLegacyManifestAfterFutureMigrationEnabled,
+                    "would_migrate_legacy_manifest_after_future_migration_enabled",
+                ),
+                (
+                    DryRunRecommendation::NeedsOperatorReview,
+                    "needs_operator_review",
+                ),
+                (DryRunRecommendation::NoRecommendation, "no_recommendation"),
+                (DryRunRecommendation::Unknown, "unknown"),
+            ],
+            DryRunRecommendation::as_str,
+            true,
+        );
     }
 
     #[test]
     fn p089_temp_inventory_mutation_guard_status_serde_roundtrip() {
-        let cases = [
-            (MutationGuardStatus::Pass, "pass"),
-            (MutationGuardStatus::Fail, "fail"),
-            (MutationGuardStatus::Skipped, "skipped"),
-            (MutationGuardStatus::Unknown, "unknown"),
-        ];
-        for (s, expected) in &cases {
-            assert_eq!(s.as_str(), *expected);
-            let json = serde_json::to_string(s).expect("serialize");
-            assert_eq!(json, format!("\"{}\"", expected));
-        }
+        assert_enum_wire(
+            &[
+                (MutationGuardStatus::Pass, "pass"),
+                (MutationGuardStatus::Fail, "fail"),
+                (MutationGuardStatus::Skipped, "skipped"),
+                (MutationGuardStatus::Unknown, "unknown"),
+            ],
+            MutationGuardStatus::as_str,
+            false,
+        );
     }
 
     #[test]
     fn p089_temp_inventory_root_kind_serde_roundtrip() {
-        let cases = [
-            (RootKind::RunMetaRoot, "run_meta_root"),
-            (RootKind::ControlPlaneCache, "control_plane_cache"),
-            (RootKind::ProviderHomeCopy, "provider_home_copy"),
-            (RootKind::LegacyChainworksTmp, "legacy_chainworks_tmp"),
-            (RootKind::DiagnosticTestRoot, "diagnostic_test_root"),
-            (RootKind::Unknown, "unknown"),
-        ];
-        for (k, expected) in &cases {
-            assert_eq!(k.as_str(), *expected);
-            let json = serde_json::to_string(k).expect("serialize");
-            assert_eq!(json, format!("\"{}\"", expected));
-            let back: RootKind = serde_json::from_str(&json).expect("deserialize");
-            assert_eq!(k, &back);
-        }
+        assert_enum_wire(
+            &[
+                (RootKind::RunMetaRoot, "run_meta_root"),
+                (RootKind::ControlPlaneCache, "control_plane_cache"),
+                (RootKind::ProviderHomeCopy, "provider_home_copy"),
+                (RootKind::LegacyChainworksTmp, "legacy_chainworks_tmp"),
+                (RootKind::DiagnosticTestRoot, "diagnostic_test_root"),
+                (RootKind::Unknown, "unknown"),
+            ],
+            RootKind::as_str,
+            true,
+        );
     }
 
     #[test]
     fn p089_temp_inventory_error_code_serde_roundtrip() {
-        let cases = [
-            (
-                InventoryErrorCode::InvalidRootOverride,
-                "invalid_root_override",
-            ),
-            (InventoryErrorCode::RootUnreadable, "root_unreadable"),
-            (
-                InventoryErrorCode::ManifestParseFailed,
-                "manifest_parse_failed",
-            ),
-            (
-                InventoryErrorCode::SizeEstimationFailed,
-                "size_estimation_failed",
-            ),
-            (InventoryErrorCode::DeadlineExceeded, "deadline_exceeded"),
-            (InventoryErrorCode::Cancelled, "cancelled"),
-            (InventoryErrorCode::InternalError, "internal_error"),
-            (
-                InventoryErrorCode::MutationGuardFailed,
-                "mutation_guard_failed",
-            ),
-            (InventoryErrorCode::ResourceExhausted, "resource_exhausted"),
-            (InventoryErrorCode::Unknown, "unknown"),
-        ];
-        for (code, expected) in &cases {
-            assert_eq!(code.as_str(), *expected);
-            let json = serde_json::to_string(code).expect("serialize");
-            assert_eq!(json, format!("\"{}\"", expected));
-        }
+        assert_enum_wire(
+            &[
+                (
+                    InventoryErrorCode::InvalidRootOverride,
+                    "invalid_root_override",
+                ),
+                (InventoryErrorCode::RootUnreadable, "root_unreadable"),
+                (
+                    InventoryErrorCode::ManifestParseFailed,
+                    "manifest_parse_failed",
+                ),
+                (
+                    InventoryErrorCode::SizeEstimationFailed,
+                    "size_estimation_failed",
+                ),
+                (InventoryErrorCode::DeadlineExceeded, "deadline_exceeded"),
+                (InventoryErrorCode::Cancelled, "cancelled"),
+                (InventoryErrorCode::InternalError, "internal_error"),
+                (
+                    InventoryErrorCode::MutationGuardFailed,
+                    "mutation_guard_failed",
+                ),
+                (InventoryErrorCode::ResourceExhausted, "resource_exhausted"),
+                (InventoryErrorCode::Unknown, "unknown"),
+            ],
+            InventoryErrorCode::as_str,
+            false,
+        );
     }
 
     #[test]
@@ -719,36 +944,24 @@ mod tests {
     fn p089_temp_inventory_request_bounds_are_consistent() {
         assert!(INVENTORY_LIMIT_MIN <= INVENTORY_LIMIT_MAX);
         assert!(INVENTORY_TIMEOUT_MS_MIN <= INVENTORY_TIMEOUT_MS_MAX);
-        assert!(INVENTORY_LIMIT_MAX == 500);
-        assert!(INVENTORY_TIMEOUT_MS_MAX == 5000);
-        assert!(INVENTORY_TEST_ROOT_MAX_UTF8_BYTES == 4096);
+        assert_eq!(INVENTORY_LIMIT_MAX, 500);
+        assert_eq!(INVENTORY_TIMEOUT_MS_MAX, 5000);
+        assert_eq!(INVENTORY_TEST_ROOT_MAX_UTF8_BYTES, 4096);
     }
 
     #[test]
     fn p089_temp_inventory_scanner_constants_are_sane() {
-        assert!(SCAN_GLOBAL_PERMIT_MAX >= 1, "at least one global permit");
-        assert!(SCAN_CONTEXT_PERMIT_MAX >= 1, "at least one context permit");
-        assert!(
-            SCAN_CONTEXT_PERMIT_MAX <= SCAN_GLOBAL_PERMIT_MAX,
-            "context <= global"
-        );
+        assert!(SCAN_GLOBAL_PERMIT_MAX >= 1);
+        assert!(SCAN_CONTEXT_PERMIT_MAX >= 1);
+        assert!(SCAN_CONTEXT_PERMIT_MAX <= SCAN_GLOBAL_PERMIT_MAX);
         assert_eq!(SCAN_CANCEL_CHECK_INTERVAL_ENTRIES, 128);
         assert_eq!(SCAN_CANCEL_CHECK_INTERVAL_MS, 100);
         assert_eq!(SCAN_PARTIAL_ERRORS_MAX_PER_PAYLOAD, 100);
         assert_eq!(SCAN_PARTIAL_ERRORS_MAX_PER_ROW, 10);
-        assert!(
-            SCAN_MAX_VISITED_DIRS >= 1000,
-            "visited dir cap must be substantial"
-        );
-        assert!(SCAN_MAX_DIR_DEPTH >= 1, "must allow at least root depth");
-        assert!(
-            SCAN_MAX_DIR_DEPTH * SCAN_GLOBAL_PERMIT_MAX <= 4096,
-            "worst-case concurrent per-scan descriptor use must stay well below typical RLIMIT_NOFILE"
-        );
-        assert!(
-            SCAN_MAX_PATH_BYTES >= INVENTORY_TEST_ROOT_MAX_UTF8_BYTES,
-            "path budget must accommodate at least one max-length root"
-        );
+        assert!(SCAN_MAX_VISITED_DIRS >= 1000);
+        assert!(SCAN_MAX_DIR_DEPTH >= 1);
+        assert!(SCAN_MAX_DIR_DEPTH * SCAN_GLOBAL_PERMIT_MAX <= 4096);
+        assert!(SCAN_MAX_PATH_BYTES >= INVENTORY_TEST_ROOT_MAX_UTF8_BYTES);
     }
 
     #[test]
@@ -770,15 +983,11 @@ mod tests {
 
     #[test]
     fn p089_temp_inventory_disabled_mode_no_scan_contract() {
-        // Disabled mode must never initiate scanning; verify the mode value maps correctly.
         let mode = InventoryMode::from_env_str("disabled").expect("disabled must parse");
         assert_eq!(mode, InventoryMode::Disabled);
         assert_eq!(mode.as_str(), "disabled");
-        // Disabled mode enabled_state is Disabled and status is Disabled.
-        let enabled = EnabledState::Disabled;
-        let status = InventoryStatus::Disabled;
-        assert_eq!(enabled.as_str(), "disabled");
-        assert_eq!(status.as_str(), "disabled");
+        assert_eq!(EnabledState::Disabled.as_str(), "disabled");
+        assert_eq!(InventoryStatus::Disabled.as_str(), "disabled");
     }
 
     // ── Path hash tests ───────────────────────────────────────────────────────
@@ -794,81 +1003,53 @@ mod tests {
 
     #[test]
     fn p089_temp_inventory_path_hash_deterministic_within_process() {
-        let h1 = compute_path_hash(b"/tmp/test", RootKind::RunMetaRoot);
-        let h2 = compute_path_hash(b"/tmp/test", RootKind::RunMetaRoot);
         assert_eq!(
-            h1, h2,
-            "same inputs must produce same hash within a process"
+            compute_path_hash(b"/tmp/test", RootKind::RunMetaRoot),
+            compute_path_hash(b"/tmp/test", RootKind::RunMetaRoot)
         );
     }
 
     #[test]
     fn p089_temp_inventory_path_hash_different_paths_differ() {
-        let h1 = compute_path_hash(b"/tmp/a", RootKind::RunMetaRoot);
-        let h2 = compute_path_hash(b"/tmp/b", RootKind::RunMetaRoot);
-        assert_ne!(h1, h2, "distinct paths must produce distinct hashes");
+        assert_ne!(
+            compute_path_hash(b"/tmp/a", RootKind::RunMetaRoot),
+            compute_path_hash(b"/tmp/b", RootKind::RunMetaRoot)
+        );
     }
 
-    /// P089 §6.1: the redaction key must be materialized by an explicit
-    /// startup call (`init_process_path_hash_key`, invoked from the daemon's
-    /// `run_daemon` entry point) rather than lazily on first `compute_path_hash`
-    /// use, and must stay identical across the first and every later hash call
-    /// in the same process — no lazy-init race.
     #[test]
     fn p089_temp_inventory_redaction_key_initialized_eagerly_and_stable() {
         init_process_path_hash_key();
-        assert!(
-            process_path_hash_key_initialized(),
-            "eager startup init must materialize the redaction key"
-        );
-
+        assert!(process_path_hash_key_initialized());
         let first = compute_path_hash(b"/tmp/startup-order-check", RootKind::Unknown);
-        // A defensive second startup-style call must not regenerate the key
-        // (OnceLock::get_or_init only ever runs the generator once).
         init_process_path_hash_key();
         let later = compute_path_hash(b"/tmp/startup-order-check", RootKind::Unknown);
-        assert_eq!(
-            first, later,
-            "redaction key must be stable across the first and a later compute_path_hash call"
-        );
+        assert_eq!(first, later);
     }
 
     #[test]
     fn p089_temp_inventory_path_hash_different_root_kinds_differ() {
-        let h1 = compute_path_hash(b"/tmp/test", RootKind::RunMetaRoot);
-        let h2 = compute_path_hash(b"/tmp/test", RootKind::ControlPlaneCache);
         assert_ne!(
-            h1, h2,
-            "same path with different root_kind must produce distinct hash"
+            compute_path_hash(b"/tmp/test", RootKind::RunMetaRoot),
+            compute_path_hash(b"/tmp/test", RootKind::ControlPlaneCache)
         );
     }
 
     #[test]
     fn p089_temp_inventory_path_hash_nul_separator_prevents_collision() {
-        // "/tmp/a" + root_kind "b" must differ from "/tmp/a" + root_kind "" + something.
-        // Verified by checking that the two distinct inputs produce different outputs.
-        let h1 = compute_path_hash(b"/tmp/ab", RootKind::Unknown);
-        let h2 = compute_path_hash(b"/tmp/a", RootKind::Unknown);
-        assert_ne!(h1, h2);
+        assert_ne!(
+            compute_path_hash(b"/tmp/ab", RootKind::Unknown),
+            compute_path_hash(b"/tmp/a", RootKind::Unknown)
+        );
     }
 
     #[test]
     fn p089_temp_inventory_path_hash_distinct_non_utf8_paths_differ() {
-        // Regression for SR-LOW-001: callers must pass raw OS bytes, not a lossy
-        // UTF-8 conversion. Two distinct non-UTF-8 byte sequences that `String::from_utf8_lossy`
-        // would both collapse to the same U+FFFD-substituted string must still hash
-        // to distinct correlation identities when the true bytes are preserved.
-        let a: &[u8] = b"/tmp/\xff";
-        let b: &[u8] = b"/tmp/\xfe";
-        // Sanity: confirm these really do collide under lossy conversion (both
-        // single invalid bytes become the same U+FFFD replacement char), so the
-        // test is exercising the scenario it claims to.
+        let (a, b): (&[u8], &[u8]) = (b"/tmp/\xff", b"/tmp/\xfe");
         assert_eq!(String::from_utf8_lossy(a), String::from_utf8_lossy(b));
-        let h1 = compute_path_hash(a, RootKind::Unknown);
-        let h2 = compute_path_hash(b, RootKind::Unknown);
         assert_ne!(
-            h1, h2,
-            "distinct raw byte paths must not collapse to the same hash"
+            compute_path_hash(a, RootKind::Unknown),
+            compute_path_hash(b, RootKind::Unknown)
         );
     }
 
@@ -877,29 +1058,27 @@ mod tests {
         let hash = compute_path_hash(b"/tmp/test", RootKind::DiagnosticTestRoot);
         let short = compute_path_hash_short(&hash, &[]);
         assert_eq!(short.len(), PATH_HASH_SHORT_MIN_LEN);
-        assert_eq!(&short, &hash[..PATH_HASH_SHORT_MIN_LEN]);
+        assert_eq!(short, hash[..PATH_HASH_SHORT_MIN_LEN]);
     }
 
     #[test]
     fn p089_temp_inventory_path_hash_short_extends_on_collision() {
         let hash = compute_path_hash(b"/tmp/collision", RootKind::DiagnosticTestRoot);
-        let existing = &hash[..PATH_HASH_SHORT_MIN_LEN];
-        let short = compute_path_hash_short(&hash, &[existing]);
-        // Must be longer than minimum since the 12-char prefix was in the collision set.
-        assert!(short.len() > PATH_HASH_SHORT_MIN_LEN);
-        assert!(short.len() <= PATH_HASH_SHORT_MAX_LEN);
+        let short = compute_path_hash_short(&hash, &[&hash[..PATH_HASH_SHORT_MIN_LEN]]);
+        assert!(short.len() > PATH_HASH_SHORT_MIN_LEN && short.len() <= PATH_HASH_SHORT_MAX_LEN);
     }
 
     #[test]
     fn p089_temp_inventory_path_hash_short_caps_at_20_on_all_collisions() {
         let hash = compute_path_hash(b"/tmp/cap", RootKind::DiagnosticTestRoot);
-        // Simulate all possible extended prefixes already colliding.
         let collisions: Vec<&str> = (PATH_HASH_SHORT_MIN_LEN..PATH_HASH_SHORT_MAX_LEN)
             .step_by(2)
             .map(|l| &hash[..l])
             .collect();
-        let short = compute_path_hash_short(&hash, &collisions);
-        assert_eq!(short.len(), PATH_HASH_SHORT_MAX_LEN);
+        assert_eq!(
+            compute_path_hash_short(&hash, &collisions).len(),
+            PATH_HASH_SHORT_MAX_LEN
+        );
     }
 
     // ── Request validation tests ──────────────────────────────────────────────
@@ -912,66 +1091,43 @@ mod tests {
 
     #[test]
     fn p089_temp_inventory_test_root_override_rejects_empty() {
-        assert_eq!(
-            validate_test_root_override(""),
-            Err(InventoryErrorCode::InvalidRootOverride)
-        );
+        reject_override("");
     }
 
     #[test]
     fn p089_temp_inventory_test_root_override_rejects_relative_path() {
-        assert_eq!(
-            validate_test_root_override("relative/path"),
-            Err(InventoryErrorCode::InvalidRootOverride)
-        );
-        assert_eq!(
-            validate_test_root_override("./current"),
-            Err(InventoryErrorCode::InvalidRootOverride)
-        );
+        for bad in ["relative/path", "./current"] {
+            reject_override(bad);
+        }
     }
 
     #[test]
     fn p089_temp_inventory_test_root_override_rejects_tilde() {
-        assert_eq!(
-            validate_test_root_override("~/Desktop"),
-            Err(InventoryErrorCode::InvalidRootOverride)
-        );
+        reject_override("~/Desktop");
     }
 
     #[test]
     fn p089_temp_inventory_test_root_override_rejects_traversal() {
-        assert_eq!(
-            validate_test_root_override("/tmp/foo/../bar"),
-            Err(InventoryErrorCode::InvalidRootOverride)
-        );
-        assert_eq!(
-            validate_test_root_override("/tmp/../etc"),
-            Err(InventoryErrorCode::InvalidRootOverride)
-        );
+        for bad in ["/tmp/foo/../bar", "/tmp/../etc"] {
+            reject_override(bad);
+        }
     }
 
     #[test]
     fn p089_temp_inventory_test_root_override_rejects_nul_byte() {
-        let path_with_nul = "/tmp/test\x00/injected";
-        assert_eq!(
-            validate_test_root_override(path_with_nul),
-            Err(InventoryErrorCode::InvalidRootOverride)
-        );
+        reject_override("/tmp/test\x00/injected");
     }
 
     #[test]
     fn p089_temp_inventory_test_root_override_rejects_over_4096_bytes() {
-        let long_path = format!("/{}", "a".repeat(INVENTORY_TEST_ROOT_MAX_UTF8_BYTES));
-        assert_eq!(
-            validate_test_root_override(&long_path),
-            Err(InventoryErrorCode::InvalidRootOverride)
-        );
+        reject_override(&format!(
+            "/{}",
+            "a".repeat(INVENTORY_TEST_ROOT_MAX_UTF8_BYTES)
+        ));
     }
 
     #[test]
     fn p089_temp_inventory_test_root_override_accepts_exactly_4096_bytes() {
-        // Path of exactly INVENTORY_TEST_ROOT_MAX_UTF8_BYTES must be accepted.
-        // "/" + 4095 'a' = 4096 bytes total.
         let path = format!("/{}", "a".repeat(INVENTORY_TEST_ROOT_MAX_UTF8_BYTES - 1));
         assert_eq!(path.len(), INVENTORY_TEST_ROOT_MAX_UTF8_BYTES);
         assert!(validate_test_root_override(&path).is_ok());
@@ -979,29 +1135,30 @@ mod tests {
 
     #[test]
     fn p089_temp_inventory_validate_limit_accepts_bounds() {
-        assert!(validate_inventory_limit(0).is_ok());
-        assert!(validate_inventory_limit(250).is_ok());
-        assert!(validate_inventory_limit(500).is_ok());
+        for v in [0, 250, 500] {
+            assert!(validate_inventory_limit(v).is_ok());
+        }
     }
 
     #[test]
     fn p089_temp_inventory_validate_limit_rejects_out_of_range() {
-        assert!(validate_inventory_limit(-1).is_err());
-        assert!(validate_inventory_limit(501).is_err());
+        for v in [-1, 501] {
+            assert!(validate_inventory_limit(v).is_err());
+        }
     }
 
     #[test]
     fn p089_temp_inventory_validate_timeout_ms_accepts_bounds() {
-        assert!(validate_inventory_timeout_ms(1).is_ok());
-        assert!(validate_inventory_timeout_ms(2500).is_ok());
-        assert!(validate_inventory_timeout_ms(5000).is_ok());
+        for v in [1, 2500, 5000] {
+            assert!(validate_inventory_timeout_ms(v).is_ok());
+        }
     }
 
     #[test]
     fn p089_temp_inventory_validate_timeout_ms_rejects_out_of_range() {
-        assert!(validate_inventory_timeout_ms(0).is_err());
-        assert!(validate_inventory_timeout_ms(5001).is_err());
-        assert!(validate_inventory_timeout_ms(-1).is_err());
+        for v in [0, 5001, -1] {
+            assert!(validate_inventory_timeout_ms(v).is_err());
+        }
     }
 
     // ── validate_run_id tests (SEC-P089-005) ─────────────────────────────────
@@ -1047,15 +1204,14 @@ mod tests {
 
     #[test]
     fn p089_temp_inventory_validate_run_id_rejects_non_uuid_path_components() {
-        assert!(validate_run_id("test-run-scoped-12345").is_err());
-        assert!(validate_run_id("nonexistent-run-xyz").is_err());
-        assert!(validate_run_id("abc123").is_err());
+        for bad in ["test-run-scoped-12345", "nonexistent-run-xyz", "abc123"] {
+            assert!(validate_run_id(bad).is_err());
+        }
     }
 
     #[test]
     fn p089_temp_inventory_validate_run_id_rejects_overlong() {
-        let long_id = "a".repeat(RUN_ID_MAX_BYTES + 1);
-        assert!(validate_run_id(&long_id).is_err());
+        assert!(validate_run_id(&"a".repeat(RUN_ID_MAX_BYTES + 1)).is_err());
     }
 
     #[test]
@@ -1067,236 +1223,240 @@ mod tests {
 
     #[test]
     fn p089_temp_inventory_no_migration_evidence() {
-        // Executable proof (replacing a prior placeholder `assert!(true)`): scans
-        // every SQLite migration file under db/migrations and fails if any
-        // references a temp-artifact-inventory table/column. This module defines
-        // only in-memory types; no SQLite migration, SwiftData model, persisted
-        // row, background sweeper, or startup recovery may exist for P089.
         let db_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../db");
         crate::migration_inventory::materialize(&db_root)
             .expect("materialize historical SQL inventory");
-        let migrations_dir = db_root.join("migrations");
-        let entries = std::fs::read_dir(&migrations_dir).unwrap_or_else(|e| {
-            panic!("migrations dir must be readable at {migrations_dir:?}: {e}")
-        });
-        let mut offending = Vec::new();
-        for entry in entries {
-            let path = entry.expect("readable migration dir entry").path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("sql") {
-                continue;
-            }
-            let contents = std::fs::read_to_string(&path).expect("readable migration file");
-            let lower = contents.to_lowercase();
-            if lower.contains("temp_artifact") {
-                offending.push(path.display().to_string());
-            }
-        }
+        let offending: Vec<String> = std::fs::read_dir(db_root.join("migrations"))
+            .expect("readable migrations dir")
+            .filter_map(|entry| {
+                let path = entry.expect("migration entry").path();
+                if path.extension().and_then(|e| e.to_str()) != Some("sql") {
+                    return None;
+                }
+                let lower = std::fs::read_to_string(&path)
+                    .expect("readable migration file")
+                    .to_lowercase();
+                lower
+                    .contains("temp_artifact")
+                    .then(|| path.display().to_string())
+            })
+            .collect();
         assert!(
             offending.is_empty(),
-            "no persistent inventory schema changes may be introduced for P089, but found \
-             temp_artifact references in: {offending:?}"
+            "no persistent inventory schema changes may be introduced for P089: {offending:?}"
         );
     }
 
     #[test]
     fn p089_temp_inventory_mutation_guard_pass_cannot_mutate() {
-        // Advisory dry-run pass status must not imply any mutation path exists.
         let guard = MutationGuardStatus::Pass;
         assert_eq!(guard.as_str(), "pass");
-        // No delete, prune, chmod, or migration variant exists in this enum.
-        // Verified structurally by exhaustive match:
-        let all_variants = [
+        for v in [
             MutationGuardStatus::Pass,
             MutationGuardStatus::Fail,
             MutationGuardStatus::Skipped,
             MutationGuardStatus::Unknown,
-        ];
-        for v in all_variants {
+        ] {
             let s = v.as_str();
-            assert!(
-                !s.contains("delete") && !s.contains("prune") && !s.contains("chmod"),
-                "mutation guard variant must not imply mutation: {s}"
-            );
+            assert!(!s.contains("delete") && !s.contains("prune") && !s.contains("chmod"));
         }
-    }
-
-    // ── P089 §4.4/B6: status-by-field-matrix fixture conformance ───────────────
-    //
-    // The fixture's `enum_domains` map is meant to be a machine-readable copy of
-    // reference doc §5's enum table. Rather than only checking the fixture file
-    // exists, this reads it and checks every listed value against the shipped
-    // enum's own `as_str()` output (and vice versa), so a future enum change
-    // that isn't mirrored into the fixture fails this test instead of silently
-    // rotting evidence.
-
-    fn workspace_root_for_fixtures() -> std::path::PathBuf {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(std::path::Path::parent)
-            .and_then(std::path::Path::parent)
-            .expect("domain crate should be under control-plane/crates")
-            .to_path_buf()
-    }
-
-    fn load_status_by_field_matrix_fixture() -> serde_json::Value {
-        let path = workspace_root_for_fixtures()
-            .join("docs/evidence/089/temp-inventory/contracts/status-by-field-matrix.fixture.json");
-        let raw = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        serde_json::from_str(&raw).expect("fixture must be valid JSON")
-    }
-
-    fn fixture_domain_values(fixture: &serde_json::Value, domain: &str) -> Vec<String> {
-        fixture["enum_domains"][domain]
-            .as_array()
-            .unwrap_or_else(|| panic!("enum_domains.{domain} must be an array"))
-            .iter()
-            .map(|v| v.as_str().expect("enum value must be a string").to_string())
-            .collect()
     }
 
     #[test]
     fn p089_temp_inventory_status_by_field_matrix_fixture_matches_shipped_enums() {
         let fixture = load_status_by_field_matrix_fixture();
-
         assert_eq!(
             fixture_domain_values(&fixture, "inventory_status"),
-            [
-                InventoryStatus::Complete,
-                InventoryStatus::Partial,
-                InventoryStatus::Timeout,
-                InventoryStatus::Cancelled,
-                InventoryStatus::Error,
-                InventoryStatus::Disabled,
-                InventoryStatus::ResourceExhausted,
-                InventoryStatus::Unknown,
-            ]
-            .map(|v| v.as_str().to_string())
+            strs(
+                &[
+                    InventoryStatus::Complete,
+                    InventoryStatus::Partial,
+                    InventoryStatus::Timeout,
+                    InventoryStatus::Cancelled,
+                    InventoryStatus::Error,
+                    InventoryStatus::Disabled,
+                    InventoryStatus::ResourceExhausted,
+                    InventoryStatus::Unknown,
+                ],
+                InventoryStatus::as_str
+            )
         );
-
         assert_eq!(
             fixture_domain_values(&fixture, "enabled_state"),
-            [
-                EnabledState::Enabled,
-                EnabledState::Disabled,
-                EnabledState::Unknown
-            ]
-            .map(|v| v.as_str().to_string())
+            strs(
+                &[
+                    EnabledState::Enabled,
+                    EnabledState::Disabled,
+                    EnabledState::Unknown
+                ],
+                EnabledState::as_str
+            )
         );
-
         assert_eq!(
             fixture_domain_values(&fixture, "inventory_mode"),
-            [
-                InventoryMode::Disabled,
-                InventoryMode::HiddenReadback,
-                InventoryMode::OperatorVisible,
-            ]
-            .map(|v| v.as_str().to_string())
+            strs(
+                &[
+                    InventoryMode::Disabled,
+                    InventoryMode::HiddenReadback,
+                    InventoryMode::OperatorVisible
+                ],
+                InventoryMode::as_str
+            )
         );
-
         assert_eq!(
             fixture_domain_values(&fixture, "lifecycle_classification"),
-            [
-                LifecycleClassification::ActiveOrRecent,
-                LifecycleClassification::TerminalCandidate,
-                LifecycleClassification::OrphanCandidate,
-                LifecycleClassification::LegacyUnmanaged,
-                LifecycleClassification::ScanError,
-                LifecycleClassification::Unknown,
-            ]
-            .map(|v| v.as_str().to_string())
+            strs(
+                &[
+                    LifecycleClassification::ActiveOrRecent,
+                    LifecycleClassification::TerminalCandidate,
+                    LifecycleClassification::OrphanCandidate,
+                    LifecycleClassification::LegacyUnmanaged,
+                    LifecycleClassification::ScanError,
+                    LifecycleClassification::Unknown,
+                ],
+                LifecycleClassification::as_str
+            )
         );
-
         assert_eq!(
             fixture_domain_values(&fixture, "dry_run_recommendation"),
-            [
-                DryRunRecommendation::WouldKeepActive,
-                DryRunRecommendation::WouldKeepRecent,
-                DryRunRecommendation::WouldPreserveFailureEvidence,
-                DryRunRecommendation::WouldDeleteAfterFutureApproval,
-                DryRunRecommendation::WouldMigrateLegacyManifestAfterFutureMigrationEnabled,
-                DryRunRecommendation::NeedsOperatorReview,
-                DryRunRecommendation::NoRecommendation,
-                DryRunRecommendation::Unknown,
-            ]
-            .map(|v| v.as_str().to_string())
+            strs(
+                &[
+                    DryRunRecommendation::WouldKeepActive,
+                    DryRunRecommendation::WouldKeepRecent,
+                    DryRunRecommendation::WouldPreserveFailureEvidence,
+                    DryRunRecommendation::WouldDeleteAfterFutureApproval,
+                    DryRunRecommendation::WouldMigrateLegacyManifestAfterFutureMigrationEnabled,
+                    DryRunRecommendation::NeedsOperatorReview,
+                    DryRunRecommendation::NoRecommendation,
+                    DryRunRecommendation::Unknown,
+                ],
+                DryRunRecommendation::as_str
+            )
         );
-
         assert_eq!(
             fixture_domain_values(&fixture, "mutation_guard_status"),
-            [
-                MutationGuardStatus::Pass,
-                MutationGuardStatus::Fail,
-                MutationGuardStatus::Skipped,
-                MutationGuardStatus::Unknown,
-            ]
-            .map(|v| v.as_str().to_string())
+            strs(
+                &[
+                    MutationGuardStatus::Pass,
+                    MutationGuardStatus::Fail,
+                    MutationGuardStatus::Skipped,
+                    MutationGuardStatus::Unknown
+                ],
+                MutationGuardStatus::as_str
+            )
         );
-
         assert_eq!(
             fixture_domain_values(&fixture, "root_kind"),
-            [
-                RootKind::RunMetaRoot,
-                RootKind::ControlPlaneCache,
-                RootKind::ProviderHomeCopy,
-                RootKind::LegacyChainworksTmp,
-                RootKind::DiagnosticTestRoot,
-                RootKind::Unknown,
-            ]
-            .map(|v| v.as_str().to_string())
+            strs(
+                &[
+                    RootKind::RunMetaRoot,
+                    RootKind::ControlPlaneCache,
+                    RootKind::ProviderHomeCopy,
+                    RootKind::LegacyChainworksTmp,
+                    RootKind::DiagnosticTestRoot,
+                    RootKind::Unknown,
+                ],
+                RootKind::as_str
+            )
         );
-
         assert_eq!(
             fixture_domain_values(&fixture, "error_code"),
-            [
-                InventoryErrorCode::InvalidRootOverride,
-                InventoryErrorCode::RootUnreadable,
-                InventoryErrorCode::ManifestParseFailed,
-                InventoryErrorCode::SizeEstimationFailed,
-                InventoryErrorCode::DeadlineExceeded,
-                InventoryErrorCode::Cancelled,
-                InventoryErrorCode::InternalError,
-                InventoryErrorCode::MutationGuardFailed,
-                InventoryErrorCode::ResourceExhausted,
-                InventoryErrorCode::Unknown,
-            ]
-            .map(|v| v.as_str().to_string())
+            strs(
+                &[
+                    InventoryErrorCode::InvalidRootOverride,
+                    InventoryErrorCode::RootUnreadable,
+                    InventoryErrorCode::ManifestParseFailed,
+                    InventoryErrorCode::SizeEstimationFailed,
+                    InventoryErrorCode::DeadlineExceeded,
+                    InventoryErrorCode::Cancelled,
+                    InventoryErrorCode::InternalError,
+                    InventoryErrorCode::MutationGuardFailed,
+                    InventoryErrorCode::ResourceExhausted,
+                    InventoryErrorCode::Unknown,
+                ],
+                InventoryErrorCode::as_str
+            )
         );
     }
 
     #[test]
     fn p089_temp_inventory_status_by_field_matrix_fixture_unknown_fallback_lists_are_consistent() {
         let fixture = load_status_by_field_matrix_fixture();
-        let with_unknown: Vec<String> = fixture["enum_domains_with_unknown_fallback"]
-            .as_array()
-            .expect("enum_domains_with_unknown_fallback must be an array")
-            .iter()
-            .map(|v| v.as_str().unwrap().to_string())
-            .collect();
-        let closed: Vec<String> = fixture["enum_domains_closed_without_unknown"]
-            .as_array()
-            .expect("enum_domains_closed_without_unknown must be an array")
-            .iter()
-            .map(|v| v.as_str().unwrap().to_string())
-            .collect();
-
-        // Every domain with an "unknown" fallback must actually list "unknown"
-        // as its last enum value; the one closed domain (inventory_mode) must not.
-        for domain in &with_unknown {
-            let values = fixture_domain_values(&fixture, domain);
+        let list = |key: &str| -> Vec<String> {
+            fixture[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("{key} must be an array"))
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        for domain in list("enum_domains_with_unknown_fallback") {
+            let values = fixture_domain_values(&fixture, &domain);
             assert_eq!(
                 values.last().map(String::as_str),
                 Some("unknown"),
-                "{domain} is declared to have an unknown fallback but its value list doesn't end with \"unknown\""
+                "{domain} value list must end with \"unknown\""
             );
         }
+        let closed = list("enum_domains_closed_without_unknown");
         for domain in &closed {
             let values = fixture_domain_values(&fixture, domain);
             assert!(
                 !values.iter().any(|v| v == "unknown"),
-                "{domain} is declared closed (no unknown member) but its value list contains \"unknown\""
+                "{domain} is closed and must not contain \"unknown\""
             );
         }
         assert_eq!(closed, vec!["inventory_mode".to_string()]);
+    }
+
+    #[test]
+    fn p089_temp_inventory_payload_envelopes_roundtrip_serde() {
+        for (payload, expected_status, expected_reason) in [
+            (
+                TempArtifactInventoryPayload::disabled(InventoryMode::Disabled, true),
+                InventoryStatus::Disabled,
+                Some("mode_disabled"),
+            ),
+            (
+                TempArtifactInventoryPayload::not_wired(false),
+                InventoryStatus::Disabled,
+                Some("backend_not_wired"),
+            ),
+            (
+                TempArtifactInventoryPayload::error(
+                    InventoryMode::HiddenReadback,
+                    InventoryErrorCode::InvalidRootOverride,
+                    true,
+                    false,
+                ),
+                InventoryStatus::Error,
+                None,
+            ),
+            (
+                TempArtifactInventoryPayload::timeout(InventoryMode::HiddenReadback, false),
+                InventoryStatus::Timeout,
+                None,
+            ),
+            (
+                TempArtifactInventoryPayload::resource_exhausted(
+                    InventoryMode::OperatorVisible,
+                    true,
+                ),
+                InventoryStatus::ResourceExhausted,
+                None,
+            ),
+            (
+                TempArtifactInventoryPayload::integrity_error(InventoryMode::HiddenReadback),
+                InventoryStatus::Error,
+                None,
+            ),
+        ] {
+            let json = serde_json::to_value(&payload).expect("serialize envelope");
+            let back: TempArtifactInventoryPayload =
+                serde_json::from_value(json).expect("deserialize envelope");
+            assert_eq!(back.schema_version, TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION);
+            assert_eq!(back.status, expected_status);
+            assert_eq!(back.disabled_reason_code.as_deref(), expected_reason);
+        }
     }
 }
