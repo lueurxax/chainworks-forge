@@ -28,7 +28,7 @@ Integration repairs were limited to required launch hooks/cwd, current SQLite te
 | Guardrails, fast, P058, P051 and Release app build | PASS; fast 188/188, zero skips | [Canonical gates](main-integration/swift-verification.json), [fast summary](main-integration/fast-summary.json) |
 | Approved remote Mac: P111 UI | PASS 2/2, zero failures or skips | [UI summary](main-integration/remote-ui/summary.json) |
 | Approved remote Mac: ordinary UI smoke | PASS 6/6, zero failures or skips | [Smoke summary](main-integration/remote-ui/smoke-summary.json) |
-| Source, old evidence, SQL, model pins and local documentation links | PASS | [Structural proof](main-integration/structural-verification.json) |
+| Source, old evidence, SQL, model pins and local documentation links | PASS | [Pinned structural proof](https://github.com/lueurxax/chainworks-forge/blob/dcd0b05d277434c898e26be45b9ad8d0d4d69100/docs/evidence/111-gemini-cli-to-antigravity-acp-migration/main-integration/structural-verification.json) |
 
 Rust, daemon and remote-UI receipts identify production candidate `fb1150c0`. Follow-up `88ecbf71` changes one Swift unit-test expectation from Gemini to Antigravity. Follow-up `3c70bbfd0d61ea5f084f374eafe6a49063e78fce` changes only the inherited Xcode denial test fixture. Production source, build/gate scripts and UI-test source remain byte-identical. Guardrails/fast/P058 were repeated on the Swift follow-up; P051 and the Release app build run on the final test-only qualification, using the same verified prebuilt daemon. [Exact production freeze and follow-up diff](main-integration/production-freeze.json) and [independent qualification review](main-integration/test-qualification-review.json) explain this provenance. Later commits contain only this evidence.
 
