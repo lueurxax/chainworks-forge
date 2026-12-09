@@ -324,61 +324,38 @@ impl DurableEffectCoordinator {
         stage_execution_id: &StageExecutionId,
         agent_execution_id: Option<&AgentExecutionId>,
     ) -> Result<()> {
-        let call_site = "retry_preflight";
-        let now = Utc::now();
-        if let Some(open_until) = ledger_readback_circuit_open_until(call_site, now) {
-            warn!(
-                run_id = %run_id,
-                stage_execution_id = %stage_execution_id,
-                call_site = %call_site,
-                open_until = %open_until,
-                "side_effect_ledger_readback_circuit_open"
-            );
-            return Err(ledger_readback_circuit_error(call_site, open_until));
-        }
-        let unresolved =
-            side_effects::list_unresolved_for_stage(&self.pool, &stage_execution_id.to_string())
-                .await
-                .map_err(|e| {
-                    let open_until = record_ledger_readback_error(call_site, now);
-                    emit_p078_metric("side_effect_ledger_readback_error_total", None, None);
-                    warn!(
-                        run_id = %run_id,
-                        stage_execution_id = %stage_execution_id,
-                        error = %e,
-                        call_site = %call_site,
-                        open_until = ?open_until.map(|v| v.to_rfc3339()),
-                        "side_effect_ledger_readback_error"
-                    );
-                    anyhow!("ledger_readback_error: {}", e)
-                })?;
-        clear_ledger_readback_circuit(call_site);
-
-        if unresolved.is_empty() {
-            return Ok(());
-        }
-
-        let effect_ids: Vec<String> = unresolved.iter().map(|e| e.id.to_string()).collect();
-        let reason = classify_unresolved_reason(&unresolved);
-
-        let envelope = RequiresEffectReconciliationEnvelope::new(
+        check_unresolved_effects_preflight(
+            "retry_preflight",
             run_id,
-            stage_execution_id,
+            Some(stage_execution_id),
             agent_execution_id,
-            effect_ids,
-            reason,
-        );
+            None,
+            async {
+                side_effects::list_unresolved_for_stage(&self.pool, &stage_execution_id.to_string())
+                    .await
+            },
+        )
+        .await
+    }
 
-        warn!(
-            run_id = %run_id,
-            stage_execution_id = %stage_execution_id,
-            "requires_effect_reconciliation_denied: unresolved effects block retry/cancel/recovery"
-        );
-
-        Err(anyhow!(
-            "requires_effect_reconciliation: {}",
-            serde_json::to_string(&envelope).unwrap_or_default()
-        ))
+    async fn acquire_lease_cas(
+        &self,
+        effect_id: &SideEffectId,
+        effect_kind: &EffectKind,
+    ) -> Result<(bool, SideEffectAttemptId, DateTime<Utc>)> {
+        let now = Utc::now();
+        let attempt_id = SideEffectAttemptId::new();
+        let params = ExecutorStartCasParams {
+            effect_id,
+            owner_instance_id: &self.instance_id,
+            attempt_id: &attempt_id,
+            lease_acquired_at: now,
+            lease_expires_at: now + Duration::seconds(effect_kind.lease_ttl_seconds()),
+            deadline_at: Some(now + Duration::seconds(effect_kind.deadline_seconds())),
+            now,
+        };
+        let won = executor_start_cas(&self.pool, &params).await?;
+        Ok((won, attempt_id, now))
     }
 
     /// Attempt to acquire executor lease and start executing (CAS).
@@ -387,21 +364,7 @@ impl DurableEffectCoordinator {
         effect_id: &SideEffectId,
         effect_kind: &EffectKind,
     ) -> Result<bool> {
-        let now = Utc::now();
-        let lease_ttl = Duration::seconds(effect_kind.lease_ttl_seconds());
-        let attempt_id = SideEffectAttemptId::new();
-
-        let params = ExecutorStartCasParams {
-            effect_id,
-            owner_instance_id: &self.instance_id,
-            attempt_id: &attempt_id,
-            lease_acquired_at: now,
-            lease_expires_at: now + lease_ttl,
-            deadline_at: Some(now + Duration::seconds(effect_kind.deadline_seconds())),
-            now,
-        };
-
-        let won = executor_start_cas(&self.pool, &params).await?;
+        let (won, _, _) = self.acquire_lease_cas(effect_id, effect_kind).await?;
         if won {
             info!(
                 effect_id = %effect_id,
@@ -524,6 +487,18 @@ impl DurableEffectCoordinator {
     }
 }
 
+async fn verify_spool_file_checksum(path: &Path, expected_sha: &str, subject: &str) -> Result<()> {
+    match verify_spool_file(path, expected_sha).await? {
+        VerifyResult::Ok => Ok(()),
+        VerifyResult::Missing => Err(anyhow!("{subject} missing")),
+        VerifyResult::ChecksumMismatch { actual } => Err(anyhow!(
+            "{subject} checksum mismatch: expected {}, actual {}",
+            expected_sha,
+            actual
+        )),
+    }
+}
+
 async fn verify_p078_observed_evidence_summary(effect: &SideEffect) -> Result<()> {
     let raw = effect
         .observed_evidence_summary_json
@@ -539,17 +514,8 @@ async fn verify_p078_observed_evidence_summary(effect: &SideEffect) -> Result<()
         .get("manifest_sha256")
         .and_then(serde_json::Value::as_str)
     {
-        match verify_spool_file(Path::new(manifest_path), expected_sha).await? {
-            VerifyResult::Ok => {}
-            VerifyResult::Missing => return Err(anyhow!("evidence manifest missing")),
-            VerifyResult::ChecksumMismatch { actual } => {
-                return Err(anyhow!(
-                    "evidence manifest checksum mismatch: expected {}, actual {}",
-                    expected_sha,
-                    actual
-                ));
-            }
-        }
+        verify_spool_file_checksum(Path::new(manifest_path), expected_sha, "evidence manifest")
+            .await?;
     } else if !Path::new(manifest_path).exists() {
         return Err(anyhow!("evidence manifest missing"));
     }
@@ -600,31 +566,20 @@ async fn verify_p078_observed_evidence_summary(effect: &SideEffect) -> Result<()
             .get("sha256")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| anyhow!("evidence file entry missing sha256"))?;
-        match verify_spool_file(Path::new(path), sha).await? {
-            VerifyResult::Ok => {}
-            VerifyResult::Missing => return Err(anyhow!("evidence file missing")),
-            VerifyResult::ChecksumMismatch { actual } => {
-                return Err(anyhow!(
-                    "evidence file checksum mismatch: expected {}, actual {}",
-                    sha,
-                    actual
-                ));
-            }
-        }
-        if let Some(expected_size) = file.get("size_bytes").and_then(serde_json::Value::as_u64) {
-            let actual_size = tokio::fs::metadata(path)
-                .await
-                .with_context(|| format!("stat evidence file {}", path))?
-                .len();
-            if actual_size != expected_size {
-                return Err(anyhow!(
-                    "evidence file size mismatch: expected {}, actual {}",
-                    expected_size,
-                    actual_size
-                ));
-            }
-        } else {
+        verify_spool_file_checksum(Path::new(path), sha, "evidence file").await?;
+        let Some(expected_size) = file.get("size_bytes").and_then(serde_json::Value::as_u64) else {
             return Err(anyhow!("evidence file entry missing size_bytes"));
+        };
+        let actual_size = tokio::fs::metadata(path)
+            .await
+            .with_context(|| format!("stat evidence file {}", path))?
+            .len();
+        if actual_size != expected_size {
+            return Err(anyhow!(
+                "evidence file size mismatch: expected {}, actual {}",
+                expected_size,
+                actual_size
+            ));
         }
     }
 
@@ -655,22 +610,7 @@ impl DurableEffectCoordinator {
     pub async fn prepare_and_lease(&self, intent: PrepareEffectIntent) -> Result<ExecutorLease> {
         let effect_kind = intent.effect_kind.clone();
         let effect_id = self.prepare_effect(intent).await?;
-
-        let now = Utc::now();
-        let lease_ttl = Duration::seconds(effect_kind.lease_ttl_seconds());
-        let attempt_id = SideEffectAttemptId::new();
-
-        let params = ExecutorStartCasParams {
-            effect_id: &effect_id,
-            owner_instance_id: &self.instance_id,
-            attempt_id: &attempt_id,
-            lease_acquired_at: now,
-            lease_expires_at: now + lease_ttl,
-            deadline_at: Some(now + Duration::seconds(effect_kind.deadline_seconds())),
-            now,
-        };
-
-        let won = executor_start_cas(&self.pool, &params).await?;
+        let (won, attempt_id, now) = self.acquire_lease_cas(&effect_id, &effect_kind).await?;
         if !won {
             return Err(anyhow!(
                 "executor_start_cas lost for effect {}; another instance may have acquired the lease",
@@ -682,13 +622,11 @@ impl DurableEffectCoordinator {
             Some(&effect_kind),
             Some(&SideEffectStatus::Executing),
         );
-
         info!(
             effect_id = %effect_id,
             effect_kind = %effect_kind,
             "side_effect_transition: prepared -> executing (lease acquired via prepare_and_lease)"
         );
-
         Ok(ExecutorLease {
             effect_id,
             attempt_id,
@@ -898,6 +836,79 @@ impl DurableEffectCoordinator {
     }
 }
 
+async fn check_unresolved_effects_preflight<Fut>(
+    call_site: &str,
+    run_id: &RunId,
+    stage_execution_id: Option<&StageExecutionId>,
+    agent_execution_id: Option<&AgentExecutionId>,
+    operation_label: Option<&str>,
+    fetch_unresolved: Fut,
+) -> Result<()>
+where
+    Fut: Future<Output = Result<Vec<SideEffect>>>,
+{
+    let now = Utc::now();
+    if let Some(open_until) = ledger_readback_circuit_open_until(call_site, now) {
+        warn!(
+            run_id = %run_id,
+            stage_execution_id = ?stage_execution_id,
+            operation = ?operation_label,
+            call_site = %call_site,
+            open_until = %open_until,
+            "side_effect_ledger_readback_circuit_open"
+        );
+        return Err(ledger_readback_circuit_error(call_site, open_until));
+    }
+    let unresolved = fetch_unresolved.await.map_err(|e| {
+        let open_until = record_ledger_readback_error(call_site, now);
+        emit_p078_metric("side_effect_ledger_readback_error_total", None, None);
+        warn!(
+            run_id = %run_id,
+            stage_execution_id = ?stage_execution_id,
+            operation = ?operation_label,
+            error = %e,
+            call_site = %call_site,
+            open_until = ?open_until.map(|v| v.to_rfc3339()),
+            "side_effect_ledger_readback_error"
+        );
+        anyhow!("ledger_readback_error: {}", e)
+    })?;
+    clear_ledger_readback_circuit(call_site);
+
+    if unresolved.is_empty() {
+        return Ok(());
+    }
+
+    let effect_ids: Vec<String> = unresolved.iter().map(|e| e.id.to_string()).collect();
+    let (reason, effect_status_label) = classify_unresolved_effect_meta(&unresolved);
+    let envelope = RequiresEffectReconciliationEnvelope::new(
+        run_id,
+        stage_execution_id.unwrap_or(&unresolved[0].stage_execution_id),
+        agent_execution_id,
+        effect_ids,
+        reason,
+    );
+
+    if let Some(op_label) = operation_label {
+        emit_p078_metric("side_effect_retry_block_total", None, None);
+        db::metrics::increment_counter_with_label(
+            "p082_release_side_effect_retry_block_total",
+            &format!("{effect_status_label}:{op_label}"),
+        );
+    }
+    warn!(
+        run_id = %run_id,
+        stage_execution_id = ?stage_execution_id,
+        operation = ?operation_label,
+        "requires_effect_reconciliation_denied: unresolved effects block operation"
+    );
+
+    Err(anyhow!(
+        "requires_effect_reconciliation: {}",
+        serde_json::to_string(&envelope).unwrap_or_default()
+    ))
+}
+
 /// Run-level ledger preflight for scheduler advancement, startup recovery, and CancelRun.
 /// Checks all stages in the run for unresolved side effects.
 /// Returns Err with requires_effect_reconciliation envelope when any exist.
@@ -908,271 +919,89 @@ pub async fn run_unresolved_effects_preflight(
     operation_label: &str,
 ) -> Result<()> {
     let call_site = format!("run_unresolved_effects_preflight:{operation_label}");
-    let now = Utc::now();
-    if let Some(open_until) = ledger_readback_circuit_open_until(&call_site, now) {
-        warn!(
-            run_id = %run_id,
-            operation = operation_label,
-            call_site = %call_site,
-            open_until = %open_until,
-            "side_effect_ledger_readback_circuit_open during run preflight"
-        );
-        return Err(ledger_readback_circuit_error(&call_site, open_until));
-    }
-    let run_id_str = run_id.to_string();
-    let unresolved = side_effects::list_unresolved_for_run(pool, &run_id_str)
-        .await
-        .map_err(|e| {
-            let open_until = record_ledger_readback_error(&call_site, now);
-            emit_p078_metric("side_effect_ledger_readback_error_total", None, None);
-            warn!(
-                run_id = %run_id,
-                error = %e,
-                operation = operation_label,
-                call_site = %call_site,
-                open_until = ?open_until.map(|v| v.to_rfc3339()),
-                "side_effect_ledger_readback_error during run preflight"
-            );
-            anyhow!("ledger_readback_error: {}", e)
-        })?;
-    clear_ledger_readback_circuit(&call_site);
-
-    if unresolved.is_empty() {
-        return Ok(());
-    }
-
-    let effect_ids: Vec<String> = unresolved.iter().map(|e| e.id.to_string()).collect();
-    let reason = classify_unresolved_reason(&unresolved);
-    let effect_status_label = p082_unresolved_effect_status_label(&unresolved);
-    // Use the stage_execution_id from the first unresolved effect as the envelope anchor.
-    let stage_execution_id = &unresolved[0].stage_execution_id;
-
-    let envelope = RequiresEffectReconciliationEnvelope::new(
+    check_unresolved_effects_preflight(
+        &call_site,
         run_id,
-        stage_execution_id,
         None,
-        effect_ids,
-        reason,
-    );
-
-    emit_p078_metric("side_effect_retry_block_total", None, None);
-    db::metrics::increment_counter_with_label(
-        "p082_release_side_effect_retry_block_total",
-        &format!("{effect_status_label}:{operation_label}"),
-    );
-    warn!(
-        run_id = %run_id,
-        operation = operation_label,
-        "requires_effect_reconciliation_denied: unresolved effects block run operation"
-    );
-
-    Err(anyhow!(
-        "requires_effect_reconciliation: {}",
-        serde_json::to_string(&envelope).unwrap_or_default()
-    ))
+        None,
+        Some(operation_label),
+        async { side_effects::list_unresolved_for_run(pool, &run_id.to_string()).await },
+    )
+    .await
 }
 
-/// Cancel preflight for callers that hold an
-/// open `BEGIN IMMEDIATE` transaction on a single-connection pool must use this
-/// to avoid deadlocking on pool acquire (see `retry_preflight_within_tx`).
+/// Cancel preflight for callers that hold an open `BEGIN IMMEDIATE` transaction
+/// on a single-connection pool (avoids deadlocking on pool acquire).
 pub async fn run_cancel_preflight_within_tx(
     tx: &mut Transaction<'_, Sqlite>,
     run_id: &RunId,
 ) -> Result<()> {
-    let call_site = "run_cancel_preflight_within_tx";
-    let now = Utc::now();
-    if let Some(open_until) = ledger_readback_circuit_open_until(call_site, now) {
-        warn!(
-            run_id = %run_id,
-            call_site = %call_site,
-            open_until = %open_until,
-            "side_effect_ledger_readback_circuit_open"
-        );
-        return Err(ledger_readback_circuit_error(call_site, open_until));
-    }
-    let unresolved = list_unresolved_for_run_tx(tx, &run_id.to_string())
-        .await
-        .map_err(|e| {
-            let open_until = record_ledger_readback_error(call_site, now);
-            emit_p078_metric("side_effect_ledger_readback_error_total", None, None);
-            warn!(
-                run_id = %run_id,
-                error = %e,
-                call_site = %call_site,
-                open_until = ?open_until.map(|v| v.to_rfc3339()),
-                "side_effect_ledger_readback_error during cancel preflight"
-            );
-            anyhow!("ledger_readback_error: {}", e)
-        })?;
-    clear_ledger_readback_circuit(call_site);
-
-    if unresolved.is_empty() {
-        return Ok(());
-    }
-
-    let effect_ids: Vec<String> = unresolved.iter().map(|e| e.id.to_string()).collect();
-    let reason = classify_unresolved_reason(&unresolved);
-    let effect_status_label = p082_unresolved_effect_status_label(&unresolved);
-    let stage_execution_id = &unresolved[0].stage_execution_id;
-
-    let envelope = RequiresEffectReconciliationEnvelope::new(
+    check_unresolved_effects_preflight(
+        "run_cancel_preflight_within_tx",
         run_id,
-        stage_execution_id,
         None,
-        effect_ids,
-        reason,
-    );
-
-    emit_p078_metric("side_effect_retry_block_total", None, None);
-    db::metrics::increment_counter_with_label(
-        "p082_release_side_effect_retry_block_total",
-        &format!("{effect_status_label}:cancel"),
-    );
-    warn!(
-        run_id = %run_id,
-        "requires_effect_reconciliation_denied: unresolved effects block cancel"
-    );
-
-    Err(anyhow!(
-        "requires_effect_reconciliation: {}",
-        serde_json::to_string(&envelope).unwrap_or_default()
-    ))
+        None,
+        Some("cancel"),
+        async { list_unresolved_for_run_tx(tx, &run_id.to_string()).await },
+    )
+    .await
 }
 
-/// Transaction-scoped retry preflight. Equivalent to
-/// `DurableEffectCoordinator::retry_preflight` but reads through an already-open
-/// transaction rather than acquiring a new pool connection. Callers that hold a
-/// `BEGIN IMMEDIATE` transaction on a single-connection pool (in-memory SQLite in
-/// tests, or any heavily loaded single-connection pool) must use this variant to
-/// avoid deadlocking on pool acquire.
+/// Transaction-scoped retry preflight. Equivalent to `DurableEffectCoordinator::retry_preflight`
+/// but reads through an already-open transaction to avoid deadlocking on a single-connection pool.
 pub async fn retry_preflight_within_tx(
     tx: &mut Transaction<'_, Sqlite>,
     run_id: &RunId,
     stage_execution_id: &StageExecutionId,
     agent_execution_id: Option<&AgentExecutionId>,
 ) -> Result<()> {
-    let call_site = "retry_preflight_within_tx";
-    let now = Utc::now();
-    if let Some(open_until) = ledger_readback_circuit_open_until(call_site, now) {
-        warn!(
-            run_id = %run_id,
-            stage_execution_id = %stage_execution_id,
-            call_site = %call_site,
-            open_until = %open_until,
-            "side_effect_ledger_readback_circuit_open"
-        );
-        return Err(ledger_readback_circuit_error(call_site, open_until));
-    }
-    let unresolved = list_unresolved_for_stage_tx(tx, &stage_execution_id.to_string())
-        .await
-        .map_err(|e| {
-            let open_until = record_ledger_readback_error(call_site, now);
-            emit_p078_metric("side_effect_ledger_readback_error_total", None, None);
-            warn!(
-                run_id = %run_id,
-                stage_execution_id = %stage_execution_id,
-                error = %e,
-                call_site = %call_site,
-                open_until = ?open_until.map(|v| v.to_rfc3339()),
-                "side_effect_ledger_readback_error"
-            );
-            anyhow!("ledger_readback_error: {}", e)
-        })?;
-    clear_ledger_readback_circuit(call_site);
-
-    if unresolved.is_empty() {
-        return Ok(());
-    }
-
-    let effect_ids: Vec<String> = unresolved.iter().map(|e| e.id.to_string()).collect();
-    let reason = classify_unresolved_reason(&unresolved);
-
-    let envelope = RequiresEffectReconciliationEnvelope::new(
+    check_unresolved_effects_preflight(
+        "retry_preflight_within_tx",
         run_id,
-        stage_execution_id,
+        Some(stage_execution_id),
         agent_execution_id,
-        effect_ids,
-        reason,
-    );
-
-    warn!(
-        run_id = %run_id,
-        stage_execution_id = %stage_execution_id,
-        "requires_effect_reconciliation_denied: unresolved effects block retry/cancel/recovery"
-    );
-
-    Err(anyhow!(
-        "requires_effect_reconciliation: {}",
-        serde_json::to_string(&envelope).unwrap_or_default()
-    ))
+        None,
+        async { list_unresolved_for_stage_tx(tx, &stage_execution_id.to_string()).await },
+    )
+    .await
 }
 
-fn classify_unresolved_reason(effects: &[SideEffect]) -> ReconciliationBlockReason {
-    if effects
-        .iter()
-        .any(|e| e.status == SideEffectStatus::Conflict)
-    {
-        return ReconciliationBlockReason::Conflict;
+fn classify_unresolved_effect_meta(
+    effects: &[SideEffect],
+) -> (ReconciliationBlockReason, &'static str) {
+    const TABLE: &[(SideEffectStatus, ReconciliationBlockReason, &str)] = &[
+        (
+            SideEffectStatus::Conflict,
+            ReconciliationBlockReason::Conflict,
+            "conflict",
+        ),
+        (
+            SideEffectStatus::Unrecoverable,
+            ReconciliationBlockReason::Unrecoverable,
+            "unrecoverable",
+        ),
+        (
+            SideEffectStatus::NeedsReconciliation,
+            ReconciliationBlockReason::NeedsReconciliation,
+            "needs_reconciliation",
+        ),
+        (
+            SideEffectStatus::ExternallyObserved,
+            ReconciliationBlockReason::ExternallyObservedPending,
+            "externally_observed",
+        ),
+        (
+            SideEffectStatus::Executing,
+            ReconciliationBlockReason::UnresolvedExecuting,
+            "executing",
+        ),
+    ];
+    for (status, reason, label) in TABLE {
+        if effects.iter().any(|e| e.status == *status) {
+            return (reason.clone(), label);
+        }
     }
-    if effects
-        .iter()
-        .any(|e| e.status == SideEffectStatus::Unrecoverable)
-    {
-        return ReconciliationBlockReason::Unrecoverable;
-    }
-    if effects
-        .iter()
-        .any(|e| e.status == SideEffectStatus::NeedsReconciliation)
-    {
-        return ReconciliationBlockReason::NeedsReconciliation;
-    }
-    if effects
-        .iter()
-        .any(|e| e.status == SideEffectStatus::ExternallyObserved)
-    {
-        return ReconciliationBlockReason::ExternallyObservedPending;
-    }
-    if effects
-        .iter()
-        .any(|e| e.status == SideEffectStatus::Executing)
-    {
-        return ReconciliationBlockReason::UnresolvedExecuting;
-    }
-    ReconciliationBlockReason::UnresolvedPrepared
-}
-
-fn p082_unresolved_effect_status_label(effects: &[SideEffect]) -> &'static str {
-    if effects
-        .iter()
-        .any(|e| e.status == SideEffectStatus::Conflict)
-    {
-        return "conflict";
-    }
-    if effects
-        .iter()
-        .any(|e| e.status == SideEffectStatus::Unrecoverable)
-    {
-        return "unrecoverable";
-    }
-    if effects
-        .iter()
-        .any(|e| e.status == SideEffectStatus::NeedsReconciliation)
-    {
-        return "needs_reconciliation";
-    }
-    if effects
-        .iter()
-        .any(|e| e.status == SideEffectStatus::ExternallyObserved)
-    {
-        return "externally_observed";
-    }
-    if effects
-        .iter()
-        .any(|e| e.status == SideEffectStatus::Executing)
-    {
-        return "executing";
-    }
-    "prepared"
+    (ReconciliationBlockReason::UnresolvedPrepared, "prepared")
 }
 
 #[cfg(test)]
@@ -1181,216 +1010,158 @@ mod tests {
     use db::pool::create_pool;
     use domain::ids::{RunId, StageExecutionId};
 
-    async fn test_pool() -> SqlitePool {
-        create_pool("sqlite::memory:").await.expect("pool failed")
+    async fn test_coord() -> (SqlitePool, DurableEffectCoordinator) {
+        let pool = create_pool("sqlite::memory:").await.expect("pool failed");
+        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
+        (pool, coord)
+    }
+
+    fn test_intent(
+        run_id: RunId,
+        stage_execution_id: StageExecutionId,
+        effect_kind: EffectKind,
+        target_key: &str,
+        idempotency_key: String,
+        fingerprint: &str,
+        deadline_at: Option<DateTime<Utc>>,
+    ) -> PrepareEffectIntent {
+        PrepareEffectIntent {
+            run_id,
+            stage_execution_id,
+            agent_execution_id: None,
+            effect_kind,
+            target_key: target_key.into(),
+            idempotency_key,
+            idempotency_key_version: 1,
+            request_fingerprint: fingerprint.into(),
+            request_fingerprint_version: 1,
+            expected_evidence_json: None,
+            evidence_root: None,
+            deadline_at,
+        }
     }
 
     #[tokio::test]
     async fn proposal_078_prepare_effect_blocked_when_flag_off() {
         // The enabled flag was removed — the feature is always-on. This test now
-        // verifies that duplicate idempotency_key use is blocked (the primary guard),
-        // which is the structural invariant that the flag formerly protected.
-        let pool = test_pool().await;
-        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
-        let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
-        let key = "p078:v1:dup-test".to_string();
-        let intent = PrepareEffectIntent {
-            run_id,
-            stage_execution_id: stage_id,
-            agent_execution_id: None,
-            effect_kind: EffectKind::GitPush,
-            target_key: "refs/heads/main".into(),
-            idempotency_key: key.clone(),
-            idempotency_key_version: 1,
-            request_fingerprint: "fp-abc".into(),
-            request_fingerprint_version: 1,
-            expected_evidence_json: None,
-            evidence_root: None,
-            deadline_at: None,
-        };
+        // verifies that duplicate idempotency_key use is blocked (the primary guard).
+        let (_pool, coord) = test_coord().await;
+        let intent = test_intent(
+            RunId::new(),
+            StageExecutionId::new(),
+            EffectKind::GitPush,
+            "refs/heads/main",
+            "p078:v1:dup-test".into(),
+            "fp-abc",
+            None,
+        );
         coord.prepare_effect(intent.clone()).await.unwrap();
-        // Second call with the same key must be rejected.
-        let result = coord.prepare_effect(intent).await;
         assert!(
-            result.is_err(),
+            coord.prepare_effect(intent).await.is_err(),
             "should fail when idempotency_key is already active"
         );
     }
 
     #[tokio::test]
     async fn proposal_078_prepare_effect_succeeds_when_flag_on() {
-        let pool = test_pool().await;
-        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
-        let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
-        let intent = PrepareEffectIntent {
-            run_id,
-            stage_execution_id: stage_id,
-            agent_execution_id: None,
-            effect_kind: EffectKind::GitCommit,
-            target_key: "target-main".into(),
-            idempotency_key: uuid::Uuid::new_v4().to_string(),
-            idempotency_key_version: 1,
-            request_fingerprint: "fp-123".into(),
-            request_fingerprint_version: 1,
-            expected_evidence_json: None,
-            evidence_root: None,
-            deadline_at: None,
-        };
+        let (pool, coord) = test_coord().await;
+        let intent = test_intent(
+            RunId::new(),
+            StageExecutionId::new(),
+            EffectKind::GitCommit,
+            "target-main",
+            uuid::Uuid::new_v4().to_string(),
+            "fp-123",
+            None,
+        );
         let effect_id = coord.prepare_effect(intent).await.unwrap();
-        let loaded = side_effects::find_by_id(&pool, &effect_id).await.unwrap();
-        assert!(loaded.is_some());
-        assert_eq!(loaded.unwrap().status, SideEffectStatus::Prepared);
+        let loaded = side_effects::find_by_id(&pool, &effect_id).await.unwrap().unwrap();
+        assert_eq!(loaded.status, SideEffectStatus::Prepared);
     }
 
     #[tokio::test]
     async fn proposal_078_retry_preflight_blocks_when_unresolved_exist() {
-        let pool = test_pool().await;
-        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
-        let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
-
-        // Prepare an effect so preflight has something to find
-        let intent = PrepareEffectIntent {
-            run_id,
-            stage_execution_id: stage_id,
-            agent_execution_id: None,
-            effect_kind: EffectKind::GitPush,
-            target_key: "refs/heads/main".into(),
-            idempotency_key: uuid::Uuid::new_v4().to_string(),
-            idempotency_key_version: 1,
-            request_fingerprint: "fp-xyz".into(),
-            request_fingerprint_version: 1,
-            expected_evidence_json: None,
-            evidence_root: None,
-            deadline_at: None,
-        };
-        coord.prepare_effect(intent).await.unwrap();
-
-        let preflight_result = coord.retry_preflight(&run_id, &stage_id, None).await;
-        assert!(
-            preflight_result.is_err(),
-            "preflight must fail when unresolved effects exist"
-        );
-        let err = preflight_result.unwrap_err().to_string();
-        assert!(
-            err.contains("requires_effect_reconciliation"),
-            "error must reference requires_effect_reconciliation"
-        );
+        let (_pool, coord) = test_coord().await;
+        let (run_id, stage_id) = (RunId::new(), StageExecutionId::new());
+        coord
+            .prepare_effect(test_intent(
+                run_id,
+                stage_id,
+                EffectKind::GitPush,
+                "refs/heads/main",
+                uuid::Uuid::new_v4().to_string(),
+                "fp-xyz",
+                None,
+            ))
+            .await
+            .unwrap();
+        let err = coord
+            .retry_preflight(&run_id, &stage_id, None)
+            .await
+            .expect_err("preflight must fail when unresolved effects exist")
+            .to_string();
+        assert!(err.contains("requires_effect_reconciliation"), "error must reference requires_effect_reconciliation");
     }
 
     #[tokio::test]
     async fn proposal_078_executor_start_cas_is_exclusive() {
-        let pool = test_pool().await;
-        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
-        let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
-
-        let intent = PrepareEffectIntent {
-            run_id,
-            stage_execution_id: stage_id,
-            agent_execution_id: None,
-            effect_kind: EffectKind::GitCommit,
-            target_key: "cas-target".into(),
-            idempotency_key: uuid::Uuid::new_v4().to_string(),
-            idempotency_key_version: 1,
-            request_fingerprint: "fp-cas".into(),
-            request_fingerprint_version: 1,
-            expected_evidence_json: None,
-            evidence_root: None,
-            deadline_at: None,
-        };
-        let effect_id = coord.prepare_effect(intent).await.unwrap();
-
-        // First start should succeed
-        let won1 = coord
-            .executor_start(&effect_id, &EffectKind::GitCommit)
+        let (pool, coord) = test_coord().await;
+        let effect_id = coord
+            .prepare_effect(test_intent(
+                RunId::new(),
+                StageExecutionId::new(),
+                EffectKind::GitCommit,
+                "cas-target",
+                uuid::Uuid::new_v4().to_string(),
+                "fp-cas",
+                None,
+            ))
             .await
             .unwrap();
-        assert!(won1, "first CAS must win");
-        let loaded = side_effects::find_by_id(&pool, &effect_id)
-            .await
-            .unwrap()
-            .expect("effect must exist after start");
-        assert!(
-            loaded.deadline_at.is_some(),
-            "executor_start must stamp a deadline for watchdog recovery"
-        );
-
-        // Second start for the same effect must fail (already executing)
-        let won2 = coord
-            .executor_start(&effect_id, &EffectKind::GitCommit)
-            .await
-            .unwrap();
-        assert!(!won2, "second CAS must lose — effect already executing");
+        assert!(coord.executor_start(&effect_id, &EffectKind::GitCommit).await.unwrap(), "first CAS must win");
+        let loaded = side_effects::find_by_id(&pool, &effect_id).await.unwrap().expect("effect must exist after start");
+        assert!(loaded.deadline_at.is_some(), "executor_start must stamp a deadline for watchdog recovery");
+        assert!(!coord.executor_start(&effect_id, &EffectKind::GitCommit).await.unwrap(), "second CAS must lose — effect already executing");
     }
 
     #[tokio::test]
     async fn proposal_078_renew_lease_updates_settlement_observation() {
-        let pool = test_pool().await;
-        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
-        let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
-        let intent = PrepareEffectIntent {
-            run_id,
-            stage_execution_id: stage_id,
-            agent_execution_id: None,
-            effect_kind: EffectKind::GitPush,
-            target_key: "renew-target".into(),
-            idempotency_key: uuid::Uuid::new_v4().to_string(),
-            idempotency_key_version: 1,
-            request_fingerprint: "fp-renew".into(),
-            request_fingerprint_version: 1,
-            expected_evidence_json: None,
-            evidence_root: None,
-            deadline_at: None,
-        };
-        let mut lease = coord.prepare_and_lease(intent).await.unwrap();
-        let original_renewed_at = lease.lease_renewed_at;
-
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        coord
-            .renew_lease(&mut lease, &EffectKind::GitPush)
+        let (pool, coord) = test_coord().await;
+        let mut lease = coord
+            .prepare_and_lease(test_intent(
+                RunId::new(),
+                StageExecutionId::new(),
+                EffectKind::GitPush,
+                "renew-target",
+                uuid::Uuid::new_v4().to_string(),
+                "fp-renew",
+                None,
+            ))
             .await
             .unwrap();
-
-        assert!(
-            lease.lease_renewed_at >= original_renewed_at,
-            "lease renewal must refresh the executor observation used by settlement CAS"
-        );
-        let loaded = side_effects::find_by_id(&pool, &lease.effect_id)
-            .await
-            .unwrap()
-            .expect("effect must remain durable");
-        assert_eq!(
-            loaded.lease_renewed_at,
-            Some(lease.lease_renewed_at),
-            "durable row must preserve the renewed timestamp"
-        );
+        let original_renewed_at = lease.lease_renewed_at;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        coord.renew_lease(&mut lease, &EffectKind::GitPush).await.unwrap();
+        assert!(lease.lease_renewed_at >= original_renewed_at, "lease renewal must refresh the executor observation used by settlement CAS");
+        let loaded = side_effects::find_by_id(&pool, &lease.effect_id).await.unwrap().expect("effect must remain durable");
+        assert_eq!(loaded.lease_renewed_at, Some(lease.lease_renewed_at), "durable row must preserve the renewed timestamp");
     }
 
     #[tokio::test]
     async fn proposal_078_watchdog_transitions_expired_executing_effects_on_startup() {
-        let pool = test_pool().await;
-        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
-        let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
-        let intent = PrepareEffectIntent {
-            run_id,
-            stage_execution_id: stage_id,
-            agent_execution_id: None,
-            effect_kind: EffectKind::BuildArchive,
-            target_key: "archive-target".into(),
-            idempotency_key: uuid::Uuid::new_v4().to_string(),
-            idempotency_key_version: 1,
-            request_fingerprint: "fp-archive".into(),
-            request_fingerprint_version: 1,
-            expected_evidence_json: None,
-            evidence_root: None,
-            deadline_at: None,
-        };
-        let lease = coord.prepare_and_lease(intent).await.unwrap();
+        let (pool, coord) = test_coord().await;
+        let lease = coord
+            .prepare_and_lease(test_intent(
+                RunId::new(),
+                StageExecutionId::new(),
+                EffectKind::BuildArchive,
+                "archive-target",
+                uuid::Uuid::new_v4().to_string(),
+                "fp-archive",
+                None,
+            ))
+            .await
+            .unwrap();
         let expired = Utc::now() - Duration::seconds(120);
         sqlite_fixture::execute!(
             &pool,
@@ -1400,61 +1171,23 @@ mod tests {
             expired.to_rfc3339(),
             lease.effect_id.as_ref(),
         );
-
-        let transitioned = coord.watchdog_pass().await.unwrap();
-
-        assert_eq!(transitioned, 1);
-        let loaded = side_effects::find_by_id(&pool, &lease.effect_id)
-            .await
-            .unwrap()
-            .expect("effect must remain durable");
+        assert_eq!(coord.watchdog_pass().await.unwrap(), 1);
+        let loaded = side_effects::find_by_id(&pool, &lease.effect_id).await.unwrap().expect("effect must remain durable");
         assert_eq!(loaded.status, SideEffectStatus::NeedsReconciliation);
-        assert_eq!(
-            loaded.last_error_kind.as_deref(),
-            Some("lease_or_deadline_expired")
-        );
+        assert_eq!(loaded.last_error_kind.as_deref(), Some("lease_or_deadline_expired"));
     }
 
     #[tokio::test]
     async fn proposal_078_watchdog_recovers_prepared_and_external_write_crash_windows() {
-        let pool = test_pool().await;
-        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
+        let (pool, coord) = test_coord().await;
         let run_id = RunId::new();
-        let prepared_stage = StageExecutionId::new();
-        let external_stage = StageExecutionId::new();
-
+        let past = Some(Utc::now() - Duration::seconds(60));
         let prepared = coord
-            .prepare_effect(PrepareEffectIntent {
-                run_id,
-                stage_execution_id: prepared_stage,
-                agent_execution_id: None,
-                effect_kind: EffectKind::GitCommit,
-                target_key: "prepared-target".into(),
-                idempotency_key: uuid::Uuid::new_v4().to_string(),
-                idempotency_key_version: 1,
-                request_fingerprint: "fp-prepared".into(),
-                request_fingerprint_version: 1,
-                expected_evidence_json: None,
-                evidence_root: None,
-                deadline_at: Some(Utc::now() - Duration::seconds(60)),
-            })
+            .prepare_effect(test_intent(run_id, StageExecutionId::new(), EffectKind::GitCommit, "prepared-target", uuid::Uuid::new_v4().to_string(), "fp-prepared", past))
             .await
             .unwrap();
         let external = coord
-            .prepare_effect(PrepareEffectIntent {
-                run_id,
-                stage_execution_id: external_stage,
-                agent_execution_id: None,
-                effect_kind: EffectKind::GitPush,
-                target_key: "external-target".into(),
-                idempotency_key: uuid::Uuid::new_v4().to_string(),
-                idempotency_key_version: 1,
-                request_fingerprint: "fp-external".into(),
-                request_fingerprint_version: 1,
-                expected_evidence_json: None,
-                evidence_root: None,
-                deadline_at: Some(Utc::now() - Duration::seconds(60)),
-            })
+            .prepare_effect(test_intent(run_id, StageExecutionId::new(), EffectKind::GitPush, "external-target", uuid::Uuid::new_v4().to_string(), "fp-external", past))
             .await
             .unwrap();
         sqlx::query("UPDATE side_effects SET status = 'externally_observed' WHERE id = ?1")
@@ -1463,50 +1196,28 @@ mod tests {
             .await
             .unwrap();
 
-        let transitioned = coord.watchdog_pass().await.unwrap();
-
-        assert_eq!(transitioned, 2);
-        let prepared = side_effects::find_by_id(&pool, &prepared)
-            .await
-            .unwrap()
-            .unwrap();
-        let external = side_effects::find_by_id(&pool, &external)
-            .await
-            .unwrap()
-            .unwrap();
+        assert_eq!(coord.watchdog_pass().await.unwrap(), 2);
+        let prepared = side_effects::find_by_id(&pool, &prepared).await.unwrap().unwrap();
+        let external = side_effects::find_by_id(&pool, &external).await.unwrap().unwrap();
         assert_eq!(prepared.status, SideEffectStatus::NeedsReconciliation);
-        assert_eq!(
-            prepared.last_error_kind.as_deref(),
-            Some("prepared_deadline_expired")
-        );
+        assert_eq!(prepared.last_error_kind.as_deref(), Some("prepared_deadline_expired"));
         assert_eq!(external.status, SideEffectStatus::NeedsReconciliation);
-        assert_eq!(
-            external.last_error_kind.as_deref(),
-            Some("external_write_unsettled_deadline_expired")
-        );
+        assert_eq!(external.last_error_kind.as_deref(), Some("external_write_unsettled_deadline_expired"));
     }
 
     #[tokio::test]
     async fn proposal_078_watchdog_fails_closed_when_settled_evidence_manifest_is_missing() {
-        let pool = test_pool().await;
-        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
-        let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
+        let (pool, coord) = test_coord().await;
         let effect = coord
-            .prepare_effect(PrepareEffectIntent {
-                run_id,
-                stage_execution_id: stage_id,
-                agent_execution_id: None,
-                effect_kind: EffectKind::ConnectUpload,
-                target_key: "settled-missing-evidence-target".into(),
-                idempotency_key: uuid::Uuid::new_v4().to_string(),
-                idempotency_key_version: 1,
-                request_fingerprint: "fp-settled-missing".into(),
-                request_fingerprint_version: 1,
-                expected_evidence_json: None,
-                evidence_root: None,
-                deadline_at: Some(Utc::now() + Duration::seconds(60)),
-            })
+            .prepare_effect(test_intent(
+                RunId::new(),
+                StageExecutionId::new(),
+                EffectKind::ConnectUpload,
+                "settled-missing-evidence-target",
+                uuid::Uuid::new_v4().to_string(),
+                "fp-settled-missing",
+                Some(Utc::now() + Duration::seconds(60)),
+            ))
             .await
             .unwrap();
         let observed = serde_json::json!({
@@ -1524,19 +1235,10 @@ mod tests {
             observed,
             effect.as_ref(),
         );
-
-        let transitioned = coord.watchdog_pass().await.unwrap();
-
-        assert_eq!(transitioned, 1);
-        let loaded = side_effects::find_by_id(&pool, &effect)
-            .await
-            .unwrap()
-            .unwrap();
+        assert_eq!(coord.watchdog_pass().await.unwrap(), 1);
+        let loaded = side_effects::find_by_id(&pool, &effect).await.unwrap().unwrap();
         assert_eq!(loaded.status, SideEffectStatus::NeedsReconciliation);
-        assert_eq!(
-            loaded.last_error_kind.as_deref(),
-            Some("evidence_integrity_failed")
-        );
+        assert_eq!(loaded.last_error_kind.as_deref(), Some("evidence_integrity_failed"));
     }
 
     #[tokio::test]
@@ -1545,7 +1247,7 @@ mod tests {
         let operation = format!("p078_circuit_test_{}", uuid::Uuid::new_v4());
         let call_site = format!("run_unresolved_effects_preflight:{operation}");
         let run_id = RunId::new();
-        let pool = test_pool().await;
+        let (pool, _) = test_coord().await;
         pool.close().await;
 
         for _ in 0..P078_LEDGER_READBACK_CIRCUIT_THRESHOLD {
@@ -1560,14 +1262,10 @@ mod tests {
             .await
             .expect_err("open circuit must fail closed before ledger read")
             .to_string();
-        assert!(err.contains("circuit_open"));
-        assert!(err.contains("retry_forbidden=true"));
+        assert!(err.contains("circuit_open") && err.contains("retry_forbidden=true"));
 
-        force_ledger_readback_circuit_open_until_for_test(
-            &call_site,
-            Utc::now() - Duration::seconds(1),
-        );
-        let recovered_pool = test_pool().await;
+        force_ledger_readback_circuit_open_until_for_test(&call_site, Utc::now() - Duration::seconds(1));
+        let (recovered_pool, _) = test_coord().await;
         run_unresolved_effects_preflight(&recovered_pool, &run_id, &operation)
             .await
             .expect("expired circuit should allow a successful ledger read");
@@ -1575,26 +1273,20 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_078_run_level_preflight_blocks_scheduler_advancement() {
-        let pool = test_pool().await;
-        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
+        let (pool, coord) = test_coord().await;
         let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
-        let intent = PrepareEffectIntent {
-            run_id,
-            stage_execution_id: stage_id,
-            agent_execution_id: None,
-            effect_kind: EffectKind::ConnectUpload,
-            target_key: "upload-target".into(),
-            idempotency_key: uuid::Uuid::new_v4().to_string(),
-            idempotency_key_version: 1,
-            request_fingerprint: "fp-upload".into(),
-            request_fingerprint_version: 1,
-            expected_evidence_json: None,
-            evidence_root: None,
-            deadline_at: None,
-        };
-        coord.prepare_effect(intent).await.unwrap();
-
+        coord
+            .prepare_effect(test_intent(
+                run_id,
+                StageExecutionId::new(),
+                EffectKind::ConnectUpload,
+                "upload-target",
+                uuid::Uuid::new_v4().to_string(),
+                "fp-upload",
+                None,
+            ))
+            .await
+            .unwrap();
         let err = run_unresolved_effects_preflight(&pool, &run_id, "advance_run")
             .await
             .expect_err("unresolved side effects must block scheduler advancement")

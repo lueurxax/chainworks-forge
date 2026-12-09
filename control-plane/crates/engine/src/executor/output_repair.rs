@@ -306,33 +306,10 @@ impl RepairSession<'_> {
             } else {
                 p079_transcript_recovery_obj.evidence.result =
                     domain::output_contract_repair::TranscriptRecoveryResult::RejectedInvalid;
-                p079_transcript_recovery_obj.evidence.result_subtype =
-                    transcript_validation.failure_class.as_ref().map(|failure| {
-                        match failure {
-                            domain::validation::ValidationFailureClass::NoOutputProduced => {
-                                "no_output_produced"
-                            }
-                            domain::validation::ValidationFailureClass::EmptyOutput => {
-                                "empty_output"
-                            }
-                            domain::validation::ValidationFailureClass::MissingRequiredOutputs => {
-                                "missing_required_outputs"
-                            }
-                            domain::validation::ValidationFailureClass::InvalidRequiredOutputs => {
-                                "invalid_required_outputs"
-                            }
-                            domain::validation::ValidationFailureClass::ProviderModeMismatch => {
-                                "provider_mode_mismatch"
-                            }
-                            domain::validation::ValidationFailureClass::OutputContractMismatch => {
-                                "output_contract_mismatch"
-                            }
-                            domain::validation::ValidationFailureClass::PersistenceFailure => {
-                                "persistence_failure"
-                            }
-                        }
-                        .to_string()
-                    });
+                p079_transcript_recovery_obj.evidence.result_subtype = transcript_validation
+                    .failure_class
+                    .as_ref()
+                    .map(|f| failure_class_slug(f).to_string());
                 p079_transcript_recovery_obj.evidence.recovery_source =
                     Some(domain::output_contract_repair::RecoverySource::Transcript);
             }
@@ -622,19 +599,13 @@ impl RepairSession<'_> {
         caller_principal_id: Option<&str>,
     ) -> Option<CommittedRepair> {
         let initial_failure_class = match failure_class {
-            Some(domain::validation::ValidationFailureClass::NoOutputProduced) => {
-                "no_output_produced"
-            }
-            Some(domain::validation::ValidationFailureClass::EmptyOutput) => "empty_output",
-            Some(domain::validation::ValidationFailureClass::MissingRequiredOutputs) => {
-                "missing_required_outputs"
-            }
-            Some(domain::validation::ValidationFailureClass::InvalidRequiredOutputs) => {
-                "invalid_required_outputs"
-            }
-            Some(domain::validation::ValidationFailureClass::ProviderModeMismatch) => {
-                "provider_mode_mismatch"
-            }
+            Some(
+                f @ (domain::validation::ValidationFailureClass::NoOutputProduced
+                | domain::validation::ValidationFailureClass::EmptyOutput
+                | domain::validation::ValidationFailureClass::MissingRequiredOutputs
+                | domain::validation::ValidationFailureClass::InvalidRequiredOutputs
+                | domain::validation::ValidationFailureClass::ProviderModeMismatch),
+            ) => failure_class_slug(f),
             _ => "output_contract_mismatch",
         };
         let (provider_family, advisory_only) = p079_repair_permission_posture(provider);
@@ -868,6 +839,19 @@ impl RepairOutcome {
                 "P079: post-CAS terminal settle failed; evidence may be stale"
             );
         }
+    }
+}
+
+fn failure_class_slug(failure: &domain::validation::ValidationFailureClass) -> &'static str {
+    use domain::validation::ValidationFailureClass::*;
+    match failure {
+        NoOutputProduced => "no_output_produced",
+        EmptyOutput => "empty_output",
+        MissingRequiredOutputs => "missing_required_outputs",
+        InvalidRequiredOutputs => "invalid_required_outputs",
+        ProviderModeMismatch => "provider_mode_mismatch",
+        OutputContractMismatch => "output_contract_mismatch",
+        PersistenceFailure => "persistence_failure",
     }
 }
 

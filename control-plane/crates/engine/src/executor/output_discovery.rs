@@ -82,14 +82,81 @@ pub(super) fn trusted_output_root(
 /// intermediate directory such as `Documents`. Once the root descriptor is
 /// acquired, every descendant component is still opened with `O_NOFOLLOW`.
 #[cfg(unix)]
+fn step_dirfd_component_unix(
+    current_owned: std::os::unix::io::OwnedFd,
+    component: &std::ffi::CString,
+    nofollow_flag: libc::c_int,
+    path: &str,
+) -> Result<std::os::unix::io::OwnedFd> {
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    let cur_fd = current_owned.as_raw_fd();
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | nofollow_flag | libc::O_CLOEXEC;
+    let next_fd = unsafe { libc::openat(cur_fd, component.as_ptr(), flags) };
+    if next_fd >= 0 {
+        return Ok(unsafe { OwnedFd::from_raw_fd(next_fd) });
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() != Some(libc::ENOENT) {
+        anyhow::bail!("sec-001: openat refused component {component:?} in path={path}; error={error}");
+    }
+    let created = unsafe { libc::mkdirat(cur_fd, component.as_ptr(), 0o700) };
+    if created < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST) {
+        anyhow::bail!(
+            "sec-001: mkdirat failed for component {component:?}; path={path}, error={}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let retry_fd = unsafe { libc::openat(cur_fd, component.as_ptr(), flags) };
+    if retry_fd < 0 {
+        anyhow::bail!(
+            "sec-001: openat retry failed for component {component:?}; path={path}, error={}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(retry_fd) })
+}
+
+#[cfg(unix)]
+fn write_final_file_dirfd_unix(
+    parent_fd: &std::os::unix::io::OwnedFd,
+    file_name: &std::ffi::CString,
+    content: &[u8],
+    path: &str,
+) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let file_fd = unsafe {
+        libc::openat(
+            parent_fd.as_raw_fd(),
+            file_name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600u32,
+        )
+    };
+    if file_fd < 0 {
+        anyhow::bail!(
+            "sec-001: openat O_NOFOLLOW failed opening output file; path={path}, error={}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let mut file = unsafe { std::fs::File::from_raw_fd(file_fd) };
+    file.write_all(content)
+        .map_err(|e| anyhow::anyhow!("sec-001: write failed; path={path}, error={e}"))
+}
+
+#[cfg(unix)]
+fn cstring_normal_component(name: &std::ffi::OsStr, path: &str) -> Result<std::ffi::CString> {
+    std::ffi::CString::new(name.as_encoded_bytes())
+        .map_err(|_| anyhow::anyhow!("sec-001: path component contains embedded null byte; path={path}"))
+}
+
+#[cfg(unix)]
 fn write_discovered_output_under_trusted_root_dirfd_unix(
     path: &str,
     content: &[u8],
     trusted_output_root: &Path,
 ) -> Result<()> {
-    use std::ffi::CString;
-    use std::io::Write as _;
-    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::io::{FromRawFd, OwnedFd};
 
     let target = Path::new(path);
     let relative = target.strip_prefix(trusted_output_root).with_context(|| {
@@ -100,50 +167,18 @@ fn write_discovered_output_under_trusted_root_dirfd_unix(
         )
     })?;
     let mut components = relative.components();
-    let file_name = components.next_back().ok_or_else(|| {
-        anyhow::anyhow!(
-            "sec-001: output path must name a file below trusted artifact root; path={}",
-            target.display()
-        )
-    })?;
-    let file_name = match file_name {
-        std::path::Component::Normal(name) => {
-            CString::new(name.as_encoded_bytes()).map_err(|_| {
-                anyhow::anyhow!(
-                    "sec-001: filename contains an embedded null byte; path={}",
-                    target.display()
-                )
-            })?
-        }
-        _ => anyhow::bail!(
-            "sec-001: output path must not end with a special component; path={}",
-            target.display()
-        ),
+    let file_name = match components.next_back() {
+        Some(std::path::Component::Normal(name)) => cstring_normal_component(name, path)?,
+        _ => anyhow::bail!("sec-001: output path must name a normal file below trusted root; path={path}"),
     };
     let parent_components = components
-        .map(|component| match component {
-            std::path::Component::Normal(name) => {
-                CString::new(name.as_encoded_bytes()).map_err(|_| {
-                    anyhow::anyhow!(
-                        "sec-001: output path contains an embedded null byte; path={}",
-                        target.display()
-                    )
-                })
-            }
-            _ => Err(anyhow::anyhow!(
-                "sec-001: output path must remain below trusted artifact root; path={}",
-                target.display()
-            )),
+        .map(|c| match c {
+            std::path::Component::Normal(name) => cstring_normal_component(name, path),
+            _ => anyhow::bail!("sec-001: output path must remain below trusted artifact root; path={path}"),
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let root_cstr =
-        CString::new(trusted_output_root.as_os_str().as_encoded_bytes()).map_err(|_| {
-            anyhow::anyhow!(
-                "sec-001: trusted artifact root contains an embedded null byte; root={}",
-                trusted_output_root.display()
-            )
-        })?;
+    let root_cstr = cstring_normal_component(trusted_output_root.as_os_str(), path)?;
     let root_fd = unsafe {
         libc::open(
             root_cstr.as_ptr(),
@@ -157,239 +192,43 @@ fn write_discovered_output_under_trusted_root_dirfd_unix(
             std::io::Error::last_os_error()
         );
     }
-    let mut current_owned: OwnedFd = unsafe { OwnedFd::from_raw_fd(root_fd) };
-
-    for component in parent_components {
-        let current_fd = current_owned.as_raw_fd();
-        let next_fd = unsafe {
-            libc::openat(
-                current_fd,
-                component.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if next_fd >= 0 {
-            current_owned = unsafe { OwnedFd::from_raw_fd(next_fd) };
-            continue;
-        }
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ENOENT) {
-            anyhow::bail!(
-                "sec-001: trusted-root walk refused component {:?} in path={}; error={error}",
-                component,
-                target.display()
-            );
-        }
-        let created = unsafe { libc::mkdirat(current_fd, component.as_ptr(), 0o700) };
-        if created < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST) {
-            anyhow::bail!(
-                "sec-001: mkdirat failed below trusted artifact root for component {:?}; path={}, error={}",
-                component,
-                target.display(),
-                std::io::Error::last_os_error()
-            );
-        }
-        let retry_fd = unsafe {
-            libc::openat(
-                current_fd,
-                component.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if retry_fd < 0 {
-            anyhow::bail!(
-                "sec-001: openat retry failed below trusted artifact root for component {:?}; path={}, error={}",
-                component,
-                target.display(),
-                std::io::Error::last_os_error()
-            );
-        }
-        current_owned = unsafe { OwnedFd::from_raw_fd(retry_fd) };
+    let mut current_owned = unsafe { OwnedFd::from_raw_fd(root_fd) };
+    for component in &parent_components {
+        current_owned = step_dirfd_component_unix(current_owned, component, libc::O_NOFOLLOW, path)?;
     }
-
-    let file_fd = unsafe {
-        libc::openat(
-            current_owned.as_raw_fd(),
-            file_name.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600u32,
-        )
-    };
-    if file_fd < 0 {
-        anyhow::bail!(
-            "sec-001: trusted-root write refused final file; path={}, error={}",
-            target.display(),
-            std::io::Error::last_os_error()
-        );
-    }
-    let mut file = unsafe { std::fs::File::from_raw_fd(file_fd) };
-    file.write_all(content).map_err(|error| {
-        anyhow::anyhow!(
-            "sec-001: trusted-root write failed; path={}, error={error}",
-            target.display()
-        )
-    })
+    write_final_file_dirfd_unix(&current_owned, &file_name, content, path)
 }
 
-/// SEC-001: Materialize output bytes to an absolute path using a per-component
-/// dirfd walk with depth-aware symlink enforcement.
-///
-/// Algorithm:
-///   1. Open "/" as the root anchor (trusted; cannot be a symlink).
-///   2. For each directory component of the declared parent path:
-///      • Depth 0 only (the first real component, e.g., "tmp", "var", "Users"):
-///        opened WITHOUT O_NOFOLLOW to allow OS-managed symlinks such as macOS
-///        /tmp → /private/tmp and /var → /private/var that are not attacker-controlled.
-///      • Depth ≥ 1: opened WITH O_NOFOLLOW so any attacker-controlled symlink
-///        in the path causes an immediate ELOOP/ENOTDIR failure at open time.
-///        This closes the depth-1 escape window (e.g., /tmp/<symlink>/output.json)
-///        where the second path component was previously also allowed to follow symlinks.
-///      • If ENOENT, create the directory with `mkdirat` (mode 0o700) then
-///        retry openat. EEXIST on mkdirat is benign (concurrent creation).
-///      • Any other error (including ELOOP for a symlink at depth ≥ 2) is fatal.
-///   3. Open the final file component relative to the parent dirfd using
-///      `openat(parent_fd, name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW
-///      | O_CLOEXEC, 0o600)` and write content.
-///
-/// There is no separate pre-check or canonicalization step: O_NOFOLLOW at depth ≥ 2
-/// enforces boundary inline, closing the TOCTOU window that would exist in a
-/// check-then-canonicalize-then-open sequence.
 #[cfg(unix)]
 pub(super) fn write_discovered_output_dirfd_unix(path: &str, content: &[u8]) -> Result<()> {
-    use std::ffi::CString;
-    use std::io::Write as _;
-    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::io::{FromRawFd, OwnedFd};
 
-    let path_obj = std::path::Path::new(path);
-    if !path_obj.is_absolute() {
-        anyhow::bail!("sec-001: output path must be absolute for safe dirfd walk; path={path}");
-    }
-    let file_name_os = path_obj.file_name().ok_or_else(|| {
-        anyhow::anyhow!("sec-001: output path has no filename component; path={path}")
-    })?;
-    let file_name_cstr = CString::new(file_name_os.as_encoded_bytes()).map_err(|_| {
-        anyhow::anyhow!("sec-001: filename contains an embedded null byte; path={path}")
-    })?;
-    let parent = path_obj
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("sec-001: output path has no parent; path={path}"))?;
-
-    // SEC-001: Build component list from the raw declared parent. No pre-check or
-    // canonicalization is performed here; boundary enforcement is provided inline by
-    // O_NOFOLLOW at depth ≥ 2 during the walk below.
-    let dir_components: Vec<CString> = parent
+    let path_obj = Path::new(path);
+    anyhow::ensure!(path_obj.is_absolute(), "sec-001: output path must be absolute for safe dirfd walk; path={path}");
+    let file_name = cstring_normal_component(
+        path_obj.file_name().ok_or_else(|| anyhow::anyhow!("sec-001: output path has no filename component; path={path}"))?,
+        path,
+    )?;
+    let parent = path_obj.parent().ok_or_else(|| anyhow::anyhow!("sec-001: output path has no parent; path={path}"))?;
+    let dir_components: Vec<_> = parent
         .components()
         .filter_map(|c| match c {
-            std::path::Component::Normal(s) => CString::new(s.as_encoded_bytes()).ok(),
+            std::path::Component::Normal(s) => std::ffi::CString::new(s.as_encoded_bytes()).ok(),
             _ => None,
         })
         .collect();
 
-    // Step 1: open the root "/" as the trusted anchor.
-    // SAFETY: "/" is a static null-terminated string; open returns -1 on error.
-    let root_fd = unsafe {
-        libc::open(
-            b"/\0".as_ptr().cast::<libc::c_char>(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
+    let root_fd = unsafe { libc::open(b"/\0".as_ptr().cast::<libc::c_char>(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
     if root_fd < 0 {
-        anyhow::bail!(
-            "sec-001: failed to open root directory; error={}",
-            std::io::Error::last_os_error()
-        );
+        anyhow::bail!("sec-001: failed to open root directory; error={}", std::io::Error::last_os_error());
     }
-    // SAFETY: root_fd is valid (checked above); OwnedFd takes ownership and closes on drop.
-    let mut current_owned: OwnedFd = unsafe { OwnedFd::from_raw_fd(root_fd) };
-
-    // Step 2: walk each directory component with depth-aware O_NOFOLLOW.
-    // Depth 0 only allows platform-managed symlinks (macOS /tmp → /private/tmp,
-    // /var → /private/var). Depth ≥ 1 enforces O_NOFOLLOW to block attacker-controlled
-    // symlinks at open time (ELOOP/ENOTDIR), closing the depth-1 escape window where
-    // a path like /tmp/<symlink>/output.json could previously escape the run root.
+    let mut current_owned = unsafe { OwnedFd::from_raw_fd(root_fd) };
+    // Depth 0 allows OS-managed /tmp -> /private/tmp; depth >= 1 enforces O_NOFOLLOW.
     for (depth, component_cstr) in dir_components.iter().enumerate() {
-        let cur_fd = current_owned.as_raw_fd();
-        let nofollow_flag = if depth < 1 { 0 } else { libc::O_NOFOLLOW };
-        // SAFETY: cur_fd is open; component_cstr is a valid null-terminated C string.
-        let new_fd = unsafe {
-            libc::openat(
-                cur_fd,
-                component_cstr.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | nofollow_flag | libc::O_CLOEXEC,
-            )
-        };
-        if new_fd >= 0 {
-            // SAFETY: new_fd is valid.
-            current_owned = unsafe { OwnedFd::from_raw_fd(new_fd) };
-            continue;
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::ENOENT) {
-            // Directory does not yet exist — create it relative to the current anchor.
-            // SAFETY: cur_fd open; component_cstr valid.
-            let ret = unsafe { libc::mkdirat(cur_fd, component_cstr.as_ptr(), 0o700) };
-            if ret < 0 {
-                let mkdir_err = std::io::Error::last_os_error();
-                // EEXIST is benign: a concurrent task created the directory first.
-                if mkdir_err.raw_os_error() != Some(libc::EEXIST) {
-                    anyhow::bail!(
-                        "sec-001: mkdirat failed for component {:?} in path={path}; \
-                         error={mkdir_err}",
-                        component_cstr
-                    );
-                }
-            }
-            // Retry openat now that the directory is guaranteed to exist.
-            // SAFETY: cur_fd open; component_cstr valid.
-            let retry_fd = unsafe {
-                libc::openat(
-                    cur_fd,
-                    component_cstr.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | nofollow_flag | libc::O_CLOEXEC,
-                )
-            };
-            if retry_fd < 0 {
-                anyhow::bail!(
-                    "sec-001: openat retry after mkdirat failed for component {:?} \
-                     in path={path}; error={}",
-                    component_cstr,
-                    std::io::Error::last_os_error()
-                );
-            }
-            // SAFETY: retry_fd is valid.
-            current_owned = unsafe { OwnedFd::from_raw_fd(retry_fd) };
-        } else {
-            // ELOOP (symlink at depth ≥ 2), ENOTDIR, permission, or other error — reject.
-            anyhow::bail!(
-                "sec-001: openat refused component {:?} in path={path}; \
-                 error={err} (O_NOFOLLOW blocked possible symlink escape)",
-                component_cstr
-            );
-        }
+        let nofollow = if depth < 1 { 0 } else { libc::O_NOFOLLOW };
+        current_owned = step_dirfd_component_unix(current_owned, component_cstr, nofollow, path)?;
     }
-
-    // Step 3: open the final file relative to the parent dirfd.
-    // O_NOFOLLOW | O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC with mode 0o600.
-    // SAFETY: current_owned is open and is the parent directory; file_name_cstr valid.
-    let file_fd = unsafe {
-        libc::openat(
-            current_owned.as_raw_fd(),
-            file_name_cstr.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600u32,
-        )
-    };
-    if file_fd < 0 {
-        anyhow::bail!(
-            "sec-001: openat O_NOFOLLOW failed opening output file (possible \
-             symlink at final component); path={path}, error={}",
-            std::io::Error::last_os_error()
-        );
-    }
-    // SAFETY: file_fd is valid; File takes ownership and closes the fd on drop.
-    let mut file = unsafe { std::fs::File::from_raw_fd(file_fd) };
-    file.write_all(content)
-        .map_err(|e| anyhow::anyhow!("sec-001: write failed; path={path}, error={e}"))
+    write_final_file_dirfd_unix(&current_owned, &file_name, content, path)
 }
 
 pub(super) fn path_looks_like_directory_target(path: &str) -> bool {
@@ -1451,15 +1290,15 @@ fn normalize_sha256_digest(value: &str) -> String {
     }
 }
 
-fn read_declared_reuse_policy_output(
+fn find_unchanged_pre_prompt_file<'a>(
     spec: &ExpectedOutputSpec,
-    pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],
+    pre_prompt_expected_outputs: &'a [PrePromptExpectedOutputMetadata],
     filesystem: &dyn DiscoveryFilesystem,
-) -> Option<OutputDiscoveryCandidate> {
-    let metadata = pre_prompt_expected_outputs.iter().find(|metadata| {
-        metadata.output_name == spec.output_name
-            && metadata.target_path == spec.target_path
-            && metadata.baseline_status == ExpectedPathBaselineStatus::RegularContentCaptured
+) -> Option<(&'a PrePromptExpectedOutputMetadata, Vec<u8>, String)> {
+    let metadata = pre_prompt_expected_outputs.iter().find(|m| {
+        m.output_name == spec.output_name
+            && m.target_path == spec.target_path
+            && m.baseline_status == ExpectedPathBaselineStatus::RegularContentCaptured
     })?;
     let pre_prompt_digest = metadata.content_digest.as_deref()?;
     if exact_path_rejection_for_spec(spec, Some(&spec.target_path), filesystem).is_some() {
@@ -1471,9 +1310,17 @@ fn read_declared_reuse_policy_output(
         spec.max_bytes,
         &recorder,
     )?;
-    if sha256_digest(&bytes) != pre_prompt_digest {
-        return None;
-    }
+    let current_digest = sha256_digest(&bytes);
+    (current_digest == pre_prompt_digest).then_some((metadata, bytes, current_digest))
+}
+
+fn read_declared_reuse_policy_output(
+    spec: &ExpectedOutputSpec,
+    pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],
+    filesystem: &dyn DiscoveryFilesystem,
+) -> Option<OutputDiscoveryCandidate> {
+    let (metadata, bytes, _) =
+        find_unchanged_pre_prompt_file(spec, pre_prompt_expected_outputs, filesystem)?;
     Some(OutputDiscoveryCandidate {
         reason: OutputDiscoveryReason::DeclaredReusePolicy,
         provenance: OutputDiscoveryProvenance::DeclaredReusePolicy,
@@ -1556,19 +1403,27 @@ fn read_changed_directory_output(
     })
 }
 
-fn missing_output_decision(spec: &ExpectedOutputSpec) -> OutputDiscoveryDecision {
+fn base_output_decision(
+    spec: &ExpectedOutputSpec,
+    status: OutputDiscoveryStatus,
+    reason: OutputDiscoveryReason,
+    provenance: Option<OutputDiscoveryProvenance>,
+    canonical_path: Option<String>,
+    baseline_status: Option<ExpectedPathBaselineStatus>,
+    size_bytes: Option<u64>,
+) -> OutputDiscoveryDecision {
     OutputDiscoveryDecision {
         output_name: spec.output_name.clone(),
         output_role: spec.output_role,
         target_path: spec.target_path.clone(),
         companion_of: spec.companion_of.clone(),
-        status: OutputDiscoveryStatus::Missing,
-        reason: OutputDiscoveryReason::MissingAfterPrompt,
-        provenance: None,
-        canonical_path: None,
+        status,
+        reason,
+        provenance,
+        canonical_path,
         root_class: spec.authorized_roots.first().map(|root| root.root_class),
-        baseline_status: None,
-        size_bytes: None,
+        baseline_status,
+        size_bytes,
         content_digest: None,
         max_bytes_applied: Some(spec.max_bytes),
         aggregate_bytes_after_acceptance: None,
@@ -1580,6 +1435,18 @@ fn missing_output_decision(spec: &ExpectedOutputSpec) -> OutputDiscoveryDecision
     }
 }
 
+fn missing_output_decision(spec: &ExpectedOutputSpec) -> OutputDiscoveryDecision {
+    base_output_decision(
+        spec,
+        OutputDiscoveryStatus::Missing,
+        OutputDiscoveryReason::MissingAfterPrompt,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
 fn stale_expected_output_decision(
     spec: &ExpectedOutputSpec,
     pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],
@@ -1588,51 +1455,19 @@ fn stale_expected_output_decision(
     if spec.reuse_policy != OutputReusePolicy::MustProduce {
         return None;
     }
-    let metadata = pre_prompt_expected_outputs.iter().find(|metadata| {
-        metadata.output_name == spec.output_name
-            && metadata.target_path == spec.target_path
-            && metadata.baseline_status == ExpectedPathBaselineStatus::RegularContentCaptured
-    })?;
-    let pre_prompt_digest = metadata.content_digest.as_deref()?;
-    if exact_path_rejection_for_spec(spec, Some(&spec.target_path), filesystem).is_some() {
-        return None;
-    }
-    let recorder = NoopDiscoveryOperationRecorder;
-    let bytes = filesystem.read_file_with_cap_and_recorder(
-        Path::new(&spec.target_path),
-        spec.max_bytes,
-        &recorder,
-    )?;
-    let current_digest = sha256_digest(&bytes);
-    if current_digest != pre_prompt_digest {
-        return None;
-    }
-
-    Some(OutputDiscoveryDecision {
-        output_name: spec.output_name.clone(),
-        output_role: spec.output_role,
-        target_path: spec.target_path.clone(),
-        companion_of: spec.companion_of.clone(),
-        status: OutputDiscoveryStatus::Missing,
-        reason: OutputDiscoveryReason::StaleExpectedOutput,
-        provenance: Some(OutputDiscoveryProvenance::ExactPath),
-        canonical_path: canonical_path_for_decision(
-            Some(&spec.target_path),
-            &spec.target_path,
-            filesystem,
-        ),
-        root_class: spec.authorized_roots.first().map(|root| root.root_class),
-        baseline_status: Some(metadata.baseline_status),
-        size_bytes: Some(bytes.len() as u64),
-        content_digest: Some(current_digest),
-        max_bytes_applied: Some(spec.max_bytes),
-        aggregate_bytes_after_acceptance: None,
-        accepted_payload_ref: None,
-        accepted_bytes_sha256: None,
-        generated_by: None,
-        diagnostics: Default::default(),
-        decision_at: chrono::Utc::now(),
-    })
+    let (metadata, bytes, current_digest) =
+        find_unchanged_pre_prompt_file(spec, pre_prompt_expected_outputs, filesystem)?;
+    let mut decision = base_output_decision(
+        spec,
+        OutputDiscoveryStatus::Missing,
+        OutputDiscoveryReason::StaleExpectedOutput,
+        Some(OutputDiscoveryProvenance::ExactPath),
+        canonical_path_for_decision(Some(&spec.target_path), &spec.target_path, filesystem),
+        Some(metadata.baseline_status),
+        Some(bytes.len() as u64),
+    );
+    decision.content_digest = Some(current_digest);
+    Some(decision)
 }
 
 fn rejected_output_decision(
@@ -1646,32 +1481,20 @@ fn rejected_output_decision(
     aggregate_bytes_after_acceptance: Option<u64>,
     filesystem: &dyn DiscoveryFilesystem,
 ) -> OutputDiscoveryDecision {
-    OutputDiscoveryDecision {
-        output_name: spec.output_name.clone(),
-        output_role: spec.output_role,
-        target_path: spec.target_path.clone(),
-        companion_of: spec.companion_of.clone(),
-        status: OutputDiscoveryStatus::Rejected,
+    let mut decision = base_output_decision(
+        spec,
+        OutputDiscoveryStatus::Rejected,
         reason,
         provenance,
-        canonical_path: canonical_path_for_decision(
-            source_path.as_deref(),
-            &spec.target_path,
-            filesystem,
-        ),
-        root_class: spec.authorized_roots.first().map(|root| root.root_class),
+        canonical_path_for_decision(source_path.as_deref(), &spec.target_path, filesystem),
         baseline_status,
         size_bytes,
-        content_digest: None,
-        max_bytes_applied,
-        aggregate_bytes_after_acceptance,
-        accepted_payload_ref: None,
-        accepted_bytes_sha256: None,
-        generated_by: (spec.source_generation_owner == SourceGenerationOwner::ControlPlane)
-            .then_some("control_plane".to_string()),
-        diagnostics: Default::default(),
-        decision_at: chrono::Utc::now(),
-    }
+    );
+    decision.max_bytes_applied = max_bytes_applied;
+    decision.aggregate_bytes_after_acceptance = aggregate_bytes_after_acceptance;
+    decision.generated_by = (spec.source_generation_owner == SourceGenerationOwner::ControlPlane)
+        .then_some("control_plane".to_string());
+    decision
 }
 
 fn oversized_reason_for_provenance(

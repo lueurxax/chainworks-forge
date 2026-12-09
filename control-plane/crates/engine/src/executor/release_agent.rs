@@ -340,6 +340,39 @@ impl ReleaseExecution<'_> {
         self.stage_status(StageStatus::Failed);
         projections::rebuild_all_for_run(&self.executor.pool, self.run_id).await
     }
+
+    async fn run_step<T, Fut>(
+        &self,
+        step: ReleaseStep,
+        target_key: String,
+        fingerprint_pairs: &[(&str, &str)],
+        failure_stage: &str,
+        fail_log: &str,
+        fail_result: impl FnOnce(String) -> ReleaseResult,
+        op: Fut,
+    ) -> Result<(LeasedReleaseStep, T)>
+    where
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        let mut leased = self.prepare(step, target_key, fingerprint_pairs).await?;
+        match self
+            .coordinator
+            .run_with_lease_renewal(&mut leased.lease, &leased.step.kind, op)
+            .await
+        {
+            Ok(val) => Ok((leased, val)),
+            Err(error) => {
+                let error_str = sanitize_release_error(&error.to_string());
+                let mut result = fail_result(error_str.clone());
+                result.succeeded = false;
+                result.failure_stage = Some(failure_stage.to_string());
+                result.failure_reason = Some(error_str.clone());
+                self.fail(&leased, &error_str, &result).await?;
+                info!(run_id = %self.run_id, stage_id = %self.stage_id, error = %error, "{fail_log}");
+                Err(error)
+            }
+        }
+    }
 }
 
 impl BackgroundExecutor {
@@ -462,272 +495,134 @@ impl BackgroundExecutor {
         if agent_id == "commit_and_push_to_github" {
             let commit_message = format!("[{}] {} :: {}", run_id, idea_title, stage_id);
             let git_service = GitReleaseService;
-            let commit_target_key = format!("git_commit://{}:{}", run_id, stage_execution_id);
-            let mut commit = release
-                .prepare(
+            let (commit_step, commit_manifest) = release
+                .run_step(
                     GIT_COMMIT,
-                    commit_target_key,
+                    format!("git_commit://{}:{}", run_id, stage_execution_id),
                     &[
                         ("target_branch", delivery_config.target_branch.as_str()),
                         ("commit_message", commit_message.as_str()),
                         ("worktree_root", worktree_root.as_str()),
                     ],
-                )
-                .await?;
-
-            let commit_manifest = match coordinator
-                .run_with_lease_renewal(
-                    &mut commit.lease,
-                    &commit.step.kind,
-                    git_service.commit_changes(
-                        &worktree_root,
-                        &delivery_config.target_branch,
-                        &commit_message,
-                    ),
-                )
-                .await
-            {
-                Ok(manifest) => {
-                    let manifest_artifact = release.artifact("release_manifest", &manifest)?;
-                    let manifest_path = &manifest_artifact.file_path;
-                    release.succeed(&commit, &manifest_artifact, None).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        artifact_path = %manifest_path,
-                        "Release git_commit step completed"
-                    );
-                    manifest
-                }
-                Err(error) => {
-                    let error_str = sanitize_release_error(&error.to_string());
-                    let release_result = ReleaseResult {
+                    "git_commit",
+                    "Release git_commit step failed",
+                    |_| ReleaseResult {
                         git_manifest: None,
                         git_receipt: None,
                         bundle_manifest: None,
                         upload_receipt: None,
                         succeeded: false,
-                        failure_stage: Some("git_commit".to_string()),
-                        failure_reason: Some(error_str.clone()),
-                    };
-                    release.fail(&commit, &error_str, &release_result).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        error = %error,
-                        "Release git_commit step failed"
-                    );
-                    return Err(error);
-                }
-            };
-
-            let push_target_key = format!("refs/heads/{}", delivery_config.target_branch);
-            let mut push = release
-                .prepare(
-                    GIT_PUSH,
-                    push_target_key,
-                    &[
-                        ("target_branch", delivery_config.target_branch.as_str()),
-                        ("commit_sha", commit_manifest.commit_sha.as_str()),
-                        ("worktree_root", worktree_root.as_str()),
-                    ],
+                        failure_stage: None,
+                        failure_reason: None,
+                    },
+                    git_service.commit_changes(&worktree_root, &delivery_config.target_branch, &commit_message),
                 )
                 .await?;
+            let manifest_artifact = release.artifact("release_manifest", &commit_manifest)?;
+            release.succeed(&commit_step, &manifest_artifact, None).await?;
+            info!(run_id = %run_id, stage_id = %stage_id, artifact_path = %manifest_artifact.file_path, "Release git_commit step completed");
 
-            match coordinator
-                .run_with_lease_renewal(
-                    &mut push.lease,
-                    &push.step.kind,
-                    git_service.push_commit(&worktree_root, &delivery_config.target_branch),
-                )
-                .await
-            {
-                Ok(receipt) => {
-                    let receipt_artifact = release.artifact("git_push_receipt", &receipt)?;
-                    let receipt_path = &receipt_artifact.file_path;
-                    release.succeed(&push, &receipt_artifact, None).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        receipt_path = %receipt_path,
-                        status = "completed",
-                        "Release git_push step completed"
-                    );
-                    return Ok(());
-                }
-                Err(error) => {
-                    let error_str = sanitize_release_error(&error.to_string());
-                    let release_result = ReleaseResult {
+            let commit_sha = commit_manifest.commit_sha.clone();
+            let (push_step, receipt) = release
+                .run_step(
+                    GIT_PUSH,
+                    format!("refs/heads/{}", delivery_config.target_branch),
+                    &[
+                        ("target_branch", delivery_config.target_branch.as_str()),
+                        ("commit_sha", commit_sha.as_str()),
+                        ("worktree_root", worktree_root.as_str()),
+                    ],
+                    "git_push",
+                    "Release git step failed",
+                    move |_| ReleaseResult {
                         git_manifest: Some(commit_manifest),
                         git_receipt: None,
                         bundle_manifest: None,
                         upload_receipt: None,
                         succeeded: false,
-                        failure_stage: Some("git_push".to_string()),
-                        failure_reason: Some(error_str.clone()),
-                    };
-                    release.fail(&push, &error_str, &release_result).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        error = %error,
-                        "Release git step failed"
-                    );
-                    return Err(error);
-                }
-            }
+                        failure_stage: None,
+                        failure_reason: None,
+                    },
+                    git_service.push_commit(&worktree_root, &delivery_config.target_branch),
+                )
+                .await?;
+            let receipt_artifact = release.artifact("git_push_receipt", &receipt)?;
+            release.succeed(&push_step, &receipt_artifact, None).await?;
+            info!(run_id = %run_id, stage_id = %stage_id, receipt_path = %receipt_artifact.file_path, status = "completed", "Release git_push step completed");
+            return Ok(());
         } else {
-            let git_receipt: GitPushReceipt = self
-                .load_release_artifact(run_id, "git_push_receipt")
-                .await?;
-            let release_manifest: ReleaseManifest = self
-                .load_release_artifact(run_id, "release_manifest")
-                .await?;
+            let git_receipt: GitPushReceipt = self.load_release_artifact(run_id, "git_push_receipt").await?;
+            let release_manifest: ReleaseManifest = self.load_release_artifact(run_id, "release_manifest").await?;
             let publish_service = ConnectPublishService;
-            let build_target_key = format!("build_archive://{}:{}", run_id, stage_execution_id);
-            let mut build = release
-                .prepare(
+            let (fail_rm, fail_gr) = (release_manifest.clone(), git_receipt.clone());
+            let (build_step, bundle_manifest) = release
+                .run_step(
                     BUILD_ARCHIVE,
-                    build_target_key,
+                    format!("build_archive://{}:{}", run_id, stage_execution_id),
                     &[
                         ("commit_sha", git_receipt.commit_sha.as_str()),
                         ("worktree_root", worktree_root.as_str()),
                         ("target_branch", delivery_config.target_branch.as_str()),
                     ],
-                )
-                .await?;
-
-            let bundle_manifest = match coordinator
-                .run_with_lease_renewal(
-                    &mut build.lease,
-                    &build.step.kind,
-                    publish_service.build_archive(
-                        &worktree_root,
-                        &git_receipt,
-                        &release_manifest,
-                        &delivery_config,
-                    ),
-                )
-                .await
-            {
-                Ok(bundle_manifest) => {
-                    let bundle_artifact =
-                        release.artifact("release_bundle_manifest", &bundle_manifest)?;
-                    let bundle_path = &bundle_artifact.file_path;
-                    release.succeed(&build, &bundle_artifact, None).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        bundle_path = %bundle_path,
-                        "Release build_archive step completed"
-                    );
-                    bundle_manifest
-                }
-                Err(error) => {
-                    let error_str = sanitize_release_error(&error.to_string());
-                    let release_result = ReleaseResult {
-                        git_manifest: Some(release_manifest.clone()),
-                        git_receipt: Some(git_receipt.clone()),
+                    "build_archive",
+                    "Release build_archive step failed",
+                    move |_| ReleaseResult {
+                        git_manifest: Some(fail_rm),
+                        git_receipt: Some(fail_gr),
                         bundle_manifest: None,
                         upload_receipt: None,
                         succeeded: false,
-                        failure_stage: Some("build_archive".to_string()),
-                        failure_reason: Some(error_str.clone()),
-                    };
-                    release.fail(&build, &error_str, &release_result).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        error = %error,
-                        "Release build_archive step failed"
-                    );
-                    return Err(error);
-                }
-            };
+                        failure_stage: None,
+                        failure_reason: None,
+                    },
+                    publish_service.build_archive(&worktree_root, &git_receipt, &release_manifest, &delivery_config),
+                )
+                .await?;
+            let bundle_artifact = release.artifact("release_bundle_manifest", &bundle_manifest)?;
+            release.succeed(&build_step, &bundle_artifact, None).await?;
+            info!(run_id = %run_id, stage_id = %stage_id, bundle_path = %bundle_artifact.file_path, "Release build_archive step completed");
 
-            let connect_target_key = format!(
-                "connect://{}:{}:{}",
-                delivery_config.release_mode.as_deref().unwrap_or(""),
-                delivery_config.release_target_id.as_deref().unwrap_or(""),
-                bundle_manifest.checksum_sha256
-            );
-            let mut connect = release
-                .prepare(
+            let release_mode = delivery_config.release_mode.as_deref().unwrap_or("");
+            let release_target_id = delivery_config.release_target_id.as_deref().unwrap_or("");
+            let (fail_rm, fail_gr, fail_bm) = (release_manifest.clone(), git_receipt.clone(), bundle_manifest.clone());
+            let (connect_step, upload_receipt) = release
+                .run_step(
                     CONNECT_UPLOAD,
-                    connect_target_key,
+                    format!("connect://{}:{}:{}", release_mode, release_target_id, bundle_manifest.checksum_sha256),
                     &[
                         ("commit_sha", git_receipt.commit_sha.as_str()),
                         ("bundle_checksum", bundle_manifest.checksum_sha256.as_str()),
-                        (
-                            "release_mode",
-                            delivery_config.release_mode.as_deref().unwrap_or(""),
-                        ),
-                        (
-                            "release_target_id",
-                            delivery_config.release_target_id.as_deref().unwrap_or(""),
-                        ),
+                        ("release_mode", release_mode),
+                        ("release_target_id", release_target_id),
                     ],
-                )
-                .await?;
-
-            match coordinator
-                .run_with_lease_renewal(
-                    &mut connect.lease,
-                    &connect.step.kind,
-                    publish_service.upload_archive(
-                        &git_receipt,
-                        &bundle_manifest,
-                        &delivery_config,
-                    ),
-                )
-                .await
-            {
-                Ok(upload_receipt) => {
-                    let upload_artifact =
-                        release.artifact("connect_upload_receipt", &upload_receipt)?;
-                    let release_result = ReleaseResult {
-                        git_manifest: Some(release_manifest),
-                        git_receipt: Some(git_receipt),
-                        bundle_manifest: Some(bundle_manifest),
-                        upload_receipt: Some(upload_receipt),
-                        succeeded: true,
-                        failure_stage: None,
-                        failure_reason: None,
-                    };
-                    let delivery_artifact = release.delivery_receipt(&release_result).await?;
-                    let upload_path = &upload_artifact.file_path;
-                    release
-                        .succeed(&connect, &upload_artifact, delivery_artifact.as_ref())
-                        .await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        upload_path = %upload_path,
-                        "Release connect_upload step completed"
-                    );
-                    return Ok(());
-                }
-                Err(error) => {
-                    let error_str = sanitize_release_error(&error.to_string());
-                    let release_result = ReleaseResult {
-                        git_manifest: Some(release_manifest),
-                        git_receipt: Some(git_receipt),
-                        bundle_manifest: Some(bundle_manifest),
+                    "connect_upload",
+                    "Release connect_upload step failed",
+                    move |_| ReleaseResult {
+                        git_manifest: Some(fail_rm),
+                        git_receipt: Some(fail_gr),
+                        bundle_manifest: Some(fail_bm),
                         upload_receipt: None,
                         succeeded: false,
-                        failure_stage: Some("connect_upload".to_string()),
-                        failure_reason: Some(error_str.clone()),
-                    };
-                    release.fail(&connect, &error_str, &release_result).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        error = %error,
-                        "Release connect_upload step failed"
-                    );
-                    return Err(error);
-                }
-            }
+                        failure_stage: None,
+                        failure_reason: None,
+                    },
+                    publish_service.upload_archive(&git_receipt, &bundle_manifest, &delivery_config),
+                )
+                .await?;
+            let upload_artifact = release.artifact("connect_upload_receipt", &upload_receipt)?;
+            let release_result = ReleaseResult {
+                git_manifest: Some(release_manifest),
+                git_receipt: Some(git_receipt),
+                bundle_manifest: Some(bundle_manifest),
+                upload_receipt: Some(upload_receipt),
+                succeeded: true,
+                failure_stage: None,
+                failure_reason: None,
+            };
+            let delivery_artifact = release.delivery_receipt(&release_result).await?;
+            release.succeed(&connect_step, &upload_artifact, delivery_artifact.as_ref()).await?;
+            info!(run_id = %run_id, stage_id = %stage_id, upload_path = %upload_artifact.file_path, "Release connect_upload step completed");
+            return Ok(());
         }
     }
 
