@@ -121,6 +121,28 @@ fn p086_process_group_id(pid: libc::pid_t) -> Option<libc::pid_t> {
     (pgid > 0).then_some(pgid)
 }
 
+impl P086OrphanReapOutcome {
+    fn early(
+        attempted: bool,
+        verified: bool,
+        error: Option<String>,
+        policy: &'static str,
+        started_at: String,
+    ) -> Self {
+        Self {
+            attempted,
+            verified,
+            error,
+            policy,
+            signals_sent: Vec::new(),
+            term_deadline_ms: 0,
+            kill_deadline_ms: 0,
+            started_at,
+            completed_at: Utc::now().to_rfc3339(),
+        }
+    }
+}
+
 async fn p086_reap_registered_provider_process_group(
     child_pid: Option<i64>,
     process_group_id: Option<i64>,
@@ -128,106 +150,73 @@ async fn p086_reap_registered_provider_process_group(
 ) -> P086OrphanReapOutcome {
     let started_at = Utc::now().to_rfc3339();
     let Some(child_pid) = child_pid.and_then(|pid| (pid > 0).then_some(pid as libc::pid_t)) else {
-        let completed_at = Utc::now().to_rfc3339();
-        return P086OrphanReapOutcome {
-            attempted: false,
-            verified: false,
-            error: Some("missing_provider_process_binding".to_string()),
-            policy: "missing_durable_provider_process_binding",
-            signals_sent: Vec::new(),
-            term_deadline_ms: 0,
-            kill_deadline_ms: 0,
+        return P086OrphanReapOutcome::early(
+            false,
+            false,
+            Some("missing_provider_process_binding".into()),
+            "missing_durable_provider_process_binding",
             started_at,
-            completed_at,
-        };
+        );
     };
     let pgid = process_group_id
         .and_then(|pid| (pid > 0).then_some(pid as libc::pid_t))
         .unwrap_or(child_pid);
     let current_uid = unsafe { libc::getuid() } as i64;
-    if let Some(expected_uid) = process_uid {
-        if expected_uid != current_uid {
-            let completed_at = Utc::now().to_rfc3339();
-            return P086OrphanReapOutcome {
-                attempted: true,
-                verified: false,
-                error: Some(format!(
-                    "provider_process_uid_mismatch: expected {expected_uid}, current {current_uid}"
-                )),
-                policy: "registered_process_group_uid_guard",
-                signals_sent: Vec::new(),
-                term_deadline_ms: 0,
-                kill_deadline_ms: 0,
-                started_at,
-                completed_at,
-            };
-        }
+    if let Some(expected_uid) = process_uid.filter(|&uid| uid != current_uid) {
+        return P086OrphanReapOutcome::early(
+            true,
+            false,
+            Some(format!(
+                "provider_process_uid_mismatch: expected {expected_uid}, current {current_uid}"
+            )),
+            "registered_process_group_uid_guard",
+            started_at,
+        );
     }
     if !p086_process_exists(child_pid) {
-        let completed_at = Utc::now().to_rfc3339();
-        return P086OrphanReapOutcome {
-            attempted: true,
-            verified: true,
-            error: None,
-            policy: "registered_process_group_already_exited",
-            signals_sent: Vec::new(),
-            term_deadline_ms: 0,
-            kill_deadline_ms: 0,
+        return P086OrphanReapOutcome::early(
+            true,
+            true,
+            None,
+            "registered_process_group_already_exited",
             started_at,
-            completed_at,
-        };
+        );
     }
     match p086_process_group_id(child_pid) {
         Some(actual_pgid) if actual_pgid == pgid => {}
         Some(actual_pgid) => {
-            let completed_at = Utc::now().to_rfc3339();
-            return P086OrphanReapOutcome {
-                attempted: true,
-                verified: false,
-                error: Some(format!(
+            return P086OrphanReapOutcome::early(
+                true,
+                false,
+                Some(format!(
                     "provider_process_group_mismatch: expected {pgid}, actual {actual_pgid}"
                 )),
-                policy: "registered_process_group_pgid_guard",
-                signals_sent: Vec::new(),
-                term_deadline_ms: 0,
-                kill_deadline_ms: 0,
+                "registered_process_group_pgid_guard",
                 started_at,
-                completed_at,
-            };
+            );
         }
         None => {
-            let completed_at = Utc::now().to_rfc3339();
-            return P086OrphanReapOutcome {
-                attempted: true,
-                verified: true,
-                error: None,
-                policy: "registered_process_group_gone_before_signal",
-                signals_sent: Vec::new(),
-                term_deadline_ms: 0,
-                kill_deadline_ms: 0,
+            return P086OrphanReapOutcome::early(
+                true,
+                true,
+                None,
+                "registered_process_group_gone_before_signal",
                 started_at,
-                completed_at,
-            };
+            );
         }
     }
 
     let target = -pgid;
     let mut signals_sent = vec!["SIGTERM"];
-    let term_deadline_ms = 200;
-    let kill_deadline_ms = 200;
-    unsafe {
-        libc::kill(target, libc::SIGTERM);
-    }
+    let (term_deadline_ms, kill_deadline_ms) = (200, 200);
+    unsafe { libc::kill(target, libc::SIGTERM) };
     tokio::time::sleep(Duration::from_millis(term_deadline_ms)).await;
     if p086_process_exists(child_pid) {
         signals_sent.push("SIGKILL");
-        unsafe {
-            libc::kill(target, libc::SIGKILL);
-        }
+        unsafe { libc::kill(target, libc::SIGKILL) };
         tokio::time::sleep(Duration::from_millis(kill_deadline_ms)).await;
     }
     let verified = !p086_process_exists(child_pid);
-    let completed_at = Utc::now().to_rfc3339();
     P086OrphanReapOutcome {
         attempted: true,
         verified,
@@ -237,7 +226,7 @@ async fn p086_reap_registered_provider_process_group(
         term_deadline_ms,
         kill_deadline_ms,
         started_at,
-        completed_at,
+        completed_at: Utc::now().to_rfc3339(),
     }
 }
 
@@ -660,15 +649,16 @@ fn inject_retry_authority_id_into_payload(
     Ok(serde_json::to_string(&payload)?)
 }
 
-async fn stage_has_pending_or_running_invoke_work(
+async fn stage_has_pending_or_running_work(
     pool: &SqlitePool,
     run_id: domain::ids::RunId,
     stage_execution_id: domain::ids::StageExecutionId,
+    kind: WorkItemKind,
 ) -> Result<bool> {
     let items = work_items::list_by_run(pool, run_id).await?;
     let stage_execution_id = stage_execution_id.to_string();
     Ok(items.iter().any(|item| {
-        item.kind == WorkItemKind::InvokeAgent
+        item.kind == kind
             && matches!(
                 item.status,
                 WorkItemStatus::Pending | WorkItemStatus::Running
@@ -676,37 +666,14 @@ async fn stage_has_pending_or_running_invoke_work(
             && serde_json::from_str::<serde_json::Value>(&item.payload_json)
                 .ok()
                 .and_then(|payload| {
-                    payload
-                        .get("stage_execution_id")
-                        .and_then(|value| value.as_str())
-                        .map(str::to_string)
-                })
-                .as_deref()
-                == Some(stage_execution_id.as_str())
-    }))
-}
-
-async fn stage_has_pending_or_running_advance_work(
-    pool: &SqlitePool,
-    run_id: domain::ids::RunId,
-    stage_execution_id: domain::ids::StageExecutionId,
-) -> Result<bool> {
-    let items = work_items::list_by_run(pool, run_id).await?;
-    let stage_execution_id = stage_execution_id.to_string();
-    Ok(items.iter().any(|item| {
-        item.kind == WorkItemKind::AdvanceRun
-            && matches!(
-                item.status,
-                WorkItemStatus::Pending | WorkItemStatus::Running
-            )
-            && serde_json::from_str::<serde_json::Value>(&item.payload_json)
-                .ok()
-                .and_then(|payload| {
-                    payload
-                        .get("target_stage_execution_id")
-                        .or_else(|| payload.get("stage_execution_id"))
-                        .and_then(|value| value.as_str())
-                        .map(str::to_string)
+                    let v = if kind == WorkItemKind::AdvanceRun {
+                        payload
+                            .get("target_stage_execution_id")
+                            .or_else(|| payload.get("stage_execution_id"))
+                    } else {
+                        payload.get("stage_execution_id")
+                    };
+                    v.and_then(|val| val.as_str()).map(str::to_string)
                 })
                 .as_deref()
                 == Some(stage_execution_id.as_str())
@@ -886,6 +853,25 @@ impl RecoveryService {
     }
 
     pub async fn run_startup_repair(&self) -> Result<RecoverySummary> {
+        macro_rules! run_per_run_pass {
+            ($run_id:expr, $expr:expr, $err_msg:expr, |$n:ident| $on_pos:block) => {
+                match $expr.await {
+                    Ok($n) => {
+                        if $n > 0 {
+                            $on_pos
+                        }
+                    }
+                    Err(e) => warn!(run_id = %$run_id, error = %e, $err_msg),
+                }
+            };
+            ($run_id:expr, $expr:expr, $err_msg:expr, summary |$v:ident| $on_ok:block) => {
+                match $expr.await {
+                    Ok($v) => $on_ok,
+                    Err(e) => warn!(run_id = %$run_id, error = %e, $err_msg),
+                }
+            };
+        }
+
         let cancelled_terminal_invariant_repairs =
             self.repair_cancelled_run_terminal_invariants().await?;
         if cancelled_terminal_invariant_repairs > 0 {
@@ -899,172 +885,92 @@ impl RecoveryService {
         let mut runs_repaired = cancelled_terminal_invariant_repairs as usize;
         let mut work_items_requeued = 0usize;
         let now = Utc::now();
+
         for run in &active_runs {
-            match self
-                .recover_p058_shutdown_drain_force_detach_for_run(run)
-                .await
-            {
-                Ok(recovered) => {
-                    if recovered > 0 {
-                        work_items_requeued += recovered;
-                        warn!(
-                            run_id = %run.id,
-                            recovered = recovered,
-                            "Startup recovery opened P058 provider force-detach replay pauses"
-                        );
-                    }
+            run_per_run_pass!(
+                run.id,
+                self.recover_p058_shutdown_drain_force_detach_for_run(run),
+                "Failed to recover P058 shutdown-drain force-detach state during startup",
+                |recovered| {
+                    work_items_requeued += recovered;
+                    warn!(run_id = %run.id, recovered, "Startup recovery opened P058 provider force-detach replay pauses");
                 }
-                Err(e) => {
-                    warn!(
-                        run_id = %run.id,
-                        error = %e,
-                        "Failed to recover P058 shutdown-drain force-detach state during startup"
-                    );
-                }
-            }
+            );
         }
         for run in &active_runs {
-            match self.repair_p058_paused_targeted_retries_for_run(run).await {
-                Ok(repaired) => {
-                    if repaired > 0 {
-                        runs_repaired += repaired;
-                        warn!(
-                            run_id = %run.id,
-                            repaired,
-                            "Startup recovery terminalized targeted retries blocked by a durable P058 human pause"
-                        );
-                    }
+            run_per_run_pass!(
+                run.id,
+                self.repair_p058_paused_targeted_retries_for_run(run),
+                "Failed to repair targeted retries blocked by a durable P058 human pause",
+                |repaired| {
+                    runs_repaired += repaired;
+                    warn!(run_id = %run.id, repaired, "Startup recovery terminalized targeted retries blocked by a durable P058 human pause");
                 }
-                Err(e) => {
-                    warn!(
-                        run_id = %run.id,
-                        error = %e,
-                        "Failed to repair targeted retries blocked by a durable P058 human pause"
-                    );
-                }
-            }
+            );
         }
+
         let agent_executions_settled =
             work_items::settle_terminal_preclaimed_invoke_agent_executions(&self.pool, now).await?;
-
         info!(runs_inspected = %runs_inspected, "Starting startup recovery");
         if agent_executions_settled > 0 {
-            warn!(
-                settled = agent_executions_settled,
-                "Startup recovery settled terminal preclaimed InvokeAgent executions"
-            );
+            warn!(settled = agent_executions_settled, "Startup recovery settled terminal preclaimed InvokeAgent executions");
         }
         let p086_recovered = self.repair_p086_stale_continuation_workers().await?;
         if p086_recovered > 0 {
-            warn!(
-                repaired = p086_recovered,
-                "Startup recovery released stale P086 continuation workers"
-            );
+            warn!(repaired = p086_recovered, "Startup recovery released stale P086 continuation workers");
         }
         let p082_duplicate_session_owner_repairs =
             self.repair_p082_duplicate_active_session_owners().await?;
         if p082_duplicate_session_owner_repairs > 0 {
-            warn!(
-                repaired = p082_duplicate_session_owner_repairs,
-                "Startup recovery repaired duplicate active session owners"
-            );
+            warn!(repaired = p082_duplicate_session_owner_repairs, "Startup recovery repaired duplicate active session owners");
         }
         runs_repaired += p082_duplicate_session_owner_repairs;
+
         let mut p092_recovered = 0usize;
         for run in &active_runs {
-            match self
-                .recover_p092_retry_payload_candidates_for_run(run, p092_recovery_batch_limit())
-                .await
-            {
-                Ok(summary) => {
+            run_per_run_pass!(
+                run.id,
+                self.recover_p092_retry_payload_candidates_for_run(run, p092_recovery_batch_limit()),
+                "Failed to inspect P092 retry payload recovery candidates during startup",
+                summary |summary| {
                     if summary.candidates > 0 {
                         p092_recovered += summary.repaired;
                         work_items_requeued += summary.repaired;
                         warn!(
-                            run_id = %run.id,
-                            candidates = summary.candidates,
-                            excluded = summary.excluded,
-                            repaired = summary.repaired,
-                            mode = %summary.mode,
-                            disabled = summary.disabled,
+                            run_id = %run.id, candidates = summary.candidates, excluded = summary.excluded,
+                            repaired = summary.repaired, mode = %summary.mode, disabled = summary.disabled,
                             "Startup recovery inspected P092 retry payload recovery candidates"
                         );
                     }
                 }
-                Err(e) => {
-                    warn!(
-                        run_id = %run.id,
-                        error = %e,
-                        "Failed to inspect P092 retry payload recovery candidates during startup"
-                    );
+            );
+            run_per_run_pass!(
+                run.id,
+                self.repair_auto_contract_retry_authority_gaps_for_run(run),
+                "Failed to repair auto-contract targeted retry authority gaps during startup",
+                |repaired| {
+                    work_items_requeued += repaired;
+                    warn!(run_id = %run.id, repaired, "Startup recovery repaired auto-contract targeted retry authority gaps");
                 }
-            }
-            match self
-                .repair_auto_contract_retry_authority_gaps_for_run(run)
-                .await
-            {
-                Ok(repaired) => {
-                    if repaired > 0 {
-                        work_items_requeued += repaired;
-                        warn!(
-                            run_id = %run.id,
-                            repaired = repaired,
-                            "Startup recovery repaired auto-contract targeted retry authority gaps"
-                        );
-                    }
+            );
+            run_per_run_pass!(
+                run.id,
+                self.recover_failed_terminal_targeted_advance_authorities_for_run(run),
+                "Failed to recover terminal targeted AdvanceRun authority rows during startup",
+                |recovered| {
+                    work_items_requeued += recovered;
+                    warn!(run_id = %run.id, recovered, "Startup recovery settled terminal targeted AdvanceRun authority rows");
                 }
-                Err(e) => {
-                    warn!(
-                        run_id = %run.id,
-                        error = %e,
-                        "Failed to repair auto-contract targeted retry authority gaps during startup"
-                    );
+            );
+            run_per_run_pass!(
+                run.id,
+                self.recover_completed_normal_invokes_blocked_by_stale_targeted_authority_for_run(run),
+                "Failed to recover normal InvokeAgent items blocked by stale targeted retry authority during startup",
+                |recovered| {
+                    work_items_requeued += recovered;
+                    warn!(run_id = %run.id, recovered, "Startup recovery completed normal InvokeAgent items blocked by stale targeted retry authority");
                 }
-            }
-            match self
-                .recover_failed_terminal_targeted_advance_authorities_for_run(run)
-                .await
-            {
-                Ok(recovered) => {
-                    if recovered > 0 {
-                        work_items_requeued += recovered;
-                        warn!(
-                            run_id = %run.id,
-                            recovered = recovered,
-                            "Startup recovery settled terminal targeted AdvanceRun authority rows"
-                        );
-                    }
-                }
-                Err(e) => {
-                    warn!(
-                        run_id = %run.id,
-                        error = %e,
-                        "Failed to recover terminal targeted AdvanceRun authority rows during startup"
-                    );
-                }
-            }
-            match self
-                .recover_completed_normal_invokes_blocked_by_stale_targeted_authority_for_run(run)
-                .await
-            {
-                Ok(recovered) => {
-                    if recovered > 0 {
-                        work_items_requeued += recovered;
-                        warn!(
-                            run_id = %run.id,
-                            recovered = recovered,
-                            "Startup recovery completed normal InvokeAgent items blocked by stale targeted retry authority"
-                        );
-                    }
-                }
-                Err(e) => {
-                    warn!(
-                        run_id = %run.id,
-                        error = %e,
-                        "Failed to recover normal InvokeAgent items blocked by stale targeted retry authority during startup"
-                    );
-                }
-            }
+            );
         }
         let requeued_steward_analyses = work_items::requeue_running_steward_analysis_on_startup(
             &self.pool,
@@ -1124,67 +1030,36 @@ impl RecoveryService {
 
         for run in &active_runs {
             let mut repaired_run = false;
-            match self.recover_p088_completion_receipt_artifacts(run).await {
-                Ok(recovered_receipts) => {
-                    if recovered_receipts > 0 {
-                        repaired_run = true;
-                        info!(
-                            run_id = %run.id,
-                            recovered_receipts = recovered_receipts,
-                            "Startup recovery reconciled P088 completion receipt artifacts"
-                        );
-                    }
+            run_per_run_pass!(
+                run.id,
+                self.recover_p088_completion_receipt_artifacts(run),
+                "Failed to recover P088 completion receipt artifacts during startup",
+                |recovered_receipts| {
+                    repaired_run = true;
+                    info!(run_id = %run.id, recovered_receipts, "Startup recovery reconciled P088 completion receipt artifacts");
                 }
-                Err(e) => {
-                    warn!(
-                        run_id = %run.id,
-                        error = %e,
-                        "Failed to recover P088 completion receipt artifacts during startup"
-                    );
+            );
+            run_per_run_pass!(
+                run.id,
+                self.recover_p090_output_settlement_rows(run),
+                "Failed to recover P090 output settlement rows during startup",
+                |recovered_rows| {
+                    repaired_run = true;
+                    info!(run_id = %run.id, recovered_rows, "Startup recovery reconciled P090 output settlement rows");
                 }
-            }
-            match self.recover_p090_output_settlement_rows(run).await {
-                Ok(recovered_rows) => {
-                    if recovered_rows > 0 {
-                        repaired_run = true;
-                        info!(
-                            run_id = %run.id,
-                            recovered_rows = recovered_rows,
-                            "Startup recovery reconciled P090 output settlement rows"
-                        );
-                    }
-                }
-                Err(e) => {
-                    warn!(
-                        run_id = %run.id,
-                        error = %e,
-                        "Failed to recover P090 output settlement rows during startup"
-                    );
-                }
-            }
+            );
             // The contract rows and DB projection are canonical. The matching
             // JSON export is rebuilt later as a derived read model, so a stuck
             // artifact root cannot make the daemon unavailable at startup.
-            match artifact_contracts::repair_contract_status_normalization(&self.pool, run.id).await
-            {
-                Ok(repaired_contracts) => {
-                    if repaired_contracts > 0 {
-                        repaired_run = true;
-                        info!(
-                            run_id = %run.id,
-                            repaired_contracts = repaired_contracts,
-                            "Startup recovery repaired legacy artifact contract status normalization"
-                        );
-                    }
+            run_per_run_pass!(
+                run.id,
+                artifact_contracts::repair_contract_status_normalization(&self.pool, run.id),
+                "Failed to repair artifact contract normalization during startup",
+                |repaired_contracts| {
+                    repaired_run = true;
+                    info!(run_id = %run.id, repaired_contracts, "Startup recovery repaired legacy artifact contract status normalization");
                 }
-                Err(e) => {
-                    warn!(
-                        run_id = %run.id,
-                        error = %e,
-                        "Failed to repair artifact contract normalization during startup"
-                    );
-                }
-            }
+            );
             match self.repair_p091_orphaned_retry_attempts(run).await {
                 Ok(pass) => {
                     if pass.repaired_total > 0 {
@@ -1192,34 +1067,23 @@ impl RecoveryService {
                     }
                     if pass.would_repair_total > 0 || pass.repaired_total > 0 {
                         info!(
-                            run_id = %run.id,
-                            mode = %pass.mode,
-                            candidates = pass.candidates_total,
-                            would_repair = pass.would_repair_total,
-                            repaired = pass.repaired_total,
+                            run_id = %run.id, mode = %pass.mode, candidates = pass.candidates_total,
+                            would_repair = pass.would_repair_total, repaired = pass.repaired_total,
                             "P091 startup orphan retry repair pass complete"
                         );
                     }
                 }
-                Err(e) => {
-                    warn!(
-                        run_id = %run.id,
-                        error = %e,
-                        "Failed to run P091 orphan retry repair during startup"
-                    );
-                }
+                Err(e) => warn!(run_id = %run.id, error = %e, "Failed to run P091 orphan retry repair during startup"),
             }
-            match self.repair_run(run).await {
-                Ok(requeued) => {
-                    if requeued > 0 {
-                        repaired_run = true;
-                        work_items_requeued += requeued;
-                    }
+            run_per_run_pass!(
+                run.id,
+                self.repair_run(run),
+                "Failed to repair run during startup",
+                |requeued| {
+                    repaired_run = true;
+                    work_items_requeued += requeued;
                 }
-                Err(e) => {
-                    warn!(run_id = %run.id, error = %e, "Failed to repair run during startup");
-                }
-            }
+            );
             let _startup_projection_rebuild =
                 spawn_startup_read_projection_rebuild(self.pool.clone(), run.id);
             if repaired_run {
@@ -1580,6 +1444,34 @@ impl RecoveryService {
         Ok(repaired)
     }
 
+    async fn enqueue_advance_run(
+        &self,
+        run_id: domain::ids::RunId,
+        stage_id: Option<String>,
+        reason: &str,
+        stage_execution_id: Option<domain::ids::StageExecutionId>,
+        include_target: bool,
+        meta_stage_id: Option<&str>,
+    ) -> Result<()> {
+        let mut payload = serde_json::json!({
+            "run_id": run_id.to_string(),
+            "reason": reason,
+        });
+        let obj = payload.as_object_mut().expect("object literal");
+        if let Some(id) = stage_execution_id {
+            obj.insert("stage_execution_id".into(), serde_json::json!(id.to_string()));
+            if include_target {
+                obj.insert("target_stage_execution_id".into(), serde_json::json!(id.to_string()));
+            }
+        }
+        if let Some(sid) = meta_stage_id {
+            obj.insert("stage_id".into(), serde_json::json!(sid));
+        }
+        self.work_queue
+            .enqueue(WorkItemKind::AdvanceRun, Some(run_id), stage_id, payload)
+            .await
+    }
+
     async fn repair_p086_stale_continuation_workers(&self) -> Result<usize> {
         let current_generation = format!("daemon-{}", std::process::id());
         let stale_before = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
@@ -1592,19 +1484,22 @@ impl RecoveryService {
         .await?;
         let mut repaired = 0usize;
         for worker in stale {
-            let close_outcome = if let Some(acp) = &self.acp {
-                match acp.close_session(&worker.session_generation_id).await {
-                    Ok(()) => P086OrphanReapOutcome {
-                        attempted: true,
-                        verified: true,
-                        error: None,
-                        policy: "close_registered_acp_session_before_release",
-                        signals_sent: Vec::new(),
-                        term_deadline_ms: 0,
-                        kill_deadline_ms: 0,
-                        started_at: Utc::now().to_rfc3339(),
-                        completed_at: Utc::now().to_rfc3339(),
-                    },
+            let close_outcome = match &self.acp {
+                Some(acp) => match acp.close_session(&worker.session_generation_id).await {
+                    Ok(()) => {
+                        let ts = Utc::now().to_rfc3339();
+                        P086OrphanReapOutcome {
+                            attempted: true,
+                            verified: true,
+                            error: None,
+                            policy: "close_registered_acp_session_before_release",
+                            signals_sent: Vec::new(),
+                            term_deadline_ms: 0,
+                            kill_deadline_ms: 0,
+                            started_at: ts.clone(),
+                            completed_at: ts,
+                        }
+                    }
                     Err(error) => {
                         let mut outcome = p086_reap_registered_provider_process_group(
                             worker.provider_child_pid,
@@ -1612,25 +1507,26 @@ impl RecoveryService {
                             worker.provider_process_uid,
                         )
                         .await;
-                        if let Some(reap_error) = outcome.error.take() {
-                            outcome.error = Some(format!("{error}; {reap_error}"));
-                        } else if !outcome.verified {
-                            outcome.error = Some(error.to_string());
-                        }
+                        outcome.error = match outcome.error.take() {
+                            Some(reap_err) => Some(format!("{error}; {reap_err}")),
+                            None if !outcome.verified => Some(error.to_string()),
+                            None => None,
+                        };
                         outcome
                     }
+                },
+                None => {
+                    let mut outcome = p086_reap_registered_provider_process_group(
+                        worker.provider_child_pid,
+                        worker.provider_process_group_id,
+                        worker.provider_process_uid,
+                    )
+                    .await;
+                    if outcome.error.is_none() && !outcome.verified {
+                        outcome.error = Some("acp_runtime_unavailable".to_string());
+                    }
+                    outcome
                 }
-            } else {
-                let mut outcome = p086_reap_registered_provider_process_group(
-                    worker.provider_child_pid,
-                    worker.provider_process_group_id,
-                    worker.provider_process_uid,
-                )
-                .await;
-                if outcome.error.is_none() && !outcome.verified {
-                    outcome.error = Some("acp_runtime_unavailable".to_string());
-                }
-                outcome
             };
             let evidence = serde_json::json!({
                 "schema_version": "p086_stale_worker_recovery_v1",
@@ -1655,20 +1551,12 @@ impl RecoveryService {
                 "orphan_reap_kill_deadline_ms": close_outcome.kill_deadline_ms,
                 "orphan_reap_started_at": close_outcome.started_at,
                 "orphan_reap_completed_at": close_outcome.completed_at,
-                "outcome": if close_outcome.verified {
-                    "verified_reap_then_released"
-                } else {
-                    "fail_closed_without_verified_reap"
-                }
+                "outcome": if close_outcome.verified { "verified_reap_then_released" } else { "fail_closed_without_verified_reap" }
             });
             db::repos::agent_work_continuations::release_supervised_worker(
                 &self.pool,
                 &worker.continuation_id,
-                if close_outcome.verified {
-                    "stale_generation_reaped"
-                } else {
-                    "stale_generation_reap_unverified"
-                },
+                if close_outcome.verified { "stale_generation_reaped" } else { "stale_generation_reap_unverified" },
                 Some(&evidence.to_string()),
             )
             .await?;
@@ -1676,39 +1564,22 @@ impl RecoveryService {
                 &self.pool,
                 &worker.continuation_id,
                 "needs_continuation_reconciliation",
-                if close_outcome.verified {
-                    Some("stale_worker_reaped")
-                } else {
-                    Some("stale_worker_reap_unverified")
-                },
+                Some(if close_outcome.verified { "stale_worker_reaped" } else { "stale_worker_reap_unverified" }),
             )
             .await?;
+            let outcome_label = if close_outcome.verified { "verified" } else { "unverified" };
             db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                None,
-                None,
-                None,
-                Some(&worker.continuation_id),
+                &self.pool, None, None, None, Some(&worker.continuation_id),
                 "continuation_orphan_reap_attempted_total",
-                serde_json::json!({
-                    "orphan_reap_policy": close_outcome.policy,
-                    "outcome": if close_outcome.verified { "verified" } else { "unverified" }
-                }),
+                serde_json::json!({ "orphan_reap_policy": close_outcome.policy, "outcome": outcome_label }),
                 if close_outcome.attempted { 1 } else { 0 },
             )
             .await?;
             if close_outcome.verified {
                 db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                    &self.pool,
-                    None,
-                    None,
-                    None,
-                    Some(&worker.continuation_id),
+                    &self.pool, None, None, None, Some(&worker.continuation_id),
                     "continuation_orphan_reap_verified_total",
-                    serde_json::json!({
-                        "orphan_reap_policy": close_outcome.policy,
-                        "outcome": "verified"
-                    }),
+                    serde_json::json!({ "orphan_reap_policy": close_outcome.policy, "outcome": "verified" }),
                     1,
                 )
                 .await?;
@@ -2326,6 +2197,52 @@ impl RecoveryService {
         Ok(recovered)
     }
 
+    fn p058_escalation_event(
+        id: String,
+        escalation_ledger_id: String,
+        event_kind_raw: &str,
+        tier_id: Option<String>,
+        tier_kind_raw: Option<String>,
+        trigger_raw: Option<String>,
+        pause_reason_raw: Option<String>,
+        failure_kind: &str,
+        validation_evidence_kind: &str,
+        fragment_input: &str,
+        evidence_input: &str,
+        include_tier_fields_in_payload: bool,
+        created_at: DateTime<Utc>,
+    ) -> EscalationEvent {
+        let mut payload = serde_json::json!({
+            "event_kind_raw": event_kind_raw,
+            "pause_reason_raw": pause_reason_raw,
+            "digest_inputs": {
+                "failure_kind": failure_kind,
+                "output_settlement_state": "none",
+                "validation_evidence_kind": validation_evidence_kind,
+                "redacted_message_fragment_hash": format!("sha256:{:x}", Sha256::digest(fragment_input.as_bytes())),
+            },
+            "redacted_evidence_ref": format!("sha256:{:x}", Sha256::digest(evidence_input.as_bytes())),
+        });
+        if include_tier_fields_in_payload {
+            let obj = payload.as_object_mut().expect("object");
+            obj.insert("tier_id".into(), serde_json::json!(tier_id));
+            obj.insert("tier_kind_raw".into(), serde_json::json!(tier_kind_raw));
+            obj.insert("trigger_raw".into(), serde_json::json!(trigger_raw));
+        }
+        EscalationEvent {
+            id,
+            escalation_ledger_id,
+            event_kind_raw: event_kind_raw.to_string(),
+            tier_id,
+            tier_kind_raw,
+            trigger_raw,
+            pause_reason_raw,
+            payload_json: Some(payload.to_string()),
+            redaction_version: Some("redaction_v1".to_string()),
+            created_at,
+        }
+    }
+
     async fn recover_p058_shutdown_drain_force_detach_for_run(&self, run: &Run) -> Result<usize> {
         let rows = sqlx::query(
             r#"SELECT ae.id AS agent_execution_id,
@@ -2421,31 +2338,21 @@ impl RecoveryService {
             escalation::update_ledger_tx(&mut tx, &ledger).await?;
             escalation::insert_event_tx(
                 &mut tx,
-                &EscalationEvent {
-                    id: event_id,
-                    escalation_ledger_id: escalation_ledger_id.clone(),
-                    event_kind_raw: "escalation.provider_session_force_detached".to_string(),
-                    tier_id: tier_id.clone(),
-                    tier_kind_raw: tier_kind_raw.clone(),
-                    trigger_raw: trigger_raw.clone(),
-                    pause_reason_raw: Some("provider_session_force_detached".to_string()),
-                    payload_json: Some(
-                        serde_json::json!({
-                            "event_kind_raw": "escalation.provider_session_force_detached",
-                            "pause_reason_raw": "provider_session_force_detached",
-                            "digest_inputs": {
-                                "failure_kind": "transport_closed",
-                                "output_settlement_state": "none",
-                                "validation_evidence_kind": "shutdown_drain_timeout",
-                                "redacted_message_fragment_hash": format!("sha256:{:x}", Sha256::digest(stage_execution_id_raw.as_bytes())),
-                            },
-                            "redacted_evidence_ref": format!("sha256:{:x}", Sha256::digest(agent_execution_id_raw.as_bytes())),
-                        })
-                        .to_string(),
-                    ),
-                    redaction_version: Some("redaction_v1".to_string()),
-                    created_at: now,
-                },
+                &Self::p058_escalation_event(
+                    event_id,
+                    escalation_ledger_id.clone(),
+                    "escalation.provider_session_force_detached",
+                    tier_id.clone(),
+                    tier_kind_raw.clone(),
+                    trigger_raw.clone(),
+                    Some("provider_session_force_detached".to_string()),
+                    "transport_closed",
+                    "shutdown_drain_timeout",
+                    &stage_execution_id_raw,
+                    &agent_execution_id_raw,
+                    false,
+                    now,
+                ),
             )
             .await?;
             work_items::cancel_pending_or_running_invoke_by_stage_execution_tx(
@@ -2670,40 +2577,21 @@ impl RecoveryService {
             runs::update_status_tx(&mut tx, run.id, RunStatus::Blocked).await?;
             escalation::insert_event_tx(
                 &mut tx,
-                &EscalationEvent {
-                    id: format!("p058-paused-targeted-retry-suppressed:{}", item.id),
-                    escalation_ledger_id: ledger.id.clone(),
-                    event_kind_raw: "escalation.targeted_retry_suppressed".to_string(),
-                    tier_id: ledger.current_tier_id.clone(),
-                    tier_kind_raw: ledger.current_tier_kind_raw.clone(),
-                    trigger_raw: ledger.trigger_raw.clone(),
-                    pause_reason_raw: ledger.pause_reason_raw.clone(),
-                    payload_json: Some(
-                        serde_json::json!({
-                            "event_kind_raw": "escalation.targeted_retry_suppressed",
-                            "tier_id": ledger.current_tier_id,
-                            "tier_kind_raw": ledger.current_tier_kind_raw,
-                            "trigger_raw": ledger.trigger_raw,
-                            "pause_reason_raw": ledger.pause_reason_raw,
-                            "digest_inputs": {
-                                "failure_kind": "operator_retry_suppressed",
-                                "output_settlement_state": "none",
-                                "validation_evidence_kind": "p058_human_pause",
-                                "redacted_message_fragment_hash": format!(
-                                    "sha256:{:x}",
-                                    Sha256::digest(item.id.as_bytes())
-                                ),
-                            },
-                            "redacted_evidence_ref": format!(
-                                "sha256:{:x}",
-                                Sha256::digest(authority.id.as_bytes())
-                            ),
-                        })
-                        .to_string(),
-                    ),
-                    redaction_version: Some("redaction_v1".to_string()),
-                    created_at: now,
-                },
+                &Self::p058_escalation_event(
+                    format!("p058-paused-targeted-retry-suppressed:{}", item.id),
+                    ledger.id.clone(),
+                    "escalation.targeted_retry_suppressed",
+                    ledger.current_tier_id.clone(),
+                    ledger.current_tier_kind_raw.clone(),
+                    ledger.trigger_raw.clone(),
+                    ledger.pause_reason_raw.clone(),
+                    "operator_retry_suppressed",
+                    "p058_human_pause",
+                    &item.id,
+                    &authority.id,
+                    true,
+                    now,
+                ),
             )
             .await?;
             tx.commit().await?;
@@ -2737,68 +2625,63 @@ impl RecoveryService {
                         .or(staging_sha.as_deref())
                         .map(str::to_string);
                     if canonical_sha.is_some() && canonical_sha == expected_sha {
-                        let mut recovered_row = row.clone();
-                        recovered_row.materialization_state = "committed".to_string();
-                        recovered_row.canonical_after_sha256 = canonical_sha.clone();
-                        recovered_row.committed_at = Some(Utc::now());
-                        code_writer_completion_receipts::update_p090_settlement_row_recovery_state(
-                            &self.pool,
-                            &row.id,
-                            "committed",
-                            canonical_sha.as_deref(),
-                            recovered_row.committed_at,
-                            None,
-                        )
-                        .await?;
-                        self.publish_p090_recovered_active_artifact_generation(&recovered_row)
+                        self.commit_p090_recovered_row(&row, canonical_sha, Utc::now())
                             .await?;
-                        recovered += 1;
-                    } else if canonical_sha == row.canonical_before_sha256 {
-                        code_writer_completion_receipts::update_p090_settlement_row_recovery_state(
-                            &self.pool,
-                            &row.id,
-                            "failed",
-                            canonical_sha.as_deref(),
-                            None,
-                            Some("startup_recovery_left_staged_output_unpromoted"),
-                        )
-                        .await?;
-                        recovered += 1;
                     } else {
+                        let reason = if canonical_sha == row.canonical_before_sha256 {
+                            "startup_recovery_left_staged_output_unpromoted"
+                        } else {
+                            "startup_recovery_detected_unverifiable_canonical_change"
+                        };
                         code_writer_completion_receipts::update_p090_settlement_row_recovery_state(
                             &self.pool,
                             &row.id,
                             "failed",
                             canonical_sha.as_deref(),
                             None,
-                            Some("startup_recovery_detected_unverifiable_canonical_change"),
+                            Some(reason),
                         )
                         .await?;
-                        recovered += 1;
                     }
+                    recovered += 1;
                 }
                 "committed" if row.canonical_after_sha256.is_none() => {
                     let canonical_sha = sha256_file_if_exists(&row.canonical_path)?;
-                    let mut recovered_row = row.clone();
-                    recovered_row.canonical_after_sha256 = canonical_sha.clone();
-                    recovered_row.committed_at = row.committed_at.or(Some(Utc::now()));
-                    code_writer_completion_receipts::update_p090_settlement_row_recovery_state(
-                        &self.pool,
-                        &row.id,
-                        "committed",
-                        canonical_sha.as_deref(),
-                        recovered_row.committed_at,
-                        None,
+                    self.commit_p090_recovered_row(
+                        &row,
+                        canonical_sha,
+                        row.committed_at.unwrap_or_else(Utc::now),
                     )
                     .await?;
-                    self.publish_p090_recovered_active_artifact_generation(&recovered_row)
-                        .await?;
                     recovered += 1;
                 }
                 _ => {}
             }
         }
         Ok(recovered)
+    }
+
+    async fn commit_p090_recovered_row(
+        &self,
+        row: &domain::code_writer_completion::CodeWriterOutputSettlementRow,
+        canonical_sha: Option<String>,
+        committed_at: DateTime<Utc>,
+    ) -> Result<()> {
+        let mut recovered_row = row.clone();
+        recovered_row.materialization_state = "committed".to_string();
+        recovered_row.canonical_after_sha256 = canonical_sha.clone();
+        recovered_row.committed_at = Some(committed_at);
+        code_writer_completion_receipts::update_p090_settlement_row_recovery_state(
+            &self.pool,
+            &row.id,
+            "committed",
+            canonical_sha.as_deref(),
+            recovered_row.committed_at,
+            None,
+        )
+        .await?;
+        self.publish_p090_recovered_active_artifact_generation(&recovered_row)
+            .await
     }
 
     async fn publish_p090_recovered_active_artifact_generation(
@@ -2918,7 +2801,7 @@ impl RecoveryService {
                 requeued += requeued_preclaimed;
                 continue;
             }
-            if stage_has_pending_or_running_invoke_work(&self.pool, run.id, stage.id).await? {
+            if stage_has_pending_or_running_work(&self.pool, run.id, stage.id, WorkItemKind::InvokeAgent).await? {
                 info!(
                     run_id = %run.id,
                     stage_id = %stage.stage_id,
@@ -2937,19 +2820,15 @@ impl RecoveryService {
                         stage_execution_id = %stage.id,
                         "Startup repair kickstarting empty running stage"
                     );
-                    self.work_queue
-                        .enqueue(
-                            WorkItemKind::AdvanceRun,
-                            Some(run.id),
-                            None,
-                            serde_json::json!({
-                                "run_id": run.id.to_string(),
-                                "reason": "startup_empty_running_stage_kickstart",
-                                "stage_execution_id": stage.id.to_string(),
-                                "stage_id": stage.stage_id,
-                            }),
-                        )
-                        .await?;
+                    self.enqueue_advance_run(
+                        run.id,
+                        None,
+                        "startup_empty_running_stage_kickstart",
+                        Some(stage.id),
+                        false,
+                        Some(&stage.stage_id),
+                    )
+                    .await?;
                     requeued += 1;
                 }
                 continue;
@@ -2959,26 +2838,22 @@ impl RecoveryService {
                 .iter()
                 .all(|execution| execution.status != AgentStatus::Running)
             {
-                if !stage_has_pending_or_running_advance_work(&self.pool, run.id, stage.id).await? {
+                if !stage_has_pending_or_running_work(&self.pool, run.id, stage.id, WorkItemKind::AdvanceRun).await? {
                     info!(
                         run_id = %run.id,
                         stage_id = %stage.stage_id,
                         stage_execution_id = %stage.id,
                         "Startup repair kickstarting terminal running stage without blocking"
                     );
-                    self.work_queue
-                        .enqueue(
-                            WorkItemKind::AdvanceRun,
-                            Some(run.id),
-                            None,
-                            serde_json::json!({
-                                "run_id": run.id.to_string(),
-                                "reason": "startup_terminal_running_stage_kickstart",
-                                "stage_execution_id": stage.id.to_string(),
-                                "stage_id": stage.stage_id,
-                            }),
-                        )
-                        .await?;
+                    self.enqueue_advance_run(
+                        run.id,
+                        None,
+                        "startup_terminal_running_stage_kickstart",
+                        Some(stage.id),
+                        false,
+                        Some(&stage.stage_id),
+                    )
+                    .await?;
                     requeued += 1;
                 }
                 continue;
@@ -3039,14 +2914,7 @@ impl RecoveryService {
         }
 
         if blocked_running_stages > 0 {
-            // Re-enqueue an AdvanceRun for this run to recheck state
-            self.work_queue
-                .enqueue(
-                    WorkItemKind::AdvanceRun,
-                    Some(run.id),
-                    None,
-                    serde_json::json!({ "run_id": run.id.to_string(), "reason": "startup_repair" }),
-                )
+            self.enqueue_advance_run(run.id, None, "startup_repair", None, false, None)
                 .await?;
             requeued += 1;
         } else {
@@ -3165,13 +3033,7 @@ impl RecoveryService {
                     run_id = %run.id,
                     "Active run with no pending/running work — enqueuing AdvanceRun"
                 );
-                self.work_queue
-                    .enqueue(
-                        WorkItemKind::AdvanceRun,
-                        Some(run.id),
-                        None,
-                        serde_json::json!({ "run_id": run.id.to_string(), "reason": "startup_catchup" }),
-                    )
+                self.enqueue_advance_run(run.id, None, "startup_catchup", None, false, None)
                     .await?;
                 requeued += 1;
             }
@@ -3208,20 +3070,16 @@ impl RecoveryService {
             if stage.attempt_number < latest_attempt {
                 continue;
             }
-            if stage_has_pending_or_running_invoke_work(&self.pool, run.id, stage.id).await?
-                || stage_has_pending_or_running_advance_work(&self.pool, run.id, stage.id).await?
+            if stage_has_pending_or_running_work(&self.pool, run.id, stage.id, WorkItemKind::InvokeAgent).await?
+                || stage_has_pending_or_running_work(&self.pool, run.id, stage.id, WorkItemKind::AdvanceRun).await?
             {
                 continue;
             }
 
             let executions = agent_executions::find_by_stage(&self.pool, stage.id).await?;
             if executions.is_empty()
-                || executions
-                    .iter()
-                    .any(|execution| execution.status == AgentStatus::Running)
-                || !executions
-                    .iter()
-                    .any(|execution| execution.status == AgentStatus::Completed)
+                || executions.iter().any(|e| e.status == AgentStatus::Running)
+                || !executions.iter().any(|e| e.status == AgentStatus::Completed)
             {
                 continue;
             }
@@ -3233,20 +3091,15 @@ impl RecoveryService {
                 execution_count = %executions.len(),
                 "Startup recovery scheduling blocked-stage catchup for terminal agent work"
             );
-            self.work_queue
-                .enqueue(
-                    WorkItemKind::AdvanceRun,
-                    Some(run.id),
-                    Some(stage.stage_id.clone()),
-                    serde_json::json!({
-                        "run_id": run.id.to_string(),
-                        "reason": "startup_blocked_stage_catchup",
-                        "stage_execution_id": stage.id.to_string(),
-                        "target_stage_execution_id": stage.id.to_string(),
-                        "stage_id": stage.stage_id.clone(),
-                    }),
-                )
-                .await?;
+            self.enqueue_advance_run(
+                run.id,
+                Some(stage.stage_id.clone()),
+                "startup_blocked_stage_catchup",
+                Some(stage.id),
+                true,
+                Some(&stage.stage_id),
+            )
+            .await?;
             let repair_id = uuid::Uuid::new_v4().to_string();
             let _ = startup_repairs::record(
                 &self.pool,
@@ -3288,8 +3141,8 @@ impl RecoveryService {
             let active_retry_authority =
                 retry_stage_execution_authorities::find_active_by_target(&self.pool, stage.id)
                     .await?;
-            if stage_has_pending_or_running_invoke_work(&self.pool, run.id, stage.id).await?
-                || stage_has_pending_or_running_advance_work(&self.pool, run.id, stage.id).await?
+            if stage_has_pending_or_running_work(&self.pool, run.id, stage.id, WorkItemKind::InvokeAgent).await?
+                || stage_has_pending_or_running_work(&self.pool, run.id, stage.id, WorkItemKind::AdvanceRun).await?
             {
                 pass.exclude(stage.id.to_string(), "live_work_item");
                 continue;
