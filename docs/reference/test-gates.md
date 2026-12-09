@@ -1381,6 +1381,8 @@ Important:
 
 ### `proposal-058|p058`
 
+Workflow owns policy YAML, catalog, binding and compile-validation contracts in its focused target; domain owns enum wire vocabulary. Engine retains native escalation persistence/recovery proof; workflow unit tests retain runtime policy resolution.
+
 Includes `p058_v1_` sequence regressions for actual invoke claiming, historical
 profile authority after tier advancement, strict tamper rejection and atomic
 failed-stage settlement. The same sequence suite is part of `agent-context-skills`.

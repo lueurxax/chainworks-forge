@@ -1,19 +1,535 @@
-/// P058 Phase 0 — escalation_policy_v1 YAML schema compile validation.
-///
-/// Validates that:
-/// - The proposal's example policy parses successfully.
-/// - Unknown top-level and tier fields are rejected at parse time (deny_unknown_fields).
-/// - All required field validations fire correctly.
-/// - Policy hash is deterministic and prefixed "sha256:".
-/// - `validate_policies_against_catalog` rejects unknown backend_profile_id references.
-/// - A catalog with escalation_policies round-trips through `catalog::load`-style parsing.
-/// - The compiler integrates the policies into RunPlan without breaking existing tests.
-use workflow::escalation_policy::{
-    compute_policy_hash, parse_policy, validate_policies_against_catalog, AppliesToYaml,
-    EscalationPolicyYaml, EscalationTierYaml, EscalationTriggerYaml, SCHEMA_VERSION,
-};
+//! P058 compile-time contracts. Engine/DB tests own durable execution and recovery.
+use std::collections::{HashMap, HashSet};
+use workflow::catalog::{AgentCatalogFile, AgentEntry, BackendProfile};
+use workflow::escalation_policy::*;
 
-// ── parse_policy tests ────────────────────────────────────────────────────────
+const MINIMAL: &str = r#"
+policy_id: test_policy
+schema_version: escalation_policy_v1
+enabled_default: false
+applies_to:
+  agent_id: code_writer
+max_chain_attempts: 3
+max_chain_wall_clock_seconds: 3600
+triggers:
+  - contract_output_failure
+tiers:
+  - tier_id: primary_retry
+    kind: same_backend_retry
+    max_attempts: 2
+  - tier_id: human_pause
+    kind: pause
+"#;
+
+fn policy(id: &str, applies_to: AppliesToYaml) -> EscalationPolicyYaml {
+    EscalationPolicyYaml {
+        policy_id: id.into(),
+        applies_to,
+        ..parse_policy(MINIMAL).expect("valid policy fixture")
+    }
+}
+
+fn binding(agent: Option<&str>, profile: Option<&str>, stage: Option<&str>) -> AppliesToYaml {
+    AppliesToYaml {
+        agent_id: agent.map(str::to_owned),
+        backend_profile_id: profile.map(str::to_owned),
+        stage_id: stage.map(str::to_owned),
+    }
+}
+
+fn tier(id: &str, kind: &str, profile: Option<&str>, attempts: Option<u32>) -> EscalationTierYaml {
+    EscalationTierYaml {
+        tier_id: id.into(),
+        kind: kind.into(),
+        backend_profile_id: profile.map(str::to_owned),
+        max_attempts: attempts,
+    }
+}
+
+fn agent(id: &str) -> AgentEntry {
+    AgentEntry {
+        id: id.into(),
+        title: None,
+        mode: None,
+        system_role: None,
+        backend_profile: "claude_sonnet".into(),
+        permission_profile: None,
+        skill_ref: None,
+        skill_role: None,
+        session_reuse_scope: None,
+        session_family_id: None,
+        inputs: None,
+        outputs: None,
+        output_contract: None,
+        lead_resolution_contract: None,
+        requires_human_approval: None,
+        prompt: None,
+        notes: None,
+        worktree_policy: None,
+        continuation_capability: None,
+        required_tools: None,
+        xcode_broker_required: None,
+        xcode_shim_injection_signal: None,
+        requires_xcode_host_execution: None,
+        routing: None,
+        toolchain_cache_policy: None,
+    }
+}
+
+fn catalog(
+    policies: Option<Vec<EscalationPolicyYaml>>,
+    profiles: &[&str],
+    agents: &[&str],
+) -> AgentCatalogFile {
+    AgentCatalogFile {
+        schema_version: None,
+        catalog_snapshot_format_version: None,
+        app: None,
+        paths: None,
+        artifacts: None,
+        skills: None,
+        contracts: None,
+        runtime_profiles: None,
+        backend_profiles: Some(
+            profiles
+                .iter()
+                .map(|id| {
+                    (
+                        (*id).into(),
+                        BackendProfile {
+                            provider: "claude".into(),
+                            model: None,
+                            effort: None,
+                            temperature: None,
+                            max_turns: None,
+                            structured_output: None,
+                            mcp: None,
+                            runtime_profile: None,
+                        },
+                    )
+                })
+                .collect(),
+        ),
+        permission_profiles: None,
+        agents: Some(agents.iter().map(|id| agent(id)).collect()),
+        escalation_policies: policies,
+    }
+}
+
+#[test]
+fn p058_minimal_policy_preserves_defaults_and_tier_shape() {
+    let p = parse_policy(MINIMAL).unwrap();
+    assert_eq!(p.policy_id, "test_policy");
+    assert_eq!(p.schema_version, "escalation_policy_v1");
+    assert!(!p.enabled_default);
+    assert_eq!(p.applies_to.agent_id.as_deref(), Some("code_writer"));
+    assert_eq!(p.max_chain_attempts, 3);
+    assert_eq!(p.max_chain_wall_clock_seconds, 3600);
+    assert_eq!(p.tiers.len(), 2);
+    assert_eq!(p.tiers[0].max_attempts, Some(2));
+    assert_eq!(p.tiers[1].kind, "pause");
+}
+
+#[test]
+fn p058_policy_parse_rejects_unknown_fields_at_each_closed_level() {
+    assert!(parse_policy(MINIMAL).is_ok());
+    for (before, after) in [
+        (
+            "enabled_default: false",
+            "enabled_default: true\nunknown_extra_field: this_should_fail",
+        ),
+        (
+            "enabled_default: false",
+            "enabled_default: false\nunknown_key_that_should_fail: yes",
+        ),
+        (
+            "    max_attempts: 2",
+            "    max_attempts: 2\n    unknown_tier_key: bad",
+        ),
+        (
+            "    max_attempts: 2",
+            "    max_attempts: 2\n    extra_tier_field: not_allowed",
+        ),
+        (
+            "  agent_id: code_writer",
+            "  agent_id: code_writer\n  unknown_selector: not_allowed",
+        ),
+    ] {
+        let yaml = MINIMAL.replacen(before, after, 1);
+        assert_ne!(yaml, MINIMAL, "fixture mutation must apply: {before}");
+        let err = parse_policy(&yaml).unwrap_err().to_string();
+        assert!(
+            err.contains("unknown") || err.contains("parse error"),
+            "{after}: {err}"
+        );
+    }
+}
+
+#[test]
+fn p058_policy_parse_and_direct_structure_reject_invalid_contract_fields() {
+    for schema in [
+        "escalation_policy_v2_future",
+        "escalation_policy_v99_future",
+        "wrong_version",
+    ] {
+        let yaml = MINIMAL.replace("escalation_policy_v1", schema);
+        assert!(parse_policy(&yaml)
+            .unwrap_err()
+            .to_string()
+            .contains("schema_version"));
+        let mut p = parse_policy(MINIMAL).unwrap();
+        p.schema_version = schema.into();
+        assert!(validate_policy_structure(&p)
+            .unwrap_err()
+            .to_string()
+            .contains("schema_version"));
+    }
+    let before_tiers = MINIMAL.split("\ntiers:").next().unwrap();
+    let no_tiers = format!("{before_tiers}\ntiers: []\n");
+    let no_triggers = MINIMAL.replace("triggers:\n  - contract_output_failure", "triggers: []");
+    let no_selector = MINIMAL.replace("applies_to:\n  agent_id: code_writer", "applies_to: {}");
+    for (yaml, expected) in [
+        (no_tiers, "tiers"),
+        (no_triggers, "triggers"),
+        (no_selector, "applies_to"),
+    ] {
+        assert!(
+            parse_policy(&yaml)
+                .unwrap_err()
+                .to_string()
+                .contains(expected),
+            "{expected}"
+        );
+    }
+    for (kind, remove_attempts, expected) in [
+        ("backend_profile", false, "backend_profile_id"),
+        ("same_backend_retry", true, "max_attempts"),
+        ("lead_mediation", true, "max_attempts"),
+        ("future_unknown_kind_v99", false, "unknown kind"),
+        ("future_tier_kind_v99", false, "unknown kind"),
+        ("totally_unknown_kind_v99", false, "unknown kind"),
+    ] {
+        let mut yaml = MINIMAL.replacen("kind: same_backend_retry", &format!("kind: {kind}"), 1);
+        if remove_attempts {
+            yaml = yaml.replacen("    max_attempts: 2\n", "", 1);
+        }
+        assert!(
+            parse_policy(&yaml)
+                .unwrap_err()
+                .to_string()
+                .contains(expected),
+            "{kind}"
+        );
+    }
+    let base = parse_policy(MINIMAL).unwrap();
+    validate_policy_structure(&base).unwrap();
+    let mutations: &[(&str, fn(&mut EscalationPolicyYaml))] = &[
+        ("tiers", |p| p.tiers.clear()),
+        ("triggers", |p| p.triggers.clear()),
+        ("applies_to", |p| p.applies_to = binding(None, None, None)),
+        ("unknown kind", |p| {
+            p.tiers = vec![tier("bad_tier", "totally_unknown_kind_v99", None, Some(1))]
+        }),
+        ("backend_profile_id", |p| {
+            p.tiers = vec![tier("bp_tier", "backend_profile", None, Some(1))]
+        }),
+        ("max_attempts", |p| {
+            p.tiers = vec![tier("retry_tier", "same_backend_retry", None, None)]
+        }),
+    ];
+    for (expected, mutate) in mutations {
+        let mut p = base.clone();
+        mutate(&mut p);
+        assert!(
+            validate_policy_structure(&p)
+                .unwrap_err()
+                .to_string()
+                .contains(expected),
+            "{expected}"
+        );
+    }
+}
+
+#[test]
+fn p058_policy_hash_is_deterministic_prefixed_and_sensitive_to_identity() {
+    let p = parse_policy(MINIMAL).unwrap();
+    let hash = compute_policy_hash(&p).unwrap();
+    assert_eq!(hash, compute_policy_hash(&p).unwrap());
+    assert!(hash.starts_with("sha256:"));
+    assert_eq!(hash.len(), 71);
+    let mut other = p.clone();
+    other.policy_id = "policy_a".into();
+    let first = compute_policy_hash(&other).unwrap();
+    other.policy_id = "policy_b".into();
+    assert_ne!(first, compute_policy_hash(&other).unwrap());
+}
+
+#[test]
+fn p058_catalog_profile_and_agent_bindings_report_exact_missing_selectors() {
+    for enabled in [false, true] {
+        for missing in ["missing_profile", "nonexistent_profile"] {
+            let mut p = policy("test", binding(None, Some("existing_profile"), None));
+            p.enabled_default = enabled;
+            p.tiers = vec![tier("t1", "backend_profile", Some(missing), Some(1))];
+            let diags = validate_policies_against_catalog(&catalog(
+                Some(vec![p]),
+                &["existing_profile"],
+                &[],
+            ));
+            assert_eq!(diags.len(), 1);
+            assert_eq!(
+                diags[0].pause_reason_code,
+                "escalation_policy_unknown_backend_profile"
+            );
+            assert!(diags[0].detail.contains(missing));
+        }
+        let mut p = policy("known_tier", binding(None, Some("claude_frontier"), None));
+        p.enabled_default = enabled;
+        p.tiers = vec![tier(
+            "t1",
+            "backend_profile",
+            Some("claude_frontier"),
+            Some(1),
+        )];
+        assert!(validate_policies_against_catalog(&catalog(
+            Some(vec![p]),
+            &["claude_frontier"],
+            &[]
+        ))
+        .is_empty());
+        for (profile, expected_missing) in [
+            ("nonexistent_applies_to_profile", true),
+            ("known_profile", false),
+        ] {
+            let mut p = policy("selector", binding(None, Some(profile), None));
+            p.enabled_default = enabled;
+            p.tiers = vec![tier("t1", "pause", None, None)];
+            let diags = validate_policies_against_catalog(&catalog(
+                Some(vec![p]),
+                &["known_profile", "some_other_profile"],
+                &[],
+            ));
+            assert_eq!(diags.len(), if expected_missing { 1 } else { 0 });
+            if expected_missing {
+                assert_eq!(
+                    diags[0].pause_reason_code,
+                    "escalation_policy_unknown_backend_profile"
+                );
+                assert!(diags[0].detail.contains("applies_to.backend_profile_id"));
+                assert!(diags[0].detail.contains(profile));
+            }
+        }
+        for selected in ["code_wrter", "code_wrter_typo", "code_writer"] {
+            let mut p = policy("agent_selector", binding(Some(selected), None, None));
+            p.enabled_default = enabled;
+            p.tiers = vec![tier("t1", "pause", None, None)];
+            let diags =
+                validate_policies_against_catalog(&catalog(Some(vec![p]), &[], &["code_writer"]));
+            assert_eq!(diags.len(), if selected != "code_writer" { 1 } else { 0 });
+            if selected != "code_writer" {
+                assert_eq!(
+                    diags[0].pause_reason_code,
+                    "escalation_policy_ambiguous_at_compile"
+                );
+                assert!(diags[0].detail.contains("applies_to.agent_id"));
+                assert!(diags[0].detail.contains(selected));
+            }
+        }
+    }
+    for policies in [None, Some(Vec::new())] {
+        assert!(validate_policies_against_catalog(&catalog(policies, &[], &[])).is_empty());
+    }
+}
+
+#[test]
+fn p058_known_and_unknown_stage_selectors_are_validated_without_rejecting_unscoped_policies() {
+    let known = HashSet::from([
+        "state_implementation".into(),
+        "state_review".into(),
+        "state_start".into(),
+    ]);
+    for (selected, expected_missing) in [
+        ("state_999_nonexistent", true),
+        ("state_implementaton_typo", true),
+        ("state_implementation", false),
+    ] {
+        for trigger in [
+            EscalationTriggerYaml::ContractOutputFailure,
+            EscalationTriggerYaml::StaleNoOutput,
+        ] {
+            let mut p = policy("stage_selector", binding(None, None, Some(selected)));
+            p.triggers = vec![trigger];
+            p.tiers = vec![tier("t1", "pause", None, None)];
+            let diags = validate_applies_to_stage_selectors(&[p], &known);
+            assert_eq!(diags.len(), if expected_missing { 1 } else { 0 });
+            if expected_missing {
+                assert_eq!(
+                    diags[0].pause_reason_code,
+                    "escalation_policy_ambiguous_at_compile"
+                );
+                assert!(diags[0].detail.contains(selected));
+            }
+        }
+    }
+    let p = policy(
+        "no_stage_selector",
+        binding(None, Some("some_profile"), None),
+    );
+    assert!(validate_applies_to_stage_selectors(&[p], &HashSet::new()).is_empty());
+}
+
+#[test]
+fn p058_recognized_selector_combinations_parse_and_invalid_combinations_fail() {
+    for selectors in [
+        "  agent_id: code_writer\n  backend_profile_id: claude_builder",
+        "  stage_id: state_impl\n  agent_id: code_writer\n  backend_profile_id: claude_builder",
+    ] {
+        let yaml = MINIMAL.replace("  agent_id: code_writer", selectors);
+        let err = parse_policy(&yaml).unwrap_err().to_string();
+        assert!(
+            err.contains("agent_id and backend_profile_id")
+                || err.contains("recognised binding pattern")
+                || err.contains("recognized binding pattern"),
+            "{err}"
+        );
+    }
+    for selectors in [
+        "  stage_id: state_impl\n  agent_id: code_writer",
+        "  stage_id: state_impl\n  backend_profile_id: claude_builder",
+    ] {
+        parse_policy(&MINIMAL.replace("  agent_id: code_writer", selectors)).unwrap();
+    }
+}
+
+#[test]
+fn p058_ambiguity_detects_same_axis_cross_axis_and_stage_scoped_overlap() {
+    let cases = [
+        (
+            binding(Some("code_writer"), None, None),
+            binding(Some("code_writer"), None, None),
+            true,
+        ),
+        (
+            binding(Some("code_writer"), None, None),
+            binding(Some("reviewer"), None, None),
+            false,
+        ),
+        (
+            binding(Some("code_writer"), None, None),
+            binding(None, Some("claude_builder"), None),
+            true,
+        ),
+        (
+            binding(Some("code_writer"), None, None),
+            binding(None, Some("some_other_profile"), None),
+            false,
+        ),
+        (
+            binding(Some("code_writer"), None, Some("state_3")),
+            binding(None, Some("claude_builder"), Some("state_3")),
+            true,
+        ),
+        (
+            binding(Some("code_writer"), None, Some("state_3")),
+            binding(None, Some("claude_builder"), Some("state_5")),
+            false,
+        ),
+    ];
+    for (first, second, ambiguous) in cases {
+        let policies = vec![policy("policy_a", first), policy("policy_b", second)];
+        let map = HashMap::from([("code_writer", "claude_builder")]);
+        let diags = validate_policies_for_ambiguous_bindings(&policies, &map);
+        if ambiguous {
+            assert!(!diags.is_empty());
+            assert!(diags
+                .iter()
+                .all(|d| d.pause_reason_code == "escalation_policy_ambiguous_at_compile"));
+            let ids: HashSet<_> = diags.iter().map(|d| d.policy_id.as_str()).collect();
+            assert_eq!(ids, HashSet::from(["policy_a", "policy_b"]));
+        } else {
+            assert!(diags.is_empty(), "{diags:?}");
+        }
+    }
+}
+
+#[test]
+fn p058_unsafe_bindings_cover_stage_agent_profile_and_safe_agent_paths() {
+    let cases = [
+        (
+            binding(None, None, Some("state_11_manual_release")),
+            &["state_11_manual_release"][..],
+            &[][..],
+            &[][..],
+            Some("state_11_manual_release"),
+        ),
+        (
+            binding(Some("code_writer"), None, None),
+            &["state_11_manual_release"][..],
+            &["release_agent"][..],
+            &[][..],
+            None,
+        ),
+        (
+            binding(Some("release_agent"), None, None),
+            &[][..],
+            &["release_agent"][..],
+            &[][..],
+            Some("release_agent"),
+        ),
+        (
+            binding(None, Some("release_backend_profile"), None),
+            &[][..],
+            &[][..],
+            &["release_backend_profile"][..],
+            Some("release_backend_profile"),
+        ),
+    ];
+    for (selector, stages, agents, profiles, rejected) in cases {
+        let as_set = |values: &[&str]| values.iter().map(|v| (*v).to_owned()).collect();
+        let diags = validate_policies_for_unsafe_stage_bindings(
+            &[policy("bound_policy", selector)],
+            &as_set(stages),
+            &as_set(agents),
+            &as_set(profiles),
+        );
+        assert_eq!(diags.len(), if rejected.is_some() { 1 } else { 0 });
+        if let Some(value) = rejected {
+            assert_eq!(
+                diags[0].pause_reason_code,
+                "escalation_policy_unsafe_for_side_effect_stage"
+            );
+            assert_eq!(diags[0].policy_id, "bound_policy");
+            assert!(diags[0].detail.contains(value));
+        }
+    }
+}
+
+#[test]
+fn p058_trigger_wire_vocabulary_roundtrips_all_seven_values() {
+    use EscalationTriggerYaml::*;
+    for (trigger, raw) in [
+        (RepeatedSameBlockerDigest, "repeated_same_blocker_digest"),
+        (ContractOutputFailure, "contract_output_failure"),
+        (StaleNoOutput, "stale_no_output"),
+        (ProviderQuotaExhausted, "provider_quota_exhausted"),
+        (TransportFailure, "transport_failure"),
+        (LoopBudgetThreshold, "loop_budget_threshold"),
+        (
+            OperatorForcedReservedRejected,
+            "operator_forced_reserved_rejected",
+        ),
+    ] {
+        assert_eq!(trigger.as_raw_str(), raw);
+        let json = serde_json::to_string(&trigger).unwrap();
+        assert_eq!(json, format!("\"{raw}\""));
+        assert_eq!(
+            serde_json::from_str::<EscalationTriggerYaml>(&json)
+                .unwrap()
+                .as_raw_str(),
+            raw
+        );
+    }
+}
 
 #[test]
 fn p058_policy_parse_full_proposal_example() {
@@ -71,476 +587,6 @@ tiers:
 }
 
 #[test]
-fn p058_policy_parse_rejects_unknown_top_level_field() {
-    let yaml = r#"
-policy_id: test
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  agent_id: x
-max_chain_attempts: 1
-max_chain_wall_clock_seconds: 60
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: pause
-unknown_key_that_should_fail: yes
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(
-        err.to_string().contains("unknown") || err.to_string().contains("parse error"),
-        "expected parse error for unknown field; got: {err}"
-    );
-}
-
-#[test]
-fn p058_policy_parse_rejects_unknown_tier_field() {
-    let yaml = r#"
-policy_id: test
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  agent_id: x
-max_chain_attempts: 1
-max_chain_wall_clock_seconds: 60
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: pause
-    extra_tier_field: not_allowed
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(
-        err.to_string().contains("unknown") || err.to_string().contains("parse error"),
-        "expected parse error for unknown tier field; got: {err}"
-    );
-}
-
-#[test]
-fn p058_policy_parse_rejects_unknown_applies_to_field() {
-    let yaml = r#"
-policy_id: test
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  agent_id: x
-  unknown_selector: not_allowed
-max_chain_attempts: 1
-max_chain_wall_clock_seconds: 60
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: pause
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(
-        err.to_string().contains("unknown") || err.to_string().contains("parse error"),
-        "expected parse error for unknown applies_to field; got: {err}"
-    );
-}
-
-#[test]
-fn p058_policy_parse_rejects_wrong_schema_version() {
-    let yaml = r#"
-policy_id: test
-schema_version: escalation_policy_v99_future
-enabled_default: false
-applies_to:
-  agent_id: x
-max_chain_attempts: 1
-max_chain_wall_clock_seconds: 60
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: pause
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(
-        err.to_string().contains("schema_version"),
-        "error must mention schema_version; got: {err}"
-    );
-}
-
-#[test]
-fn p058_policy_parse_rejects_empty_tiers() {
-    let yaml = r#"
-policy_id: test
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  agent_id: x
-max_chain_attempts: 1
-max_chain_wall_clock_seconds: 60
-triggers:
-  - contract_output_failure
-tiers: []
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(err.to_string().contains("tiers"), "got: {err}");
-}
-
-#[test]
-fn p058_policy_parse_rejects_empty_triggers() {
-    let yaml = r#"
-policy_id: test
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  agent_id: x
-max_chain_attempts: 1
-max_chain_wall_clock_seconds: 60
-triggers: []
-tiers:
-  - tier_id: t1
-    kind: pause
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(err.to_string().contains("triggers"), "got: {err}");
-}
-
-#[test]
-fn p058_policy_parse_rejects_backend_profile_tier_without_profile_id() {
-    let yaml = r#"
-policy_id: test
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  agent_id: x
-max_chain_attempts: 2
-max_chain_wall_clock_seconds: 120
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: backend_profile
-    max_attempts: 1
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(
-        err.to_string().contains("backend_profile_id"),
-        "must mention backend_profile_id; got: {err}"
-    );
-}
-
-#[test]
-fn p058_policy_parse_rejects_same_backend_retry_without_max_attempts() {
-    let yaml = r#"
-policy_id: test
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  agent_id: x
-max_chain_attempts: 2
-max_chain_wall_clock_seconds: 120
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: same_backend_retry
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(
-        err.to_string().contains("max_attempts"),
-        "must mention max_attempts; got: {err}"
-    );
-}
-
-#[test]
-fn p058_policy_parse_rejects_lead_mediation_without_max_attempts() {
-    let yaml = r#"
-policy_id: test
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  agent_id: x
-max_chain_attempts: 2
-max_chain_wall_clock_seconds: 120
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: lead_mediation
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(
-        err.to_string().contains("max_attempts"),
-        "must mention max_attempts; got: {err}"
-    );
-}
-
-#[test]
-fn p058_policy_parse_rejects_unknown_tier_kind() {
-    let yaml = r#"
-policy_id: test
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  agent_id: x
-max_chain_attempts: 1
-max_chain_wall_clock_seconds: 60
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: future_tier_kind_v99
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(
-        err.to_string().contains("unknown kind"),
-        "must mention unknown kind; got: {err}"
-    );
-}
-
-#[test]
-fn p058_policy_parse_rejects_empty_applies_to() {
-    let yaml = r#"
-policy_id: test
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to: {}
-max_chain_attempts: 1
-max_chain_wall_clock_seconds: 60
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: pause
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(err.to_string().contains("applies_to"), "got: {err}");
-}
-
-// ── compute_policy_hash tests ─────────────────────────────────────────────────
-
-#[test]
-fn p058_policy_hash_is_deterministic_and_prefixed() {
-    let yaml = r#"
-policy_id: hash_test
-schema_version: escalation_policy_v1
-enabled_default: true
-applies_to:
-  agent_id: code_writer
-max_chain_attempts: 3
-max_chain_wall_clock_seconds: 1800
-triggers:
-  - stale_no_output
-tiers:
-  - tier_id: retry
-    kind: same_backend_retry
-    max_attempts: 1
-  - tier_id: stop
-    kind: pause
-"#;
-    let policy = parse_policy(yaml).unwrap();
-    let h1 = compute_policy_hash(&policy).unwrap();
-    let h2 = compute_policy_hash(&policy).unwrap();
-    assert_eq!(h1, h2, "hash must be deterministic");
-    assert!(
-        h1.starts_with("sha256:"),
-        "hash must be prefixed; got: {h1}"
-    );
-    assert_eq!(h1.len(), 7 + 64, "sha256: prefix + 64 hex chars");
-}
-
-#[test]
-fn p058_policy_hash_differs_for_different_policies() {
-    let make = |policy_id: &str| -> String {
-        let yaml = format!(
-            r#"
-policy_id: {policy_id}
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  agent_id: agent_x
-max_chain_attempts: 2
-max_chain_wall_clock_seconds: 600
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: pause
-"#
-        );
-        let p = parse_policy(&yaml).unwrap();
-        compute_policy_hash(&p).unwrap()
-    };
-    assert_ne!(
-        make("policy_a"),
-        make("policy_b"),
-        "different policy_ids must produce different hashes"
-    );
-}
-
-// ── validate_policies_against_catalog tests ───────────────────────────────────
-
-#[test]
-fn p058_catalog_validation_flags_unknown_backend_profile() {
-    use std::collections::HashMap;
-    use workflow::catalog::{AgentCatalogFile, BackendProfile};
-
-    // Use backend_profile_id in applies_to (a known profile) so we isolate the
-    // tier-level unknown profile diagnostic from the applies_to selector check.
-    let policy = EscalationPolicyYaml {
-        policy_id: "p1".into(),
-        schema_version: SCHEMA_VERSION.into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
-            agent_id: None,
-            backend_profile_id: Some("other_profile".into()), // known in catalog
-            stage_id: None,
-        },
-        max_chain_attempts: 2,
-        max_chain_wall_clock_seconds: 600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![EscalationTierYaml {
-            tier_id: "t1".into(),
-            kind: "backend_profile".into(),
-            backend_profile_id: Some("nonexistent_profile".into()), // unknown — this is what we test
-            max_attempts: Some(1),
-        }],
-    };
-
-    let mut backend_profiles = HashMap::new();
-    backend_profiles.insert(
-        "other_profile".to_string(),
-        BackendProfile {
-            provider: "claude".into(),
-            model: None,
-            effort: None,
-            temperature: None,
-            max_turns: None,
-            structured_output: None,
-            mcp: None,
-            runtime_profile: None,
-        },
-    );
-
-    let catalog = AgentCatalogFile {
-        schema_version: None,
-        catalog_snapshot_format_version: None,
-        app: None,
-        paths: None,
-        artifacts: None,
-        skills: None,
-        contracts: None,
-        runtime_profiles: None,
-        backend_profiles: Some(backend_profiles),
-        permission_profiles: None,
-        agents: None,
-        escalation_policies: Some(vec![policy]),
-    };
-
-    let diags = validate_policies_against_catalog(&catalog);
-    assert_eq!(
-        diags.len(),
-        1,
-        "one unknown tier profile must produce one diagnostic"
-    );
-    assert_eq!(
-        diags[0].pause_reason_code,
-        "escalation_policy_unknown_backend_profile"
-    );
-    assert!(
-        diags[0].detail.contains("nonexistent_profile"),
-        "detail must name the missing profile; got: {}",
-        diags[0].detail
-    );
-}
-
-#[test]
-fn p058_catalog_validation_passes_for_known_profiles() {
-    use std::collections::HashMap;
-    use workflow::catalog::{AgentCatalogFile, BackendProfile};
-
-    // Use backend_profile_id in applies_to (a known profile) so both the selector and
-    // the tier resolve cleanly — 0 diagnostics expected.
-    let policy = EscalationPolicyYaml {
-        policy_id: "p1".into(),
-        schema_version: SCHEMA_VERSION.into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
-            agent_id: None,
-            backend_profile_id: Some("claude_frontier".into()), // known in catalog
-            stage_id: None,
-        },
-        max_chain_attempts: 2,
-        max_chain_wall_clock_seconds: 600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![EscalationTierYaml {
-            tier_id: "t1".into(),
-            kind: "backend_profile".into(),
-            backend_profile_id: Some("claude_frontier".into()),
-            max_attempts: Some(1),
-        }],
-    };
-
-    let mut backend_profiles = HashMap::new();
-    backend_profiles.insert(
-        "claude_frontier".to_string(),
-        BackendProfile {
-            provider: "claude".into(),
-            model: None,
-            effort: None,
-            temperature: None,
-            max_turns: None,
-            structured_output: None,
-            mcp: None,
-            runtime_profile: None,
-        },
-    );
-
-    let catalog = AgentCatalogFile {
-        schema_version: None,
-        catalog_snapshot_format_version: None,
-        app: None,
-        paths: None,
-        artifacts: None,
-        skills: None,
-        contracts: None,
-        runtime_profiles: None,
-        backend_profiles: Some(backend_profiles),
-        permission_profiles: None,
-        agents: None,
-        escalation_policies: Some(vec![policy]),
-    };
-
-    let diags = validate_policies_against_catalog(&catalog);
-    assert!(
-        diags.is_empty(),
-        "no diagnostics expected for known profile; got: {diags:?}"
-    );
-}
-
-#[test]
-fn p058_catalog_validation_passes_for_empty_policies() {
-    use workflow::catalog::AgentCatalogFile;
-
-    let catalog = AgentCatalogFile {
-        schema_version: None,
-        catalog_snapshot_format_version: None,
-        app: None,
-        paths: None,
-        artifacts: None,
-        skills: None,
-        contracts: None,
-        runtime_profiles: None,
-        backend_profiles: None,
-        permission_profiles: None,
-        agents: None,
-        escalation_policies: None,
-    };
-
-    let diags = validate_policies_against_catalog(&catalog);
-    assert!(diags.is_empty(), "no policies = no diagnostics");
-}
-
-// ── AgentCatalogFile escalation_policies field tests ─────────────────────────
-
-#[test]
 fn p058_catalog_file_deserializes_escalation_policies_section() {
     let yaml = r#"
 backend_profiles:
@@ -591,8 +637,6 @@ backend_profiles:
     );
 }
 
-// ── EscalationPolicySnapshot in RunPlan tests ─────────────────────────────────
-
 #[test]
 fn p058_escalation_policy_snapshot_round_trips_through_json() {
     use workflow::plan::{EscalationPolicySnapshot, EscalationTierSnapshot};
@@ -639,51 +683,6 @@ fn p058_escalation_policy_snapshot_round_trips_through_json() {
     assert_eq!(decoded.rollout_override_state, None);
 }
 
-// ── Trigger raw string vocabulary tests ──────────────────────────────────────
-
-#[test]
-fn p058_trigger_yaml_raw_str_covers_all_6_proposal_triggers() {
-    let triggers = [
-        (
-            EscalationTriggerYaml::RepeatedSameBlockerDigest,
-            "repeated_same_blocker_digest",
-        ),
-        (
-            EscalationTriggerYaml::ContractOutputFailure,
-            "contract_output_failure",
-        ),
-        (EscalationTriggerYaml::StaleNoOutput, "stale_no_output"),
-        (
-            EscalationTriggerYaml::ProviderQuotaExhausted,
-            "provider_quota_exhausted",
-        ),
-        (EscalationTriggerYaml::TransportFailure, "transport_failure"),
-        (
-            EscalationTriggerYaml::LoopBudgetThreshold,
-            "loop_budget_threshold",
-        ),
-    ];
-    for (trigger, expected_raw) in &triggers {
-        assert_eq!(
-            trigger.as_raw_str(),
-            *expected_raw,
-            "trigger raw string mismatch"
-        );
-    }
-}
-
-#[test]
-fn p058_operator_forced_trigger_is_reserved_vocabulary() {
-    let t = EscalationTriggerYaml::OperatorForcedReservedRejected;
-    assert_eq!(t.as_raw_str(), "operator_forced_reserved_rejected");
-}
-
-// ── SEC-P058-001 negative tests ────────────────────────────────────────────────
-
-/// SEC-P058-001: is_unsafe_for_escalation() must return true for any state_type that is
-/// not a known safe compute type (None / "start" / "end"). This prevents future
-/// "release", "side_effect", or "publish" stage types from silently accepting escalation
-/// policy bindings before the schema catches them.
 #[test]
 fn p058_sec_001_unsafe_for_escalation_rejects_non_compute_types() {
     use workflow::definition::WorkflowState;
@@ -742,383 +741,4 @@ fn p058_sec_001_unsafe_for_escalation_rejects_non_compute_types() {
         make_state(Some("unknown_future_type"), None).is_unsafe_for_escalation(),
         "unknown future type must be unsafe"
     );
-}
-
-// ── SEC-P058-002 negative tests ────────────────────────────────────────────────
-
-/// SEC-P058-002: applies_to combining agent_id with backend_profile_id must be rejected at
-/// parse time because resolve_policy_for_agent will never match such a combination.
-#[test]
-fn p058_sec_002_applies_to_agent_plus_profile_rejected() {
-    let yaml = r#"
-policy_id: bad_combo
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  agent_id: code_writer
-  backend_profile_id: claude_builder
-max_chain_attempts: 3
-max_chain_wall_clock_seconds: 3600
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: pause
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(
-        err.to_string().contains("agent_id and backend_profile_id")
-            || err.to_string().contains("recognised binding pattern")
-            || err.to_string().contains("recognized binding pattern"),
-        "expected SEC-P058-002 rejection for agent_id+backend_profile_id combo; got: {err}"
-    );
-}
-
-/// SEC-P058-002: three-field applies_to (stage + agent + profile) is also rejected.
-#[test]
-fn p058_sec_002_applies_to_all_three_fields_rejected() {
-    let yaml = r#"
-policy_id: all_three
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  stage_id: state_implementation
-  agent_id: code_writer
-  backend_profile_id: claude_builder
-max_chain_attempts: 3
-max_chain_wall_clock_seconds: 3600
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: pause
-"#;
-    let err = parse_policy(yaml).unwrap_err();
-    assert!(
-        err.to_string().contains("agent_id and backend_profile_id")
-            || err.to_string().contains("recognised binding pattern")
-            || err.to_string().contains("recognized binding pattern"),
-        "expected SEC-P058-002 rejection for three-field combo; got: {err}"
-    );
-}
-
-// ── SEC-P058-HIGH-002: applies_to.agent_id and stage_id selector validation ─────
-
-/// HIGH-002: applies_to.agent_id that does not exist in the agent catalog must be
-/// rejected at compile time. A typo (e.g. `code_wrter`) would otherwise compile
-/// silently and leave the policy inert — fail-open relative to the intended protection.
-#[test]
-fn p058_high_002_unknown_applies_to_agent_id_is_rejected() {
-    use std::collections::HashMap;
-    use workflow::catalog::{AgentCatalogFile, AgentEntry, BackendProfile};
-
-    let policy = EscalationPolicyYaml {
-        policy_id: "bad_agent_id".into(),
-        schema_version: SCHEMA_VERSION.into(),
-        enabled_default: true,
-        applies_to: AppliesToYaml {
-            agent_id: Some("code_wrter".into()), // typo — does not exist
-            backend_profile_id: None,
-            stage_id: None,
-        },
-        max_chain_attempts: 3,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![EscalationTierYaml {
-            tier_id: "t1".into(),
-            kind: "pause".into(),
-            backend_profile_id: None,
-            max_attempts: None,
-        }],
-    };
-
-    let mut backend_profiles = HashMap::new();
-    backend_profiles.insert(
-        "claude_sonnet".to_string(),
-        BackendProfile {
-            provider: "claude".into(),
-            model: None,
-            effort: None,
-            temperature: None,
-            max_turns: None,
-            structured_output: None,
-            mcp: None,
-            runtime_profile: None,
-        },
-    );
-
-    let catalog = AgentCatalogFile {
-        schema_version: None,
-        catalog_snapshot_format_version: None,
-        app: None,
-        paths: None,
-        artifacts: None,
-        skills: None,
-        contracts: None,
-        runtime_profiles: None,
-        backend_profiles: Some(backend_profiles),
-        permission_profiles: None,
-        agents: Some(vec![AgentEntry {
-            id: "code_writer".into(), // correct name; policy has a typo
-            title: None,
-            mode: None,
-            system_role: None,
-            backend_profile: "claude_sonnet".into(),
-            permission_profile: None,
-            skill_ref: None,
-            skill_role: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            inputs: None,
-            outputs: None,
-            output_contract: None,
-            lead_resolution_contract: None,
-            requires_human_approval: None,
-            prompt: None,
-            notes: None,
-            worktree_policy: None,
-            required_tools: None,
-            xcode_broker_required: None,
-            xcode_shim_injection_signal: None,
-            requires_xcode_host_execution: None,
-            continuation_capability: None,
-            routing: None,
-            toolchain_cache_policy: None,
-        }]),
-        escalation_policies: Some(vec![policy]),
-    };
-
-    let diags = validate_policies_against_catalog(&catalog);
-    assert_eq!(
-        diags.len(),
-        1,
-        "unknown agent_id must produce one diagnostic; got: {diags:?}"
-    );
-    assert_eq!(
-        diags[0].pause_reason_code, "escalation_policy_ambiguous_at_compile",
-        "got: {}",
-        diags[0].pause_reason_code
-    );
-    assert!(
-        diags[0].detail.contains("code_wrter"),
-        "detail must name the bad agent_id; got: {}",
-        diags[0].detail
-    );
-}
-
-/// HIGH-002: applies_to.agent_id that exists in the agent catalog must pass.
-#[test]
-fn p058_high_002_known_applies_to_agent_id_passes() {
-    use std::collections::HashMap;
-    use workflow::catalog::{AgentCatalogFile, AgentEntry, BackendProfile};
-
-    let policy = EscalationPolicyYaml {
-        policy_id: "good_agent_id".into(),
-        schema_version: SCHEMA_VERSION.into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
-            agent_id: Some("code_writer".into()),
-            backend_profile_id: None,
-            stage_id: None,
-        },
-        max_chain_attempts: 2,
-        max_chain_wall_clock_seconds: 1800,
-        triggers: vec![EscalationTriggerYaml::StaleNoOutput],
-        tiers: vec![EscalationTierYaml {
-            tier_id: "t1".into(),
-            kind: "pause".into(),
-            backend_profile_id: None,
-            max_attempts: None,
-        }],
-    };
-
-    let mut backend_profiles = HashMap::new();
-    backend_profiles.insert(
-        "claude_sonnet".to_string(),
-        BackendProfile {
-            provider: "claude".into(),
-            model: None,
-            effort: None,
-            temperature: None,
-            max_turns: None,
-            structured_output: None,
-            mcp: None,
-            runtime_profile: None,
-        },
-    );
-
-    let catalog = AgentCatalogFile {
-        schema_version: None,
-        catalog_snapshot_format_version: None,
-        app: None,
-        paths: None,
-        artifacts: None,
-        skills: None,
-        contracts: None,
-        runtime_profiles: None,
-        backend_profiles: Some(backend_profiles),
-        permission_profiles: None,
-        agents: Some(vec![AgentEntry {
-            id: "code_writer".into(),
-            title: None,
-            mode: None,
-            system_role: None,
-            backend_profile: "claude_sonnet".into(),
-            permission_profile: None,
-            skill_ref: None,
-            skill_role: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            inputs: None,
-            outputs: None,
-            output_contract: None,
-            lead_resolution_contract: None,
-            requires_human_approval: None,
-            prompt: None,
-            notes: None,
-            worktree_policy: None,
-            required_tools: None,
-            xcode_broker_required: None,
-            xcode_shim_injection_signal: None,
-            requires_xcode_host_execution: None,
-            continuation_capability: None,
-            routing: None,
-            toolchain_cache_policy: None,
-        }]),
-        escalation_policies: Some(vec![policy]),
-    };
-
-    let diags = validate_policies_against_catalog(&catalog);
-    assert!(
-        diags.is_empty(),
-        "known agent_id must produce no diagnostics; got: {diags:?}"
-    );
-}
-
-/// HIGH-002: applies_to.stage_id that does not exist in the workflow states must be
-/// rejected at compile time. A typo (e.g. `state_999`) would otherwise compile
-/// silently and leave the policy inert — fail-open.
-#[test]
-fn p058_high_002_unknown_applies_to_stage_id_is_rejected() {
-    use std::collections::HashSet;
-    use workflow::escalation_policy::validate_applies_to_stage_selectors;
-
-    let policy = EscalationPolicyYaml {
-        policy_id: "bad_stage_id".into(),
-        schema_version: SCHEMA_VERSION.into(),
-        enabled_default: true,
-        applies_to: AppliesToYaml {
-            agent_id: None,
-            backend_profile_id: None,
-            stage_id: Some("state_implementaton_typo".into()), // typo
-        },
-        max_chain_attempts: 2,
-        max_chain_wall_clock_seconds: 3600,
-        triggers: vec![EscalationTriggerYaml::ContractOutputFailure],
-        tiers: vec![EscalationTierYaml {
-            tier_id: "t1".into(),
-            kind: "pause".into(),
-            backend_profile_id: None,
-            max_attempts: None,
-        }],
-    };
-
-    let known: HashSet<String> = ["state_implementation", "state_review", "state_start"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-
-    let diags = validate_applies_to_stage_selectors(&[policy], &known);
-    assert_eq!(
-        diags.len(),
-        1,
-        "unknown stage_id must produce one diagnostic; got: {diags:?}"
-    );
-    assert_eq!(
-        diags[0].pause_reason_code,
-        "escalation_policy_ambiguous_at_compile"
-    );
-    assert!(
-        diags[0].detail.contains("state_implementaton_typo"),
-        "detail must name the bad stage_id; got: {}",
-        diags[0].detail
-    );
-}
-
-/// HIGH-002: applies_to.stage_id that exists in the workflow states must pass.
-#[test]
-fn p058_high_002_known_applies_to_stage_id_passes() {
-    use std::collections::HashSet;
-    use workflow::escalation_policy::validate_applies_to_stage_selectors;
-
-    let policy = EscalationPolicyYaml {
-        policy_id: "good_stage_id".into(),
-        schema_version: SCHEMA_VERSION.into(),
-        enabled_default: false,
-        applies_to: AppliesToYaml {
-            agent_id: None,
-            backend_profile_id: None,
-            stage_id: Some("state_implementation".into()),
-        },
-        max_chain_attempts: 2,
-        max_chain_wall_clock_seconds: 1800,
-        triggers: vec![EscalationTriggerYaml::StaleNoOutput],
-        tiers: vec![EscalationTierYaml {
-            tier_id: "t1".into(),
-            kind: "pause".into(),
-            backend_profile_id: None,
-            max_attempts: None,
-        }],
-    };
-
-    let known: HashSet<String> = ["state_implementation", "state_review"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-
-    let diags = validate_applies_to_stage_selectors(&[policy], &known);
-    assert!(
-        diags.is_empty(),
-        "known stage_id must produce no diagnostics; got: {diags:?}"
-    );
-}
-
-/// SEC-P058-002: valid recognized two-field combinations must still parse correctly.
-#[test]
-fn p058_sec_002_recognized_two_field_combos_accepted() {
-    // stage + agent (score 5)
-    let yaml_stage_agent = r#"
-policy_id: stage_agent
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  stage_id: state_impl
-  agent_id: code_writer
-max_chain_attempts: 1
-max_chain_wall_clock_seconds: 60
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: pause
-"#;
-    parse_policy(yaml_stage_agent).expect("stage+agent combo must be accepted");
-
-    // stage + profile (score 4)
-    let yaml_stage_profile = r#"
-policy_id: stage_profile
-schema_version: escalation_policy_v1
-enabled_default: false
-applies_to:
-  stage_id: state_impl
-  backend_profile_id: claude_builder
-max_chain_attempts: 1
-max_chain_wall_clock_seconds: 60
-triggers:
-  - contract_output_failure
-tiers:
-  - tier_id: t1
-    kind: pause
-"#;
-    parse_policy(yaml_stage_profile).expect("stage+profile combo must be accepted");
 }

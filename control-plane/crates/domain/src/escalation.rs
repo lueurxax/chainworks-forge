@@ -188,6 +188,11 @@ mod tests {
             EscalationPauseReason::HumanTierDeadlineElapsed,
             EscalationPauseReason::EscalationPolicyDrift,
         ];
+        assert_eq!(
+            reasons.len(),
+            13,
+            "proposal pause_reason_catalog has 13 entries"
+        );
         for reason in &reasons {
             let s = reason.to_string();
             let parsed: EscalationPauseReason = s.parse().expect("should parse");

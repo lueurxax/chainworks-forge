@@ -5477,6 +5477,8 @@ PY
     run_targeted_tests "proposal-058-swift" "Chainworks ForgeTests/Proposal058Tests"
     (
       cd "$ROOT_DIR/control-plane"
+      cargo test -p domain --lib escalation::tests -- --test-threads=1 --nocapture &&
+      cargo test -p workflow --lib escalation_policy::tests -- --test-threads=1 --nocapture &&
       cargo test -p domain --test proposal_058_runtime_facts -- --test-threads=1 --nocapture &&
       cargo test -p engine proposal_058 --lib -- --test-threads=1 --nocapture &&
       cargo test -p engine p058_v1_ --lib -- --test-threads=1 --nocapture &&
