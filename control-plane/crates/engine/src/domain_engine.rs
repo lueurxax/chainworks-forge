@@ -109,36 +109,27 @@ impl DomainEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
-    use domain::ids::{IdeaId, RunId, StageExecutionId};
+
+    use domain::ids::{IdeaId, RunId};
     use domain::run::{Run, RunStatus};
     use domain::stage::{StageExecution, StageStatus};
 
     fn make_run(status: RunStatus) -> Run {
         Run {
-            id: RunId::new(),
-            idea_id: IdeaId::new(),
             status,
             workflow_id: "wf1".into(),
             workflow_title: "Test Workflow".into(),
             workspace_root: "/tmp".into(),
-            artifact_root: "/tmp/artifacts".into(),
-            started_at: Utc::now(),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(IdeaId::new())
         }
     }
 
     fn make_stage(run_id: RunId, status: StageStatus) -> StageExecution {
         StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: "stage-1".into(),
             label: "Stage 1".into(),
             status,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         }
     }
 

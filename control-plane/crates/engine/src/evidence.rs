@@ -321,9 +321,9 @@ mod tests {
         runs, stages,
     };
     use domain::agent::{AgentExecution, AgentExecutionRuntimeFacts, AgentStatus};
-    use domain::idea::{Idea, IdeaStatus};
+    use domain::idea::Idea;
     use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
-    use domain::run::{Run, RunStatus};
+    use domain::run::Run;
     use domain::stage::{StageExecution, StageSettlementKind, StageStatus};
 
     #[tokio::test]
@@ -346,41 +346,34 @@ mod tests {
                 id: idea_id,
                 title: "P048".into(),
                 body: "failed evidence".into(),
-                status: IdeaStatus::Active,
                 created_at: now,
-                ..crate::test_records::idea()
+                ..crate::test_records::test_idea()
             },
         )
         .await
         .unwrap();
         let run = Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
             workspace_root: tmp.path().to_string_lossy().into_owned(),
             artifact_root: tmp.path().join("artifacts").to_string_lossy().into_owned(),
             started_at: now,
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         };
         runs::insert(&pool, &run).await.unwrap();
         stages::insert(
             &pool,
             &StageExecution {
                 id: stage_execution_id,
-                run_id,
                 stage_id: "stage_1".into(),
                 label: "Stage 1".into(),
                 status: StageStatus::Failed,
-                iteration: 1,
                 attempt_number: 2,
                 settlement_kind: Some(StageSettlementKind::Failed),
                 started_at: now,
                 completed_at: Some(now),
                 owner_agent: Some("agent_1".into()),
                 provider: Some("system".into()),
-                ..crate::test_records::stage_execution()
+                ..crate::test_records::test_stage(run_id)
             },
         )
         .await
@@ -540,32 +533,25 @@ mod tests {
                 id: idea_id,
                 title: "P086".into(),
                 body: "fan-in evidence guard".into(),
-                status: IdeaStatus::Active,
                 created_at: now,
-                ..crate::test_records::idea()
+                ..crate::test_records::test_idea()
             },
         )
         .await
         .unwrap();
         let run = Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
             workspace_root: tmp.path().to_string_lossy().into_owned(),
             artifact_root: tmp.path().join("artifacts").to_string_lossy().into_owned(),
             started_at: now,
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         };
         runs::insert(&pool, &run).await.unwrap();
         let stage = StageExecution {
             id: stage_execution_id,
-            run_id,
             stage_id: "state_10_implementation_refined".into(),
             label: "Implementation refined".into(),
             status: StageStatus::Failed,
-            iteration: 1,
             attempt_number: 2,
             settlement_kind: Some(StageSettlementKind::Failed),
             started_at: now,
@@ -573,7 +559,7 @@ mod tests {
             owner_agent: Some("code_writer".into()),
             provider: Some("claude".into()),
             model: Some("sonnet".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         stages::insert(&pool, &stage).await.unwrap();
         for (id, status, completed_at) in [
@@ -584,14 +570,10 @@ mod tests {
                 &pool,
                 &AgentExecution {
                     id,
-                    stage_execution_id: Some(stage_execution_id),
-                    agent_id: "code_writer".into(),
-                    provider: "claude".into(),
-                    model: Some("sonnet".into()),
                     started_at: now,
                     completed_at,
                     status,
-                    ..crate::test_records::agent_execution()
+                    ..crate::test_records::test_execution(Some(stage_execution_id))
                 },
             )
             .await

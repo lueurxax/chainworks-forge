@@ -58,16 +58,12 @@ async fn seed_run_and_stage(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId
 fn candidate(result: CandidateTransitionResult) -> CandidateTransitionEvaluation {
     CandidateTransitionEvaluation {
         transition_id: "review_failed_to_refinement".into(),
-        from_state_id: "state_4_proposal_reviewed".into(),
-        to_state_id: "state_5_proposal_refined".into(),
         condition_expression_id: Some("proposal_review_summary.pass_false".into()),
         result,
         required_artifacts: vec!["proposal_review_summary".into()],
-        missing_artifacts: vec![],
-        missing_fields: vec![],
         source_artifact_ids: vec!["proposal_review_summary:latest".into()],
         source_agent_execution_id: Some("agent-exec-review-aggregate".into()),
-        sanitized_diagnostic: None,
+        ..crate::test_records::test_transition_evaluation()
     }
 }
 
@@ -763,50 +759,9 @@ async fn p017_per_attempt_cost_and_transcript_persisted() {
     let exec_id = domain::ids::AgentExecutionId::new();
     let exec = domain::agent::AgentExecution {
         id: exec_id,
-        stage_execution_id: Some(stage_execution_id),
         agent_id: "lead-agent".into(),
-        provider: "claude".into(),
         model: None,
-        started_at: Utc::now(),
-        completed_at: None,
-        status: domain::agent::AgentStatus::Running,
-        owner_execution_lineage_id: None,
-        session_lineage_id: None,
-        session_generation_id: None,
-        rehydrated_from_checkpoint_artifact_id: None,
-        invocation_owner_key: None,
-        session_reuse_scope: None,
-        session_family_id: None,
-        session_reuse_disposition: None,
-        session_reset_reason: None,
-        backend_profile_id: None,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
-        owner_kind: None,
-        owner_id: None,
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..crate::test_records::test_execution(Some(stage_execution_id))
     };
     let _ = run_id; // run association via stage
     db::repos::agent_executions::insert(&pool, &exec)
@@ -839,23 +794,16 @@ async fn p017_per_attempt_cost_and_transcript_persisted() {
 
     // Second call: insert a real artifact + link it as the transcript.
     let artifact = domain::artifact::Artifact {
-        id: domain::ids::ArtifactId::new(),
-        run_id,
         stage_id: "state_test".into(),
         agent_id: exec.agent_id.clone(),
         name: "session_transcript".into(),
         contract_id: "session_transcript".into(),
         format: domain::artifact::ArtifactFormat::Markdown,
         file_path: "/tmp/transcript.md".into(),
-        checksum_sha256: None,
-        size_bytes: None,
         provider: exec.provider.clone(),
-        model: None,
-        created_at: Utc::now(),
-        is_pinned: false,
         report_kind: Some("session_transcript".into()),
         report_version: Some(1),
-        agent_execution_id: None,
+        ..crate::test_records::test_artifact(run_id)
     };
     let artifact_id = artifact.id.to_string();
     db::repos::artifacts::insert(&pool, &artifact)

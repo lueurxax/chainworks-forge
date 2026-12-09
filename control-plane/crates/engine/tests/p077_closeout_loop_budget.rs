@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
-use domain::ids::{RunId, StageExecutionId};
+use domain::ids::RunId;
 use domain::stage::{StageExecution, StageStatus};
 use engine::closeout_loop_budget::closeout_loop_budget_remaining;
 use std::collections::HashMap as StdHashMap;
@@ -93,16 +93,13 @@ fn test_plan(loop_max: Option<u64>) -> RunPlan {
 
 fn stage(stage_id: &str, iteration: i64) -> StageExecution {
     StageExecution {
-        id: StageExecutionId::new(),
-        run_id: RunId::new(),
         stage_id: stage_id.into(),
         label: stage_id.into(),
         status: StageStatus::Completed,
         iteration,
-        attempt_number: 1,
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
-        ..crate::test_records::stage_execution()
+        ..crate::test_records::test_stage(RunId::new())
     }
 }
 

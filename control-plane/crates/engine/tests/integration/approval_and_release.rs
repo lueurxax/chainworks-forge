@@ -591,17 +591,14 @@ fn release_artifact(
     created_at: chrono::DateTime<Utc>,
 ) -> Artifact {
     Artifact {
-        id: ArtifactId::new(),
-        run_id,
         stage_id: stage.into(),
         agent_id: agent.into(),
         name: name.into(),
         contract_id: contract.into(),
-        format: ArtifactFormat::Json,
         file_path: path.to_string_lossy().into_owned(),
         provider: "claude".into(),
         created_at,
-        ..crate::test_records::artifact()
+        ..crate::test_records::test_artifact(run_id)
     }
 }
 
@@ -1192,19 +1189,16 @@ async fn test_state_11_to_state_12_happy_path() {
 
     let run = Run {
         id: run_id,
-        idea_id,
-        status: RunStatus::Running,
         workflow_id: "wf-test".into(),
         workflow_title: "Test Workflow".into(),
         workspace_root: workspace_root.clone(),
         artifact_root: artifact_root.clone(),
-        started_at: Utc::now(),
         current_state: Some("state_11_manual_release".into()),
         workflow_yaml_path: Some(release_workflow_path()),
         agent_catalog_yaml_path: Some(test_agent_catalog_yaml_path()),
         worktree_root: Some(worktree_root.clone()),
         base_branch: Some("main".into()),
-        ..crate::test_records::run()
+        ..crate::test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
 

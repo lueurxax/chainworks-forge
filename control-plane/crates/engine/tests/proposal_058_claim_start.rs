@@ -12,7 +12,7 @@ use domain::artifact_contracts::{
     SourceGenerationImportDecision,
 };
 use domain::commands::CallerContext;
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, ArtifactId, IdeaId, RunId, StageExecutionId};
 use domain::mediation::OwnerKind;
 use domain::run::{Run, RunStatus};
@@ -65,9 +65,7 @@ async fn insert_active_idea(pool: &sqlx::SqlitePool, id: IdeaId, title: &str, bo
             id,
             title: title.into(),
             body: body.into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -85,14 +83,9 @@ async fn insert_first_running_stage(
         pool,
         &StageExecution {
             id,
-            run_id,
             stage_id: stage_id.into(),
             label: label.into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await
@@ -136,15 +129,12 @@ fn failed_stage(
 ) -> StageExecution {
     StageExecution {
         id,
-        run_id,
         stage_id: stage_id.into(),
         label: label.into(),
         status: StageStatus::Failed,
-        iteration: 1,
-        attempt_number: 1,
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
-        ..crate::test_records::stage_execution()
+        ..crate::test_records::test_stage(run_id)
     }
 }
 
@@ -180,10 +170,7 @@ impl ClaimSession {
             pool,
             &AgentExecution {
                 id,
-                stage_execution_id: Some(stage),
                 agent_id: self.agent.into(),
-                provider: "claude".into(),
-                model: Some("sonnet".into()),
                 status: AgentStatus::Failed,
                 started_at: Utc::now(),
                 completed_at: Some(Utc::now()),
@@ -194,7 +181,7 @@ impl ClaimSession {
                 session_reuse_scope: Some("same_agent_family_within_run".into()),
                 session_family_id: Some(self.agent.into()),
                 session_reuse_disposition: Some("fresh".into()),
-                ..crate::test_records::agent_execution()
+                ..crate::test_records::test_execution(Some(stage))
             },
         )
         .await
@@ -569,18 +556,16 @@ async fn proposal_058_reclaimed_null_scope_payload_clears_legacy_fake_generation
         &pool,
         &AgentExecution {
             id: agent_execution_id,
-            stage_execution_id: Some(stage_execution_id),
             agent_id: "docs_guardian".into(),
             provider: "antigravity".into(),
             model: Some("default".into()),
-            status: AgentStatus::Running,
             started_at: now,
             session_lineage_id: Some("fake-generation".into()),
             session_generation_id: Some("fake-generation".into()),
             invocation_owner_key: Some("owner".into()),
             session_reuse_disposition: Some("fresh".into()),
             owner_execution_lineage_id: Some(stage_execution_id.to_string()),
-            ..crate::test_records::agent_execution()
+            ..crate::test_records::test_execution(Some(stage_execution_id))
         },
     )
     .await
@@ -1958,14 +1943,11 @@ async fn p058_claim_uses_quota_free_escalation_backend_before_provider_quota_wai
         &pool,
         &StageExecution {
             id: stage_execution_id,
-            run_id,
             stage_id: "impl_state".into(),
             label: "Impl".into(),
-            status: StageStatus::Running,
             iteration: 2,
             attempt_number: 2,
-            started_at: Utc::now(),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await
@@ -1976,16 +1958,13 @@ async fn p058_claim_uses_quota_free_escalation_backend_before_provider_quota_wai
         &pool,
         &AgentExecution {
             id: quota_agent_execution_id,
-            stage_execution_id: Some(quota_stage_execution_id),
-            agent_id: "code_writer".into(),
             provider: "claude_acp".into(),
-            model: Some("sonnet".into()),
             status: AgentStatus::Failed,
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             owner_execution_lineage_id: Some(quota_stage_execution_id.to_string()),
             backend_profile_id: Some("claude_builder_high".into()),
-            ..crate::test_records::agent_execution()
+            ..crate::test_records::test_execution(Some(quota_stage_execution_id))
         },
     )
     .await
@@ -2296,15 +2275,10 @@ async fn proposal_058_claim_start_concurrent_claimers_leave_exactly_one_agent_ex
         &pool,
         &Run {
             id: run_id,
-            idea_id,
-            status: domain::run::RunStatus::Running,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
             workspace_root: "/tmp".into(),
             artifact_root: "/tmp".into(),
-            started_at: Utc::now(),
             current_state: Some("implementation".into()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await

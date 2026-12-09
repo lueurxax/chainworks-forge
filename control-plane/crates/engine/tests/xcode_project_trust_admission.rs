@@ -24,7 +24,7 @@ use db::writer::DbWriter;
 use domain::{
     agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement, AgentStatus},
     commands::{CallerContext, Command, RetryStageCmd},
-    idea::{Idea, IdeaStatus},
+    idea::Idea,
     ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId},
     run::{Run, RunStatus},
     stage::{StageExecution, StageStatus},
@@ -575,9 +575,7 @@ async fn seed_run(
             id: idea_id,
             title: "Trust admission fixture".into(),
             body: "fixture".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -603,13 +601,10 @@ async fn seed_run(
         pool,
         &Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: "trust_admission".into(),
             workflow_title: "Trust admission fixture".into(),
             workspace_root: root.repository.clone(),
             artifact_root: root.effective.clone(),
-            started_at: Utc::now(),
             current_state: Some("review".into()),
             workflow_yaml_path: Some("frozen-workflow.yaml".into()),
             agent_catalog_yaml_path: Some("frozen-agents.yaml".into()),
@@ -618,7 +613,7 @@ async fn seed_run(
             catalog_snapshot_hash: Some(format!("{:x}", Sha256::digest(catalog.as_bytes()))),
             workflow_snapshot_json: Some(workflow),
             catalog_snapshot_json: Some(catalog),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await
@@ -627,17 +622,12 @@ async fn seed_run(
         pool,
         &StageExecution {
             id: stage_id,
-            run_id,
             stage_id: "review".into(),
             label: "Review fixture".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            started_at: Utc::now(),
             owner_agent: Some("reviewer".into()),
             provider: Some("claude".into()),
             model: Some("sonnet".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await

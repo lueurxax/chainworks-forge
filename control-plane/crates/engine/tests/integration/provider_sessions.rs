@@ -270,14 +270,13 @@ async fn test_reset_session_marks_generation_reset_and_next_policy_is_fresh_afte
 
     let lineage = SessionLineage {
         id: "lineage-reset".into(),
-        run_id: run_id.to_string(),
         agent_id: "worker".into(),
         lineage_id: "worker".into(),
         session_reuse_scope: "same_invocation_owner".into(),
-        session_family_id: None,
         active_generation_id: Some("generation-reset".into()),
         created_at: now,
         closed_at: None,
+        ..crate::test_records::test_lineage(run_id.to_string())
     };
     sessions::insert_lineage(&pool, &lineage).await.unwrap();
     sessions::insert_generation(
@@ -293,10 +292,9 @@ async fn test_reset_session_marks_generation_reset_and_next_policy_is_fresh_afte
             workspace_mode: "read_only".into(),
             runtime_provider: "claude".into(),
             runtime_model: "sonnet".into(),
-            status: SessionGenerationStatus::Active,
             turn_count: 1,
             created_at: now,
-            ..crate::test_records::session_generation()
+            ..crate::test_records::test_generation()
         },
     )
     .await
@@ -631,14 +629,11 @@ sys.exit(0)
         &pool,
         &Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: "wf-reuse".into(),
             workflow_title: "Reuse Workflow".into(),
             workspace_root: workspace_root.clone(),
             artifact_root: workspace_root.clone(),
-            started_at: Utc::now(),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await
@@ -1210,15 +1205,12 @@ impl BudgetTurn {
             pool,
             &Run {
                 id: run_id,
-                idea_id,
-                status: RunStatus::Running,
                 workflow_id: format!("wf-{output}"),
                 workflow_title: workflow_title.into(),
                 workspace_root: workspace_root.to_owned(),
                 artifact_root: workspace_root.to_owned(),
                 chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-                started_at: Utc::now(),
-                ..crate::test_records::run()
+                ..crate::test_records::test_run(idea_id)
             },
         )
         .await
@@ -1603,14 +1595,12 @@ sys.exit(0)
         &pool,
         &Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: "wf-reuse".into(),
             workflow_title: "Reuse Workflow".into(),
             workspace_root: workspace_root.clone(),
             artifact_root: workspace_root.clone(),
             started_at: now,
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await
@@ -1622,14 +1612,12 @@ sys.exit(0)
 
     let lineage = domain::session::SessionLineage {
         id: "lineage-1".into(),
-        run_id: run_id.to_string(),
         agent_id: "reuse-agent".into(),
-        lineage_id: "proposal-loop".into(),
-        session_reuse_scope: "same_agent_family_within_run".into(),
         session_family_id: Some("proposal-loop".into()),
         active_generation_id: Some("generation-1".into()),
         created_at: now,
         closed_at: None,
+        ..crate::test_records::test_lineage(run_id.to_string())
     };
     sessions::insert_lineage(&pool, &lineage).await.unwrap();
     sessions::insert_generation(
@@ -1645,10 +1633,9 @@ sys.exit(0)
             workspace_mode: "read_only".into(),
             runtime_provider: "claude".into(),
             runtime_model: "default".into(),
-            status: domain::session::SessionGenerationStatus::Active,
             turn_count: 1,
             created_at: now,
-            ..crate::test_records::session_generation()
+            ..crate::test_records::test_generation()
         },
     )
     .await
@@ -1759,14 +1746,12 @@ sys.exit(0)
         &pool,
         &Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: "wf-resume".into(),
             workflow_title: "Resume Workflow".into(),
             workspace_root: workspace_root.clone(),
             artifact_root: workspace_root.clone(),
             started_at: now,
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await
@@ -1778,14 +1763,11 @@ sys.exit(0)
 
     let lineage = domain::session::SessionLineage {
         id: "lineage-resume".into(),
-        run_id: run_id.to_string(),
         agent_id: "resume-agent".into(),
-        lineage_id: "proposal-loop".into(),
-        session_reuse_scope: "same_agent_family_within_run".into(),
         session_family_id: Some("proposal-loop".into()),
-        active_generation_id: None,
         created_at: now,
         closed_at: None,
+        ..crate::test_records::test_lineage(run_id.to_string())
     };
     sessions::insert_lineage(&pool, &lineage).await.unwrap();
     sessions::insert_generation(

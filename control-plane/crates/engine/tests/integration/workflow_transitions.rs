@@ -611,8 +611,6 @@ agents:
     artifacts::insert(
         &pool,
         &Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "implementation".into(),
             agent_id: "engine".into(),
             name: "approved_proposal".into(),
@@ -620,9 +618,8 @@ agents:
             format: ArtifactFormat::Markdown,
             file_path: ".chainworks/proposals/approved/proposal.md".into(),
             provider: "engine".into(),
-            created_at: Utc::now(),
             is_pinned: true,
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         },
     )
     .await
@@ -740,8 +737,6 @@ async fn insert_handoff_proposal(
     artifacts::insert(
         pool,
         &Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "proposal_review".into(),
             agent_id: "lead_orchestrator".into(),
             name: "proposal_current".into(),
@@ -750,9 +745,8 @@ async fn insert_handoff_proposal(
             file_path: path.into(),
             size_bytes: Some(size),
             provider: "codex".into(),
-            created_at: Utc::now(),
             is_pinned: true,
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         },
     )
     .await
@@ -1047,17 +1041,13 @@ async fn insert_transition_assessment(
     raw_path: &std::path::Path,
 ) -> Artifact {
     let artifact = Artifact {
-        id: ArtifactId::new(),
-        run_id,
         stage_id: stage_id.into(),
         agent_id: agent_id.into(),
         name: "implementation_self_assessment".into(),
         contract_id: contract_id.into(),
-        format: ArtifactFormat::Json,
         file_path: raw_path.to_string_lossy().into_owned(),
         provider: "test".into(),
-        created_at: Utc::now(),
-        ..crate::test_records::artifact()
+        ..crate::test_records::test_artifact(run_id)
     };
     artifacts::insert(pool, &artifact).await.unwrap();
     artifact
@@ -1263,17 +1253,13 @@ async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_
     )
     .unwrap();
     let review_artifact = Artifact {
-        id: ArtifactId::new(),
-        run_id,
         stage_id: "state_9_implementation_reviewed".into(),
         agent_id: "lead_orchestrator".into(),
         name: "implementation_review_summary".into(),
         contract_id: "implementation_review_summary_v1".into(),
-        format: ArtifactFormat::Json,
         file_path: review_summary_path.to_string_lossy().into_owned(),
         provider: "test".into(),
-        created_at: Utc::now(),
-        ..crate::test_records::artifact()
+        ..crate::test_records::test_artifact(run_id)
     };
     artifacts::insert(&pool, &review_artifact).await.unwrap();
     artifact_contracts::upsert_generation_and_rebuild(
@@ -1393,8 +1379,8 @@ async fn implementation_loop_budget_exhaustion_still_allows_complete_exit() {
 #[tokio::test]
 async fn test_daemon_vs_swift_report_behavioral_parity() {
     use db::repos::artifacts;
-    use domain::artifact::{Artifact, ArtifactFormat};
-    use domain::ids::ArtifactId;
+    use domain::artifact::Artifact;
+
     use domain::stage::StageSettlementKind;
 
     // Load golden snapshot from Swift run
@@ -1420,14 +1406,10 @@ async fn test_daemon_vs_swift_report_behavioral_parity() {
         let se_id = StageExecutionId::new();
         let mut stage = StageExecution {
             id: se_id,
-            run_id,
             stage_id: stage_id.to_string(),
             label: label.to_string(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
             started_at: now,
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         stages::insert(&pool, &stage).await.unwrap();
         // Settle as Completed (matches golden)
@@ -1440,17 +1422,14 @@ async fn test_daemon_vs_swift_report_behavioral_parity() {
     let golden_artifacts = golden["artifacts"].as_array().unwrap();
     for art_def in golden_artifacts {
         let art = Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: art_def["stage_id"].as_str().unwrap().to_string(),
             agent_id: "claude".to_string(),
             name: art_def["name"].as_str().unwrap().to_string(),
             contract_id: art_def["contract_id"].as_str().unwrap().to_string(),
-            format: ArtifactFormat::Json,
             file_path: format!("/tmp/parity/{}", art_def["name"].as_str().unwrap()),
             provider: "claude".to_string(),
             created_at: now,
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         };
         artifacts::insert(&pool, &art).await.unwrap();
     }

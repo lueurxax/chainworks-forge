@@ -168,20 +168,15 @@ fn unavailable_digest(kind: &str, reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
-    use domain::ids::{IdeaId, RunId};
-    use domain::run::{Run, RunStatus};
+
+    use domain::ids::IdeaId;
+    use domain::run::Run;
 
     fn run() -> Run {
         Run {
-            id: RunId::new(),
-            idea_id: IdeaId::new(),
-            status: RunStatus::Running,
             workflow_id: "workflow".into(),
-            workflow_title: "Workflow".into(),
             workspace_root: "/tmp/repo".into(),
             artifact_root: ".chainworks/run".into(),
-            started_at: Utc::now(),
             current_state: Some("state_9_implementation_reviewed".into()),
             worktree_root: Some("/tmp/repo/.chainworks/worktrees/run".into()),
             base_branch: Some("main".into()),
@@ -190,7 +185,7 @@ mod tests {
             workflow_snapshot_hash: Some("sha256:workflow".into()),
             catalog_snapshot_hash: Some("sha256:catalog".into()),
             closeout_readiness_mode: Some("enforcement".into()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(IdeaId::new())
         }
     }
 

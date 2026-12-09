@@ -214,18 +214,13 @@ mod tests {
 
     #[test]
     fn escalation_event_redaction_version_field_present() {
-        use chrono::Utc;
         let event = EscalationEvent {
             id: "evt-test".into(),
             escalation_ledger_id: "ledger-test".into(),
-            event_kind_raw: "escalation.tier_selected".into(),
             tier_id: None,
             tier_kind_raw: None,
             trigger_raw: None,
-            pause_reason_raw: None,
-            payload_json: None,
-            redaction_version: Some("redaction_v1".into()),
-            created_at: Utc::now(),
+            ..crate::test_records::test_escalation_event()
         };
         assert_eq!(event.redaction_version.as_deref(), Some("redaction_v1"));
     }

@@ -4404,7 +4404,10 @@ struct GqlAntigravityInstallation {
 #[ComplexObject]
 impl GqlDaemonStatus {
     /// Executable selected in the daemon environment. Kept out of public probe JSON.
-    async fn antigravity_installation(&self, ctx: &Context<'_>) -> Result<GqlAntigravityInstallation> {
+    async fn antigravity_installation(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<GqlAntigravityInstallation> {
         let reporter = ctx.data::<LifecycleReporter>()?;
         let installation = reporter.antigravity_installation();
         Ok(GqlAntigravityInstallation {
@@ -8157,7 +8160,7 @@ mod tests {
     use db::write_class::{ReplayPolicy, WriteClass, WriteLane, WriteOperation, WriteResult};
     use domain::artifact::{Artifact, ArtifactFormat};
 
-    use domain::idea::{Idea, IdeaStatus};
+    use domain::idea::Idea;
     use domain::ids::{ArtifactId, IdeaId, RunId};
 
     use domain::steward::{
@@ -8167,8 +8170,7 @@ mod tests {
 
     use domain::workflow_conflict::{
         candidate_transition_hash, workflow_conflict_fingerprint, CandidateTransitionEvaluation,
-        CandidateTransitionResult, WorkflowConflictReason, WorkflowConflictRecord,
-        WorkflowConflictStatus,
+        WorkflowConflictReason, WorkflowConflictRecord, WorkflowConflictStatus,
     };
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
@@ -9027,18 +9029,13 @@ mod tests {
     fn make_run(id: RunId, idea_id: IdeaId) -> domain::run::Run {
         domain::run::Run {
             id,
-            idea_id,
             status: domain::run::RunStatus::Ready,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
-            workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         }
     }
 
@@ -9057,15 +9054,10 @@ mod tests {
         started_at: chrono::DateTime<Utc>,
     ) -> domain::stage::StageExecution {
         domain::stage::StageExecution {
-            id: domain::ids::StageExecutionId::new(),
-            run_id,
             stage_id: stage_id.into(),
             label: label.into(),
-            status: domain::stage::StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
             started_at,
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         }
     }
 
@@ -9076,15 +9068,12 @@ mod tests {
         started_at: chrono::DateTime<Utc>,
     ) -> domain::agent::AgentExecution {
         domain::agent::AgentExecution {
-            id: domain::ids::AgentExecutionId::new(),
-            stage_execution_id: Some(stage_execution_id),
             agent_id: agent_id.into(),
             provider: provider.into(),
             model: Some("test-model".into()),
             started_at,
-            status: domain::agent::AgentStatus::Running,
             session_generation_id: Some(format!("session-{agent_id}")),
-            ..crate::test_records::agent_execution()
+            ..crate::test_records::test_execution(Some(stage_execution_id))
         }
     }
 
@@ -9501,19 +9490,15 @@ mod tests {
         conflict.reason = WorkflowConflictReason::NoDeclarativeTransitionMatched;
         conflict.operator_label = "No declarative workflow transition matched".into();
         conflict.candidate_transitions = vec![CandidateTransitionEvaluation {
-            transition_id: "review_to_refine".into(),
             from_state_id: "review".into(),
             to_state_id: "review".into(),
             condition_expression_id: Some("proposal_needs_refine".into()),
-            result: CandidateTransitionResult::NotMatched,
             required_artifacts: vec!["proposal_review_summary".into()],
-            missing_artifacts: vec![],
-            missing_fields: vec![],
             source_artifact_ids: vec!["proposal_review_summary".into()],
-            source_agent_execution_id: None,
             sanitized_diagnostic: Some(
                 "Loop budget exhausted for proposal_review_count: 3/3 iterations".into(),
             ),
+            ..crate::test_records::test_transition_evaluation()
         }];
         conflict.candidate_transition_hash =
             candidate_transition_hash(&conflict.candidate_transitions);
@@ -10151,17 +10136,13 @@ mod tests {
             &pool,
             &domain::stage::StageExecution {
                 id: stage_execution_id,
-                run_id,
                 stage_id: "state_2_proposal_drafted".into(),
                 label: "Proposal drafted".into(),
-                status: domain::stage::StageStatus::Running,
-                iteration: 1,
                 attempt_number: 2,
-                started_at: Utc::now(),
                 owner_agent: Some("proposal_writer".into()),
                 provider: Some("codex".into()),
                 model: Some("gpt-5.5".into()),
-                ..crate::test_records::stage_execution()
+                ..crate::test_records::test_stage(run_id)
             },
         )
         .await
@@ -10169,15 +10150,11 @@ mod tests {
         db::repos::agent_executions::insert(
             &pool,
             &domain::agent::AgentExecution {
-                id: domain::ids::AgentExecutionId::new(),
-                stage_execution_id: Some(stage_execution_id),
                 agent_id: "proposal_writer".into(),
                 provider: "codex".into(),
                 model: Some("gpt-5.5".into()),
-                started_at: Utc::now(),
-                status: domain::agent::AgentStatus::Running,
                 backend_profile_id: Some("codex".into()),
-                ..crate::test_records::agent_execution()
+                ..crate::test_records::test_execution(Some(stage_execution_id))
             },
         )
         .await
@@ -10185,8 +10162,6 @@ mod tests {
         artifacts::insert(
             &pool,
             &Artifact {
-                id: ArtifactId::new(),
-                run_id,
                 stage_id: "state_2_proposal_drafted".into(),
                 agent_id: "proposal_writer".into(),
                 name: "proposal.md".into(),
@@ -10196,8 +10171,7 @@ mod tests {
                 size_bytes: Some(42),
                 provider: "codex".into(),
                 model: Some("gpt-5.5".into()),
-                created_at: Utc::now(),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await
@@ -10659,21 +10633,9 @@ mod tests {
         let pool = p043_test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
-        approvals::insert(
-            &pool,
-            &domain::approval::Approval {
-                id: domain::ids::ApprovalId::new(),
-                run_id,
-                stage_id: "stage_1".into(),
-                decision: domain::approval::ApprovalDecision::Pending,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
-            },
-        )
-        .await
-        .unwrap();
+        approvals::insert(&pool, &crate::test_records::test_approval(run_id))
+            .await
+            .unwrap();
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
@@ -10720,36 +10682,20 @@ mod tests {
         let pool = p043_test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
-        approvals::insert(
-            &pool,
-            &domain::approval::Approval {
-                id: domain::ids::ApprovalId::new(),
-                run_id,
-                stage_id: "stage_1".into(),
-                decision: domain::approval::ApprovalDecision::Pending,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
-            },
-        )
-        .await
-        .unwrap();
+        approvals::insert(&pool, &crate::test_records::test_approval(run_id))
+            .await
+            .unwrap();
         let payload_path = std::env::temp_dir().join(format!("p043-artifact-{run_id}.json"));
         std::fs::write(&payload_path, br#"{"ok":true}"#).unwrap();
         let artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "stage_1".into(),
             agent_id: "validation_agent".into(),
             name: "validation_failure_validation_agent".into(),
             contract_id: "validation_failure_record".into(),
-            format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
             provider: "system".into(),
-            created_at: Utc::now(),
             report_kind: Some("validation_failure".into()),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         let record = validation_failure_record(
@@ -10894,21 +10840,9 @@ mod tests {
         let bus = event_bus::new_bus(16);
         let (_, run_id) = seed_run(&pool, make_run).await;
         seed_validation_attempt(&pool, run_id).await;
-        approvals::insert(
-            &pool,
-            &domain::approval::Approval {
-                id: domain::ids::ApprovalId::new(),
-                run_id,
-                stage_id: "stage_1".into(),
-                decision: domain::approval::ApprovalDecision::Pending,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
-            },
-        )
-        .await
-        .unwrap();
+        approvals::insert(&pool, &crate::test_records::test_approval(run_id))
+            .await
+            .unwrap();
         projections::rebuild_all_for_run(&pool, run_id)
             .await
             .unwrap();
@@ -11111,36 +11045,20 @@ mod tests {
         let bus = event_bus::new_bus(16);
         let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
-        approvals::insert(
-            &pool,
-            &domain::approval::Approval {
-                id: domain::ids::ApprovalId::new(),
-                run_id,
-                stage_id: "stage_1".into(),
-                decision: domain::approval::ApprovalDecision::Pending,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
-            },
-        )
-        .await
-        .unwrap();
+        approvals::insert(&pool, &crate::test_records::test_approval(run_id))
+            .await
+            .unwrap();
         let payload_path = std::env::temp_dir().join(format!("p043-sub-artifact-{run_id}.json"));
         std::fs::write(&payload_path, br#"{"ok":true}"#).unwrap();
         let artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "stage_1".into(),
             agent_id: "validation_agent".into(),
             name: "validation_failure_validation_agent".into(),
             contract_id: "validation_failure_record".into(),
-            format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
             provider: "system".into(),
-            created_at: Utc::now(),
             report_kind: Some("validation_failure".into()),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         let record = validation_failure_record(
@@ -11232,13 +11150,7 @@ mod tests {
             &pool,
             &domain::approval::Approval {
                 id: approval_id,
-                run_id,
-                stage_id: "stage_1".into(),
-                decision: domain::approval::ApprovalDecision::Pending,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
+                ..crate::test_records::test_approval(run_id)
             },
         )
         .await
@@ -11689,13 +11601,7 @@ mod tests {
             &pool,
             &domain::approval::Approval {
                 id: approval_id,
-                run_id,
-                stage_id: "stage_1".into(),
-                decision: domain::approval::ApprovalDecision::Pending,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
+                ..crate::test_records::test_approval(run_id)
             },
         )
         .await
@@ -11760,13 +11666,7 @@ mod tests {
             &pool,
             &domain::approval::Approval {
                 id: approval_id,
-                run_id,
-                stage_id: "stage_1".into(),
-                decision: domain::approval::ApprovalDecision::Pending,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
+                ..crate::test_records::test_approval(run_id)
             },
         )
         .await
@@ -11775,13 +11675,8 @@ mod tests {
             &pool,
             &domain::approval::Approval {
                 id: other_approval_id,
-                run_id: other_run_id,
                 stage_id: "stage_2".into(),
-                decision: domain::approval::ApprovalDecision::Pending,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
+                ..crate::test_records::test_approval(other_run_id)
             },
         )
         .await
@@ -11841,19 +11736,16 @@ mod tests {
             &pool,
             &Artifact {
                 id: artifact_id,
-                run_id,
                 stage_id: "report".into(),
                 agent_id: "release".into(),
                 name: "Release report".into(),
                 contract_id: "release_report_v1".into(),
-                format: ArtifactFormat::Json,
                 file_path: "/tmp/report.json".into(),
                 size_bytes: Some(64),
                 provider: "test".into(),
-                created_at: Utc::now(),
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await
@@ -11928,7 +11820,6 @@ mod tests {
             &pool,
             &Artifact {
                 id: artifact_id,
-                run_id,
                 stage_id: "proposal".into(),
                 agent_id: "proposal_writer".into(),
                 name: "proposal.md".into(),
@@ -11937,8 +11828,7 @@ mod tests {
                 file_path: artifact_path.to_string_lossy().into_owned(),
                 size_bytes: Some(24),
                 provider: "test".into(),
-                created_at: Utc::now(),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await
@@ -12008,7 +11898,6 @@ mod tests {
             &pool,
             &Artifact {
                 id: artifact_id,
-                run_id,
                 stage_id: "proposal".into(),
                 agent_id: "proposal_writer".into(),
                 name: "selected.md".into(),
@@ -12017,8 +11906,7 @@ mod tests {
                 file_path: artifact_path.to_string_lossy().into_owned(),
                 size_bytes: Some(29),
                 provider: "test".into(),
-                created_at: Utc::now(),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await
@@ -12086,7 +11974,6 @@ mod tests {
             &pool,
             &Artifact {
                 id: artifact_id,
-                run_id,
                 stage_id: "proposal".into(),
                 agent_id: "proposal_writer".into(),
                 name: "large.md".into(),
@@ -12095,8 +11982,7 @@ mod tests {
                 file_path: artifact_path.to_string_lossy().into_owned(),
                 size_bytes: Some(payload.len() as i64),
                 provider: "test".into(),
-                created_at: Utc::now(),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await
@@ -12175,22 +12061,20 @@ mod tests {
             fs::write(&artifact_path, &payload).unwrap();
             artifacts::insert(
                 &pool,
+                // Stale discovery metadata can under-report size. The
+                // response budget must be enforced from actual preview
+                // bytes, not only the indexed size.
                 &Artifact {
                     id: artifact_id,
-                    run_id,
                     stage_id: "proposal".into(),
                     agent_id: "proposal_writer".into(),
                     name: format!("large-{index}.md"),
                     contract_id: "proposal_markdown_v1".into(),
                     format: ArtifactFormat::Markdown,
                     file_path: artifact_path.to_string_lossy().into_owned(),
-                    // Stale discovery metadata can under-report size. The
-                    // response budget must be enforced from actual preview
-                    // bytes, not only the indexed size.
                     size_bytes: Some(0),
                     provider: "test".into(),
-                    created_at: Utc::now(),
-                    ..crate::test_records::artifact()
+                    ..crate::test_records::test_artifact(run_id)
                 },
             )
             .await
@@ -12284,7 +12168,6 @@ mod tests {
                 &pool,
                 &Artifact {
                     id: artifact_id,
-                    run_id,
                     stage_id: "proposal".into(),
                     agent_id: "proposal_writer".into(),
                     name: format!("metadata-{index}.md"),
@@ -12293,8 +12176,7 @@ mod tests {
                     file_path: artifact_path.to_string_lossy().into_owned(),
                     size_bytes: Some(payload.len() as i64),
                     provider: "test".into(),
-                    created_at: Utc::now(),
-                    ..crate::test_records::artifact()
+                    ..crate::test_records::test_artifact(run_id)
                 },
             )
             .await
@@ -12353,13 +12235,7 @@ mod tests {
             &pool,
             &domain::approval::Approval {
                 id: approval_id,
-                run_id,
-                stage_id: "stage_1".into(),
-                decision: domain::approval::ApprovalDecision::Pending,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
+                ..crate::test_records::test_approval(run_id)
             },
         )
         .await
@@ -12368,19 +12244,16 @@ mod tests {
             &pool,
             &Artifact {
                 id: artifact_id,
-                run_id,
                 stage_id: "report".into(),
                 agent_id: "release".into(),
                 name: "Release report".into(),
                 contract_id: "release_report_v1".into(),
-                format: ArtifactFormat::Json,
                 file_path: "/tmp/report.json".into(),
                 size_bytes: Some(64),
                 provider: "test".into(),
-                created_at: Utc::now(),
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await
@@ -12528,16 +12401,14 @@ mod tests {
             &pool,
             &domain::stage::StageExecution {
                 id: stage_execution_id,
-                run_id,
                 stage_id: "implement".to_string(),
                 label: "Implement".to_string(),
-                status: domain::stage::StageStatus::Running,
                 iteration: 0,
                 attempt_number: 2,
                 started_at: now,
                 owner_agent: Some("code_writer".to_string()),
                 provider: Some("junie".to_string()),
-                ..crate::test_records::stage_execution()
+                ..crate::test_records::test_stage(run_id)
             },
         )
         .await
@@ -12777,18 +12648,14 @@ mod tests {
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
 
         let artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "stage_1".into(),
             agent_id: "validation_agent".into(),
             name: "validation_failure_validation_agent".into(),
             contract_id: "validation_failure_record".into(),
-            format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
             provider: "system".into(),
-            created_at: Utc::now(),
             report_kind: Some("validation_failure".into()),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         let record = validation_failure_record(
@@ -13196,10 +13063,7 @@ mod tests {
             &Idea {
                 id: idea_id,
                 title: "P050 GraphQL proof".into(),
-                body: "body".into(),
-                status: IdeaStatus::Active,
-                created_at: Utc::now(),
-                ..crate::test_records::idea()
+                ..crate::test_records::test_idea()
             },
         )
         .await
@@ -13257,34 +13121,24 @@ mod tests {
 
     use db::repos::approvals;
     use domain::approval::{Approval, ApprovalDecision};
-    use domain::ids::{ApprovalId, StageExecutionId};
+    use domain::ids::ApprovalId;
     use domain::stage::{StageExecution, StageStatus};
 
     fn make_approval(run_id: RunId, stage_id: &str) -> Approval {
         Approval {
-            id: ApprovalId::new(),
-            run_id,
             stage_id: stage_id.to_string(),
-            decision: ApprovalDecision::Pending,
-            requested_at: Utc::now(),
-            decided_at: None,
-            comment: None,
-            expires_at: None,
+            ..crate::test_records::test_approval(run_id)
         }
     }
 
     fn make_manual_gate_stage(run_id: RunId, stage_id: &str) -> StageExecution {
         StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: stage_id.to_string(),
             label: stage_id.to_string(),
             status: StageStatus::WaitingApproval,
             iteration: 0,
-            attempt_number: 1,
-            started_at: Utc::now(),
             stage_type: Some("manual_gate".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         }
     }
 
@@ -14312,23 +14166,19 @@ mod tests {
         artifacts::insert(
             &pool,
             &Artifact {
-                id: ArtifactId::new(),
-                run_id,
                 stage_id: "report".into(),
                 agent_id: "release".into(),
                 name: "release-report".into(),
                 contract_id: "release_report_v1".into(),
-                format: ArtifactFormat::Json,
                 file_path: artifact_root
                     .join("report.json")
                     .to_string_lossy()
                     .into_owned(),
                 size_bytes: Some(64),
                 provider: "test".into(),
-                created_at: Utc::now(),
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await
@@ -14340,8 +14190,6 @@ mod tests {
             artifacts::insert(
                 &pool,
                 &Artifact {
-                    id: ArtifactId::new(),
-                    run_id,
                     stage_id: "artifact".into(),
                     agent_id: "writer".into(),
                     name: format!("payload-{index}.md"),
@@ -14350,8 +14198,7 @@ mod tests {
                     file_path: path.to_string_lossy().into_owned(),
                     size_bytes: Some(P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES as i64),
                     provider: "test".into(),
-                    created_at: Utc::now(),
-                    ..crate::test_records::artifact()
+                    ..crate::test_records::test_artifact(run_id)
                 },
             )
             .await
@@ -14363,7 +14210,6 @@ mod tests {
             &pool,
             &Artifact {
                 id: unavailable_id,
-                run_id,
                 stage_id: "artifact".into(),
                 agent_id: "writer".into(),
                 name: "outside.md".into(),
@@ -14372,8 +14218,7 @@ mod tests {
                 file_path: outside_path.to_string_lossy().into_owned(),
                 size_bytes: Some(16),
                 provider: "test".into(),
-                created_at: Utc::now(),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await
@@ -14492,13 +14337,7 @@ mod tests {
             &pool,
             &Approval {
                 id: approval_id,
-                run_id,
-                stage_id: "stage_1".into(),
-                decision: ApprovalDecision::Pending,
-                requested_at: Utc::now(),
-                decided_at: None,
-                comment: None,
-                expires_at: None,
+                ..crate::test_records::test_approval(run_id)
             },
         )
         .await
@@ -14507,19 +14346,16 @@ mod tests {
             &pool,
             &Artifact {
                 id: artifact_id,
-                run_id,
                 stage_id: "stage_1".into(),
                 agent_id: "release".into(),
                 name: "release-report".into(),
                 contract_id: "release_report_v1".into(),
-                format: ArtifactFormat::Json,
                 file_path: "/tmp/release-report.json".into(),
                 size_bytes: Some(128),
                 provider: "test".into(),
-                created_at: Utc::now(),
                 report_kind: Some("release".into()),
                 report_version: Some(1),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await
@@ -14903,13 +14739,21 @@ mod tests {
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
 
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "schema::tests::p111_daemon_installation_fixture", "--ignored"])
+            .args([
+                "--exact",
+                "schema::tests::p111_daemon_installation_fixture",
+                "--ignored",
+            ])
             .current_dir(&root)
             .env("CHAINWORKS_ANTIGRAVITY_ACP_BINARY", "./daemon-agy")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[tokio::test]
@@ -14920,20 +14764,36 @@ mod tests {
             .data(test_reporter())
             .finish();
         let query = "{ daemonStatus { json antigravityInstallation { path available } } }";
-        let denied = schema.execute(Request::new(query).data(observer_principal())).await;
-        assert!(denied.errors.iter().any(|error| error.message.contains("forbidden")), "{denied:?}");
+        let denied = schema
+            .execute(Request::new(query).data(observer_principal()))
+            .await;
+        assert!(
+            denied
+                .errors
+                .iter()
+                .any(|error| error.message.contains("forbidden")),
+            "{denied:?}"
+        );
 
         let path = std::env::current_dir().unwrap().join("daemon-agy");
         for (permissions, available) in [(0o700, true), (0o600, false)] {
             fs::set_permissions(&path, fs::Permissions::from_mode(permissions)).unwrap();
-            let response = schema.execute(Request::new(query).data(operator_principal())).await;
+            let response = schema
+                .execute(Request::new(query).data(operator_principal()))
+                .await;
             assert!(response.errors.is_empty(), "{response:?}");
             let json = response.data.into_json().unwrap();
-            assert_eq!(json["daemonStatus"]["antigravityInstallation"], serde_json::json!({
-                "path": path,
-                "available": available,
-            }));
-            assert!(!json["daemonStatus"]["json"].as_str().unwrap().contains("daemon-agy"));
+            assert_eq!(
+                json["daemonStatus"]["antigravityInstallation"],
+                serde_json::json!({
+                    "path": path,
+                    "available": available,
+                })
+            );
+            assert!(!json["daemonStatus"]["json"]
+                .as_str()
+                .unwrap()
+                .contains("daemon-agy"));
         }
     }
 

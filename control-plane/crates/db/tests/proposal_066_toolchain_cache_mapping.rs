@@ -12,7 +12,7 @@ mod workflow;
 
 use chrono::Utc;
 use db::repos::{agent_executions, ideas, runs, stages};
-use domain::agent::{AgentExecution, AgentStatus};
+use domain::agent::AgentExecution;
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 
 #[path = "fixtures/registered_pool.rs"]
@@ -50,13 +50,9 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> AgentExecutionId {
         pool,
         &AgentExecution {
             id: exec_id,
-            stage_execution_id: Some(stage_id),
             agent_id: "test_agent".to_string(),
-            provider: "claude".to_string(),
             model: Some("claude-sonnet-4-6".to_string()),
-            started_at: Utc::now(),
-            status: AgentStatus::Running,
-            ..test_records::agent_execution()
+            ..crate::test_records::test_execution(Some(stage_id))
         },
     )
     .await

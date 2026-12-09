@@ -9,14 +9,14 @@ use chrono::Utc;
 use db::repos::{
     ideas, retry_payload_recovery_events, retry_stage_execution_authorities, runs, stages,
 };
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{IdeaId, RunId, StageExecutionId};
 use domain::retry_authority::{
     RetryAuthorityEntryKind, RetryAuthorityState, RetryPayloadRecoveryEvent,
     RetryStageExecutionAuthority,
 };
 use domain::run::{Run, RunStatus};
-use domain::stage::{StageExecution, StageStatus};
+use domain::stage::StageExecution;
 use engine::command_handler::CommandHandler;
 use engine::event_bus;
 use engine::work_queue::WorkQueue;
@@ -30,15 +30,11 @@ fn command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
         id: run_id,
-        idea_id,
         status: RunStatus::Ready,
         workflow_id: "wf-p091".into(),
         workflow_title: "P091".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
         current_state: Some("implement".into()),
-        ..test_records::run()
+        ..crate::test_records::test_run(idea_id)
     }
 }
 
@@ -51,9 +47,7 @@ async fn seed_retry_authority(pool: &sqlx::SqlitePool) -> (RunId, String) {
             id: idea_id,
             title: "P091 idea".into(),
             body: "Retry authority readback".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -68,17 +62,15 @@ async fn seed_retry_authority(pool: &sqlx::SqlitePool) -> (RunId, String) {
         pool,
         &StageExecution {
             id: target_stage_execution_id,
-            run_id,
             stage_id: "implement".into(),
             label: "Implement".into(),
-            status: StageStatus::Running,
             iteration: 0,
             attempt_number: 2,
             started_at: now,
             owner_agent: Some("code_writer".into()),
             provider: Some("junie".into()),
             retry_reason: Some("operator retry".into()),
-            ..test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await

@@ -44,16 +44,14 @@ async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
         transition_id: transition_id.into(),
         from_state_id: current_state_id.into(),
         to_state_id: current_state_id.into(),
-        condition_expression_id: Some("implementation_self_assessment_needs_code_fixes".into()),
-        result: CandidateTransitionResult::NotMatched,
         required_artifacts: vec!["implementation_self_assessment_v2".into()],
         missing_artifacts: Vec::new(),
         missing_fields: Vec::new(),
         source_artifact_ids: vec!["implementation_self_assessment_v2".into()],
-        source_agent_execution_id: None,
         sanitized_diagnostic: Some(
             "Loop budget exhausted for implementation_progress_count: 50/50 iterations".into(),
         ),
+        ..crate::test_records::test_transition_evaluation()
     };
     let conflict = make_workflow_conflict(
         run_id,
@@ -174,16 +172,14 @@ async fn proposal_017_operator_conflict_resolution_instruction_creates_retry_bin
         transition_id: transition_id.into(),
         from_state_id: current_state_id.into(),
         to_state_id: current_state_id.into(),
-        condition_expression_id: Some("implementation_self_assessment_needs_code_fixes".into()),
-        result: CandidateTransitionResult::NotMatched,
         required_artifacts: vec!["implementation_self_assessment_v2".into()],
         missing_artifacts: Vec::new(),
         missing_fields: Vec::new(),
         source_artifact_ids: vec!["implementation_self_assessment_v2".into()],
-        source_agent_execution_id: None,
         sanitized_diagnostic: Some(
             "Loop budget exhausted for implementation_progress_count: 50/50 iterations".into(),
         ),
+        ..crate::test_records::test_transition_evaluation()
     };
     let conflict = make_workflow_conflict(
         run_id,
@@ -279,16 +275,14 @@ async fn proposal_017_conflict_instruction_validation_rejects_before_state_mutat
         transition_id: transition_id.into(),
         from_state_id: current_state_id.into(),
         to_state_id: current_state_id.into(),
-        condition_expression_id: Some("implementation_self_assessment_needs_code_fixes".into()),
-        result: CandidateTransitionResult::NotMatched,
         required_artifacts: vec!["implementation_self_assessment_v2".into()],
         missing_artifacts: Vec::new(),
         missing_fields: Vec::new(),
         source_artifact_ids: vec!["implementation_self_assessment_v2".into()],
-        source_agent_execution_id: None,
         sanitized_diagnostic: Some(
             "Loop budget exhausted for implementation_progress_count: 50/50 iterations".into(),
         ),
+        ..crate::test_records::test_transition_evaluation()
     };
     let conflict = make_workflow_conflict(
         run_id,
@@ -359,12 +353,10 @@ async fn proposal_017_conflict_instruction_requires_new_retry_stage() {
         to_state_id: target_state_id.into(),
         condition_expression_id: Some("ready".into()),
         result: CandidateTransitionResult::Matched,
-        required_artifacts: Vec::new(),
         missing_artifacts: Vec::new(),
         missing_fields: Vec::new(),
         source_artifact_ids: Vec::new(),
-        source_agent_execution_id: None,
-        sanitized_diagnostic: None,
+        ..crate::test_records::test_transition_evaluation()
     };
     let conflict = make_workflow_conflict(
         run_id,
@@ -425,13 +417,12 @@ async fn proposal_017_operator_cannot_select_plain_not_matched_transition() {
         from_state_id: current_state_id.into(),
         to_state_id: "state_6_implementation_approval".into(),
         condition_expression_id: Some("proposal_review_passed".into()),
-        result: CandidateTransitionResult::NotMatched,
         required_artifacts: vec!["proposal_review_summary".into()],
         missing_artifacts: Vec::new(),
         missing_fields: Vec::new(),
         source_artifact_ids: vec!["proposal_review_summary".into()],
-        source_agent_execution_id: None,
         sanitized_diagnostic: Some("condition evaluated to false".into()),
+        ..crate::test_records::test_transition_evaluation()
     };
     let conflict = make_workflow_conflict(
         run_id,
@@ -518,16 +509,13 @@ async fn workflow_conflict_resolution_extends_loop_budget_atomically() {
         from_state_id: "state_9_implementation_reviewed".into(),
         to_state_id: "state_10_implementation_refined".into(),
         condition_expression_id: Some("transition_condition_1".into()),
-        result: CandidateTransitionResult::NotMatched,
         required_artifacts: vec!["implementation_closeout_readiness_v1".into()],
-        missing_artifacts: vec![],
-        missing_fields: vec![],
         source_artifact_ids: vec!["implementation_closeout_readiness_v1".into()],
-        source_agent_execution_id: None,
         sanitized_diagnostic: Some(
             "implementation_review_summary.status=release_evidence_blocked requires refinement, but loop budget exhausted for implementation_revision_cycles: 2/2 iterations"
                 .into(),
         ),
+        ..crate::test_records::test_transition_evaluation()
     }];
     let reason = WorkflowConflictReason::NoDeclarativeTransitionMatched;
     let candidate_hash = candidate_transition_hash(&candidates);

@@ -8,7 +8,7 @@ use chrono::Utc;
 use db::repos::run_continuations as c;
 use domain::{
     approval::{Approval, ApprovalDecision},
-    ids::{ApprovalId, RunId, StageExecutionId},
+    ids::{RunId, StageExecutionId},
     run::Run,
     run_carry_forward::{ApprovalEvidenceV1, ContentDigest},
 };
@@ -73,14 +73,9 @@ async fn stage(pool: &SqlitePool, run: RunId) -> StageExecutionId {
 
 fn approval(run: RunId) -> Approval {
     Approval {
-        id: ApprovalId::new(),
-        run_id: run,
         stage_id: "implementation_gate".into(),
         decision: ApprovalDecision::Requested,
-        requested_at: Utc::now(),
-        decided_at: None,
-        comment: None,
-        expires_at: None,
+        ..crate::test_records::test_approval(run)
     }
 }
 
@@ -391,7 +386,11 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
         .is_err(),
         "PromptSent requires exact prior admission"
     );
-    sqlite_fixture::execute!(&pool, "UPDATE artifacts SET is_pinned=0 WHERE id=?", &snapshot);
+    sqlite_fixture::execute!(
+        &pool,
+        "UPDATE artifacts SET is_pinned=0 WHERE id=?",
+        &snapshot
+    );
     assert!(
         b::admit_execution(
             &pool,
@@ -406,7 +405,11 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
         .is_err(),
         "snapshot metadata changed after preflight must fail at admission commit"
     );
-    sqlite_fixture::execute!(&pool, "UPDATE artifacts SET is_pinned=1 WHERE id=?", &snapshot);
+    sqlite_fixture::execute!(
+        &pool,
+        "UPDATE artifacts SET is_pinned=1 WHERE id=?",
+        &snapshot
+    );
     b::admit_execution(
         &pool,
         approval.id,
@@ -706,3 +709,6 @@ async fn missing_binding_with_existing_request_holds_without_replacement() {
     assert_eq!(approvals[0].id, orphan.id);
     assert_eq!(approvals[0].decision, ApprovalDecision::Requested);
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

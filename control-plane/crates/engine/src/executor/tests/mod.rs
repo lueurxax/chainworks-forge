@@ -390,7 +390,6 @@ async fn targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger() {
 
     let ledger = domain::escalation::EscalationLedger {
         id: "ledger-p058-fallback".into(),
-        run_id,
         stage_id: "state_5_proposal_refined".into(),
         stage_execution_id: Some("original-stage".into()),
         agent_id: "proposal_writer".into(),
@@ -403,7 +402,7 @@ async fn targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger() {
         trigger_raw: Some("stale_no_output".into()),
         created_at: now,
         updated_at: now,
-        ..crate::test_records::escalation_ledger()
+        ..crate::test_records::test_escalation_ledger(run_id)
     };
     escalation_repo::insert_ledger(&pool, &ledger)
         .await
@@ -1453,8 +1452,6 @@ fn undeclared_approved_proposal_envelope_artifact_is_rejected() {
 #[test]
 fn declared_duplicate_approved_proposal_artifact_is_filtered_before_insert() {
     let persisted = vec![Artifact {
-        id: domain::ids::ArtifactId::new(),
-        run_id: RunId::new(),
         stage_id: IMPLEMENTATION_STARTED_STAGE_ID.to_string(),
         agent_id: "engine".to_string(),
         name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
@@ -1464,13 +1461,10 @@ fn declared_duplicate_approved_proposal_artifact_is_filtered_before_insert() {
         checksum_sha256: Some("abc".to_string()),
         size_bytes: Some(1),
         provider: "engine".to_string(),
-        created_at: chrono::Utc::now(),
         is_pinned: true,
-        ..crate::test_records::artifact()
+        ..crate::test_records::test_artifact(RunId::new())
     }];
     let duplicate = Artifact {
-        id: domain::ids::ArtifactId::new(),
-        run_id: RunId::new(),
         stage_id: IMPLEMENTATION_STARTED_STAGE_ID.to_string(),
         agent_id: "lead_orchestrator".to_string(),
         name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
@@ -1480,13 +1474,10 @@ fn declared_duplicate_approved_proposal_artifact_is_filtered_before_insert() {
         size_bytes: Some(1),
         provider: "gemini".to_string(),
         model: Some("gemini".to_string()),
-        created_at: chrono::Utc::now(),
         agent_execution_id: Some(domain::ids::AgentExecutionId::new().to_string()),
-        ..crate::test_records::artifact()
+        ..crate::test_records::test_artifact(RunId::new())
     };
     let preserved_plan = Artifact {
-        id: domain::ids::ArtifactId::new(),
-        run_id: RunId::new(),
         stage_id: IMPLEMENTATION_STARTED_STAGE_ID.to_string(),
         agent_id: "lead_orchestrator".to_string(),
         name: "implementation_plan".to_string(),
@@ -1496,9 +1487,8 @@ fn declared_duplicate_approved_proposal_artifact_is_filtered_before_insert() {
         size_bytes: Some(1),
         provider: "gemini".to_string(),
         model: Some("gemini".to_string()),
-        created_at: chrono::Utc::now(),
         agent_execution_id: Some(domain::ids::AgentExecutionId::new().to_string()),
-        ..crate::test_records::artifact()
+        ..crate::test_records::test_artifact(RunId::new())
     };
 
     let filtered = filter_duplicate_approved_proposal_declared_artifacts(
@@ -2344,14 +2334,13 @@ fn test_session_policy_decision(session_reuse_scope: &str) -> SessionPolicyDecis
     let now = chrono::Utc::now();
     let lineage = domain::session::SessionLineage {
         id: format!("lineage-{session_reuse_scope}"),
-        run_id: "run-1".to_string(),
         agent_id: "agent-1".to_string(),
         lineage_id: "agent-1".to_string(),
         session_reuse_scope: session_reuse_scope.to_string(),
-        session_family_id: None,
         active_generation_id: Some(format!("generation-{session_reuse_scope}")),
         created_at: now,
         closed_at: None,
+        ..crate::test_records::test_lineage("run-1".to_string())
     };
     let generation = domain::session::SessionGeneration {
         id: format!("generation-{session_reuse_scope}"),
@@ -2364,11 +2353,10 @@ fn test_session_policy_decision(session_reuse_scope: &str) -> SessionPolicyDecis
         workspace_mode: "worktree".to_string(),
         runtime_provider: "codex_acp".to_string(),
         runtime_model: "gpt-5.6".to_string(),
-        status: domain::session::SessionGenerationStatus::Active,
         turn_count: 1,
         created_at: now,
         last_activity_at: Some(now),
-        ..crate::test_records::session_generation()
+        ..crate::test_records::test_generation()
     };
     SessionPolicyDecision {
         lineage,
@@ -5167,25 +5155,15 @@ fn proposal_053_exact_path_rejects_symlink_escape() {
 #[test]
 fn proposal_053_declared_artifact_persistence_requires_accepted_decision() {
     let decisions = vec![OutputDiscoveryDecision {
-        output_name: "proposal_review".to_string(),
-        output_role: domain::discovery::ExpectedOutputRole::Machine,
         target_path: "/tmp/proposal_review.json".to_string(),
-        companion_of: None,
         status: OutputDiscoveryStatus::Rejected,
-        reason: OutputDiscoveryReason::StaleExpectedOutput,
         provenance: Some(OutputDiscoveryProvenance::ExactPath),
-        canonical_path: None,
         root_class: Some(OutputRootClass::ChainworksMetaRoot),
         baseline_status: Some(ExpectedPathBaselineStatus::RegularContentCaptured),
         size_bytes: Some(32),
-        content_digest: None,
         max_bytes_applied: Some(10 * 1024 * 1024),
-        aggregate_bytes_after_acceptance: None,
-        accepted_payload_ref: None,
-        accepted_bytes_sha256: None,
-        generated_by: None,
         diagnostics: Default::default(),
-        decision_at: chrono::Utc::now(),
+        ..crate::test_records::test_discovery_decision()
     }];
 
     assert!(!declared_output_has_accepted_discovery_decision(
@@ -5946,26 +5924,13 @@ fn sec_p079_settlement_001_materialize_bails_on_accepted_decision_with_no_payloa
     let target = tmp.path().join("output.json");
     let declared = declared_output("out", target.to_string_lossy().into_owned(), None);
     let settlement = DeclaredOutputDiscoverySettlement {
+        // intentionally absent
         decisions: vec![domain::discovery::OutputDiscoveryDecision {
             output_name: "out".to_string(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: target.to_string_lossy().into_owned(),
-            companion_of: None,
-            status: OutputDiscoveryStatus::Accepted,
             reason: OutputDiscoveryReason::ExactPathChanged,
-            provenance: None,
-            canonical_path: None,
-            root_class: None,
-            baseline_status: None,
-            size_bytes: None,
-            content_digest: None,
-            max_bytes_applied: None,
-            aggregate_bytes_after_acceptance: None,
-            accepted_payload_ref: None, // intentionally absent
-            accepted_bytes_sha256: None,
-            generated_by: None,
             diagnostics: Default::default(),
-            decision_at: chrono::Utc::now(),
+            ..crate::test_records::test_discovery_decision()
         }],
         accepted_payloads: HashMap::new(),
         idempotency_key: None,
@@ -5995,24 +5960,11 @@ fn sec_p079_settlement_001_materialize_bails_on_accepted_decision_with_missing_b
     let settlement = DeclaredOutputDiscoverySettlement {
         decisions: vec![domain::discovery::OutputDiscoveryDecision {
             output_name: "out".to_string(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: target.to_string_lossy().into_owned(),
-            companion_of: None,
-            status: OutputDiscoveryStatus::Accepted,
             reason: OutputDiscoveryReason::ExactPathChanged,
-            provenance: None,
-            canonical_path: None,
-            root_class: None,
-            baseline_status: None,
-            size_bytes: None,
-            content_digest: None,
-            max_bytes_applied: None,
-            aggregate_bytes_after_acceptance: None,
             accepted_payload_ref: Some("payload:out".to_string()),
-            accepted_bytes_sha256: None,
-            generated_by: None,
             diagnostics: Default::default(),
-            decision_at: chrono::Utc::now(),
+            ..crate::test_records::test_discovery_decision()
         }],
         accepted_payloads: HashMap::new(), // ref present but bytes absent
         idempotency_key: None,

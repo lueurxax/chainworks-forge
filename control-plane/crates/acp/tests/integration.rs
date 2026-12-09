@@ -3370,8 +3370,7 @@ async fn test_claude_adapter_prefers_typed_expected_outputs_for_baseline_capture
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
     use domain::discovery::{
-        AuthorizedRoot, ExpectedOutputRole, ExpectedOutputSpec, ExpectedPathBaselineStatus,
-        OutputReusePolicy, OutputRootClass, SourceGenerationOwner,
+        AuthorizedRoot, ExpectedOutputSpec, ExpectedPathBaselineStatus, OutputRootClass,
     };
 
     let tmp = tempfile::tempdir().unwrap();
@@ -3396,20 +3395,13 @@ async fn test_claude_adapter_prefers_typed_expected_outputs_for_baseline_capture
         expected_output_paths: vec![stale_legacy_path_string.clone()],
         expected_outputs: vec![ExpectedOutputSpec {
             output_name: "result".to_string(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: typed_path_string.clone(),
-            companion_of: None,
             display_label: "result".to_string(),
-            contract_id: None,
-            required: true,
-            reuse_policy: OutputReusePolicy::MustProduce,
-            max_bytes: 10 * 1024 * 1024,
-            aggregate_acceptance_cap_bytes: 64 * 1024 * 1024,
             authorized_roots: vec![AuthorizedRoot {
                 root_class: OutputRootClass::Workspace,
                 root_path: workspace_root,
             }],
-            source_generation_owner: SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         }],
         legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::WorkflowOptIn,
         ..adapter_test_request(&tmp, "claude")
@@ -3568,9 +3560,7 @@ async fn p084_like_stringified_terminal_output_materializes_required_outputs() {
     use acp::adapters::AcpAdapter;
     use acp::ExecutionRequest;
     use domain::agent::AgentStatus;
-    use domain::discovery::{
-        ExpectedOutputRole, ExpectedOutputSpec, OutputReusePolicy, SourceGenerationOwner,
-    };
+    use domain::discovery::ExpectedOutputSpec;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_p084_like_stringified_terminal_output_script(tmp.path());
@@ -3578,57 +3568,42 @@ async fn p084_like_stringified_terminal_output_materializes_required_outputs() {
     let expected_outputs = vec![
         ExpectedOutputSpec {
             output_name: "implementation_progress".to_string(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: tmp
                 .path()
                 .join("implementation/progress.json")
                 .to_string_lossy()
                 .into_owned(),
-            companion_of: None,
             display_label: "implementation progress".to_string(),
             contract_id: Some("implementation_progress".to_string()),
-            required: true,
-            reuse_policy: OutputReusePolicy::MustProduce,
             max_bytes: 16 * 1024,
             aggregate_acceptance_cap_bytes: 128 * 1024,
-            authorized_roots: Vec::new(),
-            source_generation_owner: SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         },
         ExpectedOutputSpec {
             output_name: "implementation_self_assessment".to_string(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: tmp
                 .path()
                 .join("implementation/self-assessment.json")
                 .to_string_lossy()
                 .into_owned(),
-            companion_of: None,
             display_label: "implementation self assessment".to_string(),
             contract_id: Some("implementation_self_assessment_v2".to_string()),
-            required: true,
-            reuse_policy: OutputReusePolicy::MustProduce,
             max_bytes: 64 * 1024,
             aggregate_acceptance_cap_bytes: 128 * 1024,
-            authorized_roots: Vec::new(),
-            source_generation_owner: SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         },
         ExpectedOutputSpec {
             output_name: "tests_result".to_string(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: tmp
                 .path()
                 .join("implementation/tests-result.json")
                 .to_string_lossy()
                 .into_owned(),
-            companion_of: None,
             display_label: "tests result".to_string(),
             contract_id: Some("tests_result".to_string()),
-            required: true,
-            reuse_policy: OutputReusePolicy::MustProduce,
             max_bytes: 16 * 1024,
             aggregate_acceptance_cap_bytes: 128 * 1024,
-            authorized_roots: Vec::new(),
-            source_generation_owner: SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         },
     ];
     let req = ExecutionRequest {
@@ -3711,9 +3686,7 @@ async fn codex_task_complete_session_store_recovers_missing_acp_terminal_respons
     use acp::adapters::AcpAdapter;
     use acp::{AcpCompletionCaptureSource, ExecutionRequest};
     use domain::agent::AgentStatus;
-    use domain::discovery::{
-        ExpectedOutputRole, ExpectedOutputSpec, OutputReusePolicy, SourceGenerationOwner,
-    };
+    use domain::discovery::ExpectedOutputSpec;
 
     let tmp = tempfile::tempdir().unwrap();
     let script = fixture::create_codex_task_complete_without_terminal_script(tmp.path());
@@ -3730,17 +3703,12 @@ async fn codex_task_complete_session_store_recovers_missing_acp_terminal_respons
         prompt: "audit".into(),
         expected_outputs: vec![ExpectedOutputSpec {
             output_name: "audit_report".into(),
-            output_role: ExpectedOutputRole::Machine,
             target_path: audit_path.clone(),
-            companion_of: None,
             display_label: "Audit report".into(),
             contract_id: Some("audit_report_v1".into()),
-            required: true,
-            reuse_policy: OutputReusePolicy::MustProduce,
             max_bytes: 128 * 1024,
             aggregate_acceptance_cap_bytes: 256 * 1024,
-            authorized_roots: Vec::new(),
-            source_generation_owner: SourceGenerationOwner::Agent,
+            ..crate::test_records::test_expected_output()
         }],
         ..adapter_test_request(&tmp, "codex")
     };
@@ -4516,3 +4484,6 @@ mod p079_posture_tests {
 mod test_requests;
 
 use acp::ExecutionRequest;
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

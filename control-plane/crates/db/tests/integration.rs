@@ -12,10 +12,10 @@ use db::repos::{
 };
 use domain::agent::{AgentExecution, AgentStatus, ArtifactSourceClaimState};
 use domain::approval::{Approval, ApprovalDecision};
-use domain::artifact::{Artifact, ArtifactFormat};
+use domain::artifact::Artifact;
 use domain::artifact_contracts::{ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey};
 use domain::idea::{Idea, IdeaStatus};
-use domain::ids::{AgentExecutionId, ApprovalId, ArtifactId, IdeaId, RunId, StageExecutionId};
+use domain::ids::{AgentExecutionId, ArtifactId, IdeaId, RunId, StageExecutionId};
 use domain::mediation::OwnerKind;
 use domain::run::{Run, RunStatus};
 use domain::stage::{StageExecution, StageSettlementKind, StageStatus};
@@ -84,14 +84,10 @@ async fn insert_p051_test_agent_execution(pool: &sqlx::SqlitePool) -> AgentExecu
     stages::insert(pool, &stage).await.unwrap();
 
     let execution = AgentExecution {
-        id: AgentExecutionId::new(),
-        stage_execution_id: Some(stage.id),
         agent_id: "xcode_agent".into(),
         provider: "codex".into(),
-
-        started_at: Utc::now(),
-        status: AgentStatus::Running,
-        ..test_records::agent_execution()
+        model: crate::test_records::agent_execution().model,
+        ..crate::test_records::test_execution(Some(stage.id))
     };
     agent_executions::insert(pool, &execution).await.unwrap();
 
@@ -266,14 +262,10 @@ async fn session_generation_usage_update_persists_budget_snapshot_fields() {
 
     let lineage = domain::session::SessionLineage {
         id: "lineage-budget".into(),
-        run_id: run.id.to_string(),
         agent_id: "proposal_writer".into(),
-        lineage_id: "proposal-loop".into(),
-        session_reuse_scope: "same_agent_family_within_run".into(),
         session_family_id: Some("proposal-loop".into()),
         active_generation_id: Some("generation-budget".into()),
-        created_at: Utc::now(),
-        closed_at: None,
+        ..crate::test_records::test_lineage(run.id.to_string())
     };
     db::repos::sessions::insert_lineage(&pool, &lineage)
         .await
@@ -287,25 +279,15 @@ async fn session_generation_usage_update_persists_budget_snapshot_fields() {
             lineage_id: lineage.id.clone(),
             generation: 1,
             invocation_owner_key: "owner".into(),
-            provider_session_id: None,
             binding_fingerprint: "fingerprint".into(),
-            rehydrated_from_checkpoint_artifact_id: None,
             working_directory: "/tmp/ws".into(),
             workspace_mode: "read_only".into(),
             runtime_provider: "claude".into(),
             runtime_model: "sonnet".into(),
-            status: domain::session::SessionGenerationStatus::Active,
-            turn_count: 0,
-            estimated_input_tokens: 0,
-            latest_cached_input_tokens: None,
-            latest_output_tokens: None,
-            latest_model_context_window: None,
-            cumulative_prompt_tokens: 0,
-            cumulative_cost_cents: 0,
             created_at,
             last_activity_at: None,
             ended_at: None,
-            end_reason: None,
+            ..crate::test_records::test_generation()
         },
     )
     .await
@@ -563,13 +545,7 @@ async fn agent_execution_provenance_round_trips_without_lineage_joins() {
     stages::insert(&pool, &stage).await.unwrap();
 
     let execution = AgentExecution {
-        id: AgentExecutionId::new(),
-        stage_execution_id: Some(stage.id),
         agent_id: "proposal_writer".into(),
-        provider: "claude".into(),
-        model: Some("sonnet".into()),
-        started_at: Utc::now(),
-        status: AgentStatus::Running,
         owner_execution_lineage_id: Some("stage-execution-lineage-1".into()),
         session_lineage_id: Some("lineage-1".into()),
         session_generation_id: Some("generation-2".into()),
@@ -579,7 +555,7 @@ async fn agent_execution_provenance_round_trips_without_lineage_joins() {
         session_family_id: Some("proposal_authoring_loop".into()),
         session_reuse_disposition: Some("reused_after_resume".into()),
         session_reset_reason: Some("operator_reset".into()),
-        ..test_records::agent_execution()
+        ..crate::test_records::test_execution(Some(stage.id))
     };
     agent_executions::insert(&pool, &execution).await.unwrap();
 
@@ -635,13 +611,9 @@ async fn proposal_048_persistence_fields_round_trip() {
     runs::insert(&pool, &run).await.unwrap();
 
     let stage = StageExecution {
-        id: StageExecutionId::new(),
-        run_id: run.id,
         stage_id: "stage-p048".into(),
         label: "Stage P048".into(),
         status: StageStatus::Failed,
-        iteration: 1,
-        attempt_number: 1,
         settlement_kind: Some(StageSettlementKind::Failed),
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
@@ -651,13 +623,11 @@ async fn proposal_048_persistence_fields_round_trip() {
         validation_failure_json: Some(r#"{"failureClass":"output_contract_mismatch"}"#.into()),
         evidence_packet_json: Some(r#"{"failure_summary":"bad output"}"#.into()),
         recovery_snapshot_json: Some(r#"{"action":"retry_failed_agent"}"#.into()),
-        ..test_records::stage_execution()
+        ..crate::test_records::test_stage(run.id)
     };
     stages::insert(&pool, &stage).await.unwrap();
 
     let execution = AgentExecution {
-        id: AgentExecutionId::new(),
-        stage_execution_id: Some(stage.id),
         agent_id: "agent-p048".into(),
         provider: "codex".into(),
         model: Some("gpt-5.4".into()),
@@ -676,7 +646,7 @@ async fn proposal_048_persistence_fields_round_trip() {
             r#"{"source":"not_started_blocked_before_session_new"}"#.into(),
         ),
         mcp_session_startup_latency_ms: Some(42),
-        ..test_records::agent_execution()
+        ..crate::test_records::test_execution(Some(stage.id))
     };
     agent_executions::insert(&pool, &execution).await.unwrap();
 
@@ -1032,23 +1002,17 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
     runs::insert(&pool, &run).await.unwrap();
 
     let failed_attempt = StageExecution {
-        id: StageExecutionId::new(),
-        run_id: run.id,
         stage_id: "proposal_review".into(),
         label: "Proposal review".into(),
         status: StageStatus::Failed,
-        iteration: 1,
-        attempt_number: 1,
         settlement_kind: Some(StageSettlementKind::Failed),
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
         owner_agent: Some("reviewer".into()),
         provider: Some("claude".into()),
-        ..test_records::stage_execution()
+        ..crate::test_records::test_stage(run.id)
     };
     let successful_retry = StageExecution {
-        id: StageExecutionId::new(),
-        run_id: run.id,
         stage_id: "proposal_review".into(),
         label: "Proposal review".into(),
         status: StageStatus::Completed,
@@ -1059,30 +1023,26 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
         completed_at: Some(Utc::now()),
         owner_agent: Some("reviewer".into()),
         provider: Some("claude".into()),
-        ..test_records::stage_execution()
+        ..crate::test_records::test_stage(run.id)
     };
     stages::insert(&pool, &failed_attempt).await.unwrap();
     stages::insert(&pool, &successful_retry).await.unwrap();
 
     let failed_agent_execution = AgentExecution {
-        id: AgentExecutionId::new(),
-        stage_execution_id: Some(failed_attempt.id),
         agent_id: "reviewer".into(),
-        provider: "claude".into(),
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
         status: AgentStatus::Failed,
-        ..test_records::agent_execution()
+        model: crate::test_records::agent_execution().model,
+        ..crate::test_records::test_execution(Some(failed_attempt.id))
     };
     let retry_agent_execution = AgentExecution {
-        id: AgentExecutionId::new(),
-        stage_execution_id: Some(successful_retry.id),
         agent_id: "reviewer".into(),
-        provider: "claude".into(),
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
         status: AgentStatus::Completed,
-        ..test_records::agent_execution()
+        model: crate::test_records::agent_execution().model,
+        ..crate::test_records::test_execution(Some(successful_retry.id))
     };
     agent_executions::insert(&pool, &failed_agent_execution)
         .await
@@ -1092,23 +1052,15 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
         .unwrap();
 
     let artifact = Artifact {
-        id: ArtifactId::new(),
-        run_id: run.id,
         stage_id: failed_attempt.stage_id.clone(),
         agent_id: "reviewer".into(),
         name: "validation_failure_reviewer".into(),
         contract_id: "validation_failure_record".into(),
-        format: ArtifactFormat::Json,
         file_path: "/tmp/art/validation-failure.json".into(),
-        checksum_sha256: None,
-        size_bytes: None,
         provider: "claude".into(),
-        model: None,
-        created_at: Utc::now(),
-        is_pinned: false,
         report_kind: Some("validation_failure".into()),
         report_version: Some(1),
-        agent_execution_id: None,
+        ..crate::test_records::test_artifact(run.id)
     };
     artifacts::insert(&pool, &artifact).await.unwrap();
 
@@ -1179,12 +1131,10 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
 async fn test_idea_insert_and_find() {
     let pool = test_pool().await;
     let idea = Idea {
-        id: IdeaId::new(),
         title: "Test Idea".into(),
         body: "Body content".into(),
         status: IdeaStatus::Draft,
-        created_at: Utc::now(),
-        ..test_records::idea()
+        ..crate::test_records::test_idea()
     };
     ideas::insert(&pool, &idea).await.expect("insert failed");
     let found = ideas::find_by_id(&pool, idea.id)
@@ -1256,30 +1206,22 @@ async fn test_projection_parity_after_rebuild() {
 
     // Insert one completed stage and one failed stage.
     let completed_stage = StageExecution {
-        id: StageExecutionId::new(),
-        run_id: run.id,
         stage_id: "stage_a".into(),
         label: "Stage A".into(),
         status: StageStatus::Completed,
-        iteration: 1,
-        attempt_number: 1,
         settlement_kind: Some(domain::stage::StageSettlementKind::Completed),
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
-        ..test_records::stage_execution()
+        ..crate::test_records::test_stage(run.id)
     };
     let failed_stage = StageExecution {
-        id: StageExecutionId::new(),
-        run_id: run.id,
         stage_id: "stage_b".into(),
         label: "Stage B".into(),
         status: StageStatus::Failed,
-        iteration: 1,
-        attempt_number: 1,
         settlement_kind: Some(domain::stage::StageSettlementKind::Failed),
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
-        ..test_records::stage_execution()
+        ..crate::test_records::test_stage(run.id)
     };
     stages::insert(&pool, &completed_stage).await.unwrap();
     stages::insert(&pool, &failed_stage).await.unwrap();
@@ -1479,29 +1421,24 @@ async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
         status: RunStatus::WaitingApproval,
         workflow_id: "wf-approval-lag".into(),
         workflow_title: "Approval Lag Workflow".into(),
         workspace_root: "/tmp/approval-lag".into(),
         artifact_root: "/tmp/approval-lag/art".into(),
-        started_at: Utc::now(),
         current_state: Some("manual_gate".into()),
-        ..test_records::run()
+        ..crate::test_records::test_run(idea.id)
     };
     runs::insert(&pool, &run).await.unwrap();
 
     let requested_at = Utc::now();
     let approval = Approval {
-        id: ApprovalId::new(),
-        run_id: run.id,
         stage_id: "manual_gate".into(),
         decision: ApprovalDecision::Requested,
         requested_at,
         decided_at: None,
-        comment: None,
         expires_at: None,
+        ..crate::test_records::test_approval(run.id)
     };
     approvals::insert(&pool, &approval).await.unwrap();
     projections::rebuild_all_for_run(&pool, run.id)
@@ -1547,14 +1484,12 @@ async fn cancelled_run_pending_approval_is_not_actionable_in_projection_or_inbox
     let run_id = insert_p017_run(&pool).await;
     let requested_at = Utc::now();
     let approval = Approval {
-        id: ApprovalId::new(),
-        run_id,
         stage_id: "manual_release".into(),
         decision: ApprovalDecision::Requested,
         requested_at,
         decided_at: None,
-        comment: None,
         expires_at: None,
+        ..crate::test_records::test_approval(run_id)
     };
     approvals::insert(&pool, &approval).await.unwrap();
     runs::mark_cancelled(&pool, run_id, requested_at)
@@ -1634,37 +1569,27 @@ async fn test_file_backed_sqlite_durability_across_restart() {
 
         let stage = StageExecution {
             id: stage_id,
-            run_id,
             stage_id: "build".into(),
             label: "Build".into(),
             status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
             settlement_kind: Some(StageSettlementKind::Completed),
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
-            ..test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         stages::insert(&pool, &stage).await.unwrap();
 
         let artifact = Artifact {
             id: artifact_id,
-            run_id,
             stage_id: "build".into(),
             agent_id: "claude".into(),
             name: "report.json".into(),
             contract_id: "claude.output".into(),
-            format: ArtifactFormat::Json,
             file_path: "/tmp/report.json".into(),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "claude".into(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
             report_kind: Some("execution_report".into()),
             report_version: Some(1),
-            agent_execution_id: None,
+            ..crate::test_records::test_artifact(run_id)
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         projections::rebuild_all_for_run(&pool, run_id)
@@ -1771,13 +1696,9 @@ async fn test_projection_parity_matches_canonical_repo_values() {
 
     for (sid, status, kind) in stage_specs {
         let s = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
             stage_id: (*sid).to_string(),
             label: sid.to_uppercase(),
             status: status.clone(),
-            iteration: 1,
-            attempt_number: 1,
             settlement_kind: kind.clone(),
             started_at: Utc::now(),
             completed_at: if kind.is_some() {
@@ -1785,7 +1706,7 @@ async fn test_projection_parity_matches_canonical_repo_values() {
             } else {
                 None
             },
-            ..test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         };
         stages::insert(&pool, &s).await.unwrap();
     }
@@ -1793,23 +1714,13 @@ async fn test_projection_parity_matches_canonical_repo_values() {
     // Insert two artifacts
     for n in 0u8..2 {
         let art = Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "alpha".into(),
             agent_id: "claude".into(),
             name: format!("artifact_{n}.json"),
             contract_id: "claude.output".into(),
-            format: ArtifactFormat::Json,
             file_path: format!("/tmp/ph/artifact_{n}.json"),
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "claude".into(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::test_artifact(run_id)
         };
         artifacts::insert(&pool, &art).await.unwrap();
     }
@@ -1905,15 +1816,12 @@ async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
         status: RunStatus::Pending,
         workflow_id: "wf-cold".into(),
         workflow_title: "Cold Workflow".into(),
         workspace_root: "/tmp/cold".into(),
         artifact_root: "/tmp/cold/art".into(),
-        started_at: Utc::now(),
-        ..test_records::run()
+        ..crate::test_records::test_run(idea.id)
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -1936,12 +1844,9 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
     ideas::insert(&pool, &idea).await.unwrap();
 
     let run = Run {
-        id: RunId::new(),
-        idea_id: idea.id,
         status: RunStatus::Cancelled,
         workflow_id: "wf-cancel".into(),
         workflow_title: "Cancelled".into(),
-        workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
         started_at: Utc::now(),
         cancellation_requested_at: Some(Utc::now()),
@@ -1969,7 +1874,7 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
             ])
             .to_string(),
         ),
-        ..test_records::run()
+        ..crate::test_records::test_run(idea.id)
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -2076,8 +1981,6 @@ async fn test_approval_inbox_projection_parity_vs_canonical() {
     ];
     for (stage_id, decision) in specs {
         let a = Approval {
-            id: ApprovalId::new(),
-            run_id,
             stage_id: (*stage_id).to_string(),
             decision: decision.clone(),
             requested_at: now,
@@ -2089,8 +1992,8 @@ async fn test_approval_inbox_projection_parity_vs_canonical() {
             } else {
                 None
             },
-            comment: None,
             expires_at: None,
+            ..crate::test_records::test_approval(run_id)
         };
         approvals::insert(&pool, &a).await.unwrap();
     }

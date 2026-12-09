@@ -76,9 +76,8 @@ async fn seed_idea(
             id,
             title: title.into(),
             body: body.into(),
-            status: IdeaStatus::Active,
             created_at,
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -120,28 +119,19 @@ fn make_stage(
 ) -> StageExecution {
     StageExecution {
         id: stage_execution_id,
-        run_id,
         stage_id: stage_id.into(),
         label: stage_id.into(),
-        status: StageStatus::Running,
-        iteration: 1,
-        attempt_number: 1,
-        started_at: Utc::now(),
-        ..crate::test_records::stage_execution()
+        ..crate::test_records::test_stage(run_id)
     }
 }
 
 fn make_running_execution(stage_execution_id: StageExecutionId, provider: &str) -> AgentExecution {
     AgentExecution {
-        id: AgentExecutionId::new(),
-        stage_execution_id: Some(stage_execution_id),
         agent_id: format!("{provider}_agent"),
         provider: provider.into(),
         model: Some("default".into()),
-        status: AgentStatus::Running,
-        started_at: Utc::now(),
         owner_execution_lineage_id: Some(stage_execution_id.to_string()),
-        ..crate::test_records::agent_execution()
+        ..crate::test_records::test_execution(Some(stage_execution_id))
     }
 }
 
@@ -251,14 +241,13 @@ async fn insert_starting_session(
         pool,
         &SessionLineage {
             id: lineage_id.to_owned(),
-            run_id: run_id.to_string(),
             agent_id: "claude_agent".into(),
             lineage_id: invocation_owner_key.into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
             session_family_id: Some("claude_agent".into()),
             active_generation_id: Some(generation_id.to_owned()),
             created_at: started_at,
             closed_at: None,
+            ..crate::test_records::test_lineage(run_id.to_string())
         },
     )
     .await
@@ -275,9 +264,8 @@ async fn insert_starting_session(
             workspace_mode: "read_only".into(),
             runtime_provider: "claude".into(),
             runtime_model: "default".into(),
-            status: SessionGenerationStatus::Active,
             created_at: started_at,
-            ..crate::test_records::session_generation()
+            ..crate::test_records::test_generation()
         },
     )
     .await
@@ -408,9 +396,8 @@ async fn seed_active_fake_agents(pool: &sqlx::SqlitePool, count: usize) -> IdeaI
             id: idea_id,
             title: "P061 active fake agents".into(),
             body: "latency pressure fixture".into(),
-            status: IdeaStatus::Active,
             created_at: now,
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -457,13 +444,11 @@ async fn insert_pending_approval(
         pool,
         &Approval {
             id: approval_id,
-            run_id,
             stage_id: stage_id.into(),
-            decision: ApprovalDecision::Pending,
             requested_at: now,
             decided_at: None,
-            comment: None,
             expires_at: None,
+            ..crate::test_records::test_approval(run_id)
         },
     )
     .await
@@ -1424,13 +1409,11 @@ async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_schedule
         &pool,
         &Approval {
             id: approve_id,
-            run_id: approve_run_id,
             stage_id: "approval".into(),
-            decision: ApprovalDecision::Pending,
             requested_at: now,
             decided_at: None,
-            comment: None,
             expires_at: None,
+            ..crate::test_records::test_approval(approve_run_id)
         },
     )
     .await
@@ -1443,13 +1426,11 @@ async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_schedule
         &pool,
         &Approval {
             id: reject_id,
-            run_id: reject_run_id,
             stage_id: "rejection".into(),
-            decision: ApprovalDecision::Pending,
             requested_at: now,
             decided_at: None,
-            comment: None,
             expires_at: None,
+            ..crate::test_records::test_approval(reject_run_id)
         },
     )
     .await
@@ -2275,14 +2256,13 @@ async fn assert_host_interruption_fanout(fail_second_cleanup: bool) {
             &pool,
             &SessionLineage {
                 id: lineage_id.clone(),
-                run_id: run_id.to_string(),
                 agent_id: format!("agent-{i}"),
                 lineage_id: lineage_id.clone(),
-                session_reuse_scope: "same_agent_family_within_run".into(),
                 session_family_id: Some(format!("agent-{i}")),
                 active_generation_id: Some(generation_id.clone()),
                 created_at: now,
                 closed_at: None,
+                ..crate::test_records::test_lineage(run_id.to_string())
             },
         )
         .await
@@ -2300,10 +2280,9 @@ async fn assert_host_interruption_fanout(fail_second_cleanup: bool) {
                 workspace_mode: "read_only".into(),
                 runtime_provider: "claude".into(),
                 runtime_model: "default".into(),
-                status: SessionGenerationStatus::Active,
                 turn_count: 1,
                 created_at: now,
-                ..crate::test_records::session_generation()
+                ..crate::test_records::test_generation()
             },
         )
         .await

@@ -12,10 +12,10 @@ use db::repos::{agent_executions, artifacts, ideas, runs, stages};
 use db::writer::{register_shared_writer, DbWriter};
 use domain::agent::AgentStatus;
 use domain::artifact::ArtifactFormat;
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{IdeaId, RunId, StageExecutionId};
 use domain::run::{DeliveryConfiguration, Run, RunStatus};
-use domain::stage::{StageExecution, StageStatus};
+use domain::stage::StageExecution;
 use engine::event_bus;
 use engine::executor::BackgroundExecutor;
 use engine::orchestrator::Orchestrator;
@@ -45,23 +45,17 @@ fn make_idea(id: IdeaId) -> Idea {
     Idea {
         id,
         title: "Release idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..crate::test_records::idea()
+        ..crate::test_records::test_idea()
     }
 }
 
 fn make_run(id: RunId, idea_id: IdeaId, workspace_root: &str, artifact_root: &str) -> Run {
     Run {
         id,
-        idea_id,
-        status: RunStatus::Running,
         workflow_id: "wf-release".into(),
         workflow_title: "Release Workflow".into(),
         workspace_root: workspace_root.into(),
         artifact_root: artifact_root.into(),
-        started_at: Utc::now(),
         worktree_root: Some(workspace_root.into()),
         base_branch: Some("main".into()),
         target_branch: Some("release/test".into()),
@@ -77,25 +71,20 @@ fn make_run(id: RunId, idea_id: IdeaId, workspace_root: &str, artifact_root: &st
             })
             .expect("delivery config json"),
         ),
-        ..crate::test_records::run()
+        ..crate::test_records::test_run(idea_id)
     }
 }
 
 fn make_stage(id: StageExecutionId, run_id: RunId, stage_id: &str) -> StageExecution {
     StageExecution {
         id,
-        run_id,
         stage_id: stage_id.into(),
         label: "Release stage".into(),
-        status: StageStatus::Running,
-        iteration: 1,
-        attempt_number: 1,
-        started_at: Utc::now(),
         owner_agent: Some(stage_id.into()),
         provider: Some("claude".into()),
         model: Some("test".into()),
         stage_type: Some("release".into()),
-        ..crate::test_records::stage_execution()
+        ..crate::test_records::test_stage(run_id)
     }
 }
 
@@ -231,17 +220,13 @@ async fn persist_json_artifact<T: serde::Serialize>(
     artifacts::insert(
         pool,
         &domain::artifact::Artifact {
-            id: domain::ids::ArtifactId::new(),
-            run_id,
             stage_id: stage_id.into(),
             agent_id: agent_id.into(),
             name: name.into(),
             contract_id: name.into(),
-            format: ArtifactFormat::Json,
             file_path: file_path.to_string_lossy().into_owned(),
             provider: "system".into(),
-            created_at: Utc::now(),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         },
     )
     .await
@@ -368,14 +353,10 @@ async fn delivery_receipt_builder_rejects_metadata_only_backfill_without_release
     let workspace_root = tmp.path().join("workspace");
     std::fs::create_dir_all(&workspace_root).unwrap();
     let run = Run {
-        id: RunId::new(),
-        idea_id: IdeaId::new(),
-        status: RunStatus::Running,
         workflow_id: "wf-release".into(),
         workflow_title: "Release Workflow".into(),
         workspace_root: workspace_root.to_string_lossy().into_owned(),
         artifact_root: workspace_root.to_string_lossy().into_owned(),
-        started_at: Utc::now(),
         worktree_root: Some(workspace_root.to_string_lossy().into_owned()),
         base_branch: Some("main".into()),
         base_revision: Some("base-rev".into()),
@@ -392,7 +373,7 @@ async fn delivery_receipt_builder_rejects_metadata_only_backfill_without_release
             })
             .unwrap(),
         ),
-        ..crate::test_records::run()
+        ..crate::test_records::test_run(IdeaId::new())
     };
     let delivery_config = DeliveryConfiguration {
         repo_identifier: "repo/test".into(),
@@ -1133,17 +1114,13 @@ async fn background_executor_preserves_existing_delivery_receipt_without_overwri
     artifacts::insert(
         &pool,
         &domain::artifact::Artifact {
-            id: domain::ids::ArtifactId::new(),
-            run_id,
             stage_id: "state_11_manual_release".into(),
             agent_id: "system_delivery".into(),
             name: "delivery_receipt".into(),
             contract_id: "delivery_receipt".into(),
-            format: ArtifactFormat::Json,
             file_path: preexisting_receipt_path.to_string_lossy().into_owned(),
             provider: "system".into(),
-            created_at: Utc::now(),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         },
     )
     .await

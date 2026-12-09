@@ -251,38 +251,30 @@ fn require_non_empty(field: &str, value: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
-    use domain::idea::{Idea, IdeaStatus};
-    use domain::ids::{IdeaId, RunId};
-    use domain::run::{Run, RunStatus};
+
+    use domain::idea::Idea;
+
+    use domain::run::Run;
 
     use crate::pool_fixture::registered_pool as setup_test_db;
 
     async fn insert_test_run(pool: &SqlitePool, closeout_readiness_mode: Option<&str>) -> String {
         let idea = Idea {
-            id: IdeaId::new(),
             title: "P077 rollout test".into(),
-            body: "body".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         };
         crate::repos::ideas::insert(pool, &idea).await.unwrap();
 
         let run = Run {
-            id: RunId::new(),
-            idea_id: idea.id,
-            status: RunStatus::Running,
             workflow_id: "wf-p077".into(),
             workflow_title: "P077 rollout".into(),
             workspace_root: "/workspace".into(),
             artifact_root: "/artifacts".into(),
-            started_at: Utc::now(),
             current_state: Some("state_9".into()),
             workflow_yaml_path: Some("workflow.yaml".into()),
             agent_catalog_yaml_path: Some("agents.yaml".into()),
             closeout_readiness_mode: closeout_readiness_mode.map(str::to_string),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea.id)
         };
         let run_id = run.id.to_string();
         crate::repos::runs::insert(pool, &run).await.unwrap();

@@ -5,9 +5,9 @@ use db::repos::code_writer_completion_receipts;
 use db::repos::output_contract_repair;
 use db::repos::projections::StageSummaryRow;
 use db::repos::sessions;
+use domain::ids::StageExecutionId;
 use domain::output_contract_repair::{parse_readback_json, safe_evidence_relative_path};
 use domain::session::fresh_provider_process_for_disposition;
-use domain::ids::StageExecutionId;
 use domain::session::{SessionGeneration, SessionLineage};
 use domain::stage::StageExecution;
 use domain::xcode_runtime::{
@@ -1976,16 +1976,13 @@ mod tests {
         })
         .to_string();
         let execution = AgentExecution {
-            id: AgentExecutionId::new(),
-            stage_execution_id: Some(StageExecutionId::new()),
-            agent_id: "code_writer".into(),
             provider: "codex".into(),
             model: Some("gpt-5".into()),
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
             status: AgentStatus::Failed,
             actual_xcode_runtime_observation_json: Some(raw_observation),
-            ..crate::test_records::agent_execution()
+            ..crate::test_records::test_execution(Some(StageExecutionId::new()))
         };
 
         let gql = GqlAgentExecution::from(execution);

@@ -337,7 +337,6 @@ mod tests {
         let now = Utc::now();
         let mut ledger = domain::escalation::EscalationLedger {
             id: "ledger-p058-pause".into(),
-            run_id,
             stage_id: "proposal".into(),
             agent_id: "proposal_writer".into(),
             policy_id: "policy".into(),
@@ -350,7 +349,7 @@ mod tests {
             pause_reason_raw: Some("escalation_chain_exhausted".into()),
             created_at: now,
             updated_at: now,
-            ..crate::test_records::escalation_ledger()
+            ..crate::test_records::test_escalation_ledger(run_id)
         };
 
         assert!(is_terminal_human_pause_ledger(&ledger));

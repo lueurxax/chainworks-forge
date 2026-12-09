@@ -7,7 +7,7 @@ use domain::commands::{
     RetryStageCmd,
 };
 use domain::escalation::{EscalationExecutionMetadata, EscalationLedger};
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::run::{Run, RunStatus};
 use domain::stage::{StageExecution, StageSettlementKind, StageStatus};
@@ -228,9 +228,7 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
             id: idea_id,
             title: "P058 recovery".into(),
             body: "Resume an elapsed escalation deadline".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..crate::test_records::idea()
+            ..crate::test_records::test_idea()
         },
     )
     .await
@@ -238,20 +236,18 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
 
     let run = Run {
         id: run_id,
-        idea_id,
         status: RunStatus::Blocked,
         workflow_id: "p058_deadline_resume".into(),
         workflow_title: "P058 deadline resume".into(),
         workspace_root: workspace_root.clone(),
         artifact_root: format!("{workspace_root}/.chainworks"),
-        started_at: Utc::now(),
         current_state: Some("state_5_proposal_refined".into()),
         workflow_snapshot_hash: Some(workflow_snapshot_hash),
         catalog_snapshot_hash: Some(catalog_snapshot_hash),
         workflow_snapshot_json: Some(workflow_snapshot),
         catalog_snapshot_json: Some(catalog_snapshot),
         chainworks_meta_root: Some(format!(".chainworks/runs/{run_id}")),
-        ..crate::test_records::run()
+        ..crate::test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -261,7 +257,6 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
         &pool,
         &StageExecution {
             id: source_stage_execution_id,
-            run_id,
             stage_id: "state_5_proposal_refined".into(),
             label: "Proposal refinement".into(),
             status: StageStatus::Failed,
@@ -273,7 +268,7 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
             owner_agent: Some("proposal_writer".into()),
             provider: Some("claude_acp".into()),
             model: Some("opus".into()),
-            ..crate::test_records::stage_execution()
+            ..crate::test_records::test_stage(run_id)
         },
     )
     .await
@@ -333,17 +328,10 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
         &EscalationExecutionMetadata {
             agent_execution_id: source_agent_execution_id,
             escalation_ledger_id: LEDGER_ID.into(),
-            tier_id: "primary_retry".into(),
-            tier_kind_raw: "same_backend_retry".into(),
-            tier_attempt_index: 0,
             trigger_raw: Some("transport_failure".into()),
-            digest_version: Some("escalation_blocker_digest_v1".into()),
-            capacity_probe_counter: 0,
             created_at: now - Duration::minutes(5),
             updated_at: now - Duration::minutes(1),
-            would_select_tier_id: None,
-            would_select_trigger_raw: None,
-            would_select_decision_json: None,
+            ..crate::test_records::test_escalation_metadata()
         },
     )
     .await

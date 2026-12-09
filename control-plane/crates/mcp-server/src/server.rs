@@ -3542,9 +3542,9 @@ mod tests {
         artifacts, audit_log, command_journal, ideas, projections, runs, startup_repairs, steward,
         validation,
     };
-    use domain::artifact::{Artifact, ArtifactFormat};
+    use domain::artifact::Artifact;
 
-    use domain::ids::{ArtifactId, IdeaId, RunId};
+    use domain::ids::{IdeaId, RunId};
     use domain::run::{Run, RunStatus};
     use domain::steward::{
         CohortQuality, StewardAnalysis, StewardAnalysisRunLink, StewardAnalysisStatus,
@@ -3565,19 +3565,14 @@ mod tests {
     fn make_run(id: domain::ids::RunId, idea_id: IdeaId) -> Run {
         Run {
             id,
-            idea_id,
             status: RunStatus::Ready,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
-            workspace_root: "/tmp/ws".into(),
             artifact_root: "/tmp/art".into(),
-            started_at: Utc::now(),
             delivery_configuration_json: Some(
                 "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
                     .into(),
             ),
             delivery_preflight_json: Some(r#"{"passed":true,"checks":[{"id":"repo_root_exists","passed":true}]}"#.into()),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         }
     }
 
@@ -3652,7 +3647,9 @@ mod tests {
         let idea_id = IdeaId::new();
         let run_id = RunId::new();
         ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(pool, &make_run(run_id, idea_id)).await.unwrap();
+        runs::insert(pool, &make_run(run_id, idea_id))
+            .await
+            .unwrap();
         run_id
     }
 
@@ -3778,19 +3775,15 @@ mod tests {
         let run_id = seed_run(&pool).await;
         persist_p082_startup_repair_readback(&pool, run_id).await;
         let artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "state_9_implementation_reviewed".into(),
             agent_id: "implementation_auditor".into(),
             name: "run_report".into(),
             contract_id: "run_report".into(),
-            format: ArtifactFormat::Json,
             file_path: "/tmp/p082-run-report.json".into(),
             provider: "system".into(),
-            created_at: Utc::now(),
             report_kind: Some("run_report".into()),
             report_version: Some(1),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         };
 
         let value = tools::reports::artifact_report_json(
@@ -3824,18 +3817,14 @@ mod tests {
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
 
         let artifact = Artifact {
-            id: ArtifactId::new(),
-            run_id,
             stage_id: "stage_1".into(),
             agent_id: "validation_agent".into(),
             name: "validation_failure_validation_agent".into(),
             contract_id: "validation_failure_record".into(),
-            format: ArtifactFormat::Json,
             file_path: payload_path.to_string_lossy().to_string(),
             provider: "system".into(),
-            created_at: Utc::now(),
             report_kind: Some("validation_failure".into()),
-            ..crate::test_records::artifact()
+            ..crate::test_records::test_artifact(run_id)
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
         validation::insert(
@@ -3947,19 +3936,15 @@ mod tests {
         artifacts::insert(
             &pool,
             &Artifact {
-                id: ArtifactId::new(),
-                run_id,
                 stage_id: "stage_1".into(),
                 agent_id: "agent_1".into(),
                 name: "failed_stage_evidence_stage_1".into(),
                 contract_id: "failed_stage_evidence".into(),
-                format: ArtifactFormat::Json,
                 file_path: payload_path.to_string_lossy().to_string(),
                 provider: "system".into(),
-                created_at: Utc::now(),
                 report_kind: Some("failed_stage_evidence".into()),
                 report_version: Some(1),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await

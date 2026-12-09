@@ -38,7 +38,7 @@ use domain::commands::{
     RunStewardAnalysisCmd, StartRunCmd, WorkflowLoopBudgetExtensionCmd,
 };
 use domain::discovery::LegacyBroadDiscoveryPolicy;
-use domain::idea::{Idea, IdeaStatus};
+use domain::idea::Idea;
 use domain::ids::{AgentExecutionId, ApprovalId, ArtifactId, IdeaId, RunId, StageExecutionId};
 use domain::recovery_matrix;
 use domain::retry_authority::{
@@ -115,24 +115,18 @@ fn make_idea(id: IdeaId) -> Idea {
     Idea {
         id,
         title: "Test idea".into(),
-        body: "body".into(),
-        status: IdeaStatus::Active,
-        created_at: Utc::now(),
-        ..crate::test_records::idea()
+        ..crate::test_records::test_idea()
     }
 }
 
 fn make_run(id: RunId, idea_id: IdeaId, status: RunStatus) -> Run {
     Run {
         id,
-        idea_id,
         status,
         workflow_id: "wf-test".into(),
         workflow_title: "Test Workflow".into(),
-        workspace_root: "/tmp/ws".into(),
         artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
-        ..crate::test_records::run()
+        ..crate::test_records::test_run(idea_id)
     }
 }
 
@@ -183,27 +177,18 @@ async fn insert_steward_completed_run(
 fn make_stage(id: StageExecutionId, run_id: RunId, status: StageStatus) -> StageExecution {
     StageExecution {
         id,
-        run_id,
         stage_id: "stage_test".into(),
         label: "Test Stage".into(),
         status,
-        iteration: 1,
-        attempt_number: 1,
-        started_at: Utc::now(),
-        ..crate::test_records::stage_execution()
+        ..crate::test_records::test_stage(run_id)
     }
 }
 
 fn make_approval(run_id: RunId, stage_id: &str, decision: ApprovalDecision) -> Approval {
     Approval {
-        id: ApprovalId::new(),
-        run_id,
         stage_id: stage_id.to_string(),
         decision,
-        requested_at: Utc::now(),
-        decided_at: None,
-        comment: None,
-        expires_at: None,
+        ..crate::test_records::test_approval(run_id)
     }
 }
 
@@ -219,14 +204,11 @@ async fn seed_workspace_stage(
         pool,
         &Run {
             id: run_id,
-            idea_id,
-            status: RunStatus::Running,
             workflow_id: workflow_id.into(),
             workflow_title: workflow_title.into(),
             workspace_root: workspace.to_owned(),
             artifact_root: workspace.to_owned(),
-            started_at: Utc::now(),
-            ..crate::test_records::run()
+            ..crate::test_records::test_run(idea_id)
         },
     )
     .await
@@ -488,13 +470,10 @@ fn make_agent_execution(
     status: AgentStatus,
 ) -> AgentExecution {
     AgentExecution {
-        id: AgentExecutionId::new(),
-        stage_execution_id: Some(stage_execution_id),
         agent_id: "worker".into(),
-        provider: "claude".into(),
-        started_at: Utc::now(),
         status,
-        ..crate::test_records::agent_execution()
+        model: crate::test_records::agent_execution().model,
+        ..crate::test_records::test_execution(Some(stage_execution_id))
     }
 }
 

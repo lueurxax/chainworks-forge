@@ -1136,11 +1136,8 @@ mod tests {
         };
         let decisions = vec![domain::discovery::OutputDiscoveryDecision {
             output_name: declared.output_name.clone(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: declared.target_path.clone(),
-            companion_of: None,
             status: domain::discovery::OutputDiscoveryStatus::Rejected,
-            reason: domain::discovery::OutputDiscoveryReason::StaleExpectedOutput,
             provenance: Some(domain::discovery::OutputDiscoveryProvenance::ExactPath),
             canonical_path: Some(declared.target_path.clone()),
             root_class: Some(domain::discovery::OutputRootClass::ChainworksMetaRoot),
@@ -1150,12 +1147,8 @@ mod tests {
             size_bytes: Some(36),
             content_digest: Some("sha256:unchanged".to_string()),
             max_bytes_applied: Some(10 * 1024 * 1024),
-            aggregate_bytes_after_acceptance: None,
-            accepted_payload_ref: None,
-            accepted_bytes_sha256: None,
-            generated_by: None,
             diagnostics: Default::default(),
-            decision_at: chrono::Utc::now(),
+            ..crate::test_records::test_discovery_decision()
         }];
 
         let captured = build_captured_outputs_from_discovery_decisions(
@@ -1185,24 +1178,17 @@ mod tests {
         };
         let decisions = vec![domain::discovery::OutputDiscoveryDecision {
             output_name: declared.output_name.clone(),
-            output_role: domain::discovery::ExpectedOutputRole::Machine,
             target_path: declared.target_path.clone(),
-            companion_of: None,
-            status: domain::discovery::OutputDiscoveryStatus::Accepted,
             reason: domain::discovery::OutputDiscoveryReason::ProviderEnvelope,
             provenance: Some(domain::discovery::OutputDiscoveryProvenance::ProviderEnvelope),
-            canonical_path: None,
             root_class: Some(domain::discovery::OutputRootClass::ChainworksMetaRoot),
-            baseline_status: None,
             size_bytes: Some(33),
-            content_digest: None,
             max_bytes_applied: Some(10 * 1024 * 1024),
             aggregate_bytes_after_acceptance: Some(33),
             accepted_payload_ref: Some("provider:proposal_review".to_string()),
             accepted_bytes_sha256: Some("sha256:accepted".to_string()),
-            generated_by: None,
             diagnostics: Default::default(),
-            decision_at: chrono::Utc::now(),
+            ..crate::test_records::test_discovery_decision()
         }];
         let accepted_payloads = HashMap::from([(
             "provider:proposal_review".to_string(),

@@ -243,18 +243,14 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
         artifacts::insert(
             &pool,
             &Artifact {
-                id: ArtifactId::new(),
-                run_id,
                 stage_id: "stage_test".into(),
                 agent_id: "worker".into(),
                 name: "duplicate-output".into(),
                 contract_id: "duplicate-output-v1".into(),
-                format: ArtifactFormat::Json,
                 file_path: format!("/tmp/p087-restart-{suffix}.json"),
                 size_bytes: Some(2),
                 provider: "test".into(),
-                created_at: Utc::now(),
-                ..crate::test_records::artifact()
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await
@@ -290,10 +286,7 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
         run_id.to_string(),
         stage_id.to_string(),
         continuation_agent_id.to_string(),
-        format!(
-        "p087-restart-continuation-{}",
-        uuid::Uuid::new_v4()
-    ),
+        format!("p087-restart-continuation-{}", uuid::Uuid::new_v4()),
         now.clone(),
     );
 
