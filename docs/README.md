@@ -46,7 +46,7 @@ run `git show '<commit>:<path>'` from the repository.
 
 The [September engineering reports](evidence/september-2026-engineering-reports.md) index the original Xcode, run-triage and recovery verification records.
 
-The [P111 proof archive](evidence/111-gemini-cli-to-antigravity-acp-migration/historical-proof-archive.md) locates the original migration and R1 receipts, their retained manifests, and offline verification instructions. Final R2 and main-integration proof remain in the current tree.
+The [P111 proof archive](evidence/111-gemini-cli-to-antigravity-acp-migration/historical-proof-archive.md) locates the original migration and R1 receipts, their retained manifests, and offline verification instructions. Final R2 and main-integration receipts remain in the current tree; the detailed historical structural snapshot is pinned in Git with a complete offline checksum workflow.
 
 ## Features
 
