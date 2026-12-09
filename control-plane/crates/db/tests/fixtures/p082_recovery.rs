@@ -613,13 +613,3 @@ pub(super) fn assert_redacted(output: &str, forbidden: &[&str]) {
         );
     }
 }
-
-#[track_caller]
-pub(super) fn assert_vocabulary(values: &[&str], approved: &[&str], legacy: &[&str]) {
-    for value in approved {
-        assert!(values.contains(value), "missing approved value {value:?}");
-    }
-    for value in legacy {
-        assert!(!values.contains(value), "unexpected legacy value {value:?}");
-    }
-}

@@ -59,6 +59,12 @@ async fn test_cancel_run_phase1_cancels_agent_executions_and_running_work_items(
     let entries: serde_json::Value = serde_json::from_str(log).unwrap();
     assert_eq!(entries.as_array().unwrap().len(), 1);
     assert!(entries[0]["session_close_succeeded"].is_null());
+    let readback = &entries[0]["p082_recovery_matrix_readback"];
+    assert_eq!(readback["scenario_id"], "P082-R12");
+    assert_eq!(
+        readback["recovery_reason_code"],
+        "cancel_pending_approval_expired"
+    );
 
     let executions = agent_executions::find_by_stage(&pool, stage_exec_id)
         .await

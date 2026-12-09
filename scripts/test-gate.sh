@@ -11416,22 +11416,32 @@ PY
         if [[ "$line" =~ ^test[[:space:]].*p082_r(0[1-9]|1[0-7])_[^[:space:]]*[[:space:]]\.\.\.[[:space:]](ok|FAILED|ignored)([[:space:]]|$) ]]; then
           scenario_id="P082-R${BASH_REMATCH[1]}"
           raw_status="${BASH_REMATCH[2]}"
-          # Static proof fragments retained: "ok": "passed", "FAILED": "failed", "ignored": "interrupted".
-          case "$raw_status" in
-            ok) metric_status="passed" ;;
-            FAILED) metric_status="failed" ;;
-            ignored) metric_status="interrupted" ;;
+        elif [[ "$line" =~ ^test[[:space:]]([^[:space:]]+)[[:space:]]\.\.\.[[:space:]](ok|FAILED|ignored)([[:space:]]|$) ]]; then
+          raw_status="${BASH_REMATCH[2]}"
+          # Native lifecycle proofs predate the numbered P082 selector vocabulary.
+          case "${BASH_REMATCH[1]##*::}" in
+            test_cancel_run_phase1_cancels_agent_executions_and_running_work_items) scenario_id="P082-R12" ;;
+            p082_cancel_run_with_unresolved_side_effect_stays_cancelling_until_reconciled) scenario_id="P082-R13" ;;
             *) continue ;;
           esac
-          key="${scenario_id}:${metric_status}"
-          case "$seen" in
-            *"|$key|"*) ;;
-            *)
-              seen="${seen}${key}|"
-              p082_emit_gate_result_metric "$scenario_id" "$metric_status"
-              ;;
-          esac
+        else
+          continue
         fi
+        # Static proof fragments retained: "ok": "passed", "FAILED": "failed", "ignored": "interrupted".
+        case "$raw_status" in
+          ok) metric_status="passed" ;;
+          FAILED) metric_status="failed" ;;
+          ignored) metric_status="interrupted" ;;
+          *) continue ;;
+        esac
+        key="${scenario_id}:${metric_status}"
+        case "$seen" in
+          *"|$key|"*) ;;
+          *)
+            seen="${seen}${key}|"
+            p082_emit_gate_result_metric "$scenario_id" "$metric_status"
+            ;;
+        esac
       done < "$output_file"
     }
     p082_emit_interrupted_gate_results() {
@@ -11802,8 +11812,6 @@ db_test_file = root / "control-plane/crates/db/tests/proposal_082_recovery_retry
 db_test_content = db_test_file.read_text() if db_test_file.exists() else ""
 if db_test_file.exists():
     for required_test in [
-        "p082_neg_malformed_envelope_missing_reason_code_is_rejected",
-        "p082_neg_non_canonical_scenario_id_in_envelope_is_rejected",
         "p082_sec_high1_nested_subcontract_injection_is_stripped",
         "p082_sec_medium1_tampered_startup_repair_readback_produces_tamper_detected_row",
         "p082_omitted_optional_subcontract_keys_do_not_reach_readback_lanes",
@@ -11812,17 +11820,25 @@ if db_test_file.exists():
         if required_test not in db_test_content:
             print(f"FAILED: DB test file missing required behavioral rejection test: {required_test}")
             sys.exit(1)
+domain_contract_test_file = root / "control-plane/crates/domain/tests/proposal_082_recovery_retry_matrix.rs"
+if not domain_contract_test_file.exists():
+    print("FAILED: domain P082 contract proof target is missing")
+    sys.exit(1)
+domain_contract_content = domain_contract_test_file.read_text()
+for required_test in [
+    "p082_neg_malformed_envelope_missing_reason_code_is_rejected",
+    "p082_neg_non_canonical_scenario_id_rejected_by_parser",
+    "p082_neg_empty_next_action_for_non_not_applicable_is_rejected",
+    "p082_neg_validate_readback_v1_shape_rejects_tampered_field_values",
+]:
+    if f"fn {required_test}(" not in domain_contract_content:
+        print(f"FAILED: domain contract target missing behavioral rejection test: {required_test}")
+        sys.exit(1)
 engine_test_file = root / "control-plane/crates/engine/tests/proposal_082_recovery_retry_matrix.rs"
 engine_test_content = engine_test_file.read_text() if engine_test_file.exists() else ""
-if engine_test_file.exists():
-    for required_test in [
-        "p082_neg_non_canonical_scenario_id_rejected_by_parser",
-        "p082_neg_empty_next_action_for_non_not_applicable_is_rejected",
-        "p082_neg_validate_readback_v1_shape_rejects_tampered_field_values",
-    ]:
-        if required_test not in engine_test_content:
-            print(f"FAILED: engine test file missing required behavioral rejection test: {required_test}")
-            sys.exit(1)
+if "fn p082_full_surface_fixture_all_readbacks_pass_schema_validation(" not in engine_test_content:
+    print("FAILED: engine target missing direct Cargo fixture materialization/schema proof")
+    sys.exit(1)
 
 # 10. Verify domain recovery_matrix module exists
 recovery_matrix_rs = root / "control-plane/crates/domain/src/recovery_matrix.rs"
@@ -11988,6 +12004,7 @@ engine_integration_content = "\n".join(Path(path).read_text() for path in sys.ar
 for required_test in [
     "p082_cancel_run_with_unresolved_side_effect_stays_cancelling_until_reconciled",
     "p082_r14_begin_settlement_persists_startup_repair_summary",
+    "test_cancel_run_phase1_cancels_agent_executions_and_running_work_items",
 ]:
     if required_test not in engine_integration_content:
         print(f"FAILED: engine integration test file missing P082 production proof test: {required_test}")
@@ -12023,16 +12040,12 @@ if '"P082-R05" => Some(&[SOURCE_KEY_WORK_ITEMS_STARTUP_RECOVERY])' not in rm_con
     print("FAILED: recovery_matrix.rs must require work_items.payload_json.p061_startup_recovery for P082-R05")
     sys.exit(1)
 
-# 17. Verify all 17 P082 scenario IDs (P082-R01 through P082-R17) have named tests
-# in the engine test files (unit or integration). The approved gate contract requires
-# row-by-row proof for every scenario in the matrix.
-engine_unit_test_file = root / "control-plane/crates/engine/tests/proposal_082_recovery_retry_matrix.rs"
-engine_unit_content = engine_unit_test_file.read_text() if engine_unit_test_file.exists() else ""
-engine_combined = engine_unit_content + engine_integration_content
+# 17. Each matrix row has an executed domain contract selector. Native engine
+# behavior is checked independently above; helper-only schema tests do not prove execution.
 for n in range(1, 18):
-    scenario_prefix = f"p082_r{n:02d}_"
-    if scenario_prefix not in engine_combined:
-        print(f"FAILED: Engine test files missing named test for P082-R{n:02d} (expected function name containing '{scenario_prefix}')")
+    scenario_test = f"fn p082_r{n:02d}_contract("
+    if scenario_test not in domain_contract_content:
+        print(f"FAILED: domain contract proof missing named test for P082-R{n:02d}")
         sys.exit(1)
 
 # 18. Verify P082 metric functions use the required label dimensions.
@@ -12092,9 +12105,12 @@ PY
         fi
         rm -f "$output_file"
       }
+      run_p082_cargo_test -p domain --lib recovery_matrix:: -- --nocapture
+      run_p082_cargo_test -p domain --test proposal_082_recovery_retry_matrix -- --nocapture
       run_p082_cargo_test -p db --test proposal_082_recovery_retry_matrix -- --nocapture
       run_p082_cargo_test -p engine --test proposal_082_recovery_retry_matrix -- --nocapture
       run_p082_cargo_test -p engine --test integration p082_ -- --nocapture
+      run_p082_cargo_test -p engine --test integration test_cancel_run_phase1_cancels_agent_executions_and_running_work_items -- --exact --nocapture
       run_p082_cargo_test -p engine --test integration test_cancel_run_finalize_closes_live_session_via_runtime_manager -- --nocapture
       run_p082_cargo_test -p auth live_principal_source_revalidates_revoked_disabled_and_rescoped_credentials -- --nocapture
       run_p082_cargo_test -p mcp-server p082_ -- --nocapture
