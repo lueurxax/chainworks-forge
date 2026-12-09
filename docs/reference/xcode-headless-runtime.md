@@ -462,7 +462,7 @@ all other admission requirements. The separate A/B/D quota-escalation versus
 frozen-profile validation defect recorded on 2026-09-21 can still prevent
 recovery. A grant does not repair that contract, settle historical running
 states, or authorize changes to frozen snapshots. See the
-[local fix evidence](../evidence/project-trust-admission-fix-2026-09-21.md).
+[local fix evidence](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/project-trust-admission-fix-2026-09-21.md).
 
 ## Inspect and Reconcile Effects
 
@@ -672,7 +672,7 @@ independently trusted candidate identity, frozen required capabilities and actua
 journal count. Missing or mismatched proof yields hold; a caller-supplied pass
 cannot override it. This pure validation API does not collect native evidence,
 attest a collector, publish a receipt or grant release authority. The
-[integration evidence](../evidence/xcode-headless-completion-2026-09-20.md) is an
+[integration evidence](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/xcode-headless-completion-2026-09-20.md) is an
 offline implementation record, not a production release receipt.
 
 Implementation references:

@@ -31,7 +31,7 @@ The following behavior is already implemented and must not be rescheduled:
 Durable behavior is documented in
 [Mission Context, Skill Resolution, and Runtime Integration](../reference/skill-resolution-and-runtime-integration.md).
 The large
-[production hardening backlog](../superpowers/specs/2026-08-27-agent-mission-context-skills-evals-production-hardening-backlog.md)
+[production hardening backlog](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/superpowers/specs/2026-08-27-agent-mission-context-skills-evals-production-hardening-backlog.md)
 is retained only as a non-normative source inventory.
 
 ## Scheduling rules

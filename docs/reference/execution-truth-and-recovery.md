@@ -497,7 +497,7 @@ Rules:
   quarantine retains its existing claim-CAS settlement semantics.
 
 Provider-free regression proof:
-[host recovery and late ACP finalization](../evidence/host-interruption-active-prompt-finalization-2026-09-07.md).
+[host recovery and late ACP finalization](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/host-interruption-active-prompt-finalization-2026-09-07.md).
 
 ### Startup Recovery
 

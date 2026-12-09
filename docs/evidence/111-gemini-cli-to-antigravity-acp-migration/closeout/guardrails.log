@@ -1,7 +1,0 @@
-==> No prior Chainworks Forge crash logs found
-==> Guard: Xcode Rust builds use shared Cargo cache policy
-cache lifecycle tests passed
-==> Guard: test-plan selectedTests match Swift Testing tags
-==> Guard: proposal number uniqueness and ROADMAP link integrity
-Proposal-number hygiene guard passed
-check-boundary-coverage: boundary-no-op label found in changed source — PASS

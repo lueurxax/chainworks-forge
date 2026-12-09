@@ -160,34 +160,34 @@ Existing conditional baseline:
     for the relevant P083 ownership and P070/P081 typed-boundary contracts to
     stabilize. This program does not block or enlarge the planned-label slice.
   - Foundation lane 1: [Provider configuration migration and
-    reconciliation](superpowers/specs/2026-08-31-provider-configuration-migration-and-reconciliation-design.md)
+    reconciliation](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/superpowers/specs/2026-08-31-provider-configuration-migration-and-reconciliation-design.md)
     owns durable storage, bootstrap, and restart reconciliation before
     accepted provider truth can become authoritative.
   - Foundation lane 2: [P031 bounded runtime
-    readback](superpowers/specs/2026-08-31-p031-bounded-runtime-readback-design.md)
+    readback](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/superpowers/specs/2026-08-31-p031-bounded-runtime-readback-design.md)
     owns bounded protocol operations, paging, error vocabulary, and Swift
     reduction contracts. It may be refined in parallel with lane 1.
   - Foundation lane 3: [Provider egress and diagnostics
-    containment](superpowers/specs/2026-08-31-provider-egress-and-diagnostics-containment-design.md)
+    containment](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/superpowers/specs/2026-08-31-provider-egress-and-diagnostics-containment-design.md)
     owns the network and diagnostic security boundary required before broader
     resurrection work.
   - Independent recovery lane: [P079 repair output materialization and
-    recovery](superpowers/specs/2026-08-31-p079-repair-output-materialization-design.md)
+    recovery](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/superpowers/specs/2026-08-31-p079-repair-output-materialization-design.md)
     may proceed under its own bounded proposal and does not gate planned-label
     closeout.
   - After foundation lane 1: [Provider accepted truth and prompt
-    authority](superpowers/specs/2026-08-31-provider-accepted-truth-and-prompt-authority-design.md)
+    authority](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/superpowers/specs/2026-08-31-provider-accepted-truth-and-prompt-authority-design.md)
     may define authoritative accepted model/effort, occurrence ownership,
     prompt permits, terminal receipts, and exact failure recovery.
   - After provider accepted truth plus foundation lane 3: [P086 resurrection
-    containment](superpowers/specs/2026-08-31-p086-resurrection-containment-design.md)
+    containment](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/superpowers/specs/2026-08-31-p086-resurrection-containment-design.md)
     may add provider attach/resurrection containment and output-only recovery.
   - After foundation lane 2: [Frozen run replacement and input
-    repair](superpowers/specs/2026-08-31-frozen-run-replacement-and-input-repair-design.md)
+    repair](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/superpowers/specs/2026-08-31-frozen-run-replacement-and-input-repair-design.md)
     may add the operator-only replacement API and repair workspace without
     mutating the original snapshot.
   - Final presentation lane: [Verified provider truth
-    UI](superpowers/specs/2026-08-31-verified-provider-truth-ui-design.md)
+    UI](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/superpowers/specs/2026-08-31-verified-provider-truth-ui-design.md)
     starts only after accepted provider truth, bounded P031 readback, and
     stable P083-compatible occurrence/event identity exist.
 - Future limit observatory / runtime budget dashboard - number TBD.

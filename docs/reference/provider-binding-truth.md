@@ -151,7 +151,7 @@ pinned Sol 6.1 matrix above and the Antigravity profiles.
 The Claude adapter passes the configured model through the shared ACP
 configuration path. It does not forward effort, thinking or sampling overrides.
 A profile name ending in `high` does not enforce that reasoning level. The
-[Claude installation evidence](../evidence/claude-acp-upgrade-2026-09-29.md)
+[Claude installation evidence](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/claude-acp-upgrade-2026-09-29.md)
 records the earlier version and initialize-only probes; it does not establish
 acceptance of an authenticated workload.
 

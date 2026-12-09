@@ -650,7 +650,7 @@ The gate enumerates a fixed inventory of focused tests covering:
 
 For each test in the inventory the gate runs `cargo test -p <crate> <name> -- --nocapture` and post-checks the output for a matching `test <name>` line, so a rename, typo, or deletion fails the gate independently of the test body. After every focused test passes, the gate runs `cargo test --workspace` as a final regression step.
 
-Gate ownership and the inventory source of truth are documented in [test-gates.md](test-gates.md). The [recorded 2026-04-18 gate result](../evidence/029-mcp-northbound-control-plane-server/README.md#gate-run) links to the original passing log.
+Gate ownership and the inventory source of truth are documented in [test-gates.md](test-gates.md). The [recorded 2026-04-18 gate result](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/029-mcp-northbound-control-plane-server/README.md#gate-run) links to the original passing log.
 
 ## Non-goals
 

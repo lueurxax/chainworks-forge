@@ -409,7 +409,7 @@ DB, provider, Apple service, daemon restart or UI tests.
 This is not the complete `proposal-039|p039` acceptance gate. It does not prove
 durable activation, source fences, background recovery, MCP authorization or a
 live P095 transfer. The full integration gate and separate live acceptance own
-those proofs. See [integration evidence](../evidence/p039-durable-integration.md)
+those proofs. See [integration evidence](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/p039-durable-integration.md)
 for measured results and explicit limitations.
 
 ### `proposal-036|p036`
@@ -1173,7 +1173,7 @@ Command:
 Important:
 
 - the gate fails if [xcode-mcp-bridge-pool.md](xcode-mcp-bridge-pool.md) reintroduces stale contrary guidance for the implemented contract
-- bridge-pool dependency/readiness evidence lives under [../evidence/051-shared-xcode-mcp-bridge-pool/](../evidence/051-shared-xcode-mcp-bridge-pool/)
+- bridge-pool dependency/readiness evidence lives under [../evidence/051-shared-xcode-mcp-bridge-pool/](https://github.com/lueurxax/chainworks-forge/tree/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/051-shared-xcode-mcp-bridge-pool)
 
 ### `proposal-051|p051`
 
@@ -1212,7 +1212,7 @@ Important:
 
 - `proposal-051` and `p051` are aliases
 - the stable behavior reference is [xcode-mcp-bridge-pool.md](xcode-mcp-bridge-pool.md)
-- scoped broker/readback closeout sign-off is recorded in [../evidence/051-shared-xcode-mcp-bridge-pool/dogfood-signoff.md](../evidence/051-shared-xcode-mcp-bridge-pool/dogfood-signoff.md)
+- scoped broker/readback closeout sign-off is recorded in [../evidence/051-shared-xcode-mcp-bridge-pool/dogfood-signoff.md](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/evidence/051-shared-xcode-mcp-bridge-pool/dogfood-signoff.md)
 - broad release or broad `shim_enforced` rollout still requires the P042 `proposal-042-packaging` release-host proof
 
 ### `proposal-054|p054`
