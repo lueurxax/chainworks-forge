@@ -1,0 +1,18 @@
+{
+  "readiness_source": "docs/reviews/114-retained-proposal-drafts-and-targeted-repair_IMPLEMENTATION_AUDIT_R4.md",
+  "canonical_owner": "docs/reference/retained-proposal-drafts-and-repair.md",
+  "unaltered_archive_hashes": {
+    "docs/proposals/114-retained-proposal-drafts-and-targeted-repair.md": "3bd71b6a23e48f22e4417285167d508ce5528ccd06a8d4c55116c7e647e7126a",
+    "docs/proposals/114-retained-proposal-drafts-and-targeted-repair.review/evidence-pack.md": "08f30a5266536903c02b200ec452ce1861f2dabc39f5d5bbabefa03839f46100",
+    "docs/proposals/114-retained-proposal-drafts-and-targeted-repair.review/proposal-readiness-review.md": "a9c1baaddb8ed81124926b0cb49d07a77443daf7fe344ff7e26de6698702eb52",
+    "docs/proposals/114-retained-proposal-drafts-and-targeted-repair_IMPLEMENTATION_AUDIT_R1.md": "98914f03476e4da4db915ac55c065d54a32f4d1a3ebe7ed5bfd6a0e500c1b3ee",
+    "docs/proposals/114-retained-proposal-drafts-and-targeted-repair_IMPLEMENTATION_AUDIT_R2.md": "8662fa70aa24dc5b939a4607f14cb432e3e20d12bd49c75d0c0ec85afe265ef6",
+    "docs/proposals/114-retained-proposal-drafts-and-targeted-repair_IMPLEMENTATION_AUDIT_R3.md": "0a0c8c1eb3f6b5aa97e8a1706ebe058f346cfa323b0bc21d06e2cb57d7476414",
+    "docs/proposals/114-retained-proposal-drafts-and-targeted-repair_IMPLEMENTATION_AUDIT_R4.md": "663105158d3a564e488c9efd864ee67f527227dc8f865755827d0da67f79d91c"
+  },
+  "gate_aliases": [
+    "proposal-114",
+    "p114"
+  ],
+  "rollout": "HOLD"
+}

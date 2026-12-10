@@ -28,6 +28,11 @@ pub struct WorkflowFile {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct WorkflowMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_context_contract_version: Option<String>,
+    /// Missing on v1 runs frozen before normalized backlog obligations were introduced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_obligation_schema_version: Option<u32>,
     pub id: Option<String>,
     pub name: Option<String>,
     pub description: Option<String>,
@@ -157,6 +162,8 @@ pub struct SystemTaskDef {
 /// A single agent invocation within a run block.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct AgentTask {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditional_inputs: Vec<crate::plan::ConditionalInput>,
     pub agent: String,
     pub task: String,
     pub inputs: Option<Vec<String>>,

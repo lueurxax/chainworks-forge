@@ -111,11 +111,13 @@ Use these reference docs as the current source of truth:
 | Code-writer completion freshness and repair | [output-contracts-failure-evidence-and-recovery.md](output-contracts-failure-evidence-and-recovery.md#code-writer-completion-freshness-and-repair-p088-retained-alias) |
 | Recovery/retry matrix and proof gate | [recovery-retry-state-machine-test-matrix.md](recovery-retry-state-machine-test-matrix.md) |
 | Rust control plane, scheduler, targeted retry authority, and retry payload recovery | [rust-control-plane.md](rust-control-plane.md) |
+| Opt-in versioned review findings, exact evidence, protected input delivery and admission | [review-context.md](review-context.md) |
 | P080 stale execution diagnostics and MCP admission | [rust-control-plane.md](rust-control-plane.md), [mcp-northbound-control-plane-server.md](mcp-northbound-control-plane-server.md), [test-gates.md](test-gates.md#proposal-080p080) |
 | Escalation policy and chain management | [escalation-policies.md](escalation-policies.md) |
 | Auto-retry observation ledger | [auto-retry-observation-ledger.md](auto-retry-observation-ledger.md) |
 | API/auth boundary matrix, audit, and idempotency | [boundary-first-api-auth-contract.md](boundary-first-api-auth-contract.md), [swift-macos-boundary-contract.md](swift-macos-boundary-contract.md) |
 | Proposal-loop feedback fidelity | [proposal-loop-feedback-fidelity-and-rereview.md](proposal-loop-feedback-fidelity-and-rereview.md) |
+| Opt-in retained refinement drafts, scoped amendments and provider-send reconciliation | [retained-proposal-drafts-and-repair.md](retained-proposal-drafts-and-repair.md) |
 | Live provider-backed proposal loop | [live-provider-execution-slice.md](live-provider-execution-slice.md) |
 | Operator shell | [operator-experience.md](operator-experience.md) |
 | macOS operator navigation and read-model UX | [macos-operator-navigation.md](macos-operator-navigation.md) |

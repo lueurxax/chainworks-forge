@@ -1,0 +1,407 @@
+{
+  "utc": "2026-12-08T14:29:50.609965+00:00",
+  "window": "load-1-A",
+  "reader": "read-only SQLite, persisted runs.workflow_snapshot_json",
+  "rows": [
+    {
+      "run_id": "447a9d63-bdc9-4b6f-8c04-f122439b9894",
+      "workload": "history",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "9d90867e-3780-4afa-9dd4-60d5896af8b0",
+      "workload": "history",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "713ee0bf-cc6c-4b91-993e-89e6e45785fb",
+      "workload": "history",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "7b3390e4-e4d5-4199-a59c-c627a5c58a3f",
+      "workload": "history",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "582472ec-1454-4a46-8149-dcbace84822a",
+      "workload": "history",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "5b69ebd5-80b2-4558-a5bf-7364321ce958",
+      "workload": "history",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "ee4275b3-68be-4e41-a23e-6d39432594e1",
+      "workload": "history",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "cd020b38-0236-4d73-96db-c2698f5318b4",
+      "workload": "history",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "9550f3b2-c318-4409-889a-5364f76ecf4e",
+      "workload": "history",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "cd28b6e1-f88b-464c-81eb-ff3618c95e3b",
+      "workload": "history",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "08102097-f2df-4930-94d5-17d2529aaac7",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "c411adf8-f613-4bf9-abd2-1c23f352077c",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "14d6c3cf-7e98-4804-906a-ecaebe06d982",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "5d13bd04-21b5-4137-a037-6abed81aad49",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "444af7c1-317a-4c1d-820e-b86287b08033",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "79695e2b-6eea-4ca0-9c55-cc32f0a67d8d",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "099e17d0-bbf6-46eb-a7eb-bbb7545d7b17",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "f788a45d-c13f-4a1b-8165-cd045101cb0b",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "2e5ad08d-335a-4cf4-b86b-8cf76bff3a20",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "31399eb6-b5ff-47ad-880d-a44bc42a5a26",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "f15268dd-9f97-4142-95c1-6fe315ea7d8e",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "7c52a8d0-6891-4638-8d8b-14a870c40fcb",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "e94cf571-016d-44e8-8108-eb24f96b1df1",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "197ff569-1158-4488-ade3-b32179f2a3e9",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "82aa6fb1-ea45-460a-a2c0-25f5e5f2cf41",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "07e40632-9329-48e9-8df0-fe2268430dfd",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "8e426629-be23-4e0e-93e5-e6139565399b",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "c74bc59d-e4e5-4c35-af55-6b17aafbb879",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "7a0ffdf3-62d0-409d-894d-05e99109b282",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "5e43a19c-fac5-44ad-bf32-32951d4d2269",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "ed7d44ec-9513-4fd3-9cc9-87d18890908c",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "38070a1d-6cce-47b1-952c-be8ee5f5000f",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "235babc2-ad41-41ac-bb4c-119bf4f0df40",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "144a96fd-55f1-439b-ad85-3d0707d56fca",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "47a351e9-85c8-46db-bbe5-7bc7b75ffc14",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "ca92bc82-fb32-4867-b8a5-d79b6de2fb92",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "6aaa81c0-122e-4f71-be4e-7e513e7d61cf",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "3db714af-609a-4584-848f-863de5fa7e53",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "9f8c613f-0c21-4d25-b4af-3a1f54da49a4",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "6517d9bb-c55e-440b-ab49-ff0c6d734ac4",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "cad0b2c7-280f-4842-9003-de96fe94b479",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "c1a68dae-8ad3-4139-a1b6-f1dca392fa97",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "c32e48c6-6bd0-443d-b5ce-9c7747e0b7f7",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "4110c5ea-2c5f-433e-a89f-05e4b3aca7a6",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "9a9a79b1-2d1f-440f-901a-b9d4e7d9ba44",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "393c8818-3799-4333-88a8-b7b56abf5ae0",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "55f102d6-3474-437a-8e7f-d3306a2cd59c",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "09d45dd6-ed86-442d-9723-fcb8367178a3",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "69702e16-84a6-437e-957d-544988ceb3a5",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    },
+    {
+      "run_id": "f4982f4f-8563-4ea5-91c8-c9b96cd08ca0",
+      "workload": "operator",
+      "expected": "versioned_api",
+      "effective": "versioned_api",
+      "stored_value": "versioned_api",
+      "workflow_snapshot_hash": "36b8889df074823152adc955e4f813a81b9d8a52aaddcf8fb4cd16216088c2d6"
+    }
+  ]
+}

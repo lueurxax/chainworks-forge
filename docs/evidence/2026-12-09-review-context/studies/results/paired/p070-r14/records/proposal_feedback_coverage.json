@@ -1,0 +1,41 @@
+{
+  "proposal_revision_id": "p070-phase0-r15-stderr-rollout-vocabulary",
+  "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+  "backlog_items_addressed": [
+    "P070-REL-R14-001",
+    "P070-OBS-R14-001",
+    "P070-OBS-R14-ADV-001",
+    "P070-OBS-R14-ADV-002",
+    "P070-REL-R14-ADV-001",
+    "P070-REL-R14-ADV-002",
+    "P070-APPLE-R14-ADV-001"
+  ],
+  "backlog_items_unresolved": [],
+  "backlog_items_deferred": [],
+  "backlog_items_disputed": [],
+  "sections_changed": [
+    "proposal_revision_id",
+    "source_review_pass_id",
+    "executive_summary.review_resolution",
+    "architecture.diagnostics",
+    "architecture.phase_global_cancellation_and_worker_lifecycle.monotonic_deadlines_seconds",
+    "architecture.phase_global_cancellation_and_worker_lifecycle.active_worker_slot",
+    "architecture.phase_global_cancellation_and_worker_lifecycle.ownership_handshake",
+    "rollout_contract_v1.decision_vocabulary",
+    "rollout_contract_v1.status_vocabulary",
+    "rollout_contract_v1.commands.commentary",
+    "metrics_and_acceptance.metric",
+    "proposal_feedback_resolution",
+    "test_plan.lifecycle_and_cancellation"
+  ],
+  "factual_claims_added_or_corrected": [
+    "stderr emission now has a monotonic 2-second deadline and nonblocking backpressure-safe protocol",
+    "rollout_contract_v1 now separates status_vocabulary from decision_vocabulary with aligned waived/waive spelling",
+    "p070_current_candidate_gate_conformance_ratio is explicitly a conformance/readiness metric, not adoption",
+    "P084 fixture is limited to generic projection-shape evidence",
+    "top-level try/finally guards unexpected parent exceptions during active worker lifecycle",
+    "worker-channel frames are bounded to 4096 bytes with concurrent draining",
+    "implementation review must verify Apple-platform and routing containment on approved host"
+  ],
+  "notes": "All seven items from the current score_lift_backlog are addressed. No items are unresolved, deferred, or disputed. The stale r13 proposal_feedback_resolution has been fully replaced with the current r14 review pass items."
+}

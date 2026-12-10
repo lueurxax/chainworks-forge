@@ -1,0 +1,11 @@
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.30s
+     Running tests/p114_manager_permissions.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_manager_permissions-de4732cf54a7dd59)
+
+running 1 test
+P114 manager permission evidence {"ambient_present":[],"ambient_proxy_used":false,"declared":"allowed","group":86268,"initial_mode":"workspace-write","isolated_cwd":true,"listeners":["denied","denied"],"pid":86268,"protected_credential":"denied","sibling":"denied","source":"denied","wire_mode":"workspace-write","wire_workspace":true}
+P114 manager permission evidence {"ambient_present":[],"ambient_proxy_used":false,"declared":"denied","group":86297,"initial_mode":"read-only","isolated_cwd":true,"listeners":["denied","denied"],"pid":86297,"protected_credential":"denied","sibling":"denied","source":"denied","wire_mode":"read-only","wire_workspace":true}
+test p114_manager_enforces_codex_provider_boundaries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.05s
+

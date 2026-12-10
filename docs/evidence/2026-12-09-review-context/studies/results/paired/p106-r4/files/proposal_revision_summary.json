@@ -1,0 +1,18 @@
+{
+  "proposal_revision_id": "p106-r5-refined-b03962e6",
+  "source_review_pass_id": "740cd021-4651-4608-ad14-1b2408a9e532",
+  "changes": [
+    "Added graphql-server/src/schema.rs to the changed-path policy and implementation sequence to resolve the compile-blocking scope defect.",
+    "Redefine metrics to be computable from the command-level gate summary without a per-check result schema.",
+    "Included the fast gate in the trusted command set and candidate/reviewer evidence binding; defined alias deduplication.",
+    "Separated proposal-review and implementation-review bindings; named the engine-owned metadata envelope; defined digest encoding over exact immutable bytes.",
+    "Mapped cancelled, interrupted, and signalled commands to fail with bounded reason codes.",
+    "Required preflight decision and action ID to be recorded in freeze evidence and readable through four lanes.",
+    "Named rollback owner, escalation path, and readback location.",
+    "Clarified not_applicable hold semantics to exclude migrations.not_applicable.",
+    "Bound evidence to existing gate-level timeout and descendant-process settlement policies.",
+    "Documented intentional old-path source incompatibility and extended stale-path census coverage.",
+    "Recorded that no remote XCUITest gate is required for this server-only extraction."
+  ],
+  "notes": "All four blocking issues and seven non-blocking issues from the R4 review pass have been addressed. The proposal is ready for a fresh R5 review."
+}

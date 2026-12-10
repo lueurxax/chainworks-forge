@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "protocol_sha256": "b4b89607b23209999e21c19792de693ce0dda5c08dec067911c9a5fe8477222e",
+  "native_binary_sha256": "475995da2271800c6d22a3f52710bc03aae7fb715ac111b4af4de2e5fbe87def",
+  "native_test": "p114_matched_native::p114_matched_native_bridge",
+  "compile_output_sha256": "4f074993f2da1207f57249a76c89183cbf8c08238249270b6713a6c7ab93f088",
+  "compile_log_sha256": "7a53f57f7452cfe4614056ae0b2dc907f285ab6d43e640fab44b9e4557e41d18",
+  "ordinary": {
+    "source_case": "P070-R4",
+    "receipt_sha256": "626e21870886df59fe8cdf97d93a56fc1f8d98285d8954056d5f83d5470c173f",
+    "input_generation": 2,
+    "accepted_generation": 3,
+    "work_status": "completed",
+    "work_completed_utc": "2026-12-10T12:01:17.596155+00:00",
+    "output_hashes": {
+      "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+      "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+      "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+    },
+    "producer_and_index_verified": true,
+    "readback_s": 0.018981208
+  },
+  "targeted": {
+    "source_case": "P070-R14",
+    "receipt_sha256": "adcb213f4ad5efdde314cdd87bc8acc181405bd3e91371393c3fe6c748133d19",
+    "input_generation": 2,
+    "accepted_generation": null,
+    "work_status": "failed",
+    "attempts": 1,
+    "private_revisions": 1,
+    "check_records": 2,
+    "outcome": "transport_failure",
+    "local_provider_calls": 0,
+    "note": "Injected fixture transport failure after native send reservation. Expected hold at the original generation."
+  },
+  "cargo_reported_source_sha256": "844129cdc77d30653a7efb77580ffa014fd894f47575737215e5812a77a77b0f",
+  "private_source_capsule": {
+    "entries": 76,
+    "sha256": "037e85ebc33ace2d0d55584608691607de13fa82eb868c4eeda30ce23cb2c86a",
+    "distinct_objects": 50
+  }
+}

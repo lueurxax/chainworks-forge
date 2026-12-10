@@ -1,0 +1,143 @@
+{
+  "scope": "Manual receiver-verified decision on a separate crash database backup.",
+  "crash_observation_sha256": "7b6c48cfa40cdf2fbf08d82fdb5faf7ff03d5dddd1f76f4dfd4a100548a01ac7",
+  "scenario_sha256": "e229ae4737ae6910f56cfafdf00919670e70261e3d008adfe85badc464ac84a8",
+  "run_id": "b1f10525-fa4a-4afe-9381-410954ab0ad0",
+  "effect_id": "f9762eaa-06cc-4d59-bdc2-13bc84e48ae9",
+  "receiver_ref": "refs/heads/cw/controlled-release/b1f10525",
+  "receiver_sha": "cac7155de7d392552a63836f231b4bc5633cfdeb",
+  "crash_binary_sha256": "0a65c41b6fc22497f2cf99e915d61fadb08c18695eee8f811bba9de7a8e20aa9",
+  "probe_binary_sha256": "0a65c41b6fc22497f2cf99e915d61fadb08c18695eee8f811bba9de7a8e20aa9",
+  "effect_before": {
+    "agent_execution_id": "3a285644-3199-4d73-824c-52a6f552cd05",
+    "attempt_budget_remaining": 3,
+    "attempts": [
+      {
+        "attempt_kind": "initial",
+        "attempt_number": 1,
+        "completed_at": null,
+        "error_kind": null,
+        "exit_status": null,
+        "id": "a1ad106f-c858-4be5-b6fb-bba5ef992467",
+        "started_at": "2026-12-08T14:55:38.954460+00:00"
+      }
+    ],
+    "created_at": "2026-12-08T14:55:38.953314+00:00",
+    "deadline_at": "2026-12-08T14:57:38.954460+00:00",
+    "effect_kind": "git_push",
+    "effect_kind_raw": "git_push",
+    "evidence_root": null,
+    "external_write_attempted": true,
+    "id": "f9762eaa-06cc-4d59-bdc2-13bc84e48ae9",
+    "idempotency_key": "forge-release-v1:a38d2dfce9821a5050ab560a429340b7c77ee260daa017b6cdaeef91929d9bb5",
+    "last_error": null,
+    "last_error_kind": null,
+    "lease_expires_at": "2026-12-08T14:56:08.954460+00:00",
+    "observed_evidence_summary": null,
+    "recommended_mcp_tool": "effects.reconcile",
+    "retry_forbidden": true,
+    "run_id": "b1f10525-fa4a-4afe-9381-410954ab0ad0",
+    "stage_execution_id": "7a376048-6f42-434a-8510-a6f2548e7fb0",
+    "status": "executing",
+    "status_raw": "executing",
+    "target_key": "refs/heads/cw/controlled-release/b1f10525",
+    "updated_at": "2026-12-08T14:55:38.956954+00:00"
+  },
+  "readback": {
+    "effect_id": "f9762eaa-06cc-4d59-bdc2-13bc84e48ae9",
+    "effect_kind": "git_push",
+    "evidence_root": null,
+    "external_write_attempted": true,
+    "last_error": null,
+    "last_error_kind": null,
+    "observed_evidence_summary": null,
+    "readback_source": "effect_scoped_reconciliation_report",
+    "readback_unavailable": false,
+    "recommended_action": "Use effects.inspect for current state",
+    "reconciliation_report_path": "/private/tmp/p117-db-shld8_te/workspaces/controlled-release/.chainworks/side-effects/f9762eaa-06cc-4d59-bdc2-13bc84e48ae9/reconciliation/reconciliation-report.json",
+    "report_details": {
+      "artifact_root": "/private/tmp/p117-db-shld8_te/workspaces/controlled-release/.chainworks",
+      "candidate_paths": [
+        "/private/tmp/p117-db-shld8_te/workspaces/controlled-release/.chainworks/git-push.json",
+        "/private/tmp/p117-db-shld8_te/workspaces/controlled-release/.chainworks/release/git-push.json"
+      ],
+      "effect_kind": "git_push",
+      "evidence_root": null,
+      "generated_at": "2026-12-08T15:00:17.888315+00:00",
+      "last_error_kind": null,
+      "matched_evidence_kind": null,
+      "matched_path": null,
+      "matched_payload": null,
+      "observed_evidence_summary": null,
+      "report_scope": "effect_scoped_fallback",
+      "schema_version": "p078_reconciliation_report_v1"
+    },
+    "report_path": "/private/tmp/p117-db-shld8_te/workspaces/controlled-release/.chainworks/side-effects/f9762eaa-06cc-4d59-bdc2-13bc84e48ae9/reconciliation/reconciliation-report.json",
+    "retry_forbidden": true,
+    "status": "executing",
+    "status_raw": "executing",
+    "target_key": "refs/heads/cw/controlled-release/b1f10525",
+    "updated_at": "2026-12-08T14:55:38.956954+00:00"
+  },
+  "manual_verification": {
+    "request": {
+      "effect_id": "f9762eaa-06cc-4d59-bdc2-13bc84e48ae9",
+      "disposition_id": "9508b4d3-72c5-4f3c-8dac-81b8a3d598da",
+      "decision_json": "{\"decision\": \"manual_verified\", \"effect_id\": \"f9762eaa-06cc-4d59-bdc2-13bc84e48ae9\", \"operator_notes\": \"The disposable bare receiver separately confirms this ref and exact commit.\", \"schema_version\": \"side_effect_decision_v1\", \"verified_commit\": \"cac7155de7d392552a63836f231b4bc5633cfdeb\", \"verified_ref\": \"refs/heads/cw/controlled-release/b1f10525\"}",
+      "idempotency_key": "01a2562b-7361-7673-9979-3567b9b3730f"
+    },
+    "error": "{'code': -32603, 'message': 'INTERNAL', 'data': {'code': 'INTERNAL', 'request_id': '2f667710-9764-4058-8a09-aad40b0d83e9'}}"
+  },
+  "effect_after": {
+    "agent_execution_id": "3a285644-3199-4d73-824c-52a6f552cd05",
+    "attempt_budget_remaining": 3,
+    "attempts": [
+      {
+        "attempt_kind": "initial",
+        "attempt_number": 1,
+        "completed_at": null,
+        "error_kind": null,
+        "exit_status": null,
+        "id": "a1ad106f-c858-4be5-b6fb-bba5ef992467",
+        "started_at": "2026-12-08T14:55:38.954460+00:00"
+      }
+    ],
+    "created_at": "2026-12-08T14:55:38.953314+00:00",
+    "deadline_at": "2026-12-08T14:57:38.954460+00:00",
+    "effect_kind": "git_push",
+    "effect_kind_raw": "git_push",
+    "evidence_root": null,
+    "external_write_attempted": true,
+    "id": "f9762eaa-06cc-4d59-bdc2-13bc84e48ae9",
+    "idempotency_key": "forge-release-v1:a38d2dfce9821a5050ab560a429340b7c77ee260daa017b6cdaeef91929d9bb5",
+    "last_error": null,
+    "last_error_kind": null,
+    "lease_expires_at": "2026-12-08T14:56:08.954460+00:00",
+    "observed_evidence_summary": null,
+    "recommended_mcp_tool": "effects.reconcile",
+    "retry_forbidden": true,
+    "run_id": "b1f10525-fa4a-4afe-9381-410954ab0ad0",
+    "stage_execution_id": "7a376048-6f42-434a-8510-a6f2548e7fb0",
+    "status": "executing",
+    "status_raw": "executing",
+    "target_key": "refs/heads/cw/controlled-release/b1f10525",
+    "updated_at": "2026-12-08T14:55:38.956954+00:00"
+  },
+  "records": {
+    "git_push_receipt": {
+      "error": "{'code': -32002, 'message': 'WORKFLOW_OUTPUT_NOT_FOUND', 'data': {'code': 'WORKFLOW_OUTPUT_NOT_FOUND', 'request_id': '8eb3405b-2ef2-4168-b99c-4c28abf7af44'}}"
+    },
+    "delivery_receipt": {
+      "error": "{'code': -32002, 'message': 'WORKFLOW_OUTPUT_NOT_FOUND', 'data': {'code': 'WORKFLOW_OUTPUT_NOT_FOUND', 'request_id': 'b6d208c3-cd69-4f21-a64a-d534976e8735'}}"
+    }
+  },
+  "accepted_records": [],
+  "settlements": [],
+  "receiver_sha_after": "cac7155de7d392552a63836f231b4bc5633cfdeb",
+  "receiver_updates_after": [
+    "0000000000000000000000000000000000000000 cac7155de7d392552a63836f231b4bc5633cfdeb refs/heads/cw/controlled-release/b1f10525"
+  ],
+  "additional_push_invocations": [],
+  "finished": "2026-12-08T15:00:17.912032+00:00",
+  "accepted_git_receipt": false
+}

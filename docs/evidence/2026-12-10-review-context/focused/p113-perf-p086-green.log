@@ -1,0 +1,42 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1709:21
+     |
+1709 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+   Compiling daemon v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/daemon)
+warning: function `exclusive_access` is never used
+   --> crates/daemon/src/review_storage.rs:889:8
+    |
+889 |     fn exclusive_access(actual: Ref) -> Result<(), ReviewStorageError> {
+    |        ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (lib) generated 2 warnings
+warning: `daemon` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 43s
+     Running tests/proposal_086_mcp_continuation_live_reuse.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_086_mcp_continuation_live_reuse-076f4d31c0a8e77d)
+
+running 4 tests
+test p086_mcp_continue_work_reuses_live_acp_session_and_materializes_terminal_artifacts ... ok
+test p086_mcp_continue_work_resurrects_provider_session_and_records_v2_receipt ... ok
+test p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_prompt ... ok
+test p086_mcp_continue_work_interrupted_preserves_received_usage ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 11.44s
+

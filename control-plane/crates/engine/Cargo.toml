@@ -3,6 +3,10 @@ name = "engine"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Explicit proving build only: normal daemon builds contain no pause hook.
+p114-crash-proof = []
+
 [dependencies]
 domain = { path = "../domain" }
 db = { path = "../db" }
@@ -22,6 +26,7 @@ tokio = { workspace = true }
 tokio-stream = { workspace = true }
 async-trait = "0.1"
 md-5 = "0.10"
+percent-encoding = "2"
 sha2 = "0.10"
 dirs = "6"
 libc = "0.2"
@@ -35,3 +40,7 @@ uuid = { workspace = true }
 acp = { path = "../acp" }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 syn = { version = "2", features = ["full", "visit"] }
+
+[build-dependencies]
+anyhow = { workspace = true }
+sha2 = "0.10"

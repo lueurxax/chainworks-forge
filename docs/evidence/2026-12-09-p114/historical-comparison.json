@@ -1,0 +1,524 @@
+{
+  "schema_version": 1,
+  "scope": "Verified historical comparison readback; zero new model calls, no contemporary timing claim.",
+  "rows": [
+    {
+      "case": "p070-r14",
+      "arm": "links_control",
+      "historical": true,
+      "seconds": 212.64686620794237,
+      "model_calls": 3,
+      "accepted": true,
+      "original_failure": null,
+      "three_output_hashes": {
+        "proposal_current": "18aa6803578a56187180db166feb654ddffde4798b0c4009a3e76cc77701b2e9",
+        "proposal_revision_summary.json": "6611f9d7e9c3588dd2c5a32589d94bd02a95c237a42a3b58c8fc9b4f70235ec1",
+        "proposal_feedback_coverage.json": "4d3a144906c964b7c3d9d0c952bc5ddca603dc168525c5a553ad9dd31756b5e0"
+      },
+      "semantic_grades": {
+        "P070-REL-R14-001": "P",
+        "P070-OBS-R14-001": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p070-r14",
+      "arm": "retained_without_semantic_retry",
+      "historical": true,
+      "seconds": 329.11334374989383,
+      "model_calls": 3,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+        "proposal_revision_summary.json": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+        "proposal_feedback_coverage.json": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b"
+      },
+      "semantic_grades": {
+        "P070-REL-R14-001": "P",
+        "P070-OBS-R14-001": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p070-r14",
+      "arm": "new_reviewer_ordinary_retry",
+      "historical": true,
+      "seconds": 358.50118620786816,
+      "model_calls": 5,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "38e7544ca858536d3a43bae12da653bf2419f2b221dc47b518d6797b3333bde2",
+        "proposal_revision_summary.json": "9c2795cc71a96314e4a2ed8af7495bb90e2286ac23f51d1e95e0f62f9288e489",
+        "proposal_feedback_coverage.json": "55d520c75e645f1836959ea8af0e773a8a158b8e3085421ec46ab675d3d3418f"
+      },
+      "semantic_grades": {
+        "P070-REL-R14-001": "P",
+        "P070-OBS-R14-001": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p070-r14",
+      "arm": "same_reviewer_text_criterion",
+      "historical": true,
+      "seconds": 358.46842733281665,
+      "model_calls": 6,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "4c22372e83b1d5da2c989783a7bf63fb0f80faa49a3205a26bead99576a71c63",
+        "proposal_revision_summary.json": "12978c57b6cb7af1638ea5a5d9dafa266695e44aa24652e8819718f73a30a7d4",
+        "proposal_feedback_coverage.json": "28ac788b1dc817bf44073e0ffc640dd3b0bb46b2ea3716e1777d6aa1ca3274f4"
+      },
+      "semantic_grades": {
+        "P070-REL-R14-001": "P",
+        "P070-OBS-R14-001": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p070-r4",
+      "arm": "links_control",
+      "historical": true,
+      "seconds": 276.68205724982545,
+      "model_calls": 2,
+      "accepted": true,
+      "original_failure": null,
+      "three_output_hashes": {
+        "proposal_current": "23bf003f561408c4557b4f272f91bcda5ae3242676aa272a8b8d9acc707d628d",
+        "proposal_revision_summary.json": "4671219e418de36a6dc93e8a711de24fee66dc3d88f61cb82bc0c0fb38089707",
+        "proposal_feedback_coverage.json": "13874cd783cf349920da44b54fb9d0b18c394f94828a06a253e286351e3632f7"
+      },
+      "semantic_grades": {
+        "P070-API-R4-001": "P",
+        "P070-API-R4-002": "P",
+        "P070-API-R4-003": "F",
+        "P070-OBSROLL-R4-001": "P",
+        "P070-OBSROLL-R4-002": "P",
+        "P070-REL-R4-001": "P",
+        "P070-REL-R4-002": "P",
+        "P070-REL-R4-003": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p070-r4",
+      "arm": "retained_without_semantic_retry",
+      "historical": true,
+      "seconds": 226.97955316700973,
+      "model_calls": 4,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary.json": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage.json": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872"
+      },
+      "semantic_grades": {
+        "P070-API-R4-001": "P",
+        "P070-API-R4-002": "P",
+        "P070-API-R4-003": "F",
+        "P070-OBSROLL-R4-001": "P",
+        "P070-OBSROLL-R4-002": "P",
+        "P070-REL-R4-001": "P",
+        "P070-REL-R4-002": "P",
+        "P070-REL-R4-003": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p070-r4",
+      "arm": "new_reviewer_ordinary_retry",
+      "historical": true,
+      "seconds": 287.063921418041,
+      "model_calls": 6,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "60b483ed2cff7238b853255e2ddd8ec2214b3f30d5ce7a891977253536566a43",
+        "proposal_revision_summary.json": "5b5edf8447e81e5335a8807b959529ef041bfd6f8af9eb9241efffb4a9008a8c",
+        "proposal_feedback_coverage.json": "fe6b392e4c82144540d98d4cd46b8abbad16967c0e3ccbe7c7facfc341311f81"
+      },
+      "semantic_grades": {
+        "P070-API-R4-001": "P",
+        "P070-API-R4-002": "P",
+        "P070-API-R4-003": "F",
+        "P070-OBSROLL-R4-001": "P",
+        "P070-OBSROLL-R4-002": "P",
+        "P070-REL-R4-001": "P",
+        "P070-REL-R4-002": "P",
+        "P070-REL-R4-003": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p070-r4",
+      "arm": "same_reviewer_text_criterion",
+      "historical": true,
+      "seconds": 286.0606437928509,
+      "model_calls": 6,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "417ce2c41a40c48f47d73131a3f51a6e853443431322401be7255058807a7c51",
+        "proposal_revision_summary.json": "e14ea81eee92c3c1b9f15208e50315d27d6f003ac80ed102ea387cc9e8eb7f3a",
+        "proposal_feedback_coverage.json": "ff7bf5367291052d6f35e2cbc0941553e7b4f0742a92617acf8e8006c1bac5ec"
+      },
+      "semantic_grades": {
+        "P070-API-R4-001": "P",
+        "P070-API-R4-002": "P",
+        "P070-API-R4-003": "F",
+        "P070-OBSROLL-R4-001": "P",
+        "P070-OBSROLL-R4-002": "P",
+        "P070-REL-R4-001": "P",
+        "P070-REL-R4-002": "P",
+        "P070-REL-R4-003": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p106-r5",
+      "arm": "links_control",
+      "historical": true,
+      "seconds": 359.28829870792106,
+      "model_calls": 3,
+      "accepted": true,
+      "original_failure": null,
+      "three_output_hashes": {
+        "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+        "proposal_revision_summary.json": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d",
+        "proposal_feedback_coverage.json": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c"
+      },
+      "semantic_grades": {
+        "OBS-P106-R5-B-001": "P",
+        "OBS-P106-R5-B-002": "F",
+        "P106-API-R5-B-001": "P",
+        "P106-API-R5-B-002": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p106-r5",
+      "arm": "retained_without_semantic_retry",
+      "historical": true,
+      "seconds": 206.40108395786956,
+      "model_calls": 3,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+        "proposal_revision_summary.json": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d",
+        "proposal_feedback_coverage.json": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c"
+      },
+      "semantic_grades": {
+        "OBS-P106-R5-B-001": "P",
+        "OBS-P106-R5-B-002": "P",
+        "P106-API-R5-B-001": "P",
+        "P106-API-R5-B-002": "U"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p106-r5",
+      "arm": "new_reviewer_ordinary_retry",
+      "historical": true,
+      "seconds": 258.7344831658993,
+      "model_calls": 5,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "09a7a06d9cd587f1627318f3c6eb982aa855b8acc9c33a4e723a7ba9ca10f4cf",
+        "proposal_revision_summary.json": "e167441cf9d59793a043f89516a5bb5e41bc65bd5b9c2e8bb497f7daa6f04582",
+        "proposal_feedback_coverage.json": "c1f3599484b0a1c22bb3a406e7bb90ca17a571fe84c985b8aed94086fae03e01"
+      },
+      "semantic_grades": {
+        "OBS-P106-R5-B-001": "P",
+        "OBS-P106-R5-B-002": "P",
+        "P106-API-R5-B-001": "P",
+        "P106-API-R5-B-002": "U"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p106-r5",
+      "arm": "same_reviewer_text_criterion",
+      "historical": true,
+      "seconds": 257.1759389999788,
+      "model_calls": 5,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "173b1739115d36895d3d6a32ed04523695e892c6c7ae527c21174890293ae70c",
+        "proposal_revision_summary.json": "a1c7e06341dc932649b373dbaecd77cf7c0705ae3229b52401a55a867eea115c",
+        "proposal_feedback_coverage.json": "0a2668c2947cf2a6f63efde811780c3e703619bd954be91cdf07119478c33ada"
+      },
+      "semantic_grades": {
+        "OBS-P106-R5-B-001": "P",
+        "OBS-P106-R5-B-002": "P",
+        "P106-API-R5-B-001": "P",
+        "P106-API-R5-B-002": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p106-r4",
+      "arm": "links_control",
+      "historical": true,
+      "seconds": 397.6912009168882,
+      "model_calls": 4,
+      "accepted": false,
+      "original_failure": "'proposal_feedback_coverage'",
+      "three_output_hashes": {},
+      "semantic_grades": null
+    },
+    {
+      "case": "p106-r4",
+      "arm": "retained_without_semantic_retry",
+      "historical": true,
+      "seconds": 223.11685087508522,
+      "model_calls": 3,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary.json": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage.json": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+      },
+      "semantic_grades": {
+        "P106-R4-SL-B-001": "P",
+        "P106-R4-SL-B-002": "P",
+        "P106-R4-SL-B-003": "P",
+        "P106-R4-SL-B-004": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p106-r4",
+      "arm": "new_reviewer_ordinary_retry",
+      "historical": true,
+      "seconds": 235.72960929200053,
+      "model_calls": 4,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary.json": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage.json": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+      },
+      "semantic_grades": {
+        "P106-R4-SL-B-001": "P",
+        "P106-R4-SL-B-002": "P",
+        "P106-R4-SL-B-003": "P",
+        "P106-R4-SL-B-004": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    },
+    {
+      "case": "p106-r4",
+      "arm": "same_reviewer_text_criterion",
+      "historical": true,
+      "seconds": 235.71942820795812,
+      "model_calls": 4,
+      "accepted": true,
+      "three_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary.json": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage.json": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+      },
+      "semantic_grades": {
+        "P106-R4-SL-B-001": "P",
+        "P106-R4-SL-B-002": "P",
+        "P106-R4-SL-B-003": "P",
+        "P106-R4-SL-B-004": "P"
+      },
+      "grade_scope": "Original historical blinded proposal assessment; current P114 all-three-output assessments are separate."
+    }
+  ],
+  "groups": {
+    "primary_three": {
+      "links_control": {
+        "seconds": 848.6172221656889,
+        "accepted": 3,
+        "candidates": 3,
+        "model_calls_including_common_prefix": 8,
+        "grades": {
+          "F": 2,
+          "P": 12,
+          "U": 0
+        }
+      },
+      "new_reviewer_ordinary_retry": {
+        "seconds": 904.2995907918084,
+        "accepted": 3,
+        "candidates": 3,
+        "model_calls_including_common_prefix": 16,
+        "grades": {
+          "F": 1,
+          "P": 12,
+          "U": 1
+        }
+      },
+      "retained_without_semantic_retry": {
+        "seconds": 762.4939808747731,
+        "accepted": 3,
+        "candidates": 3,
+        "model_calls_including_common_prefix": 10,
+        "grades": {
+          "F": 1,
+          "P": 12,
+          "U": 1
+        }
+      },
+      "same_reviewer_text_criterion": {
+        "seconds": 901.7050101256464,
+        "accepted": 3,
+        "candidates": 3,
+        "model_calls_including_common_prefix": 17,
+        "grades": {
+          "F": 1,
+          "P": 13,
+          "U": 0
+        }
+      }
+    },
+    "all_four_including_failed_control": {
+      "links_control": {
+        "seconds": 1246.308423082577,
+        "accepted": 3,
+        "candidates": 4,
+        "model_calls_including_common_prefix": 12,
+        "grades": {
+          "F": 2,
+          "P": 12,
+          "U": 0
+        }
+      },
+      "new_reviewer_ordinary_retry": {
+        "seconds": 1140.029200083809,
+        "accepted": 4,
+        "candidates": 4,
+        "model_calls_including_common_prefix": 20,
+        "grades": {
+          "F": 1,
+          "P": 16,
+          "U": 1
+        }
+      },
+      "retained_without_semantic_retry": {
+        "seconds": 985.6108317498583,
+        "accepted": 4,
+        "candidates": 4,
+        "model_calls_including_common_prefix": 13,
+        "grades": {
+          "F": 1,
+          "P": 16,
+          "U": 1
+        }
+      },
+      "same_reviewer_text_criterion": {
+        "seconds": 1137.4244383336045,
+        "accepted": 4,
+        "candidates": 4,
+        "model_calls_including_common_prefix": 21,
+        "grades": {
+          "F": 1,
+          "P": 17,
+          "U": 0
+        }
+      }
+    }
+  },
+  "source_sha256": {
+    "/private/tmp/forge-acceptance-9Hivh7oD/results.json": "aad68c94ccfa430a47f4887b2c8ca6aadc12fa6a2099a0dc253da36ec75072b5",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind-manifest.json": "d5bb836193f1d4434592008401c3d4ad7e18a60e84277840a3ea47514e9505cb",
+    "/private/tmp/forge-presentation-WDMcNwan/integrity.json": "b8f7896363e3869b8c375a7966fba011cefd99994124ad31a0c66ac820b74579",
+    "/private/tmp/forge-acceptance-9Hivh7oD/verified-sources.json": "b4c8b4e2e10d69059301678df916e12de03b957f966e3ac0a28c75e1d0a21db5",
+    "/private/tmp/forge-presentation-WDMcNwan/comparison.json": "85ac8857b41b6d2a25d07e6eb297faaa21531c73ef92af40becc5eeb80266612",
+    "/private/tmp/forge-presentation-WDMcNwan/installed-model.json": "b19635cdb2935d306dd1cd4740feb5d0768e66a67bc9db2886f54aed9edea908",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p070-r14/repair/proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p070-r14/repair/proposal_revision_summary.json": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p070-r14/repair/proposal_feedback_coverage.json": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p070-r14/repair/metrics.json": "b088c14b3fa9509319ff8e4c56b418f14dc4fde9ab4ce15e4354a3b5e0da587c",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p070-r4/repair/proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p070-r4/repair/proposal_revision_summary.json": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p070-r4/repair/proposal_feedback_coverage.json": "90cd1eea52b83f711ab1965e3b1688852b10b0c1acab95be7393d11e7e7bf4b6",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p070-r4/repair/metrics.json": "30e606dee91b29936c99effaed7b66dd33affe0cc4870f035f2a823d190f9d68",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p106-r5/repair/proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p106-r5/repair/proposal_revision_summary.json": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p106-r5/repair/proposal_feedback_coverage.json": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p106-r5/repair/metrics.json": "4aba6d5cbc3bee1834a087a87d42f9ffdfd1ea2e01a13d89e852d4c632189c49",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p106-r4/repair/proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p106-r4/repair/proposal_revision_summary.json": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p106-r4/repair/proposal_feedback_coverage.json": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p106-r4/repair/metrics.json": "1c3af2eb9d1d27baf2e16950e2302e46ad619a969787222e1b71f401cbf06f25",
+    "/private/tmp/forge-presentation-WDMcNwan/coverage-probe/p070-r4-repair/result.json": "20e0df1f74bfdc5abe0cbca783a6799fe479e6482ad56d019fcd216bacb79710",
+    "/private/tmp/forge-presentation-WDMcNwan/coverage-probe/p070-r4-repair/feedback-coverage.json": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+    "/private/tmp/forge-presentation-WDMcNwan/grading/p070-r14/4c7c6932/judgment.json": "303e9dbe4e44c000678a8a79ef0e1aa568b67f5202eea6e773477b2ac3630d6b",
+    "/private/tmp/forge-presentation-WDMcNwan/grading/p070-r4/2fe1594c/judgment.json": "cc1a71b799eba388ca16569d4432cf7ea039d10df6cd306c3c29026c64fc2bc0",
+    "/private/tmp/forge-presentation-WDMcNwan/grading/p106-r5/a7cbc293/judgment.json": "07149e07976243a8a31617e537818e62efd13bbf2535832c1849252ff379f9c1",
+    "/private/tmp/forge-presentation-WDMcNwan/grading/p106-r4/c890c100/judgment.json": "de5544ef96379f11207e50b52e9bcc4fb6e0453b52c410a8ffa44ec43f4b893b",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p070-r14/stage/metrics.json": "0a74aedeaf13e24c263685f7d995c6158c24f17ca038b0cea87720434e04392b",
+    "/private/tmp/forge-presentation-WDMcNwan/grading/p070-r14/d1d4eaa9/judgment.json": "d93a00b331ced08d407af8203d6dcee13900e6cacab629f7a068f584abc7b597",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r14/candidates/9950399d56/proposal.json": "5dba88f389013ac142f9b8c02dad7644668d32040e2477ac6228dfcddd8f8b49",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r14/rubric.json": "02fbf9be00e64304edbd3995a13784d9017109b04d1c980c38fb71484ec945fd",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r14/grades/9950399d56.json": "f51998f93f30c45bab1b3c75aa49a03df9632060aeb84708496d8b92ed588014",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r14/ordinary/proposal_current": "38e7544ca858536d3a43bae12da653bf2419f2b221dc47b518d6797b3333bde2",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r14/ordinary/proposal_revision_summary.json": "9c2795cc71a96314e4a2ed8af7495bb90e2286ac23f51d1e95e0f62f9288e489",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r14/ordinary/proposal_feedback_coverage.json": "55d520c75e645f1836959ea8af0e773a8a158b8e3085421ec46ab675d3d3418f",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r14/ordinary/result.json": "8be8ca3a1e99bfa8eec840abd3a19734972a186504556e1d6609b7ba02853fac",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r14/review/result.json": "d7fc80aa6eed6a4341978811b1c57d8fc60e5bb598b8768ce08c6fefb50e8605",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r14/candidates/ecec8cd2f1/proposal.json": "e3e11a0d0443825b50d7e035aeaf553b73be809389d97900c6fc30fdd46bb1cf",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r14/grades/ecec8cd2f1.json": "60db6a30fbdf95a3b99d9bd58bfe142701bb28b46d1e08accb30db72d41941dc",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r14/criterion/proposal_current": "4c22372e83b1d5da2c989783a7bf63fb0f80faa49a3205a26bead99576a71c63",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r14/criterion/proposal_revision_summary.json": "12978c57b6cb7af1638ea5a5d9dafa266695e44aa24652e8819718f73a30a7d4",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r14/criterion/proposal_feedback_coverage.json": "28ac788b1dc817bf44073e0ffc640dd3b0bb46b2ea3716e1777d6aa1ca3274f4",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r14/criterion/result.json": "e9872bbb8a0ffed1a27e9211c29ea2978ca3fd89b926559b40fcda9900230148",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r14/candidates/3f60f8e411/proposal.json": "5a81b1727ca7c66a1ebd028256847e5247a0265aa715c63caf8d0ede714eef99",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r14/grades/3f60f8e411.json": "daad59a37dfe4fda906cdd0e9e7663512044b5f49f41d5e1f440b4c7690d8e30",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p070-r4/stage/metrics.json": "a411a632f10f276e3484c1d0f42db4ea0374a8311e3f81e57c495d6281436227",
+    "/private/tmp/forge-presentation-WDMcNwan/grading/p070-r4/c52cfbc1/judgment.json": "b6c5b9beeda74ff37184984cec7baa160e45b0ca03d55292a8e57f983f667ff4",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r4/candidates/e3dce2c304/proposal.json": "fe41a7cda14c46951ee5ceaccf59b366c6c4afffeab6171e3851b75d78698fbd",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r4/rubric.json": "2947302e2407cbf02149114f52e1d1501e9de0962c77eb1d6ba5b8cceb805729",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r4/grades/e3dce2c304.json": "9961f06832aafa3490b59efeeb1629073b2d6bf5b080e781ff1605ea7b0b19c5",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r4/ordinary/proposal_current": "60b483ed2cff7238b853255e2ddd8ec2214b3f30d5ce7a891977253536566a43",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r4/ordinary/proposal_revision_summary.json": "5b5edf8447e81e5335a8807b959529ef041bfd6f8af9eb9241efffb4a9008a8c",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r4/ordinary/proposal_feedback_coverage.json": "fe6b392e4c82144540d98d4cd46b8abbad16967c0e3ccbe7c7facfc341311f81",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r4/ordinary/result.json": "eaada5dc5e065c6ea2fd54a1b62efe4cc188a98f5b71fd695d3ebe6b2d38e61d",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r4/review/result.json": "2def7c16aa0cddc93adc9d9cf51fbc2f7584c231c2c524540b4b2af86f8107bb",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r4/candidates/c109740bc1/proposal.json": "831cac1231902b677f9b720391bcbba74d08cab2e925af9bd67acc56c78fafbb",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r4/grades/c109740bc1.json": "67b7649dc16bc10830544b19caa7b3faeedfffa4947760fa32df8087b1d7c31f",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r4/criterion/proposal_current": "417ce2c41a40c48f47d73131a3f51a6e853443431322401be7255058807a7c51",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r4/criterion/proposal_revision_summary.json": "e14ea81eee92c3c1b9f15208e50315d27d6f003ac80ed102ea387cc9e8eb7f3a",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r4/criterion/proposal_feedback_coverage.json": "ff7bf5367291052d6f35e2cbc0941553e7b4f0742a92617acf8e8006c1bac5ec",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p070-r4/criterion/result.json": "729d9900e7ed0515c7dc9b4c78c8c7d5bfde37bd01332413b7b74b22491d10e9",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r4/candidates/f151d6cfbb/proposal.json": "8a8bfdc105022177723589186a7adc181424ce49c2cf4e92a0499ca75352d5d7",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p070-r4/grades/f151d6cfbb.json": "22e01ab7a2d9d3ed043fd27e26a90e8c45d56aadbd2791c807e7f103ec76ca20",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p106-r5/stage/metrics.json": "e4ef04746cbf9f7960676bd292dc6f8f0db21aaba7c05041af48e7d8298f6905",
+    "/private/tmp/forge-presentation-WDMcNwan/grading/p106-r5/8749dab2/judgment.json": "07149e07976243a8a31617e537818e62efd13bbf2535832c1849252ff379f9c1",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p106-r5/candidates/bc2093cbf8/proposal.json": "ab77f44fab32c383960c69200df39d161d45d13845415a3e4ec67442948e46ad",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p106-r5/rubric.json": "02c512d4994be482680b1d3b7618972e68db4ca4f26a406ddff1b723d1fab5ec",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p106-r5/grades/bc2093cbf8.json": "a499fad3d8023916de94e02bc68dc4ff2caec91e5150c8afa2a0890895703e98",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r5/ordinary/proposal_current": "09a7a06d9cd587f1627318f3c6eb982aa855b8acc9c33a4e723a7ba9ca10f4cf",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r5/ordinary/proposal_revision_summary.json": "e167441cf9d59793a043f89516a5bb5e41bc65bd5b9c2e8bb497f7daa6f04582",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r5/ordinary/proposal_feedback_coverage.json": "c1f3599484b0a1c22bb3a406e7bb90ca17a571fe84c985b8aed94086fae03e01",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r5/ordinary/result.json": "28e22ca615d1c91b1f8cc02556498bbdfc1457147f19593f1f6abb0f2322788f",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r5/review/result.json": "5302b42655cf0f28a6aa93689c1258e24ca3791999c6fbc7358ce23c2ae5bb0f",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p106-r5/candidates/b89091c13f/proposal.json": "d92459b27c4389a8d4029e8eddd76fc6b8952909142d2e2c2f75a9c842c45994",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p106-r5/grades/b89091c13f.json": "8183a9b3913911e2c461dcd204b986bcb9a9ef1398bcc1805cf97a1376080bc1",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r5/criterion/proposal_current": "173b1739115d36895d3d6a32ed04523695e892c6c7ae527c21174890293ae70c",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r5/criterion/proposal_revision_summary.json": "a1c7e06341dc932649b373dbaecd77cf7c0705ae3229b52401a55a867eea115c",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r5/criterion/proposal_feedback_coverage.json": "0a2668c2947cf2a6f63efde811780c3e703619bd954be91cdf07119478c33ada",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r5/criterion/result.json": "86c8410a3b848f698ba8e3d286b6353d218eebde6ef82537c867a8ad1027eca4",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p106-r5/candidates/c6f904d493/proposal.json": "c56db97b9432df5fb974a24ced95d2c40021be77807c31b9f390eb88dbb82768",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p106-r5/grades/c6f904d493.json": "9308263a68263a9ffa04e8a56a81c6d3b9cee0cf2c06933a8079fc66205d57b7",
+    "/private/tmp/forge-presentation-WDMcNwan/trials/p106-r4/stage/metrics.json": "61005f74d28a8dc5a7b00b0507d8f30b27b13dada73c4a83020da28425427836",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p106-r4/candidates/bc6f27cc52/proposal.json": "5394ce915abcdc1bd8bbc919630c827ed7cfeddcc3d166236fb561bf7406ac85",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p106-r4/rubric.json": "ef1c22bbc797c0875895584c75e7629f47d61f02a26629e0648d849778031d84",
+    "/private/tmp/forge-acceptance-9Hivh7oD/blind/p106-r4/grades/bc6f27cc52.json": "3d3c12d1cb20e3044029bf78190ca701a4f37e3fd711cf8e028a282ed183f69f",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r4/ordinary/proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r4/ordinary/proposal_revision_summary.json": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r4/ordinary/proposal_feedback_coverage.json": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r4/ordinary/result.json": "548d3fe1f25b8a151b857a0b927dcb206f03a3c175439feb514b1e8822a5587c",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r4/review/result.json": "1ce6ed923fcdd47989617c203dddf01a11e610828c036d755a6f5a00a7c786cc",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r4/criterion/proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r4/criterion/proposal_revision_summary.json": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r4/criterion/proposal_feedback_coverage.json": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288",
+    "/private/tmp/forge-acceptance-9Hivh7oD/trials/p106-r4/criterion/result.json": "3f76d6c562c829ada7c3b31ba73d882b59b1490fce696b247b1ab423037470b0"
+  },
+  "archive_sha256": {
+    "forge-refinement-replay-2026-12-07.zip": "fac5b37b736a9c18b0e482d31ed4af7d6854a0949b0d928391d0c471fc5f5822",
+    "forge-presentation-replay.zip": "c328b9ed15fbc2e9065533e4625352e67714dd55b5d0e33f29066aed2b5e8f0b"
+  },
+  "original_fourth_control_failed": true
+}

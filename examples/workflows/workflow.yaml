@@ -7,6 +7,8 @@ workflow:
   idea_input:
     mode: text_with_optional_file
   execution:
+    # Use versioned_api for P117 trials. Change the default after acceptance.
+    artifact_transport: files
     single_active_run_per_idea: true
     resume_policy: automatic_on_launch
     requires_project_access: true

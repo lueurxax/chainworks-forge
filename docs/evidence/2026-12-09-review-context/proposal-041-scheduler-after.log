@@ -1,0 +1,46 @@
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 55.94s
+     Running tests/proposal_041_parity.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_041_parity-e310ff6b1a7545f5)
+
+running 21 tests
+test proposal_041_alive_but_stalled_owner_escalates_to_manual_recovery ... ok
+test proposal_041_descendant_not_quiescent_blocks_ready_publication ... ok
+test proposal_041_cli_prefix_projection_matches_section_5_table ... ok
+test proposal_041_dirty_tree_proof_blocks_ready_publication ... ok
+test proposal_041_reclaim_matrix_case_a_live_owner_blocks_reclaim ... ok
+test proposal_041_reclaim_matrix_case_c_parks_on_observable_descendants ... ok
+test proposal_041_reclaim_matrix_case_b_parks_on_missing_pgid_metadata ... ok
+test proposal_041_reclaim_matrix_case_d_proven_absent_allows_reclaim ... ok
+test proposal_041_redacts_every_non_workspace_absolute_artifact_path ... ok
+test proposal_041_stubborn_descendant_timeout_blocks_ready_publication ... ok
+test proposal_041_abandoned_sqlite_triple_removal ... ok
+test proposal_041_gate_script_implements_reclaim_matrix_cases ... ok
+test proposal_041_p031_manifest_marks_parity_evidence_ready ... ok
+test proposal_041_gate_script_enforces_process_group_deadline_and_boundary_contract ... ok
+test proposal_041_fixture_inventory_and_schema_contract ... ok
+test proposal_041_pre_cleanup_publication_revokes_stale_ready_evidence ... ok
+test proposal_041_runtime_publication_contract_is_valid ... ok
+test proposal_041_parity_control_directory_and_atomic_write_contract ... ok
+Error: refusing to complete running InvokeAgent work item p058-invoke:66b6a5ce-3e82-445c-bea5-18f7e3f51169:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs
+test proposal_041_shadow_side_effect_policy_is_fail_closed ... FAILED
+Error: refusing to complete running InvokeAgent work item p058-invoke:5d84af7c-31d1-4a35-8f1d-e42df088e330:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs
+test proposal_041_handoff_artifact_contract_is_ready ... FAILED
+test proposal_041_offline_replay_emits_behavioral_diff_reports has been running for over 60 seconds
+
+thread 'proposal_041_offline_replay_emits_behavioral_diff_reports' (130886137) panicked at crates/engine/tests/proposal_041_parity.rs:582:5:
+P041 replay must sweep every fixture before failing:
+implementation-refine-review: refusing to complete running InvokeAgent work item p058-invoke:cc4455f4-5c34-4ab4-9680-c036e31cac4b:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs
+approval-pause-resume: refusing to complete running InvokeAgent work item p058-invoke:31566acd-047a-4d7f-ab13-a0dda872280e:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test proposal_041_offline_replay_emits_behavioral_diff_reports ... FAILED
+
+failures:
+
+failures:
+    proposal_041_handoff_artifact_contract_is_ready
+    proposal_041_offline_replay_emits_behavioral_diff_reports
+    proposal_041_shadow_side_effect_policy_is_fail_closed
+
+test result: FAILED. 18 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 77.57s
+
+error: test failed, to rerun pass `-p engine --test proposal_041_parity`

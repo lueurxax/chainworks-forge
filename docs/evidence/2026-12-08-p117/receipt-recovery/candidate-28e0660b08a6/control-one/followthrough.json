@@ -1,0 +1,504 @@
+{
+  "metric": "Registered UTC outcome is runs.completed_at for approve or fresh attempt-2 approvals.requested_at for retry.",
+  "clock": "Client anchors come from start_wall_epoch plus monotonic offsets. UTC SQL and daemon log times are microsecond timestamps. work_items.started_at stores a due cutoff and is excluded.",
+  "claim": "Logged successful claim_next SQL commit immediately before the exact item_id dispatch. First queue begins at client reply. Second queue begins at the approve-to-operator_done work item's stored created_at.",
+  "projection_accounting": "Half-open intervals clipped to each serial non-invoke task's Processing and stored completed_at. Match six projection operations to that slot's run via the writer key SHA-256 prefix. Union logged integer-ms queue waits; count transaction wall time only outside that union. Slot-owning run may also have concurrent callers. Global and unrelated projection keys are excluded. Remaining wall time includes other writes, inter-dispatch gaps and sub-ms truncation.",
+  "rank": "Per-window nearest-rank p95 of send-to-registered-outcome, retaining every command below.",
+  "windows": [
+    {
+      "window": "load-1-A.json",
+      "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+      "tier": 1,
+      "waves": 4,
+      "start_wall_epoch": 1796759633.060516,
+      "verified_commands": 40,
+      "fixture": "p117-db-_rvpl_d9",
+      "sha256": {
+        "load-1-A.json": "f70740cb483247b2345f1767ceefb037ba7a39c0c93c11987a8e74079f52fb47",
+        "daemon.log": "75bba082a85cda28ef7e342de3e20c755e6fa0789b2a0704d4a14214bacfc622",
+        "control-plane.db": "626ba84241bde63089c7034ddf44b7ebe93a8008143faea1857d1e22ec533067",
+        "control-plane.db-wal": "b10a7d573f4ab9784ae2c81a1b900b19dd27617fae22da435a652c74f6b3a7dc"
+      },
+      "operator_agent_executions": 0,
+      "fifo_operator_advances_checked": 60,
+      "operator_advances_overtaken_by_later_ordered_coordination": 0,
+      "command_p95": {
+        "approve": {
+          "command": "approve",
+          "ordinal": 18,
+          "run_id": "55163703-11d9-4b37-a2f1-8e5e59cfc8fe",
+          "request_id": "53d5a478-26c8-4d0c-8c89-aa906ae78c86",
+          "journal_id": "1f0092ab-391d-47f1-aa26-7f7e56c28417",
+          "approval_id": "d868aec0-efb2-4e47-9675-9da85988ae17",
+          "source_stage_execution_id": "ec33a812-c8d9-4adc-acdc-8498ef95598e",
+          "outcome_stage_execution_id": "a4858e80-c8b1-4fba-a578-a12c59df58af",
+          "first_work_id": "35344d32-83a0-4c8e-afae-13fd058c2329",
+          "second_work_id": "b4d38f95-6d0a-431e-bf1b-a00ba9ed8ad4",
+          "send_to_reply_ms": 11.819,
+          "reply_to_first_claim_ms": 93293.783,
+          "first_claim_to_second_created_ms": 999.225,
+          "second_created_to_second_claim_ms": 44007.069,
+          "last_claim_to_outcome_ms": 8.471,
+          "send_to_outcome_ms": 138320.367,
+          "outcome_to_logged_sql_commit_ms": 2.482,
+          "first_queue_dispatches": 39,
+          "second_queue_dispatches": 21,
+          "overlap_first_job_after_second_created_ms": 1003.508,
+          "final_work_completion_after_registered_outcome_ms": 1986.594,
+          "fifo_from_each_item_creation": [
+            {
+              "coordination_items_served_before_target": 39,
+              "later_ordered_items_served_first": 0,
+              "oldest_preceding_item_age_at_target_creation_ms": 4190.128
+            },
+            {
+              "coordination_items_served_before_target": 21,
+              "later_ordered_items_served_first": 0,
+              "oldest_preceding_item_age_at_target_creation_ms": 94184.354
+            }
+          ],
+          "scheduler": {
+            "reply_to_registered_outcome_ms": 138308.548,
+            "dispatches_started": {
+              "approve/advance_run": 19,
+              "approve/state_transition": 19,
+              "retry/operator_full_stage_retry": 19,
+              "workload/advance_run": 2,
+              "workload/invoke_agent_completed": 2,
+              "workload/state_transition": 1
+            },
+            "work_already_processing_at_reply": {
+              "work_id": "7885bbb1-2798-42fd-8036-6767b697a918",
+              "run_id": "dd83f61a-a9f1-4aad-8933-82532c44e8c2",
+              "class": "retry/operator_full_stage_retry",
+              "remaining_slot_ms": 1295.972
+            },
+            "serial_slot_occupancy_ms": {
+              "approve/advance_run": 37943.81,
+              "approve/state_transition": 35954.224,
+              "retry/operator_full_stage_retry": 58255.819,
+              "workload/advance_run": 2992.722,
+              "workload/invoke_agent_completed": 1991.22,
+              "workload/state_transition": 1001.295
+            },
+            "slot_run_projection_queue_union_ms_by_class": {
+              "approve/advance_run": 37438.052,
+              "approve/state_transition": 35383.517,
+              "retry/operator_full_stage_retry": 57697.813,
+              "workload/advance_run": 2937.423,
+              "workload/invoke_agent_completed": 1950.39,
+              "workload/state_transition": 990.441
+            },
+            "elapsed_partition_ms": {
+              "slot_run_projection_writer_queue_union": 136397.636,
+              "slot_run_projection_tx_outside_queue_union": 329.238,
+              "other_time_inside_serial_slots": 1412.216,
+              "time_between_serial_slots": 169.458
+            },
+            "serial_slots_touched": 63,
+            "slot_run_projection_queue_intervals": 677,
+            "slot_run_full_rebuilds_completed": 100,
+            "daemon_nonempty_periodic_flushes": 277,
+            "flush_gap_p50_ms": 500.013,
+            "flush_gap_p95_ms": 501.006
+          }
+        },
+        "retry": {
+          "command": "retry",
+          "ordinal": 18,
+          "run_id": "7e245029-1546-4613-a3b5-ffca67242a90",
+          "request_id": "135a789e-a367-475b-a992-6cdcd7db6394",
+          "journal_id": "34dda357-eb02-43db-afea-da06a7dd577e",
+          "approval_id": "30a505a9-dbd3-4539-afa9-9eb209f5d179",
+          "source_stage_execution_id": "f3d115c3-7adf-4f84-8d67-3c44680fba11",
+          "outcome_stage_execution_id": "facf184e-ee9f-4b9b-80c7-c45896ec304c",
+          "first_work_id": "facf184e-ee9f-4b9b-80c7-c45896ec304c",
+          "second_work_id": null,
+          "send_to_reply_ms": 10.645,
+          "reply_to_first_claim_ms": 95182.976,
+          "first_claim_to_second_created_ms": null,
+          "second_created_to_second_claim_ms": null,
+          "last_claim_to_outcome_ms": 6.252,
+          "send_to_outcome_ms": 95199.873,
+          "outcome_to_logged_sql_commit_ms": 2.463,
+          "first_queue_dispatches": 40,
+          "second_queue_dispatches": null,
+          "overlap_first_job_after_second_created_ms": null,
+          "final_work_completion_after_registered_outcome_ms": 2987.63,
+          "fifo_from_each_item_creation": [
+            {
+              "coordination_items_served_before_target": 40,
+              "later_ordered_items_served_first": 0,
+              "oldest_preceding_item_age_at_target_creation_ms": 4307.064
+            }
+          ],
+          "scheduler": {
+            "reply_to_registered_outcome_ms": 95189.228,
+            "dispatches_started": {
+              "approve/advance_run": 18,
+              "approve/state_transition": 1,
+              "retry/operator_full_stage_retry": 18,
+              "workload/advance_run": 2,
+              "workload/invoke_agent_completed": 2
+            },
+            "work_already_processing_at_reply": {
+              "work_id": "7885bbb1-2798-42fd-8036-6767b697a918",
+              "run_id": "dd83f61a-a9f1-4aad-8933-82532c44e8c2",
+              "class": "retry/operator_full_stage_retry",
+              "remaining_slot_ms": 1179.879
+            },
+            "serial_slot_occupancy_ms": {
+              "approve/advance_run": 35945.777,
+              "approve/state_transition": 1996.255,
+              "retry/operator_full_stage_retry": 52153.394,
+              "workload/advance_run": 2992.722,
+              "workload/invoke_agent_completed": 1991.22
+            },
+            "slot_run_projection_queue_union_ms_by_class": {
+              "approve/advance_run": 35455.894,
+              "approve/state_transition": 1970.808,
+              "retry/operator_full_stage_retry": 51634.634,
+              "workload/advance_run": 2937.423,
+              "workload/invoke_agent_completed": 1950.39
+            },
+            "elapsed_partition_ms": {
+              "slot_run_projection_writer_queue_union": 93949.149,
+              "slot_run_projection_tx_outside_queue_union": 246.682,
+              "other_time_inside_serial_slots": 883.537,
+              "time_between_serial_slots": 109.86
+            },
+            "serial_slots_touched": 42,
+            "slot_run_projection_queue_intervals": 435,
+            "slot_run_full_rebuilds_completed": 61,
+            "daemon_nonempty_periodic_flushes": 191,
+            "flush_gap_p50_ms": 500.025,
+            "flush_gap_p95_ms": 500.915
+          }
+        }
+      },
+      "max_claim_commit_to_item_id_marker_ms": 1.15,
+      "workload_at_approve_p95": {
+        "p95_approve_outcome_ms_from_window_start": 143643.42,
+        "registered_publications": 8,
+        "wave_0_last_provider_finish_ms_from_window_start": 1078.283,
+        "provider_finishes_at_approve_outcome": 2,
+        "accepted_count_samples_at_edges": [
+          [
+            143400.578,
+            2
+          ],
+          [
+            143929.579,
+            2
+          ]
+        ],
+        "wave_1_first_dispatched_work_id": "p058-invoke:79a48fec-1957-4d3b-ab6d-d80bc1c57a63:0",
+        "wave_1_first_dispatched_run_id": "f23ae0fc-06e4-49f4-9c3b-e4c518988f96",
+        "wave_1_first_created_ms_from_window_start": 8646.878,
+        "wave_1_first_dispatch_ms_from_window_start": 147646.761,
+        "wave_1_first_dispatched_item_queue_ms": 138999.883
+      }
+    },
+    {
+      "window": "load-1-F.json",
+      "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+      "tier": 1,
+      "waves": 4,
+      "start_wall_epoch": 1796759461.0158112,
+      "verified_commands": 40,
+      "fixture": "p117-db-gd31wd4h",
+      "sha256": {
+        "load-1-F.json": "8ae5a6cc5f11ced8cc1301603f1e679fd7cb2a2c6198cf5461c6156f8291a1b4",
+        "daemon.log": "a1f0ed5f2e14a6919c6638fc13878828e011880c213b49697a142f3c19e0d8c7",
+        "control-plane.db": "17d30ee5e17873c3093208ecd206e8839fb89290e6642b72ba088d933358139e",
+        "control-plane.db-wal": "b55ace849259f5c22e59f9bbf617701c6c13e6eb4f7073c46827f33149a4dcc6"
+      },
+      "operator_agent_executions": 0,
+      "fifo_operator_advances_checked": 60,
+      "operator_advances_overtaken_by_later_ordered_coordination": 0,
+      "command_p95": {
+        "approve": {
+          "command": "approve",
+          "ordinal": 18,
+          "run_id": "8c29af05-be90-4ca6-ae15-945aa361e5da",
+          "request_id": "4f01cb41-1a51-4acf-b4f7-29a41e861fb5",
+          "journal_id": "075b72f8-3f97-4a99-a9b9-3cedaaf7fcac",
+          "approval_id": "82593328-b1b2-46f9-9b2f-70e892b65fa5",
+          "source_stage_execution_id": "36107c8c-745b-4b2c-a903-21d4ef273176",
+          "outcome_stage_execution_id": "d090c2ff-a33e-4251-a877-9fbf1af9d0da",
+          "first_work_id": "d019c3e2-4ed3-48d3-b0a5-5b6f93ee1d5e",
+          "second_work_id": "70c6596a-469d-4a3f-961d-264412e99619",
+          "send_to_reply_ms": 15.611,
+          "reply_to_first_claim_ms": 94731.204,
+          "first_claim_to_second_created_ms": 997.468,
+          "second_created_to_second_claim_ms": 43000.93,
+          "last_claim_to_outcome_ms": 7.323,
+          "send_to_outcome_ms": 138752.536,
+          "outcome_to_logged_sql_commit_ms": 1.973,
+          "first_queue_dispatches": 40,
+          "second_queue_dispatches": 20,
+          "overlap_first_job_after_second_created_ms": 1000.023,
+          "final_work_completion_after_registered_outcome_ms": 1992.874,
+          "fifo_from_each_item_creation": [
+            {
+              "coordination_items_served_before_target": 40,
+              "later_ordered_items_served_first": 0,
+              "oldest_preceding_item_age_at_target_creation_ms": 4256.0
+            },
+            {
+              "coordination_items_served_before_target": 20,
+              "later_ordered_items_served_first": 0,
+              "oldest_preceding_item_age_at_target_creation_ms": 95625.586
+            }
+          ],
+          "scheduler": {
+            "reply_to_registered_outcome_ms": 138736.925,
+            "dispatches_started": {
+              "approve/advance_run": 19,
+              "approve/state_transition": 19,
+              "retry/operator_full_stage_retry": 20,
+              "workload/advance_run": 1,
+              "workload/invoke_agent_completed": 2,
+              "workload/state_transition": 1
+            },
+            "work_already_processing_at_reply": {
+              "work_id": "ec835ea1-97ce-4bb8-a762-fb94faafab7d",
+              "run_id": "4632ea1d-cb25-4747-97e8-79b25653845e",
+              "class": "workload/advance_run",
+              "remaining_slot_ms": 728.831
+            },
+            "serial_slot_occupancy_ms": {
+              "approve/advance_run": 37956.063,
+              "approve/state_transition": 35948.677,
+              "retry/operator_full_stage_retry": 59919.935,
+              "workload/advance_run": 1725.394,
+              "workload/invoke_agent_completed": 1995.809,
+              "workload/state_transition": 997.166
+            },
+            "slot_run_projection_queue_union_ms_by_class": {
+              "approve/advance_run": 37326.437,
+              "approve/state_transition": 35307.258,
+              "retry/operator_full_stage_retry": 59242.787,
+              "workload/advance_run": 1702.724,
+              "workload/invoke_agent_completed": 1952.636,
+              "workload/state_transition": 979.724
+            },
+            "elapsed_partition_ms": {
+              "slot_run_projection_writer_queue_union": 136511.566,
+              "slot_run_projection_tx_outside_queue_union": 374.365,
+              "other_time_inside_serial_slots": 1657.113,
+              "time_between_serial_slots": 193.881
+            },
+            "serial_slots_touched": 63,
+            "slot_run_projection_queue_intervals": 674,
+            "slot_run_full_rebuilds_completed": 99,
+            "daemon_nonempty_periodic_flushes": 278,
+            "flush_gap_p50_ms": 500.005,
+            "flush_gap_p95_ms": 500.924
+          }
+        },
+        "retry": {
+          "command": "retry",
+          "ordinal": 18,
+          "run_id": "1b523879-66eb-4dac-a9d5-bb078b6cce06",
+          "request_id": "a25d9cf5-e901-42f1-8654-2125f21e0928",
+          "journal_id": "50ac2c60-ef1d-413e-bf5c-a7ca72cd336f",
+          "approval_id": "6db4a1d5-e351-4a3d-96a5-5e5aafbebb35",
+          "source_stage_execution_id": "122b82a4-9c1f-4c67-9586-5504c5690fd7",
+          "outcome_stage_execution_id": "bd95081b-24cf-43d0-a4e3-2eb41d32e7d9",
+          "first_work_id": "bd95081b-24cf-43d0-a4e3-2eb41d32e7d9",
+          "second_work_id": null,
+          "send_to_reply_ms": 11.525,
+          "reply_to_first_claim_ms": 96620.597,
+          "first_claim_to_second_created_ms": null,
+          "second_created_to_second_claim_ms": null,
+          "last_claim_to_outcome_ms": 4.932,
+          "send_to_outcome_ms": 96637.054,
+          "outcome_to_logged_sql_commit_ms": 1.845,
+          "first_queue_dispatches": 41,
+          "second_queue_dispatches": null,
+          "overlap_first_job_after_second_created_ms": null,
+          "final_work_completion_after_registered_outcome_ms": 2990.078,
+          "fifo_from_each_item_creation": [
+            {
+              "coordination_items_served_before_target": 41,
+              "later_ordered_items_served_first": 0,
+              "oldest_preceding_item_age_at_target_creation_ms": 4370.698
+            }
+          ],
+          "scheduler": {
+            "reply_to_registered_outcome_ms": 96625.529,
+            "dispatches_started": {
+              "approve/advance_run": 18,
+              "approve/state_transition": 1,
+              "retry/operator_full_stage_retry": 19,
+              "workload/advance_run": 1,
+              "workload/invoke_agent_completed": 2,
+              "workload/state_transition": 1
+            },
+            "work_already_processing_at_reply": {
+              "work_id": "ec835ea1-97ce-4bb8-a762-fb94faafab7d",
+              "run_id": "4632ea1d-cb25-4747-97e8-79b25653845e",
+              "class": "workload/advance_run",
+              "remaining_slot_ms": 617.2
+            },
+            "serial_slot_occupancy_ms": {
+              "approve/advance_run": 35957.179,
+              "approve/state_transition": 1997.659,
+              "retry/operator_full_stage_retry": 53935.055,
+              "workload/advance_run": 1613.763,
+              "workload/invoke_agent_completed": 1995.809,
+              "workload/state_transition": 997.166
+            },
+            "slot_run_projection_queue_union_ms_by_class": {
+              "approve/advance_run": 35365.116,
+              "approve/state_transition": 1970.111,
+              "retry/operator_full_stage_retry": 53323.425,
+              "workload/advance_run": 1591.093,
+              "workload/invoke_agent_completed": 1952.636,
+              "workload/state_transition": 979.724
+            },
+            "elapsed_partition_ms": {
+              "slot_run_projection_writer_queue_union": 95182.105,
+              "slot_run_projection_tx_outside_queue_union": 274.567,
+              "other_time_inside_serial_slots": 1039.959,
+              "time_between_serial_slots": 128.898
+            },
+            "serial_slots_touched": 43,
+            "slot_run_projection_queue_intervals": 438,
+            "slot_run_full_rebuilds_completed": 61,
+            "daemon_nonempty_periodic_flushes": 194,
+            "flush_gap_p50_ms": 500.005,
+            "flush_gap_p95_ms": 500.868
+          }
+        }
+      },
+      "max_claim_commit_to_item_id_marker_ms": 0.424,
+      "workload_at_approve_p95": {
+        "p95_approve_outcome_ms_from_window_start": 144079.586,
+        "registered_publications": 8,
+        "wave_0_last_provider_finish_ms_from_window_start": 1018.449,
+        "provider_finishes_at_approve_outcome": 2,
+        "accepted_count_samples_at_edges": [
+          [
+            143731.443,
+            2
+          ],
+          [
+            144253.889,
+            2
+          ]
+        ],
+        "wave_1_first_dispatched_work_id": "p058-invoke:efa80e08-c3c0-4efa-8905-de0a5f632ff6:0",
+        "wave_1_first_dispatched_run_id": "4632ea1d-cb25-4747-97e8-79b25653845e",
+        "wave_1_first_created_ms_from_window_start": 6085.013,
+        "wave_1_first_dispatch_ms_from_window_start": 148080.327,
+        "wave_1_first_dispatched_item_queue_ms": 141995.314
+      }
+    }
+  ],
+  "record_columns": [
+    "window",
+    "command",
+    "ordinal",
+    "run_id",
+    "request_id",
+    "journal_id",
+    "approval_id",
+    "source_stage_execution_id",
+    "outcome_stage_execution_id",
+    "first_work_id",
+    "second_work_id",
+    "send_to_reply_ms",
+    "reply_to_first_claim_ms",
+    "first_claim_to_second_created_ms",
+    "second_created_to_second_claim_ms",
+    "last_claim_to_outcome_ms",
+    "send_to_outcome_ms",
+    "outcome_to_logged_sql_commit_ms",
+    "first_queue_dispatches",
+    "second_queue_dispatches"
+  ],
+  "records": [
+    ["load-1-A.json","approve",0,"104748cf-6865-48d2-9229-7e045357cfc3","37a1a6a9-b971-48d4-83f5-6d8a5e7c4b60","5d9b5eed-f6be-4003-bc6f-179254a82c48","63221c42-322c-4865-a94f-2cf76c588a69","21ea4c62-e7dd-4f5b-b0aa-6d5c6d001c1a","8b040831-620c-4ce7-bc37-15de47991db9","2d111ff4-36ce-4d59-8666-30eb63afbd3d","140b75ea-a2ff-49a9-b3ad-53cbfda62a6b",14.655,985.418,621.382,39006.654,6.581,40634.69,2.028,0,17],
+    ["load-1-A.json","retry",0,"dd83f61a-a9f1-4aad-8933-82532c44e8c2","0c7e5791-11db-4f13-ae6c-274c6510509f","5870a6fc-4ab3-456d-8b36-0b31a5d9f96a","4cc978f8-93ab-4f6e-acc7-cc12c15b7adf","1124f003-3614-4807-8673-268eee604603","7885bbb1-2798-42fd-8036-6767b697a918","7885bbb1-2798-42fd-8036-6767b697a918",null,8.691,2500.9,null,null,6.739,2516.33,2.662,1,null],
+    ["load-1-A.json","approve",1,"19bc3f3e-3fe6-43ca-bbc3-48ccee95a6ff","2b643280-0846-48a9-afda-688c95319574","bf337042-2a7e-41b4-8d16-30bdcba536f0","0df89d07-1ae3-4890-b999-66b117f3dd37","ccf75737-364f-460f-8331-e8f4c88ea1c6","682c30ff-b94a-41cd-8c33-2861597aa387","9cfd4e2b-492b-40f0-95cc-3c40780c100d","eb47f4b2-9109-41d7-87d6-ab3bcfec9bd5",10.325,8379.729,997.151,99002.659,9.261,108399.125,2.895,4,41],
+    ["load-1-A.json","retry",1,"18d28ac5-252d-4260-82c6-0e15fab6c98d","5ff5c4ac-5bf7-4d22-835f-c163df3d0782","bdeedda1-553c-4a27-a7fa-b3ef2ff7cc9f","fe408f7e-72a7-44cd-8327-f4ca4dcbdc1a","99dab4b6-c239-414b-be2d-633b201d890b","de67c72c-78d3-4246-9aad-b41b09237c32","de67c72c-78d3-4246-9aad-b41b09237c32",null,16.239,10251.553,null,null,3.573,10271.365,1.762,5,null],
+    ["load-1-A.json","approve",2,"3172ff2c-01d0-4bc2-a0ea-5a0955b347d4","58f78cdc-00bf-4b8f-9c28-1f545fb8b49a","c847c44b-db7b-4fc6-883d-61566fa3cc62","a6827aa2-5a1b-46c5-8166-4760ff18e6b5","1b26322a-3680-4a08-989d-bb6df1ae4680","244e1c5e-9c28-4f34-83ec-4a103f318d40","dc4d673c-516f-48e0-9c6d-0c5c0eb17df4","56f822fb-addb-4a74-81ee-0ce4a313d28f",14.433,13133.28,997.447,96007.148,8.527,110160.835,3.012,6,40],
+    ["load-1-A.json","retry",2,"7ce0aa54-e410-4903-bee7-2a6212b4bfb2","92b2821b-3012-49de-aff1-e888358909e6","ebabe019-85ac-45bd-b0c2-f58c503d8418","24d259a2-0cd6-4277-82e9-69901d452732","3109101c-0bf5-4841-b32b-3fc86dbfe3fe","274e3dfc-9e86-4db7-86f1-66fc74dc01d3","274e3dfc-9e86-4db7-86f1-66fc74dc01d3",null,16.406,15018.018,null,null,6.438,15040.862,2.589,7,null],
+    ["load-1-A.json","approve",3,"710c7a10-f40e-4b9b-b71b-b2a7d13f5c3e","405abac9-e85e-46c9-8f12-ef9db0f32658","4239aa3f-93a8-4ca9-9a38-f107c4d0411e","dccf0405-3733-4844-8c4c-9f33d1f15340","8632f1c8-4742-4425-ad7b-c664b9686dee","2ed936c8-faaf-4b4b-9654-0de76efbcc0c","66922c16-c8b3-4a4e-b4ad-1c20d3821564","352d82e8-515c-41c6-9190-8dbb168e9942",14.706,19895.989,997.318,91004.534,9.678,111922.225,2.488,10,37],
+    ["load-1-A.json","retry",3,"ce6653ef-3b89-428f-8c6b-4f95ed764e2e","5fe51087-bcca-4de7-a3df-544fbeb2d78a","6e1aceb2-b80a-4766-8a4b-1e01ceb23962","1df5bc7e-30e2-4461-8e46-3af40c3e9e65","918e1e5d-ceed-41bc-b86f-185b200ef8d6","4e95e236-8cb7-4f0a-b2d8-958c345076a2","4e95e236-8cb7-4f0a-b2d8-958c345076a2",null,16.295,21771.224,null,null,3.576,21791.095,1.727,11,null],
+    ["load-1-A.json","approve",4,"963f7bce-33b7-427d-8118-4986bde8e5ee","7d3c70a5-1caf-4842-9e1d-0591e48ba5db","ec7a9e68-3e96-4066-8572-f7ce388e9d30","73ca9161-6e60-45cc-a017-6f27d48b09de","b344b1ea-555c-4a06-9f11-55cf7f8dd3de","9924c03e-dd90-494d-a944-84524040c1f5","a797eabf-c198-4a19-a02b-a3846cded596","9d35eb0e-0b6a-4d6d-908f-432ff8dfc37a",11.486,24657.806,996.086,88005.114,8.88,113679.372,2.496,12,36],
+    ["load-1-A.json","retry",4,"99cc1105-7a29-4ca5-878b-4d22e4f7a9df","37bcdf32-d183-4aad-953f-848036d08e05","ae0db25a-cc1d-4726-bd52-eeebfa959358","58c3d64d-cfbe-4bfa-b686-1ff06c8563e3","949dd8ac-92bc-44d6-ac67-8b732aa8c0de","90a74c10-26e9-4e39-b4dc-d42fe7fad4d8","90a74c10-26e9-4e39-b4dc-d42fe7fad4d8",null,15.82,26533.853,null,null,6.773,26556.446,2.935,12,null],
+    ["load-1-A.json","approve",5,"272e1f0c-b7fe-4e6c-9056-c19e7f1730ac","236d27cf-81f2-4ed9-a73f-7e6f6fc2d270","9e6df757-60e3-41a6-8192-a561e38bf8a9","026b1442-910c-4e68-a605-cf0f261c5cb9","3ba1cd39-563e-43bf-b9c2-a37ef375f4cb","28bb0e8f-c0e5-4a78-89a6-ce3eac4b34ac","e1cc9317-2062-4899-8f87-9bbf7b23da52","66a40b26-4c3a-4c7d-a15d-f1ee746fc0f7",15.056,29414.342,997.633,85001.747,8.613,115437.391,2.049,13,35],
+    ["load-1-A.json","retry",5,"fd33e7e3-9e47-4e31-9600-67cae84387f7","a61e9c3e-b2e4-4a13-9ecb-3ea5b0abd601","6e8be86d-3c29-4bab-a291-28455dae2cdd","32b933d8-a936-4b6c-bc8a-5fa3c3d0af78","6b63d8b9-b242-4409-a50a-faf6671d6bb9","f6bce73e-8e69-46d5-8c6c-19806b549a04","f6bce73e-8e69-46d5-8c6c-19806b549a04",null,15.919,31292.867,null,null,3.456,31312.242,1.517,14,null],
+    ["load-1-A.json","approve",6,"a20e7244-bfc1-4b53-ac3e-eff29155befb","f48a2146-7a10-4325-a2ca-0e4b81270b73","f9e85483-c150-41cb-ad16-057854a6a4fa","e45b1615-de4b-4fa5-b313-d3f6bd713bac","7182e570-e2a9-4026-ae29-fd3d80ebaa55","f7f8a3cb-e71f-4916-b581-27777447a4ce","e4b46030-d37d-496b-8249-1e05e1fa9f98","3ca4be43-5486-4a2a-9242-9fc9a74241ba",16.227,34171.031,996.804,82000.163,4.42,117188.645,1.357,15,34],
+    ["load-1-A.json","retry",6,"82ded21b-449b-40c5-9c8a-325989d43bfb","2a6b276f-8879-41a0-ae2d-f106c267f32a","1f29c489-b761-45b5-82ff-bb99d8da3b5a","a6f51728-3714-4d26-bb43-d639b7ac3c56","cc64f8b9-08d6-4d3b-8c98-41836f571f85","e26d6489-b6eb-40ec-bb1c-9559bfd5f170","e26d6489-b6eb-40ec-bb1c-9559bfd5f170",null,10.576,36053.948,null,null,2.738,36067.262,1.13,16,null],
+    ["load-1-A.json","approve",7,"442140a0-2dff-421d-ac40-99b721cd9457","067f26d0-f651-4f9c-86b2-e2860710ebc2","fb2b8170-f00e-48c8-92af-74fdb91149f6","12211af8-c2e9-491e-aefe-76791d19b541","5e7277d1-aa01-4ab8-a61e-2da8d1ff61d2","ae982b30-be21-4c4d-aefc-7d1201db6ffe","4d2f095a-da44-4fd7-b901-c7701eca9e80","e19132e4-bf01-4ce6-9dcc-a550f018ffa4",6.924,40939.133,996.767,77005.083,8.81,118956.717,2.383,18,32],
+    ["load-1-A.json","retry",7,"b7c12b56-cc34-4ff8-afa4-79a215b3ada7","1467fbcd-bd20-4740-8cc3-a5200416ac42","a1ff0035-ab97-4761-85f1-06dc3a1ff38e","df05e14f-c8d1-43be-917b-55d79446ad0c","b770d9f4-510a-4674-8622-b29f2b0fc2f1","c9d5c030-ec5d-4637-aa10-809392a4e8fa","c9d5c030-ec5d-4637-aa10-809392a4e8fa",null,7.432,42821.046,null,null,4.214,42832.692,1.684,19,null],
+    ["load-1-A.json","approve",8,"416d013f-96a7-4e0a-8945-b154e5d8b7f6","9f2732be-661f-4b74-be05-b7b86665d730","9e5f1ad6-d2a3-4081-830d-3a549936ae73","0c504198-4f55-48c9-9cd4-adba1d2f0133","91497e8f-e8fb-4994-afcd-5847a4aa3801","14b7c98d-0187-45af-900d-dc6d6659af36","62724094-7d16-4d1a-8522-4b54f11083c1","4f4c8aa1-fd3d-4e45-87f4-a693bb6da9ec",10.19,45701.916,995.719,74003.216,6.916,120717.957,2.08,20,31],
+    ["load-1-A.json","retry",8,"d9aab83a-291b-4eaf-b10f-ae37884fbeb1","c6d1af5a-cfb4-4d36-8311-6b574e5de2ec","25b58b69-1c29-49e3-8cc7-77c340bea574","d4a58e43-89d0-4d57-a563-1beb64f18698","4317d151-70df-4b69-b2c2-1d5316037d8d","b192a5e9-a9b9-4be2-a7ad-7a2673c18e6f","b192a5e9-a9b9-4be2-a7ad-7a2673c18e6f",null,15.381,47570.616,null,null,3.352,47589.349,1.432,21,null],
+    ["load-1-A.json","approve",9,"a822a3e1-32a7-49c1-bd5a-12e124ebd698","df1c5bf8-7cae-4840-9d65-30a0efce6eb1","a62d3eeb-cb59-4118-94f4-5377e7cdac61","93e27867-ef15-44ae-bc54-deec33dd450e","64701021-3bca-4ad8-b2fb-192d46f102da","74cd4b70-1b95-46ad-b7b2-a241781326d7","07bb1ba9-5ddd-46e1-83b7-9bff8f7f005f","ff4766d8-f50c-4051-98e5-4b4c8349b6d9",10.817,50460.329,999.162,71003.475,9.437,122483.22,2.577,22,30],
+    ["load-1-A.json","retry",9,"7f7f9c96-51e0-4593-a2ad-ab0dd63712bb","08d37137-691b-4aab-9311-ee25ec5dacaa","082fb3b0-5b08-47cb-ace4-f36f4740d6f0","e8670983-2a33-424c-a401-ad55e19eb814","2af47b56-47b3-4fec-b888-d471c3717945","3b1faa87-c20a-4f4b-b3c4-07cc49848fe8","3b1faa87-c20a-4f4b-b3c4-07cc49848fe8",null,15.135,52332.493,null,null,3.253,52350.881,1.361,23,null],
+    ["load-1-A.json","approve",10,"01dc6c96-d88c-402a-83ce-b4baf8a2a5e1","0c502e3e-3820-49b8-89cf-e7679ff5fd01","99edead4-c7c8-4055-bbc7-e255457dc29e","938b4c09-4a9a-4205-ae51-af1d3b5fa93a","06ab28ff-e9a0-42a4-b29d-6af59a9b6047","2c82389d-2bfc-4894-bcf9-5b65636d455c","762bdd74-6e55-43e6-a630-01d680e32bde","e266f9fb-6b7f-47b6-8f48-58ccedfe8877",15.553,55212.061,996.974,68008.497,9.29,124242.375,2.576,24,29],
+    ["load-1-A.json","retry",10,"2bea1c2a-0154-4297-938d-7afb8f22269a","cbbde366-b2cf-412d-b275-0708b7106766","93e7b593-f4cb-4c5b-973a-e4c5422f7f6c","94e3e220-a2be-447a-a529-b9a0e74aad6d","71b3b709-ab3c-482a-ab89-2f202b3ef9ab","666553c0-5e54-4d9e-9efd-cf80b83cacda","666553c0-5e54-4d9e-9efd-cf80b83cacda",null,13.676,57094.92,null,null,5.764,57114.36,2.141,25,null],
+    ["load-1-A.json","approve",11,"7ccddb65-e95d-44a5-a7f9-0ea657c738e0","2b4bb817-1e48-42ba-a1ae-0d65556e04e8","073064a8-ba78-4efa-99b7-da7b8d34e8d3","10717f38-f40d-468f-8427-66b7310be9f9","3ee6805a-9c40-4f7f-88a7-c0bec27273de","8c52df28-ece0-4268-ad51-54a1b275893e","9736c21c-7272-4399-9937-b825847dfedb","3999c5ba-9db3-45c9-90d9-d655b9d10df9",10.462,59978.024,994.39,65002.708,4.156,125989.74,2.37,25,28],
+    ["load-1-A.json","retry",11,"edd571cb-8342-4cff-ab06-3b643cd77ea6","cbf7e01b-2c36-4840-aa3a-ae5434b37109","b88db068-bbe3-4a2b-bed1-3ff2fde52991","1a807e26-fea6-41c6-9487-23b077a1392a","fb0f00be-2e27-4a47-86be-32a3b389f877","6c5249d1-bf1d-4b3d-b1c5-bd20e6397dac","6c5249d1-bf1d-4b3d-b1c5-bd20e6397dac",null,15.764,61850.186,null,null,3.614,61869.564,1.681,26,null],
+    ["load-1-A.json","approve",12,"27057202-50e3-4629-95a4-6b29284672e0","e1efb6a5-c659-4c2d-b3ab-4852816d1dc3","6c6bfbad-3dd4-4a03-80e2-bf0557e50a16","cd9f96ee-c5fb-46f9-8383-443ec2182464","9b60b4d4-23de-4a9f-a0e6-34f3dfc86e93","aaa7d34b-e2c1-43f1-9cbc-f7ff8863e38c","e562ba1f-eb69-42b3-bd93-9afc8c81d86d","45a4a054-19fb-43be-9a9f-24099cb56b9d",16.258,64734.63,998.003,62002.621,5.031,127756.543,1.638,27,27],
+    ["load-1-A.json","retry",12,"524d2da6-4201-4e0f-9c04-5b4652d530ae","bd9b1268-9aad-46a9-9bf8-2f4d3324a084","6849f5ce-9cde-4d84-92ae-829fd8f146ce","bb92acfc-4277-4f0a-a731-132a1ff2fbfe","c08df638-215d-4960-8932-4bbd4ad7793c","56c3a05f-55ab-4a17-9da9-8abd3ddf0bf6","56c3a05f-55ab-4a17-9da9-8abd3ddf0bf6",null,15.541,66611.948,null,null,2.696,66630.185,1.163,28,null],
+    ["load-1-A.json","approve",13,"e9dd4aa9-1709-43f0-ae44-e3537ae84459","d5a63210-db20-4e33-8c05-ea85775bcda5","4484e55e-c0d2-44c8-849f-b93082ff0b59","68a2244a-8228-4003-a6d0-5a3f7d299676","40211f08-1d12-4281-836f-6962b6872cf4","7eea305e-b975-49d7-a2d9-0534a03a34cf","de000e42-5577-48f4-bd2f-3793ca321384","396818d0-0a5b-413c-b9e8-cbc0d140f6ef",17.599,69486.536,999.464,59002.728,5.266,129511.593,1.974,29,26],
+    ["load-1-A.json","retry",13,"195eaff1-4e66-466b-ad7d-95268498f4fb","2d6bebb3-139f-4ca2-a54a-e9c5298bd1ec","0cffe04a-e78e-4620-b222-9881666d28bd","669e1e9c-c434-4d5d-bc3e-73c0d3a9dc74","21b660cd-77dd-45b5-9c2d-63fd2cbfcd9f","fb067404-16cc-44ab-a714-361a0f0439ef","fb067404-16cc-44ab-a714-361a0f0439ef",null,16.13,71373.799,null,null,4.612,71394.541,1.807,30,null],
+    ["load-1-A.json","approve",14,"23b1b349-eea0-4a5e-a8a9-bdb0ac8ffa49","d38d6127-00b4-42a5-8b8e-367a87f8bbd2","35113c4e-7c36-49ee-b154-5b23129fc4e9","d9638f4d-ba02-473d-b12b-c1df2195eb22","c2e15b3f-56b3-4915-b25b-93c1cc31c5de","d22000bf-08a7-4564-9973-e901b6e3a689","f96f5577-92ee-4ad8-a3f4-4088be9231d1","4b22ecb3-c80f-40a3-8ce7-5f171b8435fc",15.392,74251.723,998.98,56004.822,9.608,131280.525,2.574,31,25],
+    ["load-1-A.json","retry",14,"b4f85770-d6fb-4dda-9977-54590fd2a780","2ac9df9f-7f90-4c35-a3f0-42521792ffc8","77834755-1609-4cea-9739-83047825167d","943cace1-54b2-4b1b-9d90-cecafb47e7b1","d4a2c162-92f4-46db-9b7f-e9c1455ee565","abedb82f-6b3d-47d4-8d7b-63f273d05c04","abedb82f-6b3d-47d4-8d7b-63f273d05c04",null,16.824,76130.176,null,null,3.265,76150.265,1.383,32,null],
+    ["load-1-A.json","approve",15,"3dfc57c3-aa57-4990-9abc-5b781a8bc0ec","b49e80a5-d958-4ac3-9fed-c5e42d801416","cc5cdd91-715a-4ab9-abc2-c5d28fa6541d","894ec8c5-cfc3-46a1-b7ee-4b2baa123e54","d34a37e0-8d69-45e8-81fc-0124bb6e19f3","f2894628-3acb-45b5-9d79-44adaac0ff09","4887797a-9964-4cc7-9baf-0b0a05ec9650","fae1847b-3cfc-4308-8efa-d2f94878fba7",8.044,79020.829,995.939,53006.217,8.613,133039.642,2.563,33,24],
+    ["load-1-A.json","retry",15,"fcc2c96f-15eb-46c5-b008-e491b5976d05","e0038f54-8322-45d7-8c8b-16db1f87b5cb","08211f4d-c7f7-4db4-a75d-5ce55b1646b3","a499e393-3f1a-494d-a1a4-1fb5d0b61a8c","e78d2d5f-7a25-496b-9639-ef039aae9bb5","736fff20-f8f2-4498-9a85-f77c2597862a","736fff20-f8f2-4498-9a85-f77c2597862a",null,10.971,80902.382,null,null,6.169,80919.522,2.379,34,null],
+    ["load-1-A.json","approve",16,"30a6a994-6055-4a1d-9e9d-15da3063127f","fba08ae0-16b9-4af1-9782-84a3c6fdb6a5","8afdc037-c3d4-460c-9cca-91c5a08b7e2f","68b13ef6-d5ad-497b-86a6-b5b6de94b9bf","960af1b5-bbad-4099-beb4-98d7541bce60","2f13b54d-8b96-4b29-b470-83082a24ffe2","5d10cdef-d28a-425d-8d28-5f62ba9dd92f","d46e0bdb-1e30-4e0c-b37c-ce5708b67794",6.859,83779.208,999.613,49999.34,4.149,134789.169,1.324,35,23],
+    ["load-1-A.json","retry",16,"189c126e-d4ff-493d-b8c6-e958664b37be","0b9fb562-0a5b-4d79-afba-1ae15e602d19","398f8d20-51b8-46d0-9ee8-be009c840189","4ea49a29-f1d1-493d-89dc-86584ed6cb5c","72341bb3-ebb8-4678-86a0-77791d153dc2","2c6bbf81-d9db-4e1a-b705-9acd615bdb75","2c6bbf81-d9db-4e1a-b705-9acd615bdb75",null,10.68,85658.508,null,null,3.607,85672.795,1.478,36,null],
+    ["load-1-A.json","approve",17,"f6f3e680-25ee-4e89-8324-4ab1cee1413f","2b25801a-f9cd-4379-87a8-8357b98b658d","dd0b7bd6-bfa1-4f6a-9ab0-7e6106cf02ea","34c0f67e-bdce-40b5-8f6e-7416887e0618","95937b52-adcf-4e86-aa28-1ad0df6fbf44","8f8ce3f2-a395-4cd6-9dd2-4c3a78b19914","218e0378-319a-408b-b170-093557b52ecf","ca3019b9-0d9b-4b60-a1a3-e34b6390ac5a",6.665,88544.21,997.109,47001.566,8.14,136557.69,2.651,37,22],
+    ["load-1-A.json","retry",17,"9bf9215e-6ed2-416b-9c40-0434f01eb22c","00affc9a-35ce-4ef6-9d03-6570adc423b1","1c8e0d4e-e293-4e62-bb4f-daf59cf6d00c","699cee01-3d9f-4d10-8694-9c4b123e9708","6acd19a5-39ea-49ab-8d88-ba7cd3c59807","5db9e737-2232-4088-8f26-2bfb19251a4a","5db9e737-2232-4088-8f26-2bfb19251a4a",null,8.256,90422.477,null,null,3.671,90434.404,1.475,38,null],
+    ["load-1-A.json","approve",18,"55163703-11d9-4b37-a2f1-8e5e59cfc8fe","53d5a478-26c8-4d0c-8c89-aa906ae78c86","1f0092ab-391d-47f1-aa26-7f7e56c28417","d868aec0-efb2-4e47-9675-9da85988ae17","ec33a812-c8d9-4adc-acdc-8498ef95598e","a4858e80-c8b1-4fba-a578-a12c59df58af","35344d32-83a0-4c8e-afae-13fd058c2329","b4d38f95-6d0a-431e-bf1b-a00ba9ed8ad4",11.819,93293.783,999.225,44007.069,8.471,138320.367,2.482,39,21],
+    ["load-1-A.json","retry",18,"7e245029-1546-4613-a3b5-ffca67242a90","135a789e-a367-475b-a992-6cdcd7db6394","34dda357-eb02-43db-afea-da06a7dd577e","30a505a9-dbd3-4539-afa9-9eb209f5d179","f3d115c3-7adf-4f84-8d67-3c44680fba11","facf184e-ee9f-4b9b-80c7-c45896ec304c","facf184e-ee9f-4b9b-80c7-c45896ec304c",null,10.645,95182.976,null,null,6.252,95199.873,2.463,40,null],
+    ["load-1-A.json","approve",19,"37874bc2-b52d-4349-9cd4-1834f249e395","a6167426-bfc6-49e0-ab6f-34866ec207fd","5a83b3a8-7e8c-44c4-a345-a9b9d39590e6","22adbbb2-eed3-4942-9b93-af64b755442e","d45047f2-a632-4ee0-a60e-50234d6d2299","62bcb7ec-8d19-43d3-a755-1263aa0b99f7","f6dd4b6b-6224-4091-83b5-d8444e9ca9dc","0cd5cb5f-8679-43fe-8c0f-f7a5acf21ae2",8.4,98060.138,998.564,41005.347,8.941,140081.39,2.465,41,20],
+    ["load-1-A.json","retry",19,"53620324-41b1-48ed-9027-6623b62d84b9","ddb51b51-55b8-40fd-adbe-787975b6893a","9cd87baf-434f-4ccf-bad0-391b12c9fd19","a84a823a-843c-4be5-abda-6667b6db16f4","29fd3ce9-b889-4c0f-8f7c-baad6d300be7","02d7be9c-8ffc-4192-956c-57ccfc837449","02d7be9c-8ffc-4192-956c-57ccfc837449",null,10.743,99933.134,null,null,2.699,99946.576,1.151,42,null],
+    ["load-1-F.json","approve",0,"a85efdbb-9f5e-4d30-8188-65cf9a04207f","ab4c3f3b-1f7b-453b-a3fc-cb066256d589","53d6b83f-1eaa-403b-bdc3-b64c8ed14908","988aef8e-59da-467c-b045-bfc4161baf18","ba8c8f28-42c0-4cb5-b621-b586025672bc","81a4d898-d83f-4b84-a7a3-704a187e56ae","0a83f7fd-ff5c-458b-9a8b-bf7983a482ce","f28450fa-8074-4976-8615-a98b965819d5",13.571,1047.999,996.083,49002.414,4.984,51065.051,1.621,0,21],
+    ["load-1-F.json","retry",0,"b2574141-e732-4ac3-ad50-aade41b5db14","64f34567-1c81-4adc-95c5-18a48a6fb49e","32e707e9-46e9-4a01-bee3-bc7b6c2f3955","ef43ef92-b25e-4568-8d99-10c6f2694313","edd633e3-3d8b-4012-ae87-c9fe585f9256","61a971d4-7fc7-461d-bc2e-696f59ffcbf1","61a971d4-7fc7-461d-bc2e-696f59ffcbf1",null,9.182,5937.777,null,null,3.485,5950.444,1.416,3,null],
+    ["load-1-F.json","approve",1,"f5ba1a4f-0691-446c-a1b2-073f11f32944","c15f479f-8be5-429b-9af3-016cf86cfdd8","32a49c1c-6041-4be4-b5b1-8154afe7e7d2","c186b158-9baa-4a80-b7c3-ce88294e4fe3","93ec1492-3283-4b74-a96a-d29a25736cd7","f03461ed-e2ec-4faf-9d18-efb7125047d3","b6a61bd8-a0bb-4b6d-8210-e0787d6a26da","b6d5d372-5cd3-4acd-a7ad-68ad9a71060a",12.879,8808.141,1000.183,99002.53,9.62,108833.353,2.554,4,41],
+    ["load-1-F.json","retry",1,"a4be4654-84be-4e5d-a725-e8c4e2b75550","e7f3d941-eab1-413e-9ab0-094e4e05d4bc","032c433b-1051-42c6-b859-8877ae5b51d2","ba0d92ac-e0d1-4b9c-9e71-bd0c21a1132b","e6efb64f-494d-44dc-a0af-14f95eb0beb2","f28faac0-a66d-408f-92cf-eac727dca350","f28faac0-a66d-408f-92cf-eac727dca350",null,18.779,10697.54,null,null,6.251,10722.57,2.351,5,null],
+    ["load-1-F.json","approve",2,"f5cf41f5-430c-4a29-8562-6927822e3c04","506c4177-dd5d-41aa-ac17-9e8ba8ccee21","fcf1c784-4e6d-451f-933c-21af710cfdc8","fd9084c2-1f5b-4afc-bb85-9487a79c92d5","6013aea2-8939-4551-81f5-79dcb4dcb957","0127f102-7676-4c69-a917-a9314cba4879","7b0acc1f-7f76-4ade-ba32-28d855d2a86e","221cad4a-fe99-4ab3-987d-72fbf15f39ca",16.542,13577.085,997.433,96003.048,9.637,110603.745,2.699,6,40],
+    ["load-1-F.json","retry",2,"14b86fb5-f084-43bf-8fe9-baccb435070d","b76db245-6576-4921-b701-0e4090169495","290321e9-d86b-44c3-b4ff-116a81d8f417","23a02bef-bcbb-483d-a2a8-7f79c48ea691","a1e5b47f-e787-4755-8cbf-af68f8f56a49","eaf5db16-ff86-40d9-83af-1d0a1f90156f","eaf5db16-ff86-40d9-83af-1d0a1f90156f",null,12.163,17452.754,null,null,6.211,17471.128,2.238,9,null],
+    ["load-1-F.json","approve",3,"d1dee8ad-5b4a-4f08-a666-95f08a171003","a1ba4db7-4f7f-41ea-a609-d32d575e557c","6c42b474-2506-45c3-b38b-45e12efd9274","83ac9472-1ab5-4e80-984f-15e2637f2041","e8ea2d8a-f2ff-4135-b816-5f5fcad51428","8693b87d-46b8-474e-ad5e-48f0408389d8","77c4849e-0d13-46bf-8270-3d272148ecc5","fd92b53f-a81b-407f-9194-2b7267e6597c",13.032,20335.902,996.142,91000.937,5.832,112351.845,1.926,10,37],
+    ["load-1-F.json","retry",3,"80bd4032-25bf-4079-b88b-8e869992ef92","ae7a24e2-3dd4-4007-91c5-b7b77b1a2ca8","b51ece44-30ce-40a8-84b2-acbaed7b1655","17fc0b2c-38a5-4198-9815-3b4087335872","b3bdcf8b-7825-4250-9638-dfe398036026","be34ddb8-c449-4662-8794-87540556de4d","be34ddb8-c449-4662-8794-87540556de4d",null,18.087,22210.425,null,null,5.862,22234.374,2.339,11,null],
+    ["load-1-F.json","approve",4,"77616ea2-eec2-409c-af6a-a3df9366af11","db99bdf2-da47-4896-8e50-dee01d2cbea8","4040aab6-a571-459c-bcab-66a3a2c52137","6a513032-0fe8-4d17-a1b7-c32a9dc2d222","fd34b63e-8ca5-417c-824a-f2ff2a44fa6d","e3a8b237-bbaf-438b-adcd-37564ddf0ec5","c9e82fe0-347d-43bd-ad65-1a66726d1625","0ab5097f-0071-4d2b-a4a0-a6c794de5bc3",14.915,25095.227,996.991,88000.519,5.371,114113.023,1.746,12,36],
+    ["load-1-F.json","retry",4,"42b7c9f4-d148-435b-a783-c9cae2c0dde8","43171aaf-99b1-499b-a7c1-9f1d16f14734","39ff2a32-abda-458f-9002-0a89da4b377c","72106fdc-88cf-43e6-9412-463f9abc5537","1098847d-fade-4ec5-b31d-4441557418df","01e75a28-0350-4cc4-9d2f-b1dce283fc04","01e75a28-0350-4cc4-9d2f-b1dce283fc04",null,12.992,26980.02,null,null,6.34,26999.352,2.405,12,null],
+    ["load-1-F.json","approve",5,"8ada1b88-a3f6-475d-a692-af1ec7440034","d3e8cf61-5558-43d8-899e-1cc8c4d5f3c4","c2181f82-4c43-496c-9386-90ee3acd6bdb","b9a87129-ba9c-4f6d-ad5a-966e96118bdf","fcdb24c7-e74f-4586-bd69-65300762e2c1","b0615955-f5c3-4098-ac3d-b03f5ef3504c","309d133c-6c59-4dfe-9435-2eb005e2ee04","de6ab717-7c9a-4093-b264-c16e8b62d2d1",18.279,29848.906,997.366,85007.299,10.419,115882.269,2.435,13,35],
+    ["load-1-F.json","retry",5,"d9378fc9-324f-41bd-90ea-67a8505b413a","9fc192ee-7b63-4f09-b674-53a5d4487b28","21ad3838-200a-428f-b030-30ca639c6d73","d899168d-8d27-4f14-a35a-5eee3218d5f2","7aa60ade-b213-4b2e-98a0-4028a79deea5","869950b3-ac27-4f49-8700-e3064b553c09","869950b3-ac27-4f49-8700-e3064b553c09",null,7.97,31737.017,null,null,6.673,31751.66,2.31,14,null],
+    ["load-1-F.json","approve",6,"0f215a46-a50c-4f0a-a4a9-6cf3678def73","558ca645-dcf3-41b3-a02f-4454be4a6ae8","54f02c37-f8d9-4203-9dcd-8d7a67cecc63","a310a3a2-8830-4088-a68f-9a68da38d506","868ad8b5-8be6-4786-a6e0-76e66a3e882b","9dcd4d15-ac13-4722-a118-9e2833a534d6","03232a3c-d30f-47da-8111-753b47b39a4f","735ce02a-9f06-4f77-a244-306449ad26f4",13.081,34609.567,1001.835,82002.73,7.696,117634.909,2.095,15,34],
+    ["load-1-F.json","retry",6,"8c38fb5f-cf83-4a9c-9a6b-de381c3c0bf5","6683a90c-191e-4fba-91b8-b451099860a4","f6ab8a51-ba78-4213-9747-f1a1cf91943f","4c89b9a5-235f-40de-bf2f-f0b410dca0a7","80a30894-a301-4ce8-8a2f-2ddce35311c8","77f58892-7408-4ee5-8d34-39c48601e31d","77f58892-7408-4ee5-8d34-39c48601e31d",null,16.5,36490.48,null,null,6.381,36513.361,2.243,16,null],
+    ["load-1-F.json","approve",7,"2f877ebc-d11c-42eb-aef4-6f0fa45284b4","f13b59ae-e265-4e44-bf58-153a85ff438f","3fa47b08-a6f5-41a7-afa8-ded9292059f6","391f1c16-7ba4-4a1c-b03a-75ca014593c7","854ce73d-1fe5-4c48-9c7a-429c2eb500ec","61721e44-639c-4f12-9956-0b3b3ca8da8e","5f3a8db9-4378-4292-aca0-ad189494aa4a","791aad59-7598-4d42-89f4-d3cb823c7bec",15.367,39377.794,994.992,79007.934,9.35,119405.437,2.296,17,33],
+    ["load-1-F.json","retry",7,"7c3bbc4c-051f-4cf9-b7dc-7f5a1e58672a","609050ee-41e5-4032-8a67-110bca244a06","b713db20-90e5-475a-993e-f6788a0a225f","8ab70340-53dd-4a9b-bce8-95b393a5c5ca","650cfd76-233f-4816-a5e4-e6aae18f7bf0","26805e56-e8a3-4804-9edb-96d46f79566f","26805e56-e8a3-4804-9edb-96d46f79566f",null,13.418,41253.901,null,null,5.734,41273.053,2.239,18,null],
+    ["load-1-F.json","approve",8,"931ef145-4235-4784-a40f-96485a88c024","4f5f9ae3-c90d-4ec8-a30a-37ecc9caeae7","78952a1b-ca5d-4c9a-8143-e66c2611081a","c204053a-c6e5-41f1-8db4-a656f68c6d8e","43ab6cab-5f88-4eb4-9af1-1b98c2148981","a49fa3b6-d359-494b-a342-4f993457d4fa","a825da2f-7924-4349-8006-672734a87813","e9b0eac3-1eb3-4402-814d-abe7539cdf03",14.473,44134.372,993.435,76005.902,10.066,121158.248,2.516,19,32],
+    ["load-1-F.json","retry",8,"fa638a90-731a-4f55-b2b3-1b5b504de78d","7debc836-11e3-418f-8ad0-ed3a19e477d4","bc36c6f4-31f5-43ba-a4c8-9dc0dfb49063","bab77fe4-e65c-49ea-ba4c-2f90b2a3b4ba","5165abb9-aab1-4a15-87a0-fa39fd0c3e64","bbe04eb6-c06c-48be-a471-bd63df50ba62","bbe04eb6-c06c-48be-a471-bd63df50ba62",null,14.493,46005.395,null,null,4.857,46024.745,1.883,20,null],
+    ["load-1-F.json","approve",9,"76b309f7-caef-4bc7-8477-df72878b25d0","17a3a6b7-d720-4231-81a3-1c4c0d3ea29e","091ecc08-2c3d-4643-b985-8b9cd04f60eb","cba02ed7-52d5-41a1-8852-8fe265496fab","890da8e4-e064-4de2-bc44-20d2faee4bde","7ff07305-5a3c-4060-891f-b5fbae83a7ac","a507e2b7-406c-4b74-81f1-a31f4516a6d9","f0f1aa6f-9fa3-46e9-9cd1-50bec4d1996a",14.201,50885.619,999.588,71007.105,10.106,122916.619,2.49,22,30],
+    ["load-1-F.json","retry",9,"71b34ab2-cd58-4b31-857e-2396a27bf524","4e80ae42-8f47-4229-a414-c5515fee7c97","88f31870-bbd6-482a-a6a8-a0996c0555a9","d67e9864-ec86-41d7-8add-4eb1813138f1","9403229d-6ee0-4b9b-a9e3-09b813d5c1da","2de344dc-156d-4ee6-8127-0857c75a5987","2de344dc-156d-4ee6-8127-0857c75a5987",null,16.347,52772.175,null,null,2.616,52791.138,1.293,23,null],
+    ["load-1-F.json","approve",10,"cb8ba122-3c07-432d-89dc-493c21f55c54","33c6f847-0a8c-4543-82ae-fb2a2e6c9a81","11f28579-3768-4a8d-9514-3eed94105881","5c97a30b-069f-48de-855e-4dd89c8f7430","f8143879-42f6-45a4-a60e-7ab090631f8d","4a251a99-c359-4b44-9171-b9ed56fa9763","03d9c515-4db5-4ae8-a0c8-65674d9832d3","b44877df-f72e-4f0a-9175-a7d2be9fb490",15.952,55644.427,1000.694,68003.141,9.954,124674.168,2.424,24,29],
+    ["load-1-F.json","retry",10,"aab8b708-14cb-42e8-b746-06326473f199","24383842-3938-40a2-98c2-f00c874ba610","88c4c976-031f-4ae9-8d29-7f9e77b2b07e","bb26d82f-de19-4f98-931d-5e1391e2cae7","aa84d617-ce36-44f4-8eb9-b69803de3e5d","db5e2f10-4cd5-4d3a-803b-daf76e4f7a55","db5e2f10-4cd5-4d3a-803b-daf76e4f7a55",null,13.964,57529.704,null,null,4.43,57548.098,1.851,25,null],
+    ["load-1-F.json","approve",11,"078b8889-2d8c-427f-a226-223b5cfbf8e5","ce923618-5a99-4932-bd34-fba64ea58e72","27d98bb5-b5e8-4dc6-aea4-1ca9a699db17","36bfb511-19d5-47f0-83ec-f2bccdd4c2e8","59d45180-68d7-4f92-9743-a82d7907c468","e8e1f62b-6732-48f6-8124-db7b24ffe2c3","dbccc235-4ebe-4275-8112-1024b946d946","6ccf123f-424b-4385-80b5-49752fc8e78f",15.327,60418.158,994.816,65005.187,9.855,126443.343,2.485,26,28],
+    ["load-1-F.json","retry",11,"9eb650a5-2216-4247-850f-4f17ab5ced1c","39db128c-efc5-42da-bc7c-df3d3c938ccc","90279bf5-79a3-4f9c-b039-16f2b327d6ac","c3cc3441-1395-4d56-a9a8-9c64a1fd7a5d","80b50017-efd3-4063-b211-b829a10ee29b","a12549e0-fd13-406c-81c3-722051958011","a12549e0-fd13-406c-81c3-722051958011",null,15.376,62299.479,null,null,6.046,62320.901,2.421,27,null],
+    ["load-1-F.json","approve",12,"1ebd3820-6d69-4a0f-8ca3-641bd27111be","858811b9-1d71-42a9-bbd1-46439e6ffecd","017081d2-40b9-4ff0-bee1-64359ab526e2","88b9930f-a150-40f5-8902-19ec097df018","daf121ff-7839-4957-a843-246bcb4fd15c","da253d67-73f8-4098-abf6-43d32c8004f4","44336a8c-5219-468e-b705-0c2c3f81033f","fea860d1-5985-46f4-aeeb-f09dd94a2f12",16.291,65168.812,996.071,62004.652,9.902,128195.728,2.465,28,27],
+    ["load-1-F.json","retry",12,"932932af-4d15-4ff5-a085-930d48dd562f","36e802b7-15e2-4386-9daa-79aa6b77ae9a","5cfd7638-ec03-411f-b6cd-0b06155b0954","8904390b-2c44-4c75-8b44-3cdf59c9bd33","ad58e481-fa49-4247-8fbd-213468a783cd","9d2f6218-58bf-44e6-9e07-22c7632878b3","9d2f6218-58bf-44e6-9e07-22c7632878b3",null,18.007,67046.847,null,null,3.874,67068.728,2.384,29,null],
+    ["load-1-F.json","approve",13,"c11c2a97-34e6-43fc-b764-e569c3e86940","e1415d16-55c3-45d6-87b9-41c028d09e0a","aaa0ad38-ef07-47ac-9833-3c5250bf3224","bf9a5494-170f-4ab8-a81b-164ddf76be3d","70984f37-dc6a-4302-9ba8-32dd20e5f433","fc297052-e274-464c-9f37-b9bbce953e00","e2a15158-d886-41fb-beed-dc397cc81918","0786d92f-f07e-48aa-a3d6-5f53490a388b",9.712,69935.44,999.334,59001.179,7.05,129952.715,1.418,29,26],
+    ["load-1-F.json","retry",13,"dd39e401-a025-43cd-ab54-7892ce1ca2e9","7f94545a-34f2-4dec-b39a-bcd8e03b5f2f","6221a9f3-f6c9-42d6-900a-1c99d45ca1bb","acbae4e5-b3d7-4aa7-b37b-9aef90bda7ba","b1b3f288-d861-4504-94a1-9676ab574de2","6e06006d-4b2d-4c2f-b900-342714f4a9e9","6e06006d-4b2d-4c2f-b900-342714f4a9e9",null,15.257,71809.244,null,null,6.298,71830.799,2.408,30,null],
+    ["load-1-F.json","approve",14,"ec710bf1-b78a-4841-8559-98fa74cc50a1","b6d2bd10-c5a4-4acb-8106-d50bd0f54116","143d26d4-b305-4011-9bb9-2c0ef914926f","c67b18c6-eb5c-4f25-b363-23d90961b4ff","5773a199-35e7-4645-8a13-cefab26ad7fa","7d3902cd-55fa-454c-925f-c6d39accfe10","1c8bc518-907c-4e1b-8587-03b1fec50f4c","a452815a-e740-402d-94fd-b1da03fbb6ed",16.655,74692.527,993.44,56005.657,5.692,131713.971,1.291,31,25],
+    ["load-1-F.json","retry",14,"463b2afe-1116-47cd-ae59-d227efdbff9c","c5dda3ef-fb76-4b1b-8a5a-5db10101b686","239c186e-6841-4dba-91f6-36405a576e78","6fe460ad-fbc0-411c-baff-1ae1020fe225","cffa3a37-c778-427f-bcb5-7240a567f9bf","9f23aa0c-0f10-41fe-8f63-68ee77228a1d","9f23aa0c-0f10-41fe-8f63-68ee77228a1d",null,16.813,76566.661,null,null,3.404,76586.878,1.313,32,null],
+    ["load-1-F.json","approve",15,"de3b20e7-2624-49d9-a833-21249f6c839b","f14526ef-a684-4acb-bbe3-8eb381dc5c6c","4ef61f09-fad1-4357-a749-f5898ab29aa1","98837141-ea58-496a-bfc8-042f03d7e058","561c6058-df92-464e-9fbe-7173b7506b14","c0c3de86-18cc-4941-aeed-be84ef94ef55","70e1504b-fe38-4a98-8a44-17108e5dcaf2","43253058-6503-4a29-9112-cc716d0b7b6a",12.489,79452.551,997.781,53003.381,9.442,133475.644,2.352,33,24],
+    ["load-1-F.json","retry",15,"46a7c044-477a-4720-9f8e-c73a1411f1b3","b186c599-ecb9-4201-b732-ebe0913912ed","be23cce0-1382-40ee-94c5-a2f94dd38c32","66e9bd86-64a3-47d3-b21b-d31ae25870a6","b8ab1a86-cc6f-478f-898b-6251326b47da","c0ac1dfe-004d-4c78-b66d-5ffb4c7d5a94","c0ac1dfe-004d-4c78-b66d-5ffb4c7d5a94",null,17.527,81329.889,null,null,3.935,81351.351,1.195,34,null],
+    ["load-1-F.json","approve",16,"e9153321-a6d5-448f-9a42-260d2255e83f","59fde73f-089c-46fb-90b6-b47bf07f0204","305c16c1-6f6e-49f8-893f-0d93c93a10bb","2330410e-9282-408e-8176-991757e0d76b","1b394a51-009d-4eb0-b2d7-64fb9e302685","7c17052b-c079-4a61-af58-35731064241f","1b285da4-27cc-46b5-8064-03ae394273d3","21c649d1-1735-43a7-8eb4-1dd5032bb642",15.994,84208.033,999.019,50003.823,10.428,135237.297,2.438,35,23],
+    ["load-1-F.json","retry",16,"9dd0890e-d0a9-4c4e-874a-37f9ad8ca57f","8e690873-d3c7-4836-8f37-410394008407","ae688d7e-3461-40ee-aefe-8b349bcec32d","d0dc4512-8dd1-4262-adb3-7cbafbdf54a6","de1c3528-17f7-4d1d-9719-37b8df68bb5b","9b145fc4-1a24-4a43-b306-5f60d2fd7f69","9b145fc4-1a24-4a43-b306-5f60d2fd7f69",null,12.335,86098.422,null,null,6.15,86116.907,2.522,36,null],
+    ["load-1-F.json","approve",17,"3854a81c-0773-49a2-865c-ba5bd1b31764","e35178c0-6958-4e29-bc5d-997ebc4eb472","c5004e45-70ff-4bbf-8cd1-9dd43a42f659","ee393f56-62e1-4f38-b9b4-a9515ef43902","9f719362-7a49-4255-9365-613ef3e57b60","21e0bd63-014f-4c52-b158-4ec4b3672c69","caa8828c-7b30-4ace-bbe6-b330570527ed","dec44e39-6ee6-4e0c-8fa8-50541faed78d",12.038,89973.421,995.457,46003.457,9.376,136993.749,2.419,38,21],
+    ["load-1-F.json","retry",17,"07675868-5498-4a9a-9078-27e0d8b83eed","43c6846d-76c0-439d-9d40-113d0ed7718f","7a7a2e03-86db-4634-b5ba-916f042d5cbf","6f9961c3-88de-446b-a3d2-6dadb5ad3dad","8a08fe2a-b123-47cd-87b6-ed8c4a71dfeb","361da727-45d5-41ad-84b7-90428baf463c","361da727-45d5-41ad-84b7-90428baf463c",null,15.914,91856.924,null,null,5.955,91878.793,2.475,39,null],
+    ["load-1-F.json","approve",18,"8c29af05-be90-4ca6-ae15-945aa361e5da","4f01cb41-1a51-4acf-b4f7-29a41e861fb5","075b72f8-3f97-4a99-a9b9-3cedaaf7fcac","82593328-b1b2-46f9-9b2f-70e892b65fa5","36107c8c-745b-4b2c-a903-21d4ef273176","d090c2ff-a33e-4251-a877-9fbf1af9d0da","d019c3e2-4ed3-48d3-b0a5-5b6f93ee1d5e","70c6596a-469d-4a3f-961d-264412e99619",15.611,94731.204,997.468,43000.93,7.323,138752.536,1.973,40,20],
+    ["load-1-F.json","retry",18,"1b523879-66eb-4dac-a9d5-bb078b6cce06","a25d9cf5-e901-42f1-8654-2125f21e0928","50ac2c60-ef1d-413e-bf5c-a7ca72cd336f","6db4a1d5-e351-4a3d-96a5-5e5aafbebb35","122b82a4-9c1f-4c67-9586-5504c5690fd7","bd95081b-24cf-43d0-a4e3-2eb41d32e7d9","bd95081b-24cf-43d0-a4e3-2eb41d32e7d9",null,11.525,96620.597,null,null,4.932,96637.054,1.845,41,null],
+    ["load-1-F.json","approve",19,"5d13abcf-72d5-46cc-bd28-911495c6f8c7","bad09308-3905-4788-9789-4a88103ee6f7","49f1398c-5f53-4d34-9578-c287c8ca1fe4","8bba9bcc-75ce-4a95-aa30-8bd682d68784","9218d852-82e4-4b5d-8ebe-e48c358a343c","4cd44ea4-a85f-4bc8-8a67-85794d284fda","395fe52d-94ff-47a7-8bab-a63a9c11715c","02f2d29a-a646-4db1-98fa-20058ce8b133",14.067,99492.263,998.016,40004.607,10.314,140519.267,2.623,42,19],
+    ["load-1-F.json","retry",19,"4a45d720-e453-4ace-a014-03cf6183f97b","5e578932-e9e3-4d65-9167-b15c261e6bfe","ed6272f5-61d9-43b4-bef6-1d8d500e3c38","21e55183-8ebe-43b4-8388-a9453d18f0aa","5252021c-c5a7-4668-9594-734918031bf9","373f469b-6940-4b3c-ba0f-0d1a2c765815","373f469b-6940-4b3c-ba0f-0d1a2c765815",null,15.717,101373.563,null,null,6.073,101395.353,2.128,43,null]
+  ]
+}

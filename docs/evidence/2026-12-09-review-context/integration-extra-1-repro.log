@@ -1,0 +1,15 @@
+
+running 1 test
+test implementation_review_needs_code_fixes_blocks_manual_release_even_when_self_assessment_has_no_code_tasks ... 
+thread 'implementation_review_needs_code_fixes_blocks_manual_release_even_when_self_assessment_has_no_code_tasks' (122381464) panicked at crates/engine/tests/integration.rs:15699:44:
+called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    implementation_review_needs_code_fixes_blocks_manual_release_even_when_self_assessment_has_no_code_tasks
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 217 filtered out; finished in 2.09s
+

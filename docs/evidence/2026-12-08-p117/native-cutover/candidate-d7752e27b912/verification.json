@@ -1,0 +1,575 @@
+{
+  "binary_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+  "baseline_git_head": "3993a954a89efd725868b79cc08999b01711721b",
+  "source_verification": {
+    "files": 504,
+    "frozen_manifest_sha256": "cdae3ddf033f806496208f5c0709e8abf201bb577c44db4413ee0acefff4248e",
+    "after_test_only_fix_sha256": "e151b20e4bf680ff38b71b98d9aab5d7054ef68ea57f41b92e79726829ea8001",
+    "test_only_delta": {
+      "control-plane/crates/engine/tests/agent_context_skills.rs": {
+        "measured": "aebf006a12883b0b7285158ac1836631011a9d17bf77785a352702dac84afd95",
+        "after": "5923b1f7a39d2578869cbf3ac9793e7a67d4babfa745a9cddc212ae38c0a3e5e",
+        "listed_in_daemon_depfile": false
+      },
+      "control-plane/crates/engine/src/orchestrator/tests/versioned_boundary_outputs.rs": {
+        "measured": "96bc73ba27a19867624f32e529656d93691ddd6038d3a84eec7a231911026f0e",
+        "after": "a54095c2f56eea56d4f96e4e772cffabdddf1591299285ee28f3cc8ed99010f0",
+        "listed_in_daemon_depfile": false
+      },
+      "control-plane/crates/engine/tests/release.rs": {
+        "measured": "c7c5f5c8e47f2cefb0e3861f38e72546996af25ca9e13dec237581af5e5ca5c2",
+        "after": "251065a611ca17b2d7db896d4e51f86d650c98b4b043e3e01e4f04a9ceafb66a",
+        "listed_in_daemon_depfile": false
+      }
+    },
+    "release_driver_hashes": {
+      "release_reconciliation.py": {
+        "registered": "e229ae4737ae6910f56cfafdf00919670e70261e3d008adfe85badc464ac84a8",
+        "used": "0ea1f9b966849d12b9fc39129b0d47f9735c656e71ac0fed6aea9fb6b9ccb315"
+      },
+      "release_suffix.py": {
+        "registered": "966567a663ec2802f33062569365ceaab68f048e4d16230c3e9e89eaa0933255",
+        "used": "28c200ed4928b3a43090cd26140808d45eeb90bd5ef62ee27eca199a48099dae"
+      }
+    }
+  },
+  "guardrails": {
+    "command": "./scripts/test-gate.sh guardrails",
+    "exit_code": 0,
+    "raw_log_sha256": "5d4714a2e55e2f27093c5c7dd98e92c600681fb3207663092cf133d09dda5859"
+  },
+  "rust_workspace": {
+    "command": "../scripts/cargo-managed test --workspace --no-fail-fast",
+    "exit_code": 101,
+    "log_sha256": "44097df6cf3059fcba8f84f80e2c0098868885794c86c85f76ec66ecfa3fed8b",
+    "totals": {
+      "passed": 3851,
+      "failed": 87,
+      "ignored": 5,
+      "without_individual_verdict": 4,
+      "binaries_and_doc_suites": 111
+    },
+    "failed_by_target": {
+      "-p acp --lib": 1,
+      "-p auth --lib": 1,
+      "-p db --lib": 4,
+      "-p engine --lib": 4,
+      "-p engine --test agent_context_skills": 1,
+      "-p engine --test integration": 48,
+      "-p engine --test proposal_041_parity": 3,
+      "-p graphql-server --lib": 11,
+      "-p mcp-server --lib": 13,
+      "-p workflow --test integration": 1
+    },
+    "aborted_targets": {
+      "-p engine --test release": {
+        "signal": "SIGABRT",
+        "reason": "test thread stack overflow",
+        "named_thread": "background_executor_routes_release_agents_natively",
+        "passed_before_abort": 9,
+        "no_individual_verdict": 4
+      }
+    },
+    "classification": {
+      "passed on targeted rerun": 14,
+      "same test and first error on baseline": 72,
+      "test inventory fixed and verified": 1
+    },
+    "failures": {
+      "adapters::codex::tests::session_environment_uses_shared_cargo_target_and_sccache_when_available": {
+        "target": "-p acp --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "assertion `left == right` failed"
+      },
+      "auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invoke": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion `left == right` failed"
+      },
+      "blocked_implementation_assessment_routes_back_to_refinement": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "executor::tests::proposal_053_settlement_boundary_records_idempotency_key": {
+        "target": "-p engine --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }"
+      },
+      "executor::tests::provider_quota_runtime_receipt_preserves_explicit_claude_reset_time": {
+        "target": "-p engine --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion `left == right` failed"
+      },
+      "executor::tests::targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger": {
+        "target": "-p engine --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: parse run idea_id"
+      },
+      "governed_catalog_snapshot_retrofit_updates_blocked_run_escalation_policy_only": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion `left == right` failed"
+      },
+      "implementation_agents_consume_control_plane_git_evidence_without_direct_git_tools": {
+        "target": "-p workflow --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "proposal_implementation_auditor prompt must prohibit direct Git access"
+      },
+      "implementation_review_needs_code_fixes_blocks_manual_release_even_when_self_assessment_has_no_code_tasks": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "invoke_agent_producer_manifest_is_closed_and_each_guard_is_mutation_sensitive": {
+        "target": "-p engine --test agent_context_skills",
+        "disposition": "test inventory fixed and verified",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: \"unclassified InvokeAgent producer in orchestrator/tests/versioned_boundary_outputs.rs at byte 1422\""
+      },
+      "invoke_agent_repairs_missing_required_output_in_same_live_session": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "mcp_resolution_persistence_tests": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "expected queued InvokeAgent work item to process"
+      },
+      "metrics::tests::proposal_058_required_metric_names_are_declared": {
+        "target": "-p db --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "assertion failed: get_counter(\"escalation_chains_started_total\") > chains_started_before"
+      },
+      "metrics::tests::proposal_081_required_metric_names_are_declared_and_recordable": {
+        "target": "-p db --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "assertion failed: get_counter(\"boundary_policy_decisions_total\") > 0"
+      },
+      "orchestrator::tests::persisted_dynamic_health_fallback_payload_uses_frozen_target_profile_authority": {
+        "target": "-p engine --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "attested health fallback must remain compatible with the frozen plan: frozen_snapshot_contract_incompatible: V1 retry payload field 'model' differs from frozen authority"
+      },
+      "p091_post_invoke_completion_failure_settle_exact_retry_target_end_to_end": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: refusing to complete running InvokeAgent work item invoke-full_stage_retry-false-<uuid>: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+      },
+      "p092_live_helper_honors_configured_batch_limit": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: refusing to complete running InvokeAgent work item auto-contract-output-retry:<uuid>:old-agent: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+      },
+      "p092_live_helper_promotes_existing_diagnostic_row_idempotently": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: refusing to complete running InvokeAgent work item auto-contract-output-retry:<uuid>:old-agent: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+      },
+      "p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeue": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion `left == right` failed"
+      },
+      "p092_startup_enforce_completes_stranded_retry_and_enqueues_targeted_advance": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion `left == right` failed"
+      },
+      "proposal_041_handoff_artifact_contract_is_ready": {
+        "target": "-p engine --test proposal_041_parity",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "Error: canonical StartRun command path"
+      },
+      "proposal_041_offline_replay_emits_behavioral_diff_reports": {
+        "target": "-p engine --test proposal_041_parity",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "P041 replay must sweep every fixture before failing:"
+      },
+      "proposal_041_shadow_side_effect_policy_is_fail_closed": {
+        "target": "-p engine --test proposal_041_parity",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "Error: canonical StartRun command path"
+      },
+      "proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_policy": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "proposal_057_invoke_agent_imports_declared_contract_output_into_active_index": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "proposal_087_projection_cache_rebuilds_after_restart": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion `left == right` failed"
+      },
+      "repos::work_items::tests::p091_claim_next_quarantines_malformed_typed_advance_and_claims_next": {
+        "target": "-p db --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Option::unwrap()` on a `None` value"
+      },
+      "repos::work_items::tests::p091_claim_next_quarantines_source_work_item_only_retry_advance": {
+        "target": "-p db --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Option::unwrap()` on a `None` value"
+      },
+      "schema::tests::p080_graphql_read_only_operator_surface_policy_query_denied": {
+        "target": "-p graphql-server --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: <tmp>\")",
+        "baseline_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0777: /private/tmp\")"
+      },
+      "schema::tests::proposal_085_approval_conflict_result_code_uses_real_failed_journal_id": {
+        "target": "-p graphql-server --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: <tmp>\")",
+        "baseline_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0777: /private/tmp\")"
+      },
+      "schema::tests::proposal_085_graphql_backend_projection_and_authorization_contract": {
+        "target": "-p graphql-server --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: <tmp>\")",
+        "baseline_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0777: /private/tmp\")"
+      },
+      "schema::tests::proposal_085_reject_conflict_result_code_uses_real_failed_journal_id": {
+        "target": "-p graphql-server --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: <tmp>\")",
+        "baseline_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0777: /private/tmp\")"
+      },
+      "schema::tests::test_graphql_approve_approval_rejects_missing_or_resolved_approval": {
+        "target": "-p graphql-server --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: <tmp>\")",
+        "baseline_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0777: /private/tmp\")"
+      },
+      "schema::tests::test_graphql_approve_approval_uses_p072_ui_operator_policy": {
+        "target": "-p graphql-server --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: <tmp>\")",
+        "baseline_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0777: /private/tmp\")"
+      },
+      "schema::tests::test_graphql_legacy_default_operator_denied_non_approval_mutations": {
+        "target": "-p graphql-server --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: <tmp>\")",
+        "baseline_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0777: /private/tmp\")"
+      },
+      "schema::tests::test_graphql_missing_graphql_surface_policy_principals_denied_non_approval_mutations": {
+        "target": "-p graphql-server --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: <tmp>\")",
+        "baseline_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0777: /private/tmp\")"
+      },
+      "schema::tests::test_graphql_reject_approval_uses_p072_ui_operator_policy": {
+        "target": "-p graphql-server --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: <tmp>\")",
+        "baseline_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0777: /private/tmp\")"
+      },
+      "schema::tests::test_graphql_ui_principals_denied_non_approval_mutations": {
+        "target": "-p graphql-server --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: <tmp>\")",
+        "baseline_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0777: /private/tmp\")"
+      },
+      "schema::tests::test_p072_ui_principals_allow_queries": {
+        "target": "-p graphql-server --lib",
+        "disposition": "passed on targeted rerun",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: <tmp>\")",
+        "baseline_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0777: /private/tmp\")"
+      },
+      "startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_authority": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion `left == right` failed"
+      },
+      "steward_executor_tests_work_item_runs_active_catalog_agents_through_acp": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "steward_trigger_tests_completed_run_consumes_config_change_pending_first": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "completed run should enqueue steward analysis"
+      },
+      "steward_trigger_tests_manual_command_enqueues_shared_work_item": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "manual trigger should enqueue a work item"
+      },
+      "steward_trigger_tests_post_run_hook_honors_interval": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "second completed run should enqueue steward analysis"
+      },
+      "targeted_blocked_review_synthesis_reuses_retry_stage": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "test_advance_run_rebuilds_projection_after_blocking_run": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "test_cancel_run_finalize_closes_live_session_via_runtime_manager": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "lineage should exist after priming session"
+      },
+      "test_invoke_agent_end_to_end_with_fixture_binary": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "process_next_item must return true when a work item is available"
+      },
+      "test_invoke_agent_imports_implementation_self_assessment_summary": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "test_invoke_agent_missing_live_handle_falls_back_to_fresh_generation": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "test_invoke_agent_persists_budget_snapshot_and_next_policy_uses_it": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "lineage should exist after first turn"
+      },
+      "test_invoke_agent_persists_declared_machine_artifact_under_normalized_name": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "test_invoke_agent_persists_runtime_cost_and_next_policy_invalidates_on_cost_budget": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifact": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "test_invoke_agent_rehydrates_from_checkpointed_generation_and_persists_checkpoint_artifact": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "test_invoke_agent_reuses_live_session_generation_end_to_end": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "test_invoke_agent_startup_error_marks_agent_execution_failed": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "missing provider should fail ACP startup: false"
+      },
+      "test_junie_post_preflight_capacity_requeues_without_failing_stage": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion failed: executor.process_next_item().await.unwrap()"
+      },
+      "test_n_phase_does_not_advance_after_failed_agent_execution": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "phase 1 must not be enqueued after phase 0 agent execution failed"
+      },
+      "test_n_phase_sequence_ordering": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "phase 1 task (build_and_distribute) must NOT be enqueued before phase 0 completes"
+      },
+      "test_retry_stage_on_blocked_implementation_review_targets_single_failed_agent_by_default": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion `left == right` failed"
+      },
+      "test_retry_stage_on_blocked_review_stage_retries_only_failed_reviewer": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion `left == right` failed"
+      },
+      "test_state_11_to_state_12_happy_path": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "assertion `left == right` failed: state_11 must be Completed after both phases complete"
+      },
+      "test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_backend": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "test_targeted_retry_falls_back_from_claude_quota_proposal_reviewer_backend": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "test_targeted_retry_falls_back_from_claude_security_checker_backend": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "test_targeted_retry_falls_back_from_codex_timeout_proposal_reviewer_backend": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "test_targeted_retry_falls_back_from_codex_timeout_proposal_writer_backend": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "test_targeted_retry_falls_back_from_gemini_docs_guardian_backend": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "test_targeted_retry_falls_back_from_gemini_proposal_reviewer_backend": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "test_targeted_retry_uses_current_catalog_binding_when_agent_profile_changed": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet"
+      },
+      "tests::p083_bootstrap_uses_approval_only_and_full_set_still_loads": {
+        "target": "-p auth --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: TableLoadFailed(\"unknown mutation 'providerSessionShutdown' in surface_policies for principal 'default-operator'\")"
+      },
+      "tools::reports::tests::failed_stage_evidence_outside_artifact_root_is_rejected": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "reports array"
+      },
+      "tools::reports::tests::proposal_017_reports_get_exposes_refine_instruction_action_hint": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "reports array"
+      },
+      "tools::reports::tests::proposal_017_reports_get_includes_current_workflow_conflict": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "reports array"
+      },
+      "tools::reports::tests::proposal_017_reports_get_includes_sanitized_lead_mediation_readback": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "reports array"
+      },
+      "tools::reports::tests::proposal_017_workflow_conflict_lead_mediation_execution_attempts": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "reports array"
+      },
+      "tools::reports::tests::proposal_041_reports_get_readback_parity_surface": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "reports array"
+      },
+      "tools::reports::tests::reports_failed_stage_evidence_contract_tests": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "reports array"
+      },
+      "tools::reports::tests::reports_get_decodes_validation_failure_payload": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "array"
+      },
+      "tools::reports::tests::reports_get_exposes_rollout_readback_on_run_and_release_reports": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "reports array"
+      },
+      "tools::reports::tests::reports_get_includes_implementation_self_assessment_summary": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "reports array"
+      },
+      "tools::reports::tests::reports_get_includes_release_artifacts_and_report_kind_entries": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "called `Result::unwrap()` on an `Err` value: Error(\"invalid type: map, expected a sequence\", line: 0, column: 0)"
+      },
+      "tools::reports::tests::reports_mcp_resolution_truth_tests": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "reports array"
+      },
+      "tools::steward::tests::steward_mcp_tools_tests_manual_trigger_enqueues_work_item": {
+        "target": "-p mcp-server --lib",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "steward work item should be queued"
+      },
+      "xcode_broker_fail_closed_observation_is_persisted_from_acp_sink": {
+        "target": "-p engine --test integration",
+        "disposition": "same test and first error on baseline",
+        "candidate_message": "unsupported provider should fail closed: false"
+      }
+    }
+  },
+  "targeted_reruns": {
+    "p117-d775-final-acp-serial.log": {
+      "sha256": "2675fef080355cdb1e79b0bf6007ab8e10603c7c7f2f3b5039d2c88bcda815e4",
+      "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 248 filtered out;"
+    },
+    "p117-d775-final-metrics-serial.log": {
+      "sha256": "ca1f6906e27b7cc1c4822a28927badba55d2bd4989327c1c81a0a4d6148f470f",
+      "result": "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 434 filtered out;"
+    },
+    "p117-d775-inventory-rerun.log": {
+      "sha256": "a330292cf4dd8b74b320b541183f543a6477aab8da2f037b3334bc887b554707",
+      "result": "test result: ok. 26 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out;"
+    },
+    "p117-d775-boundary-rerun.log": {
+      "sha256": "0e0e9037cad3da2ae7018f78adc57b57cf174785d3f0fbc94e6eddbe8ce8d508",
+      "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 580 filtered out;"
+    },
+    "p117-d775-additional-rerun-graphql.log": {
+      "sha256": "cea04f5f45a8e6c78385b836f99018d2dfe4bbcfc001f773afd19a7e6c657f50",
+      "result": "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 171 filtered out;"
+    },
+    "p117-d775-additional-rerun-release-parallel.log": {
+      "sha256": "212ce01f8db69d80b37d8976022fbcec5687e520cfe3afbb24bd2b73f7ab4ba4",
+      "result": "test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+    },
+    "p117-d775-additional-rerun-release.log": {
+      "sha256": "0085d4fc767a5270a1de8705a5e90a115ed8b1cfbc8fd29cfa0859a2e0140566",
+      "result": "test result: FAILED. 12 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out;"
+    },
+    "p117-d775-release-default-stack.log": {
+      "sha256": "99f132d275b40452dd2f76982139b1a296341077329a656ecdfc63fbda8364c6",
+      "result": "test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+    }
+  },
+  "baseline_run_log_sha256": {
+    "p117-base-auth.log": "93c28a92606da0bfd324b16e6c7e9fb6345b8e0b7e7956e180509a7e039ecabe",
+    "p117-p091-base.log": "ff3e8d9ab1601c8f85f8835b44d23eebeb5c1eddf1cc3cf1399ecc749832185b",
+    "p117-base-3993-engine-four.log": "21390c9bb6f84f6bea56e030b17839f31b4107e63e06d5daf10a5120552eca44",
+    "p117-base-3993-engine-integration1.log": "5abf89b5dcb9dabe8fc020d0c7ca43e068c18051d4d930e01294580a9711b757",
+    "p117-base-3993-engine-integration2.log": "25cc7fffe90ff3d839e7eb01bafd005f622f7b420ff04e2e0fc4d5c82c2b04b6",
+    "p117-base-3993-engine-manifest.log": "3ff4fe5a414350b95d20c30f8c9b148c7771e5983ce2eaa9965397fd7af5c213",
+    "p117-base-3993-batch-engine-integration.log": "d0a1b4950e9866dabd872fbe4aaf7e7dda28108cbfbee8ef872b96a602fd729e",
+    "p117-base-3993-batch-engine-proposal_041_parity.log": "8df55b3dc422bee9a1463c4caef80b0c370d0f3ebfc5bd8af8bca0706e869032",
+    "p117-base-3993-batch-graphql-server-lib.log": "458825698c6d9337d5026aed39d42c30115e6985798b9cfc1ca602c12e3edb58",
+    "p117-base-3993-batch-mcp-server-lib.log": "7a3b1a939aa6ea11999fe9f567073f8ce41360c8c3fb58842bfedbd02dfd5c80",
+    "p117-base-3993-batch-workflow-integration-retry.log": "a9697000ce882edbac1728d0f16d54a97e8b0232a5c94dac88e32d86fd8f634a",
+    "p117-base-3993-batch-workflow-integration.log": "57eecea2f1b16752c8182c74247343e1112cc3d164c5e86386a4e9f91878093a"
+  }
+}

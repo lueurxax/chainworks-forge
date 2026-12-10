@@ -5,6 +5,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/chainworks-cache-lifecycle.XXXXXX")"
 trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH/tmp"
+export TMPDIR="$SCRATCH/tmp/"
+# The real cleaner derives local/worktree targets from its own script path.
+# Fake process lists must never grant it access to this checkout's caches.
+ISOLATED_CLEANER="$SCRATCH/cleaner-repo/scripts/clean-build-caches.sh"
+mkdir -p "$(dirname "$ISOLATED_CLEANER")"
+cp "$ROOT_DIR/scripts/clean-build-caches.sh" "$ISOLATED_CLEANER"
+cp "$ROOT_DIR/scripts/cargo-cache-env.sh" "$(dirname "$ISOLATED_CLEANER")/cargo-cache-env.sh"
 
 COUNT_FILE="$SCRATCH/cleanup-count"
 FAKE_CLEANER="$SCRATCH/fake-cleaner.sh"
@@ -118,7 +126,7 @@ env \
     CHAINWORKS_GATE_CARGO_TARGET_ROOT="$ACTIVE_TARGET/gates" \
     CHAINWORKS_SHARED_CARGO_TARGET_MAX_GB=0 \
     CHAINWORKS_CACHE_PROCESS_LIST_FILE="$SCRATCH/process-list" \
-    "$ROOT_DIR/scripts/clean-build-caches.sh" >/dev/null
+    "$ISOLATED_CLEANER" >/dev/null
 if [[ ! -f "$ACTIVE_MARKER" ]]; then
     printf 'cleanup removed an active cargo check target\n' >&2
     exit 1
@@ -134,7 +142,7 @@ env \
     CHAINWORKS_SHARED_CARGO_TARGET_MAX_GB=0 \
     CHAINWORKS_CACHE_PROCESS_LIST_FILE="$SCRATCH/process-list" \
     CHAINWORKS_CACHE_REQUIRE_CARGO_MAINTENANCE=1 \
-    "$ROOT_DIR/scripts/clean-build-caches.sh" >/dev/null
+    "$ISOLATED_CLEANER" >/dev/null
 deferred_status=$?
 set -e
 if [[ "$deferred_status" -ne 75 ]]; then
@@ -155,9 +163,34 @@ env \
     CHAINWORKS_SHARED_CARGO_TARGET_MAX_GB=0 \
     CHAINWORKS_CACHE_PROCESS_LIST_FILE="$SCRATCH/process-list" \
     CHAINWORKS_CACHE_IGNORE_PID=123 \
-    "$ROOT_DIR/scripts/clean-build-caches.sh" >/dev/null
+    "$ISOLATED_CLEANER" >/dev/null
 if [[ -f "$SELF_MARKER" ]]; then
     printf 'cleanup treated its initiating cargo wrapper as a competing build\n' >&2
+    exit 1
+fi
+
+# A long process list must not turn an early awk match into a pipefail/SIGPIPE
+# false negative. Dry-run keeps this regression non-destructive even when broken.
+{
+    printf '123 /usr/bin/cargo test --workspace\n'
+    for ((i = 0; i < 12000; i++)); do
+        printf '%s unrelated_process_with_a_long_command_line_for_pipe_pressure\n' "$((i + 1000))"
+    done
+} > "$SCRATCH/large-process-list"
+set +e
+env \
+    HOME="$SCRATCH/home" \
+    CHAINWORKS_CARGO_WRAPPER=0 \
+    CHAINWORKS_SHARED_CARGO_TARGET_DIR="$ACTIVE_TARGET" \
+    CHAINWORKS_GATE_CARGO_TARGET_ROOT="$ACTIVE_TARGET/gates" \
+    CHAINWORKS_SHARED_CARGO_TARGET_MAX_GB=0 \
+    CHAINWORKS_CACHE_PROCESS_LIST_FILE="$SCRATCH/large-process-list" \
+    CHAINWORKS_CACHE_REQUIRE_CARGO_MAINTENANCE=1 \
+    "$ISOLATED_CLEANER" --dry-run > "$SCRATCH/large-process-cleanup.log"
+large_process_status=$?
+set -e
+if [[ "$large_process_status" -ne 75 ]]; then
+    printf 'long process list lost active Cargo: expected 75, got %s\n' "$large_process_status" >&2
     exit 1
 fi
 

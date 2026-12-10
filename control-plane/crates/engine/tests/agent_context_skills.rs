@@ -481,6 +481,7 @@ fn context_eval_agent(f: &ContextEvalAgent) -> ResolvedAgent {
 
 fn context_eval_task(f: &ContextEvalTask) -> CompiledTask {
     CompiledTask {
+        conditional_inputs: Vec::new(),
         agent: context_eval_agent(&f.agent),
         task_name: f.task_name.clone(),
         inputs: Vec::new(),
@@ -541,6 +542,9 @@ fn context_eval_plan(f: &ContextEvalPlan) -> RunPlan {
         );
     }
     RunPlan {
+        review_context_contract_version: None,
+        review_obligation_schema_version: None,
+        versioned_outputs: false,
         initial_state: f.state_id.clone(),
         states,
         variables: HashMap::new(),
@@ -1925,6 +1929,7 @@ fn dynamic_post_approval_and_mediation_assignments_use_the_common_finalizer() {
             && dyn_agent.skill_snapshot_hash.is_some()
     );
     let dyn_task = CompiledTask {
+        conditional_inputs: Vec::new(),
         agent: dyn_agent,
         task_name: "dynamic_review_fixture".into(),
         inputs: vec!["proposal_current".into()],

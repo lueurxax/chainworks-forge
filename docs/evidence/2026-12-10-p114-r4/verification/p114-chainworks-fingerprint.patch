@@ -1,0 +1,59 @@
+--- a/control-plane/crates/engine/src/review_storage_activation/fingerprint.rs
++++ b/control-plane/crates/engine/src/review_storage_activation/fingerprint.rs
+@@ -29,7 +29,7 @@
+             if metadata.is_dir() {
+                 if matches!(
+                     entry.file_name().to_str(),
+-                    Some("target" | ".git" | "__pycache__")
++                    Some("target" | ".git" | "__pycache__" | ".chainworks")
+                 ) {
+                     continue;
+                 }
+@@ -93,6 +93,47 @@
+ #[cfg(test)]
+ mod p114_native_source_tests {
+     #[test]
++    fn source_fingerprint_ignores_generated_chainworks_files() -> anyhow::Result<()> {
++        let directory = tempfile::tempdir()?;
++        let root = directory.path();
++        for path in [
++            "control-plane",
++            "scripts",
++            "docs/evidence/2026-12-08-p117/native-cutover",
++            "docs/evidence/2026-12-08-p117/db",
++            "docs/evidence/2026-12-08-p117/native",
++            "docs/evidence/2026-12-08-p117/replay",
++        ] {
++            std::fs::create_dir_all(root.join(path))?;
++        }
++        let source = root.join("control-plane/source.rs");
++        std::fs::write(&source, "fn original_source() {}")?;
++        let before = super::source_fingerprint(root)?;
++        for generated in [
++            "control-plane/.chainworks/worktrees/run/src/lib.rs",
++            "control-plane/crates/engine/.chainworks/output/run.toml",
++        ] {
++            let path = root.join(generated);
++            std::fs::create_dir_all(path.parent().unwrap())?;
++            std::fs::write(&path, "original runtime output")?;
++            let after_creation = super::source_fingerprint(root)?;
++            std::fs::write(&path, "changed runtime output")?;
++            assert_eq!(
++                after_creation,
++                super::source_fingerprint(root)?,
++                "changing {generated} must preserve the admission fingerprint"
++            );
++            assert_eq!(
++                before, after_creation,
++                "creating {generated} must preserve the admission fingerprint"
++            );
++        }
++        std::fs::write(&source, "fn changed_source() {}")?;
++        assert_ne!(before, super::source_fingerprint(root)?);
++        Ok(())
++    }
++
++    #[test]
+     fn source_fingerprint_covers_p114_declaration_and_gate_inputs() -> anyhow::Result<()> {
+         let directory = tempfile::tempdir()?;
+         let root = directory.path();

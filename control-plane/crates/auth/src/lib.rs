@@ -9,6 +9,7 @@ pub use domain::{CapabilityToolId, PrincipalClass, ResourceTemplateId};
 
 /// P081 Phase 1: boundary matrix fixture loading and validation.
 pub mod boundary;
+pub mod review_context;
 
 #[cfg(test)]
 mod p039_tests;
@@ -1007,9 +1008,9 @@ fn validate_v2_principals(entries: &[PrincipalEntry]) -> Result<(), AuthError> {
         if let Some(ref policies) = entry.surface_policies {
             if let Some(ref graphql) = policies.graphql {
                 // Validate known mutation names.
-                let known_mutations = ["approveApproval", "rejectApproval"];
+                let known_mutations = operator_full_mutations();
                 for mutation in &graphql.allowed_mutations {
-                    if !known_mutations.contains(&mutation.as_str()) {
+                    if !known_mutations.contains(mutation) {
                         return Err(AuthError::TableLoadFailed(format!(
                             "unknown mutation '{}' in surface_policies for principal '{}'",
                             mutation, entry.id
@@ -1593,14 +1594,14 @@ fn default_tool_capabilities(class: &PrincipalClass) -> BTreeSet<CapabilityToolI
     all_tool_capabilities()
         .into_iter()
         .filter(|id| {
-            *id != CapabilityToolId::XcodeGlobalAdmin
+            !matches!(id, CapabilityToolId::XcodeGlobalAdmin | CapabilityToolId::P114RolloutManage)
                 && !is_p039_capability(*id)
                 && tool_allowed_for_class(class, *id)
         })
         .collect()
 }
 
-fn all_tool_capabilities() -> [CapabilityToolId; 67] {
+fn all_tool_capabilities() -> [CapabilityToolId; 76] {
     [
         CapabilityToolId::IdeasCreate,
         CapabilityToolId::IdeasList,
@@ -1632,6 +1633,15 @@ fn all_tool_capabilities() -> [CapabilityToolId; 67] {
         CapabilityToolId::LegacyDiscoveryOverrideCreate,
         CapabilityToolId::ReportsGet,
         CapabilityToolId::ArtifactsOverrideContract,
+        CapabilityToolId::WorkflowOutputsSubmit,
+        CapabilityToolId::ReviewEvidenceRead,
+        CapabilityToolId::ReviewContextGet,
+        CapabilityToolId::ReviewSourceAccessConfigure,
+        CapabilityToolId::ReviewContextAdmissionConfigure,
+        CapabilityToolId::ReviewHistorySearch,
+        CapabilityToolId::ReviewStorageRead,
+        CapabilityToolId::ReviewStorageManage,
+        CapabilityToolId::P114RolloutManage,
         CapabilityToolId::StewardRunAnalysis,
         CapabilityToolId::StewardListAnalyses,
         CapabilityToolId::StewardGetAnalysis,
@@ -1691,6 +1701,11 @@ fn tool_allowed_for_class(class: &PrincipalClass, id: CapabilityToolId) -> bool 
         | CapabilityToolId::RunsContinuationActivate
         | CapabilityToolId::RunsContinuationReconcile
         | CapabilityToolId::RunsContinuationAbort => matches!(class, PrincipalClass::Operator),
+        CapabilityToolId::ReviewHistorySearch => matches!(class, PrincipalClass::Operator | PrincipalClass::Agent | PrincipalClass::Observer),
+        CapabilityToolId::ReviewStorageRead | CapabilityToolId::ReviewStorageManage | CapabilityToolId::P114RolloutManage => matches!(class, PrincipalClass::Operator),
+        CapabilityToolId::ReviewEvidenceRead | CapabilityToolId::ReviewContextGet => matches!(class, PrincipalClass::Operator | PrincipalClass::Agent | PrincipalClass::Observer),
+        CapabilityToolId::ReviewSourceAccessConfigure | CapabilityToolId::ReviewContextAdmissionConfigure => matches!(class, PrincipalClass::Operator),
+        CapabilityToolId::WorkflowOutputsSubmit => matches!(class, PrincipalClass::Operator),
         CapabilityToolId::XcodeEffectsDiagnostics
         | CapabilityToolId::XcodeEffectsReconcile
         | CapabilityToolId::XcodeProjectTrust
@@ -1858,7 +1873,7 @@ fn default_resource_capabilities(class: &PrincipalClass) -> BTreeSet<ResourceTem
         .collect()
 }
 
-pub fn all_resource_templates() -> [ResourceTemplateId; 11] {
+pub fn all_resource_templates() -> [ResourceTemplateId; 12] {
     [
         ResourceTemplateId::RunEntity,
         ResourceTemplateId::IdeaEntity,
@@ -1870,6 +1885,7 @@ pub fn all_resource_templates() -> [ResourceTemplateId; 11] {
         ResourceTemplateId::ChainworksApprovalsInbox,
         ResourceTemplateId::ChainworksRunStages,
         ResourceTemplateId::ChainworksRunArtifacts,
+        ResourceTemplateId::ChainworksWorkflowOutput,
         ResourceTemplateId::ChainworksRunTempArtifactInventory,
     ]
 }
@@ -1896,6 +1912,7 @@ fn resource_allowed_for_class(class: &PrincipalClass, id: ResourceTemplateId) ->
         // Agent and Observer principals cannot read artifact content or reports.
         ResourceTemplateId::ArtifactEntity => matches!(class, PrincipalClass::Operator),
         ResourceTemplateId::ReportEntity => matches!(class, PrincipalClass::Operator),
+        ResourceTemplateId::ChainworksWorkflowOutput => matches!(class, PrincipalClass::Operator),
         ResourceTemplateId::StewardAnalysisEntity => {
             matches!(class, PrincipalClass::Operator | PrincipalClass::Observer)
         }
@@ -1930,6 +1947,15 @@ where
 
 fn capability_tool_id_for_name(name: &str) -> Option<CapabilityToolId> {
     match name {
+        "review_history.search.v1" => Some(CapabilityToolId::ReviewHistorySearch),
+        "p114.rollout.manage.v1" => Some(CapabilityToolId::P114RolloutManage),
+        "review_storage.get.v1" => Some(CapabilityToolId::ReviewStorageRead),
+        "review_storage.route.v1" | "review_storage.transfer.v1" | "review_storage.backup.v1" | "review_storage.admission.get.v1" | "review_storage.admission.attest.v1" | "review_storage.admission.disable.v1" => Some(CapabilityToolId::ReviewStorageManage),
+        "review_evidence.read.v1" => Some(CapabilityToolId::ReviewEvidenceRead),
+        "review_context.get.v1" => Some(CapabilityToolId::ReviewContextGet),
+        "review_context.admission.get.v1" | "review_context.admission.attest.v1" | "review_context.admission.enable.v1" | "review_context.admission.disable.v1" => Some(CapabilityToolId::ReviewContextAdmissionConfigure),
+        "review_source_access.configure.v1" => Some(CapabilityToolId::ReviewSourceAccessConfigure),
+        "workflow_outputs.submit" | "workflow_outputs.amend_draft.v1" => Some(CapabilityToolId::WorkflowOutputsSubmit),
         "xcode.effects.list" | "xcode.effects.get" => {
             Some(CapabilityToolId::XcodeEffectsDiagnostics)
         }

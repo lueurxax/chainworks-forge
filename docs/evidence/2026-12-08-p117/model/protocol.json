@@ -1,0 +1,16 @@
+{
+  "scope": "Paired supplementary Qwen 4 proposal_writer replay on the four frozen passes from the December 7 corpus. Real model calls. Experimental record transport and file control, separate from native Forge E1-E4 and DB1-DB3.",
+  "order": [["p070-r14","file"],["p070-r14","api"],["p106-r5","api"],["p106-r5","file"],["p070-r4","api"],["p070-r4","file"],["p106-r4","file"],["p106-r4","api"]],
+  "primary": ["p070-r14","p070-r4","p106-r5"],
+  "supplement": "p106-r4 is always reported, including failed attempts. It has no delivered historical links control.",
+  "model": "qwen4:35b-a3b-nvfp4",
+  "digest": "3586b16b4539c00b95fe3314a68008c45077540e0b490edea14495a1c22dcfb0",
+  "options": {"seed":713,"temperature":0,"num_ctx":65536,"num_predict":6144},
+  "thinking": false,
+  "inputs": "Each pair has identical original proposal, idea, role, ordered current backlog, first source excerpt per item and all registered evidence on demand. No old author or judge response is an author input. The first request SHA must match across arms.",
+  "trials": "One fresh trial per arm and pass, alternating the first arm across cases. Before each trial use the same short unscored neutral request to check the model; server caches may persist. No sampling repeats to select a better output.",
+  "budget": "At most five real author calls and three rejected submissions per trial, with the archived local editor and retained-draft repair. Rejections, truncation and timeouts are measured. No other local model.",
+  "acceptance": "Require valid patch, three outputs bound to the same revision/pass, each current backlog ID classified exactly once and external hold retained. Separately assess semantic quality per mandatory ID on the same blind rubric when there are delivered proposals. A valid receipt alone does not close an issue.",
+  "time": "Count the elapsed writer stage including source reads, all real inference, attempted repairs, versioned saves and final read-back, excluding import, neutral warm-up and offline grading. The transport recovery matrix tests controlled crashes separately; these model times do not include a daemon crash.",
+  "db_isolation": "Pause starting new model trials whenever the main DB measurement needs the machine. Record the windows."
+}

@@ -121,7 +121,7 @@ impl RepairSession<'_> {
         );
         let mut validation = executor
             .validate_task_outputs_with_conflict_resolution_context(
-                run_id, &stage_id, &agent_id, &captured,
+                run_id, &stage_id, &agent_id, &captured, None,
             )
             .await?;
         enforce_generated_run_state_status(&mut validation, settlement);
@@ -293,6 +293,7 @@ impl RepairSession<'_> {
                     &stage_id,
                     &agent_id,
                     &transcript_captured,
+                    None,
                 )
                 .await?;
             if transcript_validation.failure_class.is_none() {

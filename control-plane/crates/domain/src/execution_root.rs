@@ -8,16 +8,28 @@ pub enum ExecutionRootError {
     EmptyRoot,
 }
 
+/// Default implementation-tree readers for legacy catalogs without an explicit strategy.
+pub fn implicit_implementation_reader(role: &str) -> bool {
+    matches!(
+        role,
+        "security_checker" | "proposal_implementation_auditor" | "prepush_code_reviewer"
+    )
+}
+
+pub fn requires_worktree(strategy: Option<&str>) -> bool {
+    matches!(
+        strategy,
+        Some("dedicated" | "shared_implementation_worktree")
+    )
+}
+
 pub fn select_execution_root<'a>(
     repository: &'a str,
     worktree: Option<&'a str>,
     write_enabled: bool,
     strategy: Option<&str>,
 ) -> Result<&'a str, ExecutionRootError> {
-    let required = matches!(
-        strategy,
-        Some("dedicated" | "shared_implementation_worktree")
-    );
+    let required = requires_worktree(strategy);
     let selected = if required {
         worktree
             .filter(|p| !p.is_empty())

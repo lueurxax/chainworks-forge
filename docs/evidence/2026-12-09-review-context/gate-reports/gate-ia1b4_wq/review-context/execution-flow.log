@@ -1,0 +1,14 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 47s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-5d9be596ebd368a3)
+
+running 3 tests
+test review_storage_postgres_native_review_settlement_round_trips ... ignored, requires isolated PostgreSQL; executed by review-storage gate
+test review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes has been running for over 60 seconds
+test review_context_file_normal_flow_round_trips_three_reviews_and_both_refine_routes has been running for over 60 seconds
+test review_context_file_normal_flow_round_trips_three_reviews_and_both_refine_routes ... ok
+test review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 83.21s
+

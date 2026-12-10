@@ -1,0 +1,113 @@
+Chainworks gate reports: /Users/user/Documents/Chainworks Forge/docs/evidence/2026-12-09-review-context/gate-reports/gate-ia1b4_wq
+PASS
+Review context declaration and normative fixture structure passed
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.20
+   Compiling thiserror v2.0.20
+   Compiling serde v1.0.229
+   Compiling chrono v0.4.45
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10m 34s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-cd49d683408802c1)
+
+running 2 tests
+test review_context_source_requires_exact_producing_identity ... ok
+test review_context_all_owners_must_verify_and_absence_remains_unknown ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.09s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/domain-446f91a285e57bcd)
+
+running 1 test
+test review_evidence::tests::p113_original_json_tokens_and_ambiguous_documents ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 300 filtered out; finished in 0.00s
+
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-8857c4f26c70f4a9)
+
+running 10 tests
+test review_context_admission_mismatch_closes_enrollment_preserving_frozen_data ... ok
+test review_context_duplicate_evidence_keys_roll_back_decision ... ok
+test review_context_admission_requires_fresh_system_release_proof ... ok
+test review_context_claim_policy_evidence_and_event_transaction_are_enforced ... ok
+test review_context_merged_criteria_cas_replay_reopen_and_restart ... ok
+test review_context_missing_evidence_pointer_rolls_back_decision ... ok
+test review_context_missing_owners_wrong_sources_and_changed_item_revision_fail_closed ... ok
+test review_context_old_proposal_decisions_do_not_change_current_counters ... ok
+test review_context_oversized_evidence_fragment_rolls_back_decision ... ok
+test review_context_same_issue_and_decision_ids_in_two_runs_remain_isolated ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.60s
+
+   Compiling workflow v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/workflow)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.95s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-366693d9c8588386)
+
+running 5 tests
+test review_context_canonical_initial_task_declares_only_the_supported_idea_seed ... ok
+test review_context_default_workflow_keeps_admission_closed ... ok
+test review_context_legacy_frozen_plan_remains_readable ... ok
+test review_context_compiler_rejects_missing_input_and_unbound_split_transition ... ok
+test review_context_opt_in_freezes_system_ownership_and_split_input ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+test review_context_handoff::historical_tests::review_context_historical_adapter_preserves_roles_and_rejects_unknown_origins_atomically ... ok
+test review_context_activation::tests::review_context_activation_timeout_is_bounded_and_runtime_hash_tampering_fails ... ok
+test review_context_handoff::tests::review_context_reviewer_assignment_preserves_origin_qualified_items_and_exact_sources ... ok
+test review_context_handoff::tests::review_context_issue_inventory_keeps_bounded_exact_selectors_and_literal_string_ids ... ok
+test review_context_settlement::tests::review_context_foreign_engine_handoff_is_rejected ... ok
+test review_context_settlement::tests::review_context_qualified_sources_cannot_collapse_or_cross_items ... ok
+test review_context_activation::tests::review_context_activation_rejects_nonzero_missing_malformed_and_changed_revision ... ok
+test review_context_settlement::tests::review_context_release_checks_copied_source_after_revocation ... ok
+test review_context_settlement::tests::review_context_first_accepted_backlog_readback_precedes_rereview ... ok
+test review_context_shadow::tests::review_context_runtime_shadow_denial_and_missing_scope_hold_existing_frozen_run ... ok
+test rollout_contract_preflight::tests::review_context_approved_sidecar_passes_real_enforce_preflight ... ok
+test review_context_shadow::tests::review_context_runtime_shadow_pass_and_failure_are_real_observations ... ok
+test orchestrator::tests::review_context_archives::review_context_four_original_archives_keep_all_seven_inputs_and_source_edges ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 622 filtered out; finished in 32.47s
+
+   Compiling async-trait v0.1.92
+   Compiling tokio v1.53.1
+   Compiling thiserror v2.0.20
+   Compiling serde v1.0.229
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling chrono v0.4.45
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.52s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/acp-471a8bb7346cdbda)
+
+running 1 test
+test input_context::review_context_tests::review_context_file_output_binding_preserves_record_transport_invariants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 255 filtered out; finished in 0.00s
+
+    Blocking waiting for file lock on artifact directory
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 47s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-5d9be596ebd368a3)
+
+running 3 tests
+test review_storage_postgres_native_review_settlement_round_trips ... ignored, requires isolated PostgreSQL; executed by review-storage gate
+test review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes has been running for over 60 seconds
+test review_context_file_normal_flow_round_trips_three_reviews_and_both_refine_routes has been running for over 60 seconds
+test review_context_file_normal_flow_round_trips_three_reviews_and_both_refine_routes ... ok
+test review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 83.21s
+
+    Blocking waiting for file lock on artifact directory
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+error[E0425]: cannot find value `observed_failure_classification` in this scope
+     --> crates/engine/src/executor.rs:16607:24
+      |
+16607 |                     && observed_failure_classification.is_none()
+      |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `engine` (lib) due to 1 previous error

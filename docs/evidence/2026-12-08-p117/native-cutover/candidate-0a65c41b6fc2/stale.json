@@ -1,0 +1,154 @@
+{
+  "binary_sha256": "0a65c41b6fc22497f2cf99e915d61fadb08c18695eee8f811bba9de7a8e20aa9",
+  "probe": "exists('ghost')",
+  "runs": {
+    "files-empty": {
+      "id": "b23e5786-28f6-4a28-99e6-59f157a87d79",
+      "frozen_transport": {
+        "run_id": "b23e5786-28f6-4a28-99e6-59f157a87d79",
+        "expected": "files",
+        "stored_value": null,
+        "effective": "files",
+        "workflow_snapshot_hash": "6d822096f88ffd1ee8991f66ecb373a90517fe6f8fb482e0a2e873191da02fbf"
+      },
+      "make_old_file": false,
+      "old_file_sha256": null,
+      "final": {
+        "id": "b23e5786-28f6-4a28-99e6-59f157a87d79",
+        "state": "probe",
+        "status": "blocked",
+        "workflow_snapshot_hash": "6d822096f88ffd1ee8991f66ecb373a90517fe6f8fb482e0a2e873191da02fbf",
+        "stages": [
+          {
+            "id": "e1562341-386c-4ea7-8734-0322e4aa2af4",
+            "stage_id": "probe",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          }
+        ]
+      },
+      "registered_ghost": 0
+    },
+    "files-old-file": {
+      "id": "1c2b2b42-289e-4967-a16e-9ec7dfd1bd65",
+      "frozen_transport": {
+        "run_id": "1c2b2b42-289e-4967-a16e-9ec7dfd1bd65",
+        "expected": "files",
+        "stored_value": null,
+        "effective": "files",
+        "workflow_snapshot_hash": "6d822096f88ffd1ee8991f66ecb373a90517fe6f8fb482e0a2e873191da02fbf"
+      },
+      "make_old_file": true,
+      "old_file_sha256": "b7c15f3aa3d42dc668d3ba4ebb9b7daa48c233d439f327c348358121029a0d9d",
+      "final": {
+        "id": "1c2b2b42-289e-4967-a16e-9ec7dfd1bd65",
+        "state": "done",
+        "status": "completed",
+        "workflow_snapshot_hash": "6d822096f88ffd1ee8991f66ecb373a90517fe6f8fb482e0a2e873191da02fbf",
+        "stages": [
+          {
+            "id": "82e737ad-a1ef-40ed-afa2-d11ea22a05af",
+            "stage_id": "probe",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          },
+          {
+            "id": "fd4a9eee-c51e-4d3d-8272-8cd3139fca8b",
+            "stage_id": "done",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          }
+        ]
+      },
+      "registered_ghost": 0
+    },
+    "api-empty": {
+      "id": "a9bcbf9c-851e-4ed9-a6aa-05d592106b46",
+      "frozen_transport": {
+        "run_id": "a9bcbf9c-851e-4ed9-a6aa-05d592106b46",
+        "expected": "versioned_api",
+        "stored_value": "versioned_api",
+        "effective": "versioned_api",
+        "workflow_snapshot_hash": "d3db8d26c307e9fb6093ae38cb54e416980b8c3a947616f50e8b01b51816123f"
+      },
+      "make_old_file": false,
+      "old_file_sha256": null,
+      "final": {
+        "id": "a9bcbf9c-851e-4ed9-a6aa-05d592106b46",
+        "state": "probe",
+        "status": "blocked",
+        "workflow_snapshot_hash": "d3db8d26c307e9fb6093ae38cb54e416980b8c3a947616f50e8b01b51816123f",
+        "stages": [
+          {
+            "id": "75c095cc-4098-4e24-9dab-1a5b7a1f92b0",
+            "stage_id": "probe",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          }
+        ]
+      },
+      "public": {
+        "ghost": {
+          "error": "{'code': -32002, 'message': 'WORKFLOW_OUTPUT_NOT_FOUND', 'data': {'code': 'WORKFLOW_OUTPUT_NOT_FOUND', 'request_id': 'd8e019d9-6a3e-42e9-a8d1-348972059fcf'}}"
+        },
+        "other": {
+          "generation": 1,
+          "name": "other",
+          "sha256": "f1c2d643617bd8df7edfdd1c54ca5f9d5de804851706ae89baff6f3d22a6c806",
+          "agent_execution_id": "8020040b-9d54-4559-a3a2-3009a25da165",
+          "stage_execution_id": "75c095cc-4098-4e24-9dab-1a5b7a1f92b0",
+          "exact_bytes": true
+        }
+      }
+    },
+    "api-old-file": {
+      "id": "f8745926-9124-4c77-810b-8edb0e810c9e",
+      "frozen_transport": {
+        "run_id": "f8745926-9124-4c77-810b-8edb0e810c9e",
+        "expected": "versioned_api",
+        "stored_value": "versioned_api",
+        "effective": "versioned_api",
+        "workflow_snapshot_hash": "d3db8d26c307e9fb6093ae38cb54e416980b8c3a947616f50e8b01b51816123f"
+      },
+      "make_old_file": true,
+      "old_file_sha256": "b7c15f3aa3d42dc668d3ba4ebb9b7daa48c233d439f327c348358121029a0d9d",
+      "final": {
+        "id": "f8745926-9124-4c77-810b-8edb0e810c9e",
+        "state": "probe",
+        "status": "blocked",
+        "workflow_snapshot_hash": "d3db8d26c307e9fb6093ae38cb54e416980b8c3a947616f50e8b01b51816123f",
+        "stages": [
+          {
+            "id": "01fc1e80-47ae-4a77-8c5b-65faba4c489f",
+            "stage_id": "probe",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          }
+        ]
+      },
+      "public": {
+        "ghost": {
+          "error": "{'code': -32002, 'message': 'WORKFLOW_OUTPUT_NOT_FOUND', 'data': {'code': 'WORKFLOW_OUTPUT_NOT_FOUND', 'request_id': 'beaf24dc-0ff6-42f0-b08f-16ddbe3a6c4a'}}"
+        },
+        "other": {
+          "generation": 1,
+          "name": "other",
+          "sha256": "f1c2d643617bd8df7edfdd1c54ca5f9d5de804851706ae89baff6f3d22a6c806",
+          "agent_execution_id": "63d185d6-2f92-4ada-bc81-4612911980c8",
+          "stage_execution_id": "01fc1e80-47ae-4a77-8c5b-65faba4c489f",
+          "exact_bytes": true
+        }
+      }
+    }
+  }
+}

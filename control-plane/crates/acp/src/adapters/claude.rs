@@ -22,6 +22,11 @@ const CLAUDE_RAW_SDK_MESSAGE_FILTERS: &[(&str, Option<&str>)] = &[
 ];
 
 pub(crate) fn claude_sdk_debug_file_path(req: &ExecutionRequest) -> Option<PathBuf> {
+    // Record-mode diagnostics travel with the ACP receipt. A raw SDK file can
+    // duplicate the prompt and the provider response in the workflow directory.
+    if req.uses_workflow_records() {
+        return None;
+    }
     let meta_root = req.chainworks_meta_root.as_deref()?.trim();
     let agent_execution_id = req.agent_execution_id.as_ref()?;
     if meta_root.is_empty() {
@@ -328,6 +333,25 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some("provider-session-123")
         );
+    }
+
+    #[test]
+    fn claude_record_mode_keeps_sdk_events_on_the_transport() {
+        let root = tempfile::tempdir().unwrap();
+        let mut req = request(None);
+        req.agent_execution_id = Some(AgentExecutionId::new());
+        req.chainworks_meta_root = Some(root.path().to_str().unwrap().into());
+        req.input_manifest = Some(crate::input_context::InputManifest::from_workflow_records(
+            req.run_id,
+            Vec::new(),
+        ));
+        let spec = ClaudeAgentAdapter::new_with_binary("/bin/echo")
+            .prepare_session_new_spec(&req)
+            .unwrap();
+        let settings = &spec.extra.as_ref().unwrap()["_meta"]["claudeCode"];
+        assert!(settings["emitRawSDKMessages"].is_array());
+        assert!(settings["options"].get("debugFile").is_none());
+        assert_eq!(root.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]

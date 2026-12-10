@@ -529,11 +529,9 @@ async fn handle_attach_receipt_get(
     // All principal classes must pass the same run-scope check before any projection
     // is returned; otherwise wrong-run requests become an existence oracle.
     let actual_run_id = context.as_ref().map(|ctx| ctx.run_id.clone());
-    let matches_requested_run = actual_run_id
-        .as_deref()
-        .map(|actual| actual == requested_run_id)
-        .unwrap_or(false);
-    if !matches_requested_run {
+    let Some(run) = graphql_server::review_context::attach_receipt_run(
+        actual_run_id.as_deref(), requested_run_id, principal,
+    ) else {
         let principal_class = match principal.class {
             auth::PrincipalClass::Operator => "operator",
             auth::PrincipalClass::Observer | auth::PrincipalClass::ReadOnlyOperator => "observer",
@@ -562,11 +560,18 @@ async fn handle_attach_receipt_get(
                 "data": { "failure_reason": "auth_failure" }
             }
         }));
-    }
+    };
 
-    // Agent (Guest) principal gets minimal projection only — no raw receipt access.
-    if matches!(principal.class, auth::PrincipalClass::Agent) {
-        // Return minimal: continuation existence + resurrection_phase (no raw data).
+    use graphql_server::review_context::AttachReceiptView;
+    let view = graphql_server::review_context::attach_receipt_view(
+        pool,
+        run,
+        continuation_id,
+        principal,
+        "mcp",
+    )
+    .await?;
+    let AttachReceiptView::Detail(raw) = view else {
         let resurrection_phase = context
             .as_ref()
             .and_then(|ctx| ctx.resurrection_phase.clone());
@@ -575,35 +580,14 @@ async fn handle_attach_receipt_get(
             .and_then(|ctx| ctx.attach_receipt_artifact_id.as_deref())
             .map(|value| !value.trim().is_empty())
             .unwrap_or(false);
-        let _ = db::repos::p086_resurrection_raw_receipts::record_access_audit(
-            pool,
-            &db::repos::p086_resurrection_raw_receipts::ReceiptAccessAuditRow {
-                id: audit_id,
-                principal_id: principal.id.clone(),
-                principal_class: "agent".to_string(),
-                continuation_id: continuation_id.to_string(),
-                run_id: requested_run_id.to_string(),
-                requested_at: now,
-                source_channel: "mcp".to_string(),
-                outcome: "denied".to_string(),
-                denial_reason: Some("agent_principal_minimal_only".to_string()),
-            },
-        )
-        .await;
         return Ok(serde_json::json!({
             "outcome": "redacted",
             "attach_receipt_artifact_present": attach_receipt_artifact_present,
             "resurrection_phase": resurrection_phase
         }));
-    }
+    };
 
     if matches!(principal.class, auth::PrincipalClass::Operator) {
-        // Operator with matching run_id → return full raw receipt.
-        let raw = db::repos::p086_resurrection_raw_receipts::find_by_continuation_id(
-            pool,
-            continuation_id,
-        )
-        .await?;
         let run_id_for_audit = actual_run_id.as_deref().unwrap_or("").to_string();
         match raw {
             Some(row) => {
@@ -623,7 +607,7 @@ async fn handle_attach_receipt_get(
                 )
                 .await;
                 let raw_json: serde_json::Value =
-                    serde_json::from_str(&row.raw_receipt_json).unwrap_or(serde_json::json!({}));
+                    serde_json::from_str(&row).unwrap_or(serde_json::json!({}));
                 Ok(serde_json::json!({
                     "outcome": "ok",
                     "continuation_id": continuation_id,
@@ -663,11 +647,6 @@ async fn handle_attach_receipt_get(
         }
     } else {
         // Observer (Reviewer) principal: return redacted projection.
-        let raw = db::repos::p086_resurrection_raw_receipts::find_by_continuation_id(
-            pool,
-            continuation_id,
-        )
-        .await?;
         let run_id_for_audit = actual_run_id.as_deref().unwrap_or("").to_string();
         let _ = db::repos::p086_resurrection_raw_receipts::record_access_audit(
             pool,
@@ -687,7 +666,7 @@ async fn handle_attach_receipt_get(
         match raw {
             Some(row) => {
                 let raw_json: serde_json::Value =
-                    serde_json::from_str(&row.raw_receipt_json).unwrap_or(serde_json::json!({}));
+                    serde_json::from_str(&row).unwrap_or(serde_json::json!({}));
                 Ok(reviewer_attach_receipt_projection(&raw_json))
             }
             None => Ok(serde_json::json!({
@@ -2714,6 +2693,10 @@ mod tests {
 
     async fn seed_attach_receipt_row(pool: &SqlitePool) {
         let now = "2026-01-01T00:00:00Z";
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES('70000000-0000-4000-8000-000000000086','receipt','receipt',?)")
+            .bind(now).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES('60000000-0000-4000-8000-000000000086','70000000-0000-4000-8000-000000000086','p086','P086','repo','artifacts',?)")
+            .bind(now).execute(pool).await.unwrap();
         sqlite_fixture::execute!(
             pool,
             r#"INSERT INTO agent_work_continuations
@@ -2723,7 +2706,7 @@ mod tests {
                 created_at, updated_at, resurrection_phase, resurrection_deadline_at,
                 resurrection_last_heartbeat_at)
                VALUES
-               ('cont-attach-1', 'run-attach-1', 'stage-exec-1', 'agent-exec-1', NULL,
+               ('cont-attach-1', '60000000-0000-4000-8000-000000000086', 'stage-exec-1', 'agent-exec-1', NULL,
                 'provider_session_resurrection', 'operator_mcp', 'succeeded',
                 'scope', 'key', ?1, 'artifact-attach-1',
                 ?2, ?2, 'completed', NULL, ?2)"#,
@@ -2733,7 +2716,7 @@ mod tests {
         let receipt = serde_json::json!({
             "schema_version": 2,
             "continuation_id": "cont-attach-1",
-            "run_id": "run-attach-1",
+            "run_id": "60000000-0000-4000-8000-000000000086",
             "failure_class": null,
             "resurrection_phase": "completed",
             "attach_started_at": now,
@@ -2771,7 +2754,7 @@ mod tests {
             "agents.attach_receipt.get",
             serde_json::json!({
                 "continuation_id": "cont-attach-1",
-                "run_id": "run-attach-1"
+                "run_id": "60000000-0000-4000-8000-000000000086"
             }),
             &pool,
             &principal,
@@ -2782,7 +2765,7 @@ mod tests {
 
         assert_eq!(result["outcome"], "ok");
         assert_eq!(result["continuation_id"], "cont-attach-1");
-        assert_eq!(result["run_id"], "run-attach-1");
+        assert_eq!(result["run_id"], "60000000-0000-4000-8000-000000000086");
         assert_eq!(result["attach_receipt_artifact_id"], "artifact-attach-1");
         assert_eq!(result["receipt"]["resurrection_phase"], "completed");
         assert_eq!(result["receipt"]["prompt_sent_at"], "2026-01-01T00:00:00Z");
@@ -2799,7 +2782,7 @@ mod tests {
             "agents.attach_receipt.get",
             serde_json::json!({
                 "continuation_id": "cont-attach-1",
-                "run_id": "run-attach-1"
+                "run_id": "60000000-0000-4000-8000-000000000086"
             }),
             &pool,
             &principal,
@@ -2829,7 +2812,7 @@ mod tests {
             "agents.attach_receipt.get",
             serde_json::json!({
                 "continuation_id": "cont-attach-1",
-                "run_id": "run-attach-1"
+                "run_id": "60000000-0000-4000-8000-000000000086"
             }),
             &pool,
             &principal,

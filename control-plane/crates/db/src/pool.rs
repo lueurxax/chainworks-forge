@@ -120,8 +120,13 @@ pub async fn create_pool(database_url: &str) -> Result<SqlitePool> {
         5
     };
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(max_connections)
+    let mut pool_options = SqlitePoolOptions::new().max_connections(max_connections);
+    if !database_url.contains(":memory:") {
+        pool_options = pool_options.after_connect(|conn, _| {
+            Box::pin(crate::repos::review_source_access::install_history_read_guards(conn))
+        });
+    }
+    let pool = pool_options
         .connect_with(opts)
         .await?;
 

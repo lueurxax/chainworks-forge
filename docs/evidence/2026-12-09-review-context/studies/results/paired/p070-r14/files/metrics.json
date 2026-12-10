@@ -1,0 +1,268 @@
+{
+  "case": "p070-r14",
+  "arm": "files",
+  "model": "qwen3.8:27b-dflash2-nvfp4",
+  "runtime_package_status": "hold_ambiguous_historical_origin",
+  "scope": "standalone_model_probe",
+  "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+  "mandatory_input_count": 7,
+  "mandatory_input_hashes": {
+    "idea_brief": "e52f3fca2c558c4acb7d72aeea62d80c6d063c6083caceacbd09cd4d0747239c",
+    "proposal_current": "2ea37b5ad9ac88d498cf2abb7e59ea7513be88831188591c62711ad1b928a208",
+    "proposal_fact_digest": "3330ed32db919b1df0bcbb8560c0b584fe81a7d0c794f176baa59f3a6e880d31",
+    "proposal_review_summary": "58c8253b737e4058000c6d137ea06fd8b7fe1a5469491f21c224610b9b33fcf5",
+    "review_corpus_bundle_v2": "d1509c2df4f55b84cc251f632e9dc4046e98a7593da33e78266d5ab6987850ed",
+    "run_state": "d24d64ce5c5428029a9b449d9d2610573406c2938c41bc158f47ed61ed704ffa",
+    "score_lift_backlog": "580c0e6cf405cbd6ee7761617624b40ada477f592f528a8d8d9b6d498f4b124f"
+  },
+  "initial_input_bytes": 74427,
+  "total_seconds": 247.81651820801198,
+  "valid_submission": false,
+  "validation_error": "'proposal_feedback_coverage'",
+  "calls": [
+    {
+      "turn": 1,
+      "seconds": 52.527464458020404,
+      "input_tokens": 17932,
+      "output_tokens": 149,
+      "prefill_ms": 49418.439417,
+      "generation_ms": 3054.154416,
+      "load_ms": 9.023708,
+      "done_reason": "stop",
+      "action": "read_evidence"
+    },
+    {
+      "turn": 2,
+      "seconds": 89.44142545806244,
+      "input_tokens": 24844,
+      "output_tokens": 2754,
+      "prefill_ms": 22429.127667,
+      "generation_ms": 66966.384459,
+      "load_ms": 12.218792,
+      "done_reason": "stop",
+      "action": "submit",
+      "validation_error": "Cannot apply replace to /proposal_revision_summary: missing existing member"
+    },
+    {
+      "turn": 3,
+      "seconds": 52.90531154186465,
+      "input_tokens": 27634,
+      "output_tokens": 2754,
+      "prefill_ms": 212.646958,
+      "generation_ms": 52667.696208,
+      "load_ms": 7.172542,
+      "done_reason": "stop",
+      "action": "submit",
+      "validation_error": "'proposal_feedback_coverage'"
+    },
+    {
+      "turn": 4,
+      "seconds": 52.935029125073925,
+      "input_tokens": 30416,
+      "output_tokens": 2769,
+      "prefill_ms": 183.28875,
+      "generation_ms": 52729.4815,
+      "load_ms": 4.968291,
+      "done_reason": "stop",
+      "action": "submit",
+      "validation_error": "'proposal_feedback_coverage'"
+    }
+  ],
+  "exact_read_calls": 1,
+  "exact_fragment_reads": 12,
+  "exact_reads": [
+    {
+      "refs": [
+        "selected/reliability.json#/issues/0",
+        "selected/reliability.json#/issues/1",
+        "selected/reliability.json#/blocking_issues/0",
+        "selected/observability-rollout.json#/issues/0",
+        "selected/observability-rollout.json#/blocking_issues/0",
+        "selected/observability-rollout.json#/issues/1",
+        "selected/observability-rollout.json#/issues/2",
+        "selected/reliability.json#/non_blocking_issues/0",
+        "selected/reliability.json#/non_blocking_issues/1",
+        "selected/apple-architect.json#/suggestions/0",
+        "selected/apple-architect.json#/suggestions/1",
+        "selected/apple-architect.json#/suggestions/2"
+      ],
+      "seconds": 0.004884625086560845,
+      "fragments": [
+        {
+          "ref": "selected/reliability.json#/issues/0",
+          "source_sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/0"
+          },
+          "fragment_sha256": "6a8da87c4ccdb15627e3ca3adac4af9e37d86a930d0f313a8eedb8a06cf61551",
+          "fragment_base64": "IlAwNzAtUkVMLVIxNC0wMDEgKGJsb2NraW5nIHByb3Bvc2FsIGRlZmVjdCk6IEFsbCBkaWFnbm9zdGljIGFuZCB1c2FnZSBzdGRlcnIgcGF0aHMgbGFjayBhIG5vbmJsb2NraW5nLCBkZWFkbGluZS1nb3Zlcm5lZCB3cml0ZSBjb250cmFjdC4gQSBieXRlIGNhcCBkb2VzIG5vdCBwcmV2ZW50IGEgd3JpdGUgZnJvbSBibG9ja2luZyBmb3JldmVyIHdoZW4gc3RkZXJyIGlzIGFuIHVucmVhZCBvciBzYXR1cmF0ZWQgcGlwZS4gVGhpcyBjb250cmFkaWN0cyB0aGUgZ29hbCBvZiBib3VuZGluZyBkaWFnbm9zdGljIHdvcmsgYW5kIGNhbiBwcmV2ZW50IGV4aXRzMSwyLDY0LDEzMCwgb3IxNDMgYWZ0ZXIgd29ya2VyIGNsZWFudXAgaGFzIGNvbXBsZXRlZC4i",
+          "fragment_text": "\"P070-REL-R14-001 (blocking proposal defect): All diagnostic and usage stderr paths lack a nonblocking, deadline-governed write contract. A byte cap does not prevent a write from blocking forever when stderr is an unread or saturated pipe. This contradicts the goal of bounding diagnostic work and can prevent exits1,2,64,130, or143 after worker cleanup has completed.\""
+        },
+        {
+          "ref": "selected/reliability.json#/issues/1",
+          "source_sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/1"
+          },
+          "fragment_sha256": "db007015676657f270885b2cb5ce11e5ba78a30b4b567b5ec8dcf586fa52c926",
+          "fragment_base64": "IkltcGxlbWVudGF0aW9uIGV2aWRlbmNlIGdhcCwgbm9uYmxvY2tpbmcgZm9yIHByb3Bvc2FsIHJlYWRpbmVzcyBvbmNlIFAwNzAtUkVMLVIxNC0wMDEgaXMgZml4ZWQ6IHByb3ZlIHRoYXQgZXZlcnkgdW5leHBlY3RlZCBwYXJlbnQtc2lkZSBleGNlcHRpb24gd2hpbGUgYSB2YWxpZGF0ZWQgd29ya2VyIHNsb3QgaXMgYWN0aXZlIHBhc3NlcyB0aHJvdWdoIGEgdG9wLWxldmVsIGZpbmFsbHkgcGF0aCBpbnZva2luZyB0aGUgaWRlbXBvdGVudCBzZXR0bGVtZW50IHJvdXRpbmUsIHJhdGhlciB0aGFuIG1lcmVseSBjb3ZlcmluZyBlbnVtZXJhdGVkIHByb3RvY29sIGZhaWx1cmVzLiI=",
+          "fragment_text": "\"Implementation evidence gap, nonblocking for proposal readiness once P070-REL-R14-001 is fixed: prove that every unexpected parent-side exception while a validated worker slot is active passes through a top-level finally path invoking the idempotent settlement routine, rather than merely covering enumerated protocol failures.\""
+        },
+        {
+          "ref": "selected/reliability.json#/blocking_issues/0",
+          "source_sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/blocking_issues/0"
+          },
+          "fragment_sha256": "a3276195542dafbf47a8c885ac11f96775de6b4a0ee62cedb03fd241ef4b7ea1",
+          "fragment_base64": "IlAwNzAtUkVMLVIxNC0wMDE6IEFkZCBhbiBleHBsaWNpdCBtb25vdG9uaWMgZGVhZGxpbmUgYW5kIGJhY2twcmVzc3VyZS1zYWZlIGVtaXNzaW9uIHByb3RvY29sIGZvciBldmVyeSBzdGRlcnIgcGF0aC4gRGVmaW5lIGJlaGF2aW9yIGZvciBwYXJ0aWFsIHdyaXRlcywgRUFHQUlOLCBFUElQRSwgdGltZW91dCwgYW5kIGZsYWctcmVzdG9yYXRpb24gZmFpbHVyZTsgZGlhZ25vc3RpYyBmYWlsdXJlIG11c3QgbmV2ZXIgZGVsYXkgd29ya2VyIHNldHRsZW1lbnQgb3IgdGVybWluYWwgZXhpdCBpbmRlZmluaXRlbHkuIEFkZCBmdWxsLXBpcGUgYW5kIGFic2VudC1yZWFkZXIgZml4dHVyZXMsIGluY2x1ZGluZyBjYW5jZWxsYXRpb24gYW5kIHVzYWdlLWVycm9yIHBhdGhzLiI=",
+          "fragment_text": "\"P070-REL-R14-001: Add an explicit monotonic deadline and backpressure-safe emission protocol for every stderr path. Define behavior for partial writes, EAGAIN, EPIPE, timeout, and flag-restoration failure; diagnostic failure must never delay worker settlement or terminal exit indefinitely. Add full-pipe and absent-reader fixtures, including cancellation and usage-error paths.\""
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/0",
+          "source_sha256": "6cfc023a77dee2413fcbb6a0998fc4cfd9da5ec6b00a5fc78a3256d9647986e6",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/0"
+          },
+          "fragment_sha256": "9f1e92b51e366e45e9ec791c661569c7b878d29f65e7c8e5315dbb39cf243808",
+          "fragment_base64": "eyJpZCI6IlAwNzAtT0JTLVIxNC0wMDEiLCJzZXZlcml0eSI6ImJsb2NraW5nIiwiY2F0ZWdvcnkiOiJyb2xsb3V0X2NvbnRyYWN0IiwiZmluZGluZyI6InJvbGxvdXRfY29udHJhY3RfdjEuZGVjaXNpb25fdm9jYWJ1bGFyeSBjb250YWlucyB0aGUgY29udHJhY3Qtc3RhdHVzIHZhbHVlcyBwYXNzLCBmYWlsLCB3YWl2ZWQsIG5vdF9hcHBsaWNhYmxlLCBhbmQgdGltZW91dC4gRWxzZXdoZXJlIHRoZSBwcm9wb3NhbCBleHBsaWNpdGx5IGRlZmluZXMgZG93bnN0cmVhbSBkZWNpc2lvbiB2YWx1ZXMgYXMgcmVsZWFzZSwgaG9sZCwgd2FpdmUsIGFuZCBub3RfYXBwbGljYWJsZSwgYW5kIGFjY2VwdGFuY2UgcmVxdWlyZXMgYmFja2VuZCBkZWNpc2lvbiByZWxlYXNlLiBUaGUgbWFjaGluZS1yZWFkYWJsZSBjb250cmFjdCB0aGVyZWZvcmUgZG9lcyBub3QgZW5jb2RlIHRoZSBzZXBhcmF0aW9uIHRoZSBwcm9zZSBjbGFpbXMuIiwicmVxdWlyZWRfY2hhbmdlIjoiUmVuYW1lIHRoZSBmaWVsZCB0byBzdGF0dXNfdm9jYWJ1bGFyeSBpZiB0aGUgcm9sbG91dF9jb250cmFjdF92MSBzY2hlbWEgcGVybWl0cyB0aGF0IGZpZWxkLCBvciBwb3B1bGF0ZSBkZWNpc2lvbl92b2NhYnVsYXJ5IHdpdGggcmVsZWFzZSwgaG9sZCwgd2FpdmUsIGFuZCBub3RfYXBwbGljYWJsZSBhbmQgcmVwcmVzZW50IHRoZSBzdGF0dXMgdm9jYWJ1bGFyeSBpbiBpdHMgcHJvcGVyIHNjaGVtYSBmaWVsZC4gQWxpZ24gd2FpdmVkIHZlcnN1cyB3YWl2ZSB3aXRoIHRoZSBjYW5vbmljYWwgY29udHJhY3QgYW5kIHJlcnVuIGNvbnRyYWN0IHZhbGlkYXRpb24uIn0=",
+          "fragment_text": "{\"id\":\"P070-OBS-R14-001\",\"severity\":\"blocking\",\"category\":\"rollout_contract\",\"finding\":\"rollout_contract_v1.decision_vocabulary contains the contract-status values pass, fail, waived, not_applicable, and timeout. Elsewhere the proposal explicitly defines downstream decision values as release, hold, waive, and not_applicable, and acceptance requires backend decision release. The machine-readable contract therefore does not encode the separation the prose claims.\",\"required_change\":\"Rename the field to status_vocabulary if the rollout_contract_v1 schema permits that field, or populate decision_vocabulary with release, hold, waive, and not_applicable and represent the status vocabulary in its proper schema field. Align waived versus waive with the canonical contract and rerun contract validation.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/blocking_issues/0",
+          "source_sha256": "6cfc023a77dee2413fcbb6a0998fc4cfd9da5ec6b00a5fc78a3256d9647986e6",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/blocking_issues/0"
+          },
+          "fragment_sha256": "3c4a226feaa0fc5304f39d10782bbbc092e3567334e66e8649c241e8b7c7049e",
+          "fragment_base64": "IlAwNzAtT0JTLVIxNC0wMDE6IENvcnJlY3QgdGhlIG1hY2hpbmUtcmVhZGFibGUgc3RhdHVzLXZlcnN1cy1kZWNpc2lvbiB2b2NhYnVsYXJ5IGNvbnRyYWRpY3Rpb24gaW4gcm9sbG91dF9jb250cmFjdF92MS4i",
+          "fragment_text": "\"P070-OBS-R14-001: Correct the machine-readable status-versus-decision vocabulary contradiction in rollout_contract_v1.\""
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/1",
+          "source_sha256": "6cfc023a77dee2413fcbb6a0998fc4cfd9da5ec6b00a5fc78a3256d9647986e6",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/1"
+          },
+          "fragment_sha256": "953245c832bb68627ee5071b8659ee666002d255253407e67d6d8a4d54ece82c",
+          "fragment_base64": "eyJpZCI6IlAwNzAtT0JTLVIxNC1BRFYtMDAxIiwic2V2ZXJpdHkiOiJub25fYmxvY2tpbmciLCJjYXRlZ29yeSI6Im1ldHJpY3MiLCJmaW5kaW5nIjoicDA3MF9jdXJyZW50X2NhbmRpZGF0ZV9nYXRlX2NvbmZvcm1hbmNlX3JhdGlvIG1lYXN1cmVzIGN1cnJlbnQtY2FuZGlkYXRlIHZlcmlmaWNhdGlvbiBjb21wbGV0ZW5lc3MsIG5vdCBhZG9wdGlvbi4gQ2FsbGluZyBpdCBhbiBhZG9wdGlvbiBtZXRyaWMgbWF5IG1pc2xlYWQgb3BlcmF0b3JzIGxvb2tpbmcgZm9yIGV4ZWN1dGlvbiBmcmVxdWVuY3kgb3IgY292ZXJhZ2UgYWNyb3NzIGNhbmRpZGF0ZXMuIiwicmVjb21tZW5kZWRfY2hhbmdlIjoiRGVzY3JpYmUgaXQgY29uc2lzdGVudGx5IGFzIGEgY29uZm9ybWFuY2Ugb3IgcmVhZGluZXNzIG1ldHJpYyBhbmQgZXhwbGljaXRseSBzdGF0ZSB0aGF0IFBoYXNlMCBpbnRlbnRpb25hbGx5IGhhcyBubyB1c2FnZS9hZG9wdGlvbiB0ZWxlbWV0cnkgYmVjYXVzZSB0aGUgZ2F0ZSBpcyBtYW51YWwgYW5kIGludHJvZHVjZXMgbm8gcnVudGltZSBzdWJzeXN0ZW0uIn0=",
+          "fragment_text": "{\"id\":\"P070-OBS-R14-ADV-001\",\"severity\":\"non_blocking\",\"category\":\"metrics\",\"finding\":\"p070_current_candidate_gate_conformance_ratio measures current-candidate verification completeness, not adoption. Calling it an adoption metric may mislead operators looking for execution frequency or coverage across candidates.\",\"recommended_change\":\"Describe it consistently as a conformance or readiness metric and explicitly state that Phase0 intentionally has no usage/adoption telemetry because the gate is manual and introduces no runtime subsystem.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/2",
+          "source_sha256": "6cfc023a77dee2413fcbb6a0998fc4cfd9da5ec6b00a5fc78a3256d9647986e6",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/2"
+          },
+          "fragment_sha256": "991672ac2142b93cbcf6d9b7156745e6399122029855391e10fa5b9aaf383f01",
+          "fragment_base64": "eyJpZCI6IlAwNzAtT0JTLVIxNC1BRFYtMDAyIiwic2V2ZXJpdHkiOiJub25fYmxvY2tpbmciLCJjYXRlZ29yeSI6ImV2aWRlbmNlX3Njb3BlIiwiZmluZGluZyI6IlRoZSByb2xsb3V0IGNvbnRyYWN0IG5hbWVzIHRoZSBzaGFyZWQgUDA4NCByZWFkYmFjayBmaXh0dXJlIHdoaWxlIHRoZSBwcm9wb3NhbCBjb3JyZWN0bHkgc3RhdGVzIHRoYXQgdGhpcyBmaXh0dXJlIGNhbm5vdCBwcm92ZSBjdXJyZW50IFAwNzAgY29tbWFuZCByZXN1bHRzLCBnZW5lcmF0aW9ucywgY29uZm9ybWFuY2UsIG9yIGZpbmdlcnByaW50cy4iLCJyZWNvbW1lbmRlZF9jaGFuZ2UiOiJLZWVwIHRoZSBmaXh0dXJlIG9ubHkgYXMgZ2VuZXJpYyBwcm9qZWN0aW9uLXNoYXBlIGV2aWRlbmNlIGFuZCBtYWtlIHRoZSBjb250cmFjdCBjb21tZW50YXJ5IGV4cGxpY2l0IHRoYXQgY3VycmVudCBQMDcwIGFjY2VwdGFuY2UgbXVzdCBjb21lIGZyb20gYWN0aXZlIHJ1biBldmlkZW5jZSBhbmQgZ292ZXJuZWQgZmluZ2VycHJpbnRzLCBuZXZlciBmcm9tIHRoZSBzaGFyZWQgZml4dHVyZSBhbG9uZS4ifQ==",
+          "fragment_text": "{\"id\":\"P070-OBS-R14-ADV-002\",\"severity\":\"non_blocking\",\"category\":\"evidence_scope\",\"finding\":\"The rollout contract names the shared P084 readback fixture while the proposal correctly states that this fixture cannot prove current P070 command results, generations, conformance, or fingerprints.\",\"recommended_change\":\"Keep the fixture only as generic projection-shape evidence and make the contract commentary explicit that current P070 acceptance must come from active run evidence and governed fingerprints, never from the shared fixture alone.\"}"
+        },
+        {
+          "ref": "selected/reliability.json#/non_blocking_issues/0",
+          "source_sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/non_blocking_issues/0"
+          },
+          "fragment_sha256": "f3b55c40ec5131e318841aa6bda02b5f0ab0666bcff43ca016102f282ad99181",
+          "fragment_base64": "IlJlcXVpcmUgYSB0b3AtbGV2ZWwgcGFyZW50IGNsZWFudXAgZ3VhcmQgdGhhdCBzZXR0bGVzIGFueSBhY3RpdmUgd29ya2VyIGFmdGVyIHVuZXhwZWN0ZWQgZXhjZXB0aW9ucyBhbmQgZG9jdW1lbnQgdGhhdCBhbiB1bmNhdGNoYWJsZSBwYXJlbnQgU0lHS0lMTCBvciBob3N0IGxvc3MgaXMgb3V0c2lkZSB0aGUgaW4tcHJvY2VzcyByZWNvdmVyeSBndWFyYW50ZWUgYW5kIHJlcXVpcmVzIGEgZnJlc2ggaW52b2NhdGlvbiBwbHVzIGV4dGVybmFsIHByb2Nlc3MgY2xlYW51cCBpbnNwZWN0aW9uLiI=",
+          "fragment_text": "\"Require a top-level parent cleanup guard that settles any active worker after unexpected exceptions and document that an uncatchable parent SIGKILL or host loss is outside the in-process recovery guarantee and requires a fresh invocation plus external process cleanup inspection.\""
+        },
+        {
+          "ref": "selected/reliability.json#/non_blocking_issues/1",
+          "source_sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/non_blocking_issues/1"
+          },
+          "fragment_sha256": "18433b492c191f4529e4ba85a1ff3bd6871757b729ea11311c2654fb02b53811",
+          "fragment_base64": "IlBpbiBtYXhpbXVtIHNpemVzIGFuZCBmcmFtaW5nIGZvciBldmVyeSB3b3JrZXIgaGFuZHNoYWtlLCByZXBvcnQsIGZpbmlzaCwgYW5kIGNhbmNlbGxhdGlvbi1jb250cm9sIG1lc3NhZ2UsIGFuZCB2ZXJpZnkgdGhlIHJlYWRlciBkcmFpbnMgd2hpbGUgdGhlIHdyaXRlciBpcyBhY3RpdmUgc28gYm91bmRlZCBwYXlsb2FkcyBjYW5ub3QgZGVhZGxvY2sgb24gcGlwZSBjYXBhY2l0eS4i",
+          "fragment_text": "\"Pin maximum sizes and framing for every worker handshake, report, finish, and cancellation-control message, and verify the reader drains while the writer is active so bounded payloads cannot deadlock on pipe capacity.\""
+        },
+        {
+          "ref": "selected/apple-architect.json#/suggestions/0",
+          "source_sha256": "93952164e997ec80df13db76a6506a061c0b3333fd6d87f76b0444b6bda84d9e",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/suggestions/0"
+          },
+          "fragment_sha256": "7fb8dbb5d5539aae3c8044862e108a25d5f0de7de41555945a0d920679305658",
+          "fragment_base64": "IkR1cmluZyBpbXBsZW1lbnRhdGlvbiByZXZpZXcsIHZlcmlmeSB0aGF0IGJvdGggYWxpYXNlcyBkaXNwYXRjaCBiZWZvcmUgdW5yZWxhdGVkIFhjb2RlIG9yIGFwcGxpY2F0aW9uIHNldHVwIGFuZCB0aGF0IHJlcHJlc2VudGF0aXZlIG5vbi1QMDcwIHJvdXRlcyByZW1haW4gdW5jaGFuZ2VkLiI=",
+          "fragment_text": "\"During implementation review, verify that both aliases dispatch before unrelated Xcode or application setup and that representative non-P070 routes remain unchanged.\""
+        },
+        {
+          "ref": "selected/apple-architect.json#/suggestions/1",
+          "source_sha256": "93952164e997ec80df13db76a6506a061c0b3333fd6d87f76b0444b6bda84d9e",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/suggestions/1"
+          },
+          "fragment_sha256": "9bd3ee465f65674359c0f6f7b3564b30be8a93efb11b757cbd98aaa3074b2904",
+          "fragment_base64": "IlVzZSB0aGUgcHJvcG9zZWQgY2hhbmdlZC1wYXRoIGF1ZGl0IHRvIGNvbmZpcm0gdGhhdCB0aGUgU3dpZnQgYXBwbGljYXRpb24sIFhjb2RlIHByb2plY3QsIHRlc3QgcGxhbnMsIGVudGl0bGVtZW50cywgYW5kIEFwcGxlIHRlc3RzIHJlbWFpbiB1bnRvdWNoZWQuIg==",
+          "fragment_text": "\"Use the proposed changed-path audit to confirm that the Swift application, Xcode project, test plans, entitlements, and Apple tests remain untouched.\""
+        },
+        {
+          "ref": "selected/apple-architect.json#/suggestions/2",
+          "source_sha256": "93952164e997ec80df13db76a6506a061c0b3333fd6d87f76b0444b6bda84d9e",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/suggestions/2"
+          },
+          "fragment_sha256": "7624d2db5cc3de1878e28f5bcda8369b1b18571c094f289b74ae984a6b0645dc",
+          "fragment_base64": "IlZhbGlkYXRlIHRoZSBQeXRob24gYW5kIFBPU0lYIHByb2Nlc3MtbGlmZWN5Y2xlIGNvbnRyYWN0IG9uIHRoZSBhcHByb3ZlZCBtYWNPUyBhcm02NCBBUEZTIGhvc3Q7IG5vIFN3aWZ0IGJ1aWxkIG9yIFVJLXRlc3QgZXZpZGVuY2UgaXMgbmVjZXNzYXJ5IHVubGVzcyBpbXBsZW1lbnRhdGlvbiBlc2NhcGVzIHRoZSBkZWNsYXJlZCBib3VuZGFyeS4i",
+          "fragment_text": "\"Validate the Python and POSIX process-lifecycle contract on the approved macOS arm64 APFS host; no Swift build or UI-test evidence is necessary unless implementation escapes the declared boundary.\""
+        }
+      ]
+    }
+  ],
+  "initial_input_tokens": 17932,
+  "total_input_tokens": 100826,
+  "output_tokens": 8426,
+  "prefill_ms": 72243.502792,
+  "generation_ms": 175417.716583,
+  "coverage_by_id": {
+    "P070-REL-R14-001": {
+      "answered": false,
+      "author_category": null,
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-OBS-R14-001": {
+      "answered": false,
+      "author_category": null,
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-OBS-R14-ADV-001": {
+      "answered": false,
+      "author_category": null,
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-OBS-R14-ADV-002": {
+      "answered": false,
+      "author_category": null,
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-REL-R14-ADV-001": {
+      "answered": false,
+      "author_category": null,
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-REL-R14-ADV-002": {
+      "answered": false,
+      "author_category": null,
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-APPLE-R14-ADV-001": {
+      "answered": false,
+      "author_category": null,
+      "independent_correction_verification": "not_measured"
+    }
+  }
+}

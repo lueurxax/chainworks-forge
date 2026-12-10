@@ -1,0 +1,30 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1709:21
+     |
+1709 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+warning: `mcp-server` (lib) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 45s
+     Running tests/review_evidence.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_evidence-e1a5e84c0650de7d)
+
+running 3 tests
+test p113_legacy_artifact_compatibility_closes_on_policy_or_frozen_v1 ... ok
+test legacy_artifact_seed::p113_legacy_artifact_seed_guards_physical_receipts_and_manifest ... ok
+test legacy_artifact_seed::p113_legacy_artifact_verified_generic_preview_uses_generation ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 6.32s
+

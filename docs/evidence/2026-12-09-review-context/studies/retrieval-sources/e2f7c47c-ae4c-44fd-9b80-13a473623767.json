@@ -1,0 +1,140 @@
+{
+  "review_pass_id": "proposal-review-pass-3",
+  "source_proposal_artifact": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/e2f7c47c-ae4c-44fd-9b80-13a473623767/proposals/current/proposal.md",
+  "items": [
+    {
+      "id": "ARCH-R6-001",
+      "source_reviewer": "architect",
+      "severity": "medium",
+      "blocking": false,
+      "title": "Add explicit missing-ui_operator degraded-state rule to auth_migration",
+      "current_proposal_state": "open — R6 does not contain a sentence explicitly stating that schema_version:2 tables may load with only default-operator present",
+      "score_impact": "Resolving would remove the last implementation ambiguity flagged by the architect; estimated +0.3 to +0.4 architect score. PO-R6-004 endorses this as the definitive product statement about partial-provisioning UX.",
+      "action": "Add one sentence to architecture.auth_migration: 'schema_version:2 tables may load with only default-operator present; absent ui_operator results in degraded approval-write availability (buttons disabled, provisioning guidance shown), not a table-load failure.' Add a Phase 1 gate proving default-operator reads healthy + ui_operator absent = no write fallback.",
+      "endorsed_by": ["PO-R6-004"],
+      "priority": "high",
+      "address_before": "phase_1_implementation"
+    },
+    {
+      "id": "UI-072-001",
+      "source_reviewer": "ui_designer",
+      "severity": "low",
+      "blocking": false,
+      "title": "Define approval inbox empty state",
+      "current_proposal_state": "not specified in R6",
+      "score_impact": "Primary gap cited for UI score of 8.5",
+      "action": "Add empty-state specification: centered 'checkmark.seal' icon with 'All caught up' text when no approvals are pending.",
+      "priority": "medium",
+      "address_before": "ux_copy_review_2026-05-08"
+    },
+    {
+      "id": "UI-072-002",
+      "source_reviewer": "ui_designer",
+      "severity": "low",
+      "blocking": false,
+      "title": "Specify inline mutation error feedback placement",
+      "current_proposal_state": "mutation errors mentioned but placement not specified",
+      "score_impact": "Contributes to UI score of 8.5",
+      "action": "Specify that mutation errors appear as inline banners within the affected P031CalloutCard to preserve context.",
+      "priority": "medium",
+      "address_before": "ux_copy_review_2026-05-08"
+    },
+    {
+      "id": "UI-072-003",
+      "source_reviewer": "ui_designer",
+      "severity": "low",
+      "blocking": false,
+      "title": "Define MCP command copyable affordance visual treatment",
+      "current_proposal_state": "copyable command affordance mentioned but visual detail absent",
+      "score_impact": "Minor contribution to UI score",
+      "action": "Specify monospaced font in secondary-styled container with doc.on.doc copy button and 'Copied!' feedback.",
+      "priority": "low",
+      "address_before": "phase_2_implementation"
+    },
+    {
+      "id": "PO-R6-001",
+      "source_reviewer": "product_owner",
+      "severity": "low",
+      "blocking": false,
+      "title": "Define dogfood population for Phase 2 canary",
+      "current_proposal_state": "dogfood population referenced but not defined",
+      "score_impact": "Does not block but affects canary planning and statistical validity of rolling success rate",
+      "action": "Add a one-line definition in phase_2_feature_flagged_ui_canary.canary_strategy, or add as open question Q-006 with decision-not-before prior to Phase 2 start.",
+      "priority": "medium",
+      "address_before": "phase_2_go_no_go"
+    },
+    {
+      "id": "PO-R6-002",
+      "source_reviewer": "product_owner",
+      "severity": "low",
+      "blocking": false,
+      "title": "Clarify reject reason downstream consumption path",
+      "current_proposal_state": "reject reason required but consumption unspecified",
+      "score_impact": "Clarification item; UX-NB-R6-01 corroborates",
+      "action": "Add a note in approval_command_contract or ux_ui_notes clarifying whether reject reasons are audit-only, agent-visible, or both, and confirm 500-character limit is appropriate.",
+      "endorsed_by": ["UX-NB-R6-01"],
+      "priority": "low",
+      "address_before": "phase_2_implementation"
+    },
+    {
+      "id": "PO-R6-003",
+      "source_reviewer": "product_owner",
+      "severity": "low",
+      "blocking": false,
+      "title": "Clarify whether Phase 1 target date is hard or aspirational",
+      "current_proposal_state": "2026-05-07 stated without constraint classification",
+      "score_impact": "Planning clarity; no direct score impact",
+      "action": "State explicitly whether 2026-05-07 is externally constrained or aspirational so the implementation lead can manage expectations if Phase 0 slips.",
+      "priority": "low",
+      "address_before": "phase_0_completion"
+    },
+    {
+      "id": "PO-R6-004",
+      "source_reviewer": "product_owner",
+      "severity": "low",
+      "blocking": false,
+      "title": "ARCH-R6-001 backward-compat rule has product implications",
+      "current_proposal_state": "behavior described in failure_modes but no explicit one-sentence rule in auth_migration",
+      "score_impact": "Endorses ARCH-R6-001; resolving both together is recommended",
+      "action": "Resolve ARCH-R6-001 by adding the explicit sentence to architecture.auth_migration. This also serves as the definitive product statement about partial-provisioning UX.",
+      "priority": "high",
+      "address_before": "phase_1_implementation"
+    },
+    {
+      "id": "UX-R6-001",
+      "source_reviewer": "ux_designer",
+      "severity": "low",
+      "blocking": false,
+      "title": "Define navigation loop closure from inbox back to Run Detail",
+      "current_proposal_state": "deep-link landing specified but return path not defined",
+      "score_impact": "Minor polish; UX scored 9.2",
+      "action": "Ensure deep-link source is preserved or standard navigation breadcrumbs allow return to originating Run Detail. Consider 'Return to Run' affordance after successful approval via deep-link.",
+      "priority": "medium",
+      "address_before": "phase_2_implementation"
+    },
+    {
+      "id": "UX-R6-002",
+      "source_reviewer": "ux_designer",
+      "severity": "low",
+      "blocking": false,
+      "title": "Bridge readback feedback window with interim success indicator",
+      "current_proposal_state": "dimmed icon + ProgressView specified but no interim success signal before subscription readback",
+      "score_impact": "Minor polish; UX scored 9.2",
+      "action": "Consider a success checkmark overlay on the row upon GraphQL mutation receipt to bridge the gap until subscription settles the row state.",
+      "priority": "low",
+      "address_before": "phase_2_implementation"
+    },
+    {
+      "id": "UX-NB-R6-01",
+      "source_reviewer": "ux_designer",
+      "severity": "low",
+      "blocking": false,
+      "title": "Structured reject reason codes for post-canary",
+      "current_proposal_state": "free-text reasons; Q-004 deferred",
+      "score_impact": "Deferred follow-on; no current score impact",
+      "action": "Keep free-text for Phase 2 but prioritize Q-004 (structured reason codes) after real usage data is collected.",
+      "priority": "low",
+      "address_before": "post_canary"
+    }
+  ]
+}

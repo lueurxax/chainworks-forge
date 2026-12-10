@@ -1,0 +1,279 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling serde v1.0.229
+   Compiling serde_core v1.0.229
+   Compiling memchr v2.8.3
+   Compiling typenum v1.20.1
+   Compiling futures-core v0.3.34
+   Compiling find-msvc-tools v0.1.12
+   Compiling stable_deref_trait v1.2.1
+   Compiling shlex v2.0.1
+   Compiling futures-io v0.3.34
+   Compiling log v0.4.34
+   Compiling syn v3.0.5
+   Compiling syn v2.0.119
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling futures-task v0.3.34
+   Compiling icu_normalizer_data v2.3.0
+   Compiling rand_core v0.10.1
+   Compiling getrandom v0.4.3
+   Compiling utf8_iter v1.0.4
+   Compiling icu_properties_data v2.3.0
+   Compiling cc v1.4.5
+   Compiling futures-sink v0.3.34
+   Compiling serde_json v1.0.151
+   Compiling percent-encoding v2.3.2
+   Compiling crossbeam-utils v0.8.23
+   Compiling num-traits v0.2.19
+   Compiling zeroize v1.9.0
+   Compiling getrandom v0.2.17
+   Compiling form_urlencoded v1.2.2
+   Compiling rustls-pki-types v1.14.1
+   Compiling slab v0.4.12
+   Compiling parking v2.2.1
+   Compiling untrusted v0.9.0
+   Compiling rustls v0.23.40
+   Compiling allocator-api2 v0.2.21
+   Compiling pkg-config v0.3.34
+   Compiling generic-array v0.14.9
+   Compiling hybrid-array v0.4.14
+   Compiling ident_case v1.0.1
+   Compiling strsim v0.11.1
+   Compiling foldhash v0.2.0
+   Compiling vcpkg v0.2.15
+   Compiling cmov v0.5.4
+   Compiling spin v0.9.9
+   Compiling hashbrown v0.16.1
+   Compiling ctutils v0.4.2
+   Compiling crc-catalog v2.5.0
+   Compiling webpki-roots v1.0.12
+   Compiling event-listener v5.4.2
+   Compiling crc v3.4.0
+   Compiling chacha20 v0.10.2
+   Compiling heck v0.5.0
+   Compiling tinyvec_macros v0.1.1
+   Compiling ucd-trie v0.1.7
+   Compiling httparse v1.10.1
+   Compiling crypto-common v0.1.6
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling crossbeam-queue v0.3.14
+   Compiling digest v0.10.7
+   Compiling pest v2.9.1
+   Compiling tinyvec v1.13.2
+   Compiling futures-channel v0.3.34
+   Compiling zerocopy v0.8.56
+   Compiling subtle v2.6.1
+   Compiling futures-util v0.3.34
+   Compiling hashlink v0.11.1
+   Compiling sha2 v0.10.9
+   Compiling getrandom v0.3.4
+   Compiling rustix v1.1.4
+   Compiling fnv v1.0.7
+   Compiling ring v0.17.14
+   Compiling base64 v0.22.1
+   Compiling unicode-normalization v0.1.25
+   Compiling libsqlite3-sys v0.37.0
+   Compiling cpufeatures v0.3.1
+   Compiling unicode-bidi v0.3.18
+   Compiling digest v0.11.3
+   Compiling hmac v0.13.0
+   Compiling unicode-properties v0.1.4
+   Compiling uuid v1.26.0
+   Compiling hkdf v0.13.0
+   Compiling stringprep v0.1.5
+   Compiling sha2 v0.11.0
+   Compiling md-5 v0.11.0
+   Compiling hex v0.4.3
+   Compiling dotenvy v0.15.7
+   Compiling byteorder v1.5.0
+   Compiling whoami v2.1.3
+   Compiling rand_core v0.9.5
+   Compiling rand v0.10.2
+   Compiling chrono v0.4.45
+   Compiling atoi v2.0.0
+   Compiling flume v0.12.0
+   Compiling winnow v1.0.4
+   Compiling bitflags v2.13.1
+   Compiling pest_meta v2.9.1
+   Compiling indexmap v2.14.2
+   Compiling tower-service v0.3.3
+   Compiling mime v0.3.17
+   Compiling toml_datetime v1.1.1+spec-1.1.0
+   Compiling serde_spanned v1.1.1
+   Compiling sha1 v0.10.7
+   Compiling aho-corasick v1.1.5
+   Compiling synstructure v0.13.2
+   Compiling darling_core v0.20.11
+   Compiling toml_parser v1.1.3+spec-1.1.0
+   Compiling darling_core v0.23.0
+   Compiling pest_generator v2.9.1
+   Compiling async-io v2.6.0
+   Compiling futures-executor v0.3.34
+   Compiling toml_edit v0.25.13+spec-1.1.0
+   Compiling multer v3.1.0
+   Compiling atomic-waker v1.1.2
+   Compiling data-encoding v2.11.1
+   Compiling option-ext v0.2.0
+   Compiling regex-syntax v0.8.11
+   Compiling toml_writer v1.1.2+spec-1.1.0
+   Compiling tower-layer v0.3.3
+   Compiling num-modular v0.6.5
+   Compiling sync_wrapper v1.0.2
+   Compiling httpdate v1.0.3
+   Compiling dirs-sys v0.5.0
+   Compiling tempfile v3.27.0
+   Compiling serde_derive v1.0.229
+   Compiling zerovec-derive v0.11.6
+   Compiling displaydoc v0.2.7
+   Compiling zerofrom-derive v0.1.7
+   Compiling yoke-derive v0.8.2
+   Compiling thiserror-impl v2.0.20
+   Compiling tracing-attributes v0.1.31
+   Compiling tokio-macros v2.7.2
+   Compiling futures-macro v0.3.34
+   Compiling strum_macros v0.27.2
+   Compiling async-trait v0.1.92
+   Compiling num-order v1.2.0
+   Compiling pest_derive v2.9.1
+   Compiling proc-macro-crate v3.5.0
+   Compiling polling v3.11.0
+   Compiling zerofrom v0.1.8
+   Compiling toml v1.1.5+spec-1.1.0
+   Compiling ppv-lite86 v0.2.21
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling acp v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/acp)
+   Compiling thiserror v2.0.20
+   Compiling concurrent-queue v2.5.0
+   Compiling futures-lite v2.6.1
+   Compiling yoke v0.8.3
+   Compiling rand_chacha v0.9.0
+   Compiling darling_macro v0.20.11
+   Compiling tracing v0.1.44
+   Compiling encoding_rs v0.8.35
+   Compiling Inflector v0.11.4
+   Compiling regex-automata v0.4.18
+   Compiling darling_macro v0.23.0
+   Compiling rand v0.9.5
+   Compiling ascii_utils v0.9.3
+   Compiling rustls-webpki v0.103.13
+   Compiling darling v0.20.11
+   Compiling fast_chemail v0.9.6
+   Compiling zerovec v0.11.8
+   Compiling zerotrie v0.2.5
+   Compiling darling v0.23.0
+   Compiling strum v0.27.2
+   Compiling derive_builder_core v0.20.2
+   Compiling dirs v6.0.0
+   Compiling serde_path_to_error v0.1.20
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+   Compiling asynk-strim v0.1.5
+   Compiling matchit v0.8.4
+   Compiling static_assertions_next v1.1.2
+   Compiling md-5 v0.10.6
+   Compiling tinystr v0.8.4
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.3.0
+   Compiling icu_locale_core v2.3.0
+   Compiling derive_builder_macro v0.20.2
+   Compiling bytes v1.12.1
+   Compiling smallvec v1.16.0
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling either v1.18.0
+   Compiling serde_urlencoded v0.7.1
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling derive_builder v0.20.2
+   Compiling parking_lot_core v0.9.12
+   Compiling regex v1.13.1
+   Compiling parking_lot v0.12.5
+   Compiling icu_provider v2.3.1
+   Compiling http v1.5.0
+   Compiling tokio v1.53.1
+   Compiling async-graphql-value v7.2.1
+   Compiling icu_properties v2.3.0
+   Compiling icu_normalizer v2.3.0
+   Compiling futures-intrusive v0.5.0
+   Compiling handlebars v6.4.4
+   Compiling async-graphql-parser v7.2.1
+   Compiling http-body v1.1.0
+   Compiling domain v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/domain)
+   Compiling http-body-util v0.1.5
+   Compiling tungstenite v0.29.0
+   Compiling axum-core v0.5.6
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling async-graphql-derive v7.2.1
+   Compiling tokio-stream v0.1.19
+   Compiling sqlx-core v0.9.0
+   Compiling tokio-util v0.7.19
+   Compiling hyper v1.11.1
+   Compiling tower v0.5.3
+   Compiling tokio-tungstenite v0.29.0
+   Compiling hyper-util v0.1.20
+   Compiling axum v0.8.9
+   Compiling sqlx-postgres v0.9.0
+   Compiling sqlx-sqlite v0.9.0
+   Compiling async-graphql v7.2.1
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+   Compiling sqlx v0.9.0
+   Compiling async-graphql-axum v7.2.1
+   Compiling auth v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/auth)
+   Compiling workflow v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/workflow)
+   Compiling graphql-server v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1709:21
+     |
+1709 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+warning: `mcp-server` (lib) generated 2 warnings
+warning: function `publish` is never used
+ --> crates/mcp-server/tests/../../engine/tests/support/versioned_release_pairs.rs:9:14
+  |
+9 | pub async fn publish(
+  |              ^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (test "proposal_078_effects_tools") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 01s
+     Running tests/proposal_078_effects_tools.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/proposal_078_effects_tools-4b5de916807de259)
+
+running 22 tests
+test native_git_recovery_force_reconcile_preserves_original_effect ... ok
+test native_git_recovery_holds_an_unverifiable_receiver ... ok
+test native_git_recovery_publishes_once_and_advances_original_invoke ... ok
+test native_git_recovery_reuses_manifest_from_bound_prior_execution ... ok
+test paired_manifest::native_git_recovery_paired_manifests_follow_exact_output_policy ... ok
+test paired_manifest::native_git_recovery_published_manifests_hold_on_index_loss ... ok
+test paired_manifest::native_git_recovery_reused_archive_retains_original_ancestry ... ok
+test paired_manifest::native_git_recovery_unpublished_archive_records_original_inputs ... ok
+test pre116::native_git_recovery_pre116_original_inputs_survive_upgrade ... ok
+test proposal_078_canonical_tool_name_underscore_variants ... ok
+test proposal_078_effects_capability_ids_are_registered ... ok
+test proposal_078_effects_mark_conflict_applies_operator_disposition ... ok
+test proposal_078_effects_mark_conflict_is_public_operator_tool ... ok
+test proposal_078_effects_reconcile_returns_file_backed_report_under_evidence_root ... ok
+test proposal_078_effects_reconcile_uses_effect_scoped_fallback_report_path ... ok
+test proposal_078_effects_tool_specs_cover_all_capability_ids ... ok
+test proposal_078_effects_tools_in_all_capability_ids ... ok
+test proposal_078_effects_tools_in_all_tool_specs ... ok
+test proposal_078_graphql_does_not_expose_effects_mutation ... ok
+test proposal_078_mcp_tool_for_effects_capability_ids ... ok
+test proposal_081_effects_mark_conflict_claims_mcp_idempotency_in_write_unit ... ok
+test versioned_reconciliation_ignores_stale_files_and_returns_its_report_over_mcp ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 44.91s
+

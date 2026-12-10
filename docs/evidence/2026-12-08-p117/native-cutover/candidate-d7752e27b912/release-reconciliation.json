@@ -1,0 +1,135 @@
+{
+  "scope": "Manual receiver-verified decision on a separate crash database backup.",
+  "crash_observation_sha256": "4bd97a3a33d68328c0a87bb88afa66b2d306dac4e985b186829fe13b0070bf09",
+  "scenario_sha256": "0ea1f9b966849d12b9fc39129b0d47f9735c656e71ac0fed6aea9fb6b9ccb315",
+  "run_id": "4a2fde7c-ce78-4eb6-8608-be01ad424150",
+  "effect_id": "992a15cf-053e-4edc-ad1e-3eb427042f74",
+  "receiver_ref": "refs/heads/cw/controlled-release/4a2fde7c",
+  "receiver_sha": "f794efc9dbca1835f38f57fde45d173d6e944440",
+  "crash_binary_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+  "probe_binary_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+  "effect_before": {
+    "agent_execution_id": "3f980f35-c2df-4b2e-99aa-631db76c664c",
+    "attempt_budget_remaining": 3,
+    "attempts": [
+      {
+        "attempt_kind": "initial",
+        "attempt_number": 1,
+        "completed_at": null,
+        "error_kind": null,
+        "exit_status": null,
+        "id": "38cebf23-f06e-4b03-9b7c-4e6bef2fdc11",
+        "started_at": "2026-12-08T15:04:01.075387+00:00"
+      }
+    ],
+    "created_at": "2026-12-08T15:04:01.074636+00:00",
+    "deadline_at": "2026-12-08T15:06:01.075387+00:00",
+    "effect_kind": "git_push",
+    "effect_kind_raw": "git_push",
+    "evidence_root": null,
+    "external_write_attempted": true,
+    "id": "992a15cf-053e-4edc-ad1e-3eb427042f74",
+    "idempotency_key": "forge-release-v1:4d309761d250ee753ef7b749203bc8a3c588bc8451e00168689c16e7e0a8223d",
+    "last_error": null,
+    "last_error_kind": null,
+    "lease_expires_at": "2026-12-08T15:04:31.075387+00:00",
+    "observed_evidence_summary": null,
+    "recommended_mcp_tool": "effects.reconcile",
+    "retry_forbidden": true,
+    "run_id": "4a2fde7c-ce78-4eb6-8608-be01ad424150",
+    "stage_execution_id": "cbabc5aa-a74e-48c0-aa7d-8e1dc2b447ae",
+    "status": "executing",
+    "status_raw": "executing",
+    "target_key": "refs/heads/cw/controlled-release/4a2fde7c",
+    "updated_at": "2026-12-08T15:04:01.077167+00:00"
+  },
+  "readback": {
+    "effect_id": "992a15cf-053e-4edc-ad1e-3eb427042f74",
+    "effect_kind": "git_push",
+    "evidence_root": null,
+    "external_write_attempted": true,
+    "last_error": null,
+    "last_error_kind": null,
+    "observed_evidence_summary": null,
+    "readback_source": "side_effects_ledger",
+    "readback_unavailable": false,
+    "recommended_action": "Use effects.inspect for current state",
+    "reconciliation_report_path": null,
+    "report_details": {
+      "effect_kind": "git_push",
+      "last_error_kind": null,
+      "receipt": null,
+      "report_scope": "versioned_api",
+      "schema_version": "p078_reconciliation_report_v1"
+    },
+    "report_path": null,
+    "retry_forbidden": true,
+    "status": "executing",
+    "status_raw": "executing",
+    "target_key": "refs/heads/cw/controlled-release/4a2fde7c",
+    "updated_at": "2026-12-08T15:04:01.077167+00:00"
+  },
+  "manual_verification": {
+    "request": {
+      "effect_id": "992a15cf-053e-4edc-ad1e-3eb427042f74",
+      "disposition_id": "b032a8c5-34f1-472e-82b4-85b2bdc2f4ce",
+      "decision_json": "{\"decision\": \"manual_verified\", \"effect_id\": \"992a15cf-053e-4edc-ad1e-3eb427042f74\", \"operator_notes\": \"The disposable bare receiver separately confirms this ref and exact commit.\", \"schema_version\": \"side_effect_decision_v1\", \"verified_commit\": \"f794efc9dbca1835f38f57fde45d173d6e944440\", \"verified_ref\": \"refs/heads/cw/controlled-release/4a2fde7c\"}",
+      "idempotency_key": "01a2562f-9106-733f-9003-f81c533205fc"
+    },
+    "error": "{'code': -32603, 'message': 'INTERNAL', 'data': {'code': 'INTERNAL', 'request_id': '31da13bb-b2c7-4adf-ab11-a26545664e69'}}"
+  },
+  "effect_after": {
+    "agent_execution_id": "3f980f35-c2df-4b2e-99aa-631db76c664c",
+    "attempt_budget_remaining": 3,
+    "attempts": [
+      {
+        "attempt_kind": "initial",
+        "attempt_number": 1,
+        "completed_at": null,
+        "error_kind": null,
+        "exit_status": null,
+        "id": "38cebf23-f06e-4b03-9b7c-4e6bef2fdc11",
+        "started_at": "2026-12-08T15:04:01.075387+00:00"
+      }
+    ],
+    "created_at": "2026-12-08T15:04:01.074636+00:00",
+    "deadline_at": "2026-12-08T15:06:01.075387+00:00",
+    "effect_kind": "git_push",
+    "effect_kind_raw": "git_push",
+    "evidence_root": null,
+    "external_write_attempted": true,
+    "id": "992a15cf-053e-4edc-ad1e-3eb427042f74",
+    "idempotency_key": "forge-release-v1:4d309761d250ee753ef7b749203bc8a3c588bc8451e00168689c16e7e0a8223d",
+    "last_error": null,
+    "last_error_kind": null,
+    "lease_expires_at": "2026-12-08T15:04:31.075387+00:00",
+    "observed_evidence_summary": null,
+    "recommended_mcp_tool": "effects.reconcile",
+    "retry_forbidden": true,
+    "run_id": "4a2fde7c-ce78-4eb6-8608-be01ad424150",
+    "stage_execution_id": "cbabc5aa-a74e-48c0-aa7d-8e1dc2b447ae",
+    "status": "executing",
+    "status_raw": "executing",
+    "target_key": "refs/heads/cw/controlled-release/4a2fde7c",
+    "updated_at": "2026-12-08T15:04:01.077167+00:00"
+  },
+  "records": {
+    "git_push_receipt": {
+      "error": "{'code': -32002, 'message': 'WORKFLOW_OUTPUT_NOT_FOUND', 'data': {'code': 'WORKFLOW_OUTPUT_NOT_FOUND', 'request_id': '0cb7803e-4b7a-47f3-ae45-3dc9f0641c00'}}"
+    },
+    "delivery_receipt": {
+      "error": "{'code': -32002, 'message': 'WORKFLOW_OUTPUT_NOT_FOUND', 'data': {'code': 'WORKFLOW_OUTPUT_NOT_FOUND', 'request_id': 'a64cc767-0c66-4ec4-a1dc-510beff1a618'}}"
+    }
+  },
+  "accepted_records": [],
+  "settlements": [],
+  "receiver_sha_after": "f794efc9dbca1835f38f57fde45d173d6e944440",
+  "receiver_updates_after": [
+    "0000000000000000000000000000000000000000 f794efc9dbca1835f38f57fde45d173d6e944440 refs/heads/cw/controlled-release/4a2fde7c"
+  ],
+  "additional_push_invocations": [],
+  "report_files_before": [],
+  "report_files_after": [],
+  "finished": "2026-12-08T15:04:47.647874+00:00",
+  "accepted_git_receipt": false
+}

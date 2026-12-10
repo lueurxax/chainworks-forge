@@ -1,0 +1,16 @@
+{
+  "proposal_revision_id": "p070-phase0-r5-refined",
+  "source_review_pass_id": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+  "changes": [
+    "Defined domain-separated workspace_revision phase-state encodings with canonical sentinels for every terminal class (P070-API-R4-001).",
+    "Defined exact logical-edge identity, declaration identity, violation cardinality, deterministic representative selection, closed subject grammar, and duplicate-declaration fixtures (P070-API-R4-002).",
+    "Removed unsupported runtime-preflight claim; bound external prerequisite hold to proposal/workflow approval state; described P084 fixture as schema/parity evidence only (P070-API-R4-003).",
+    "Added distinct P070_FIXTURE_TIMEOUT and P070_OUTPUT_DELIVERY_FAILURE infrastructure reasons with fresh-invocation retry guidance (P070-OBSROLL-R4-001).",
+    "Renamed p070_alias_result_total to p070_invocation_outcome_total and explicitly stated Phase 0 does not measure adoption (P070-OBSROLL-R4-002).",
+    "Retained external hold for live mcp-server to graphql-server dependency; no Phase 0 change authorized (P070-OBSROLL-R4-003).",
+    "Defined explicit PREPARING/DELIVERY/COMMITTED state machine, atomic cancellation sampling, deferred signals after DELIVERY entry, and boundary-race tests (P070-REL-R4-001).",
+    "Placed rustup and Cargo under the same monotonic supervisor with bounded quiescence, P070_SUBPROCESS_QUIESCENCE_FAILURE, and focused hostile-child tests (P070-REL-R4-002).",
+    "Reserved P070_OUTPUT_CONTRACT_FAILURE for checker defects; added P070_OUTPUT_DELIVERY_FAILURE for transient sink failures with fresh-capture retry rules (P070-REL-R4-003)."
+  ],
+  "notes": "All nine current blockers from score_lift_backlog are addressed or explicitly held as external. The proposal remains held on the external prerequisite. No stale R3 blocker mappings are carried forward."
+}

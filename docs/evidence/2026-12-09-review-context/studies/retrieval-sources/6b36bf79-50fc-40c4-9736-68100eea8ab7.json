@@ -1,0 +1,258 @@
+{
+  "items": [
+    {
+      "category": "proposal_review_advisory",
+      "id": "P080-R28-LIFT-NB-001",
+      "priority": "advisory",
+      "required_change": "In the future UI contract, separate system wake, app activation, subscription reconnect, network reachability, power or thermal changes, and stale projection heartbeat recovery as distinct resubscribe inputs. Avoid describing didWakeNotification as App Nap resume.",
+      "source_issue_id": "MACOS-P080-R24-NB-001",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_macos",
+      "title": "Lifecycle wording still blurs App Nap and system wake semantics"
+    },
+    {
+      "category": "proposal_review_advisory",
+      "id": "P080-R28-LIFT-NB-002",
+      "priority": "advisory",
+      "required_change": "Require the future UI proposal to pin the menu title, command placement, enablement, shortcut or no-shortcut decision, singleton/focus behavior, window tabbing policy, Spaces/Stage Manager posture, and whether Services, Shortcuts/App Intents, Spotlight, Quick Look, or menu-bar affordances are explicitly out of scope.",
+      "source_issue_id": "MACOS-P080-R24-NB-002",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_macos",
+      "title": "Future diagnostics window command behavior is not fully native-pinned"
+    },
+    {
+      "category": "proposal_review_advisory",
+      "id": "P080-R28-LIFT-NB-003",
+      "priority": "advisory",
+      "required_change": "When the UI slice is proposed, require remote UI evidence for VoiceOver, keyboard traversal and disclosure activation, focus restoration after relaunch, Dynamic Type or text scaling behavior, Differentiate Without Color, Reduce Motion, and RTL/bidi rendering.",
+      "source_issue_id": "MACOS-P080-R24-NB-003",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_macos",
+      "title": "Future accessibility proof is deferred rather than executable in the current gate text"
+    },
+    {
+      "category": "GraphQL SDL / identifier scalar",
+      "id": "P080-R28-LIFT-NB-004",
+      "priority": "advisory",
+      "required_change": "Either introduce a custom scalar (for example scalar RunId) with the same documented acceptance and bind runId/stageId/workItemId to it, or add a non-binding @specifiedBy / documentation comment so generated SDKs surface the dual-format contract. p080-graphql-sdl-contract should assert both UUID v4 and ULID samples decode through the ID scalar without rejection.",
+      "source_issue_id": "API-CONTRACT-P080-R28-NB-001",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_api_contract",
+      "title": "GraphQL ID scalar acceptance for runId/stageId/workItemId is documented in prose only"
+    },
+    {
+      "category": "GraphQL subscription event vocabulary",
+      "id": "P080-R28-LIFT-NB-005",
+      "priority": "advisory",
+      "required_change": "Either add a distinct enum value (for example RATE_SHED_REQUIRE_REQUERY) or expose a structured reason field on P080DiagnosticsEvent so clients can differentiate without affecting v1 cursor-invalidation semantics. If kept overloaded, pin a fixture in p080-graphql-pagination-subscription-semantics that proves both cases observe identical client cursor-reset behavior.",
+      "source_issue_id": "API-CONTRACT-P080-R28-NB-002",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_api_contract",
+      "title": "P080DiagnosticsEventType.PROJECTION_REBUILT is overloaded across projection rebuild and rate-shed"
+    },
+    {
+      "category": "MCP / GraphQL error code vocabulary",
+      "id": "P080-R28-LIFT-NB-006",
+      "priority": "advisory",
+      "required_change": "Add a single Closed Error Code Vocabulary subsection enumerating every code, its retry_after default, and the detail object shape. Have p080-mcp-schema-contract assert that every emitted code is in the closed set and that GraphQL extensions.code values match the same vocabulary.",
+      "source_issue_id": "API-CONTRACT-P080-R28-NB-003",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_api_contract",
+      "title": "Closed p080_error_response_v1 error code vocabulary is not enumerated in one place"
+    },
+    {
+      "category": "Migration contracts",
+      "id": "P080-R28-LIFT-NB-007",
+      "priority": "advisory",
+      "required_change": "Add explicit p080_009_rollout_control and p080_010_rollout_control_audit (and any other remaining numbered migrations) to Migration Contracts with full column list, named CHECK/FK/UQ/IX constraints, and indexes, mirroring the p080_001..p080_008 style. p080-full-sqlite-migration-shape should pin them by exact name.",
+      "source_issue_id": "API-CONTRACT-P080-R28-NB-004",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_api_contract",
+      "title": "Migrations beyond p080_008 (rollout_control and audit) are not pinned at the same column/constraint fidelity"
+    },
+    {
+      "category": "Diagnostic Redaction / envelope separation",
+      "id": "P080-R28-LIFT-NB-008",
+      "priority": "advisory",
+      "required_change": "Split the closed allow-list into 'diagnostic content keys' (the readback row body) and 'envelope keys' (event_id, cursor, page_info, schema_version, retry_after, operator_message). Document that envelope keys recurse into their own closed shapes (p080_page_info_v1, p080_cursor_v1) rather than being treated as opaque allow-listed strings.",
+      "source_issue_id": "API-CONTRACT-P080-R28-NB-005",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_api_contract",
+      "title": "Diagnostic allow-list mixes row-content keys with envelope and pagination keys"
+    },
+    {
+      "category": "UX and UI Notes > Future window coordinator (P080DiagnosticsWindowCoordinator); Window, command, and platform behavior > Singleton policy",
+      "id": "P080-R28-LIFT-NB-009",
+      "priority": "advisory",
+      "required_change": "Replace WindowGroup(id:) with Window(_:id:) for the diagnostics scene; P080DiagnosticsWindowCoordinator.activate() calls the openWindow(id:) action obtained from @Environment(\\.openWindow). Keep the scene identifier 'window.p080.diagnostics'. Update p080-future-macos-diagnostics-ui-contract accordingly.",
+      "source_issue_id": "APPLE-P080-R28-NB-001",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_apple_architect",
+      "title": "Singleton policy: WindowGroup(id:) does not guarantee one window per identifier; use Window(_:id:) for a true singleton on macOS"
+    },
+    {
+      "category": "UX and UI Notes > Future window coordinator > Cancellation ownership; Observation and state ownership > Subscription tasks",
+      "id": "P080-R28-LIFT-NB-010",
+      "priority": "advisory",
+      "required_change": "Pin: P080DiagnosticsWindowCoordinator holds the snapshot+subscription Task; the SwiftUI root reads @Environment(\\.scenePhase) and calls coordinator.suspend()/resume() on transitions. Rewrite as '.task(id: scenePhase) tied to ScenePhase transitions through coordinator suspend/resume.' Fixture p080-future-macos-diagnostics-ui-contract should assert no subscription work occurs while ScenePhase != .active.",
+      "source_issue_id": "APPLE-P080-R28-NB-002",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_apple_architect",
+      "title": "Pipeline cancellation: .task is tied to view lifecycle, not scene .active/.inactive; bind cancellation to ScenePhase explicitly"
+    },
+    {
+      "category": "UX and UI Notes > Future window coordinator > Tabbing",
+      "id": "P080-R28-LIFT-NB-011",
+      "priority": "advisory",
+      "required_change": "Name the bridge in the future UI slice (NSViewRepresentable window accessor or explicit NSWindow.identifier injection). State that tabbingMode/collectionBehavior application is idempotent and re-applied on every windowDidBecomeKey notification. Fixture asserts tabbingMode == .disallowed and absence of .canJoinAllSpaces on the diagnostics NSWindow after every activation.",
+      "source_issue_id": "APPLE-P080-R28-NB-003",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_apple_architect",
+      "title": "NSWindow access pattern: 'NSApplication.shared.windows lookup at scene identifier' is not a documented API path"
+    },
+    {
+      "category": "UX and UI Notes > Lifecycle inputs and debounce > Network reachability",
+      "id": "P080-R28-LIFT-NB-012",
+      "priority": "advisory",
+      "required_change": "State explicitly: NWPathMonitor is constructed fresh on every scene .active transition, owned by P080DiagnosticsWindowCoordinator, bound to the persistent dedicated DispatchQueue 'p080.diagnostics.reachability' which is created once per coordinator and reused across NWPathMonitor lifetimes.",
+      "source_issue_id": "APPLE-P080-R28-NB-004",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_apple_architect",
+      "title": "NWPathMonitor lifecycle: cancellation on .inactive is pinned; instance recreation on next .active is not"
+    },
+    {
+      "category": "UX and UI Notes > Lifecycle inputs and debounce > Power and thermal",
+      "id": "P080-R28-LIFT-NB-013",
+      "priority": "advisory",
+      "required_change": "In the future UI slice, pin exactly one API: (a) for await notification in NotificationCenter.default.notifications(named: ProcessInfo.thermalStateDidChangeNotification) consumed inside a MainActor-isolated Task; or (b) NotificationCenter.default.addObserver(forName: ..., object: nil, queue: .main, using: { ... }). Drop '@MainActor closure' as a delivery descriptor.",
+      "source_issue_id": "APPLE-P080-R28-NB-005",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_apple_architect",
+      "title": "ProcessInfo notification delivery: '@MainActor closure' is not a NotificationCenter delivery primitive; pin the actual API"
+    },
+    {
+      "category": "UX and UI Notes > Future window coordinator > Restoration eligibility; Window, command, and platform behavior > Restoration",
+      "id": "P080-R28-LIFT-NB-014",
+      "priority": "advisory",
+      "required_change": "Pin persistence and enforcement primitives in the future UI slice: persist the predicate via @AppStorage('p080.diagnostics.restorationEligible'); at applicationWillTerminate, set the diagnostics NSWindow.isRestorable based on the predicate; on launch, if the stored predicate is false, the coordinator does not call openWindow(id:) on first appearance. NSWindow.isRestorable is the AppKit primitive that honors the predicate at the system level.",
+      "source_issue_id": "APPLE-P080-R28-NB-006",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_apple_architect",
+      "title": "Restoration eligibility predicate: pin the actual macOS primitive that honors it"
+    },
+    {
+      "category": "UX and UI Notes > Future window coordinator > Initial snapshot gating; Observation and state ownership",
+      "id": "P080-R28-LIFT-NB-015",
+      "priority": "advisory",
+      "required_change": "State that SnapshotProvider is either a nonisolated async protocol or an actor; the MainActor coordinator's activate() awaits the snapshot without performing synchronous main-thread I/O; assertions verify Thread.isMainThread for state mutation but not for I/O. Fixture p080-future-macos-diagnostics-ui-contract includes an assertion that the main run loop remains responsive during a slow snapshot.",
+      "source_issue_id": "APPLE-P080-R28-NB-007",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_apple_architect",
+      "title": "Snapshot-then-subscribe gating: ensure the initial GraphQL snapshot does not block the main run loop"
+    },
+    {
+      "category": "UX and UI Notes > Observation and state ownership > SwiftData",
+      "id": "P080-R28-LIFT-NB-016",
+      "priority": "advisory",
+      "required_change": "Pin in the future UI slice that the SwiftData ModelConfiguration for P080 UI preferences uses cloudKitDatabase: .none and that the ModelContainer schema is restricted to UI-preference models (column visibility, sort order, filter draft text). Forbid persisting any P080 projection row in SwiftData.",
+      "source_issue_id": "APPLE-P080-R28-NB-008",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_apple_architect",
+      "title": "SwiftData UI-preferences store: explicitly exclude iCloud sync"
+    },
+    {
+      "category": "proposal_review_advisory",
+      "id": "P080-R28-LIFT-NB-017",
+      "priority": "advisory",
+      "required_change": "Incomplete semantic color mapping for `running_truth` states.",
+      "source_issue_id": "dynamic_review_proposal_reviewer_ui-ISSUE-017",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_ui",
+      "title": "Incomplete semantic color mapping for `running_truth` states."
+    },
+    {
+      "category": "proposal_review_advisory",
+      "id": "P080-R28-LIFT-NB-018",
+      "priority": "advisory",
+      "required_change": "Ambiguous logic for conditional display of age vs. backoff metrics.",
+      "source_issue_id": "dynamic_review_proposal_reviewer_ui-ISSUE-018",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_ui",
+      "title": "Ambiguous logic for conditional display of age vs. backoff metrics."
+    },
+    {
+      "category": "proposal_review_advisory",
+      "id": "P080-R28-LIFT-NB-019",
+      "priority": "advisory",
+      "required_change": "Lack of layout/density guidance for the expanded disclosure state.",
+      "source_issue_id": "dynamic_review_proposal_reviewer_ui-ISSUE-019",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_ui",
+      "title": "Lack of layout/density guidance for the expanded disclosure state."
+    },
+    {
+      "category": "proposal_review_advisory",
+      "id": "P080-R28-LIFT-NB-020",
+      "priority": "advisory",
+      "required_change": "Missing visual styling constraints for the documentation deep-link.",
+      "source_issue_id": "dynamic_review_proposal_reviewer_ui-ISSUE-020",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_ui",
+      "title": "Missing visual styling constraints for the documentation deep-link."
+    },
+    {
+      "category": "proposal_review_advisory",
+      "id": "P080-R28-LIFT-NB-021",
+      "priority": "advisory",
+      "required_change": "Unspecified glyph vocabulary for `stale_class` values.",
+      "source_issue_id": "dynamic_review_proposal_reviewer_ui-ISSUE-021",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_ui",
+      "title": "Unspecified glyph vocabulary for `stale_class` values."
+    },
+    {
+      "category": "proposal_review_advisory",
+      "id": "P080-R28-LIFT-NB-022",
+      "priority": "advisory",
+      "required_change": "Missing empty state definition for the dedicated diagnostics window.",
+      "source_issue_id": "dynamic_review_proposal_reviewer_ui-ISSUE-022",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_ui",
+      "title": "Missing empty state definition for the dedicated diagnostics window."
+    },
+    {
+      "category": "cancellation_deadlines",
+      "id": "P080-R28-LIFT-NB-023",
+      "priority": "advisory",
+      "required_change": "Pin the 10 s budget as per-helper rather than aggregate, with a separate explicit max_helpers_reaped_per_tick admission cap (already implied by the Phase 4 blast-radius cap of <=5 per tick) that interacts with the budget. Add a fixture assertion to p080-timeout-backpressure-hierarchy that two ambiguous_owner helpers in the same tick produce one full reap attempt and one deferred-to-next-tick projection, with no mid-signal rollover.",
+      "source_issue_id": "REL-P080-R28-NB-001",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_reliability",
+      "title": "Helper-reap 10 s per-tick budget is ambiguous when multiple ambiguous_owner helpers collide on a single loop tick"
+    },
+    {
+      "category": "backpressure_kill_switch",
+      "id": "P080-R28-LIFT-NB-024",
+      "priority": "advisory",
+      "required_change": "State that each repair mutation re-reads repair_class_enabled_hash before commit and that an observed generation advance mid-tick aborts the remaining repair candidates for that tick, projecting rollout_disablement=live_disabled and emitting stale_execution_repair_failed_total with a closed reason value (recommend reason=rollout_generation_advanced). Add a fixture assertion in p080-feature-flags-rollout-controls or p080-rollout-control-fail-closed.",
+      "source_issue_id": "REL-P080-R28-NB-002",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_reliability",
+      "title": "live_disable propagation latency between MCP commit and an in-progress live-loop tick is not bounded"
+    },
+    {
+      "category": "recovery_resume",
+      "id": "P080-R28-LIFT-NB-025",
+      "priority": "advisory",
+      "required_change": "Add one paragraph to Timeouts and Crash Recovery: on daemon start any p080_iteration_cursor_v1 row with completed_at IS NULL is closed with audit reason incomplete_due_to_restart and a fresh row is opened (never resumed from cursor_json); only one cursor row with completed_at IS NULL is permitted at a time, enforced by a partial unique index. Cover under p080-crash-recovery-cutpoints.",
+      "source_issue_id": "REL-P080-R28-NB-003",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_reliability",
+      "title": "Iteration-cursor resume semantics after a mid-tick crash are not pinned"
+    },
+    {
+      "category": "recovery_atomicity",
+      "id": "P080-R28-LIFT-NB-026",
+      "priority": "advisory",
+      "required_change": "Add one sentence in Architecture or step 9: 'The typed repair transition writes the reconciliation event, the recurrence_epoch advance, the dedup row (when present), the readback heartbeat, and any scheduler/session/lease mutation inside a single SQLite transaction; commits are all-or-nothing.' Cover by injecting a mid-transaction failure point in p080-crash-recovery-cutpoints and asserting no row is observable from any lane.",
+      "source_issue_id": "REL-P080-R28-NB-004",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_reliability",
+      "title": "Make typed-repair single-transaction atomicity load-bearing text"
+    },
+    {
+      "category": "shutdown_drain",
+      "id": "P080-R28-LIFT-NB-027",
+      "priority": "advisory",
+      "required_change": "State that in-flight transitions are not cancelled by the iteration deadline; they run to their next durable cut point (predicate-revalidation-false, durable commit complete, or fail-closed terminal state). The next loop tick begins only after the in-flight transition reaches a durable cut point or its own per-budget deadline expires. Cover under p080-timeout-backpressure-hierarchy with a shutdown-draining scenario.",
+      "source_issue_id": "REL-P080-R28-NB-005",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_reliability",
+      "title": "In-flight transition behavior at the 20 s iteration deadline is not pinned"
+    },
+    {
+      "category": "stuck_state_watchdog",
+      "id": "P080-R28-LIFT-NB-028",
+      "priority": "advisory",
+      "required_change": "Add a one-paragraph state-transition table that lists the durable timestamp source (expected_registration_at, last_seen_at), the threshold for each transition, and the rule that stale watchdog rows continue to drive scheduler_ownership_drift readback but never independently trigger a repair mutation. Reference p080-crash-recovery-cutpoints or add a focused fixture before Phase 3.",
+      "source_issue_id": "REL-P080-R28-NB-006",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_reliability",
+      "title": "Executor-registration-watchdog state machine has no documented liveness thresholds"
+    }
+  ],
+  "review_pass_id": "b7a91abe-5cfc-471a-9ce7-ed731830c283",
+  "source_proposal_artifact": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/6b36bf79-50fc-40c4-9736-68100eea8ab7/proposals/current/proposal.md"
+}

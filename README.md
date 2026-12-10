@@ -56,3 +56,5 @@ The [implemented baseline](docs/reference/current-system-baseline.md) links each
 ## Brand assets
 
 The [brand directory](docs/brand) contains design sources and rendered assets. The macOS target uses the [app icon set](Chainworks%20Forge/Assets.xcassets/AppIcon.appiconset).
+
+Retained proposal drafts and targeted repair are implemented as an opt-in Rust path. See the [canonical contract](docs/reference/retained-proposal-drafts-and-repair.md). Rollout enrollment remains HOLD.

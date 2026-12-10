@@ -1,0 +1,38 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1709:21
+     |
+1709 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+   Compiling daemon v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/daemon)
+warning: function `exclusive_access` is never used
+   --> crates/daemon/src/review_storage.rs:911:8
+    |
+911 |     fn exclusive_access(actual: Ref) -> Result<(), ReviewStorageError> {
+    |        ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (lib) generated 2 warnings
+warning: `daemon` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 04s
+     Running tests/review_context_quarantine.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context_quarantine-15945150e58bc231)
+
+running 1 test
+test quarantined_upgrade_serves_authorized_history_without_running_producers ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.45s
+

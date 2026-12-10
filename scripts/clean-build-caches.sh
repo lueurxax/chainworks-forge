@@ -24,7 +24,7 @@
 #   * Shared reusable `agents/debug` and `debug` target profiles when the shared
 #     root is still above budget after lighter cleanup. This costs a rebuild but
 #     keeps ENOSPC from recurring when deps/build outputs dwarf incremental data.
-#   * `$TMPDIR/chainworks-test-gates` DerivedData, xcresult, and target
+#   * `$TMPDIR/chainworks-test-gates` legacy DerivedData and target
 #     residuals not referenced by currently running xcodebuild commands.
 #   * All but the most recently modified
 #     `~/Library/Developer/Xcode/DerivedData/Chainworks_Forge-*` root.
@@ -134,8 +134,10 @@ is_cargo_running() {
     printf '%s\n' "$processes" |
         awk -v self="$$" -v ignored="$ignored_pid" '
             $1 == self || (ignored != "" && $1 == ignored) { next }
-            /(^|[\/[:space:]])cargo[[:space:]]+(test|build|check|clippy|run|bench|doc|rustc)([[:space:]]|$)/ { found = 1; exit }
-            /(^|[\/[:space:]])rustc([[:space:]]|$)/ { found = 1; exit }
+            # Consume all input: an early exit can SIGPIPE printf and make
+            # pipefail report no active Cargo for a large process table.
+            /(^|[\/[:space:]])cargo[[:space:]]+(test|build|check|clippy|run|bench|doc|rustc)([[:space:]]|$)/ { found = 1 }
+            /(^|[\/[:space:]])rustc([[:space:]]|$)/ { found = 1 }
             END { exit(found ? 0 : 1) }
         '
 }
@@ -282,7 +284,7 @@ clean_orphan_target_dirs() {
         [[ -d "$entry" ]] || continue
         name="$(basename "$entry")"
         case "$name" in
-            debug|release|doc|tmp|xcode-local|xcode-shared|sccache) continue ;;
+            debug|release|doc|tmp|xcode-local|xcode-shared|sccache|llvm-cov|llvm-cov-target|coverage|reports) continue ;;
         esac
         say "removing orphan target dir $entry"
         delete "$entry"
@@ -348,7 +350,7 @@ fi
 # ── 2. Swift gate residuals ──────────────────────────────────────────
 if [[ -d "$TMP_BASE" ]]; then
     if load_active_tmp_paths; then
-        for pat in "*-DerivedData" "*.xcresult" "proposal-0*-target" "p*-regression-target" "p*-readloop-targeted-DerivedData"; do
+        for pat in "*-DerivedData" "proposal-0*-target" "p*-regression-target" "p*-readloop-targeted-DerivedData"; do
             # shellcheck disable=SC2086
             for stale in "$TMP_BASE"/${pat}; do
                 [[ -e "$stale" ]] || continue

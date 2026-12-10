@@ -1,0 +1,40 @@
+{
+  "binary_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+  "registered_utc": "2026-12-08T15:03:07.322842+00:00",
+  "readiness_confirmed_by_utc": "2026-12-08T15:06:29.975850+00:00",
+  "recorded_utc": "2026-12-08T15:06:57.161391+00:00",
+  "initial_window_t0_utc_approx": "2026-12-08T15:06:46.082339+00:00",
+  "active_candidate_daemons_before_load": 0,
+  "candidate_process_check": "After the last archive runner returned 0 and before the archive-verification file timestamp, pgrep -f -x for the complete final binary path returned status 1, no PID.",
+  "own_functional_processes": "All historical, race, stale, DB3 client processes exited with status 0",
+  "bounded_E1": "Owner confirmed six private daemon processes exited after 3/3 two-stage flows",
+  "release_E4": "Owner confirmed paired release, crash and effects.reconcile readback daemons exited",
+  "cargo_control": "Parent confirmed managed Cargo paused with zero running child test binaries; no resumption planned between windows",
+  "completion_artifacts": {
+    "archive-verification.json": {
+      "mtime_utc": "2026-12-08T15:06:29.975850+00:00",
+      "sha256": "0172f78ed23817dfe54c7bf7653954d80c975d73d730ba0410c8ff18ff8870ef",
+      "binary_evidence_field": "binary_sha256"
+    },
+    "e1-bounded-filesystem.json": {
+      "mtime_utc": "2026-12-08T15:04:31.062414+00:00",
+      "sha256": "16cfcd1810f94966900e3e5ea603acc26b9333f9750f9a2a7b3b45e9202c0ecb",
+      "binary_evidence_field": "binary_sha256"
+    },
+    "release-suffix.json": {
+      "mtime_utc": "2026-12-08T15:04:35.384044+00:00",
+      "sha256": "5971734f2f974aca1a2a97f3965cf7f1f05abb0fa55479729aa29970edc98956",
+      "binary_evidence_field": "binary_sha256"
+    },
+    "release-crash.json": {
+      "mtime_utc": "2026-12-08T15:04:37.592491+00:00",
+      "sha256": "4bd97a3a33d68328c0a87bb88afa66b2d306dac4e985b186829fe13b0070bf09",
+      "binary_evidence_field": "binary_sha256"
+    },
+    "release-reconciliation.json": {
+      "mtime_utc": "2026-12-08T15:04:47.661416+00:00",
+      "sha256": "8ec05c6e2cedcaabae7350e9caaf1aceb52624af48deb5cad2bab9046ba34395",
+      "binary_evidence_field": "crash_binary_sha256"
+    }
+  }
+}

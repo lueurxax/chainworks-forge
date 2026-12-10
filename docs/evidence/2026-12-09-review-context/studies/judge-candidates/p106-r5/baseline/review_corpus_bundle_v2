@@ -1,0 +1,82 @@
+{
+  "schema_version": "review_corpus_bundle_v2",
+  "proposal_id": "P106",
+  "proposal_revision_id": "p106-r5-refined-0e9db57e",
+  "review_pass_id": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852",
+  "selected_review_artifacts": [
+    "/Users/user/Documents/Chainworks Forge/.chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/reviews/proposal/apple-architect.json",
+    "/Users/user/Documents/Chainworks Forge/.chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/reviews/proposal/observability-rollout.json",
+    "/Users/user/Documents/Chainworks Forge/.chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/reviews/proposal/macos.json",
+    "/Users/user/Documents/Chainworks Forge/.chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/reviews/proposal/reliability.json",
+    "/Users/user/Documents/Chainworks Forge/.chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/reviews/proposal/api-contract.json"
+  ],
+  "selected_reviewer_ids": [
+    "apple-architect",
+    "observability-rollout",
+    "macos",
+    "reliability",
+    "api-contract"
+  ],
+  "reviewer_count": 5,
+  "selection_plan_hash": "sha256:cdd3b901cb31a01973b15dccb5cb8fef69d986b25f22770b3cda7393640c1d46",
+  "selection_plan": {
+    "schema_version": "reviewer_selection_plan_v1",
+    "selection_source": "runtime_selected_reviewer_artifacts",
+    "deduplication": {
+      "key": "exact_absolute_path",
+      "order": "first_seen",
+      "input_occurrences": 23,
+      "unique_artifacts": 5,
+      "duplicates_ignored": 18
+    },
+    "reviewers": [
+      {
+        "ordinal": 0,
+        "reviewer_id": "apple-architect",
+        "agent_id": "proposal_reviewer_apple_architect",
+        "role": "Apple platform architect",
+        "artifact_path": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/reviews/proposal/apple-architect.json",
+        "artifact_digest": "sha256:cd78cda1ae41c09de309ab5aee7241f6038ed619f63c0e41e9590b36687ff9ca"
+      },
+      {
+        "ordinal": 1,
+        "reviewer_id": "observability-rollout",
+        "agent_id": "proposal_reviewer_observability_rollout",
+        "role": "observability_rollout",
+        "artifact_path": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/reviews/proposal/observability-rollout.json",
+        "artifact_digest": "sha256:53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b"
+      },
+      {
+        "ordinal": 2,
+        "reviewer_id": "macos",
+        "agent_id": "proposal_reviewer_macos",
+        "role": "macos_specialist",
+        "artifact_path": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/reviews/proposal/macos.json",
+        "artifact_digest": "sha256:96d97411af8e431877f3d47d1f4fb41d21b3f538fffd4c6e49504951df425ea3"
+      },
+      {
+        "ordinal": 3,
+        "reviewer_id": "reliability",
+        "agent_id": "proposal_reviewer_reliability",
+        "role": "reliability",
+        "artifact_path": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/reviews/proposal/reliability.json",
+        "artifact_digest": "sha256:ce4a2fe1db02e68a161d3607a0a82fa49688e9903add93f6a3ef6a3537779443"
+      },
+      {
+        "ordinal": 4,
+        "reviewer_id": "api-contract",
+        "agent_id": "proposal_reviewer_api_contract",
+        "role": "api_contract",
+        "artifact_path": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/reviews/proposal/api-contract.json",
+        "artifact_digest": "sha256:6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14"
+      }
+    ],
+    "identity_validation": {
+      "runtime_selection_authoritative": true,
+      "payload_lineage_fields_available": false,
+      "active_generation_and_non_self_review_validation": "external_engine_validation_required",
+      "note": "Selected payloads do not carry artifact-generation or proposal-author provider lineage; this aggregate does not self-author engine identities or add a substantive proposal blocker."
+    }
+  },
+  "legacy_fixed_mode": false
+}

@@ -36,16 +36,15 @@ where
     T: Send + 'static,
 {
     let start = std::time::Instant::now();
+    // SQLx returns pooled connections in tasks spawned on the current runtime.
+    // Keep those tasks on the caller's runtime when the dedicated stack exits.
+    let runtime = tokio::runtime::Handle::current();
     let res = tokio::task::spawn_blocking(move || {
         let worker = std::thread::Builder::new()
             .name(format!("projection-rebuild-{name}"))
             .stack_size(PROJECTION_REBUILD_STACK_BYTES)
             .spawn(move || {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .with_context(|| format!("build projection rebuild runtime for {name}"))?;
                     runtime.block_on(future())
                 }))
             })
@@ -500,58 +499,86 @@ pub async fn rebuild_run_summary(pool: &SqlitePool, run_id: RunId) -> Result<()>
     .await
 }
 
+/// Update the run row from canonical counts without replacing cached payloads.
+async fn upsert_run_summary_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    run_id: &str,
+    now: &str,
+) -> Result<u32> {
+    let rows = sqlx::query(
+        r#"WITH stage_counts AS (
+               SELECT COUNT(*) AS total,
+                      COUNT(*) FILTER (WHERE status = 'completed') AS completed,
+                      COUNT(*) FILTER (WHERE status = 'failed') AS failed
+               FROM stage_executions WHERE run_id = ?1
+           )
+           INSERT INTO run_summaries
+             (run_id, idea_id, workflow_id, workflow_title, status, workspace_root,
+              artifact_root, started_at, completed_at, cancellation_requested_at,
+              cancellation_settled_at, chainworks_meta_root, total_stages,
+              completed_stages, failed_stages, pending_approvals, updated_at)
+           SELECT r.id, r.idea_id, r.workflow_id, r.workflow_title, r.status, r.workspace_root,
+                  r.artifact_root, r.started_at, r.completed_at, r.cancellation_requested_at,
+                  r.cancellation_settled_at, r.chainworks_meta_root, sc.total, sc.completed, sc.failed,
+                  CASE WHEN r.status IN ('completed', 'failed', 'cancelled') THEN 0
+                       ELSE (SELECT COUNT(*) FROM approvals
+                             WHERE run_id = r.id AND decision IN ('pending', 'requested')) END, ?2
+           FROM runs r CROSS JOIN stage_counts sc WHERE r.id = ?1
+           ON CONFLICT(run_id) DO UPDATE SET
+               idea_id = excluded.idea_id, workflow_id = excluded.workflow_id,
+               workflow_title = excluded.workflow_title, status = excluded.status,
+               workspace_root = excluded.workspace_root, artifact_root = excluded.artifact_root,
+               started_at = excluded.started_at, completed_at = excluded.completed_at,
+               cancellation_requested_at = excluded.cancellation_requested_at,
+               cancellation_settled_at = excluded.cancellation_settled_at,
+               chainworks_meta_root = excluded.chainworks_meta_root,
+               total_stages = excluded.total_stages, completed_stages = excluded.completed_stages,
+               failed_stages = excluded.failed_stages, pending_approvals = excluded.pending_approvals,
+               updated_at = excluded.updated_at"#,
+    )
+    .bind(run_id)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    Ok(rows as u32)
+}
+
 async fn rebuild_run_summary_on_current_thread(pool: &SqlitePool, run_id: RunId) -> Result<()> {
-    let now_dt = Utc::now();
-    let now = now_dt.to_rfc3339();
-    let now_ms = now_dt.timestamp_millis();
+    let observed = Utc::now();
+    rebuild_run_summary_row(pool, run_id, observed).await?;
+    finish_run_summary_readbacks(pool, run_id, observed.timestamp_millis()).await
+}
+
+async fn rebuild_run_summary_row(
+    pool: &SqlitePool,
+    run_id: RunId,
+    observed: chrono::DateTime<Utc>,
+) -> Result<()> {
+    let now = observed.to_rfc3339();
     let run_id_string = run_id.to_string();
 
-    // Upsert run_summaries by computing counts from canonical tables
+    // Both updates publish the same row from the same canonical snapshot.
     execute_projection_write(
         pool,
         "projections.rebuild_run_summary",
         format!("run:{run_id_string}:projection:run_summary:upsert"),
         {
-            let now = now.clone();
             let run_id_string = run_id_string.clone();
             Box::new(move |tx| {
                 Box::pin(async move {
-                    let rows = sqlx::query(
-                        r#"INSERT OR REPLACE INTO run_summaries
-                       (run_id, idea_id, workflow_id, workflow_title, status,
-                        workspace_root, artifact_root, started_at, completed_at,
-                        cancellation_requested_at, cancellation_settled_at,
-                        chainworks_meta_root, total_stages, completed_stages,
-                        failed_stages, pending_approvals, updated_at)
-                       SELECT
-                         r.id,
-                         r.idea_id,
-                         r.workflow_id,
-                         r.workflow_title,
-                         r.status,
-                         r.workspace_root,
-                         r.artifact_root,
-                         r.started_at,
-                         r.completed_at,
-                         r.cancellation_requested_at,
-                         r.cancellation_settled_at,
-                         r.chainworks_meta_root,
-                         COUNT(DISTINCT se.id),
-                         COUNT(DISTINCT CASE WHEN se.status = 'completed' THEN se.id END),
-                         COUNT(DISTINCT CASE WHEN se.status = 'failed' THEN se.id END),
-                         COUNT(DISTINCT CASE
-                           WHEN r.status NOT IN ('completed', 'failed', 'cancelled')
-                            AND a.decision IN ('pending','requested')
-                           THEN a.id END),
-                         ?
-                       FROM runs r
-                       LEFT JOIN stage_executions se ON se.run_id = r.id
-                       LEFT JOIN approvals a ON a.run_id = r.id
-                       WHERE r.id = ?
-                       GROUP BY r.id"#,
+                    let mut rows = upsert_run_summary_tx(tx, &run_id_string, &now).await?;
+                    let settlement_log = sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT cancellation_settlement_log FROM runs WHERE id = ?",
                     )
-                    .bind(now)
-                    .bind(run_id_string)
+                    .bind(&run_id_string)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                    rows += sqlx::query(
+                        "UPDATE run_summaries SET cancellation_settlement_summary = ? WHERE run_id = ?",
+                    )
+                    .bind(settlement_log.as_deref().and_then(build_cancellation_settlement_summary))
+                    .bind(&run_id_string)
                     .execute(&mut **tx)
                     .await?
                     .rows_affected() as u32;
@@ -560,39 +587,10 @@ async fn rebuild_run_summary_on_current_thread(pool: &SqlitePool, run_id: RunId)
             })
         },
     )
-    .await?;
+    .await
+}
 
-    let settlement_summary = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT cancellation_settlement_log FROM runs WHERE id = ?",
-    )
-    .bind(&run_id_string)
-    .fetch_one(pool)
-    .await?
-    .and_then(|log| build_cancellation_settlement_summary(&log));
-
-    execute_projection_write(
-        pool,
-        "projections.rebuild_run_summary",
-        format!("run:{run_id_string}:projection:run_summary:cancellation"),
-        {
-            let run_id_string = run_id_string.clone();
-            Box::new(move |tx| {
-                Box::pin(async move {
-                let rows = sqlx::query(
-                    "UPDATE run_summaries SET cancellation_settlement_summary = ?1 WHERE run_id = ?2",
-                )
-                .bind(settlement_summary)
-                .bind(run_id_string)
-                .execute(&mut **tx)
-                .await?
-                .rows_affected() as u32;
-                Ok(((), rows))
-                })
-            })
-        },
-    )
-    .await?;
-
+async fn finish_run_summary_readbacks(pool: &SqlitePool, run_id: RunId, now_ms: i64) -> Result<()> {
     refresh_run_list_readbacks(pool, run_id).await?;
 
     // P087: Mark invalidation log rows for this run as consumed
@@ -603,7 +601,7 @@ async fn rebuild_run_summary_on_current_thread(pool: &SqlitePool, run_id: RunId)
         &mut tx,
         "run_summaries",
         "runs",
-        &run_id_string,
+        &run_id.to_string(),
         now_ms,
     )
     .await?;
@@ -851,6 +849,56 @@ pub async fn rebuild_stage_summaries(pool: &SqlitePool, run_id: RunId) -> Result
     .await
 }
 
+async fn upsert_stage_summaries_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    run_id: &str,
+    stage_id: Option<&str>,
+    now: &str,
+) -> Result<u32> {
+    let rows = sqlx::query(
+        r#"INSERT OR REPLACE INTO stage_summaries
+           (stage_execution_id, run_id, stage_id, label, status, attempt_number,
+            has_artifacts, has_pending_approval, has_validation_failure,
+            terminal_reason, retry_authority_id, is_retry_authoritative,
+            retry_authority_state, updated_at)
+           SELECT
+             se.id,
+             se.run_id,
+             se.stage_id,
+             se.label,
+             se.status,
+             se.attempt_number,
+             EXISTS(SELECT 1 FROM artifacts art WHERE art.run_id = se.run_id AND art.stage_id = se.stage_id),
+             EXISTS(
+               SELECT 1
+                 FROM approvals ap
+                 JOIN runs ar ON ar.id = ap.run_id
+                WHERE ap.run_id = se.run_id
+                  AND ap.stage_id = se.stage_id
+                  AND ap.decision IN ('pending','requested')
+                  AND ar.status NOT IN ('completed', 'failed', 'cancelled')
+             ),
+             EXISTS(SELECT 1 FROM validation_failure_records vfr WHERE vfr.run_id = se.run_id AND vfr.stage_execution_id = se.id),
+             se.terminal_reason,
+             rsa.id,
+             CASE WHEN rsa.id IS NULL THEN 0 ELSE 1 END,
+             rsa.authority_state,
+             ?2
+           FROM stage_executions se
+           LEFT JOIN retry_stage_execution_authorities rsa
+             ON rsa.target_stage_execution_id = se.id
+            AND rsa.authority_state = 'active'
+           WHERE se.run_id = ?1 AND (?3 IS NULL OR se.stage_id = ?3)"#,
+    )
+    .bind(run_id)
+    .bind(now)
+    .bind(stage_id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected() as u32;
+    Ok(rows)
+}
+
 async fn rebuild_stage_summaries_on_current_thread(pool: &SqlitePool, run_id: RunId) -> Result<()> {
     let now_dt = Utc::now();
     let now = now_dt.to_rfc3339();
@@ -866,64 +914,41 @@ async fn rebuild_stage_summaries_on_current_thread(pool: &SqlitePool, run_id: Ru
             let run_id_string = run_id_string.clone();
             Box::new(move |tx| {
                 Box::pin(async move {
-                let rows = sqlx::query(
-                    r#"INSERT OR REPLACE INTO stage_summaries
-                       (stage_execution_id, run_id, stage_id, label, status, attempt_number,
-                        has_artifacts, has_pending_approval, has_validation_failure,
-                        terminal_reason, retry_authority_id, is_retry_authoritative,
-                        retry_authority_state, updated_at)
-                       SELECT
-                         se.id,
-                         se.run_id,
-                         se.stage_id,
-                         se.label,
-                         se.status,
-                         se.attempt_number,
-                         EXISTS(SELECT 1 FROM artifacts art WHERE art.run_id = se.run_id AND art.stage_id = se.stage_id),
-                         EXISTS(
-                           SELECT 1
-                             FROM approvals ap
-                             JOIN runs ar ON ar.id = ap.run_id
-                            WHERE ap.run_id = se.run_id
-                              AND ap.stage_id = se.stage_id
-                              AND ap.decision IN ('pending','requested')
-                              AND ar.status NOT IN ('completed', 'failed', 'cancelled')
-                         ),
-                         EXISTS(SELECT 1 FROM validation_failure_records vfr WHERE vfr.run_id = se.run_id AND vfr.stage_execution_id = se.id),
-                         se.terminal_reason,
-                         rsa.id,
-                         CASE WHEN rsa.id IS NULL THEN 0 ELSE 1 END,
-                         rsa.authority_state,
-                         ?
-                       FROM stage_executions se
-                       LEFT JOIN retry_stage_execution_authorities rsa
-                         ON rsa.target_stage_execution_id = se.id
-                        AND rsa.authority_state = 'active'
-                       WHERE se.run_id = ?"#,
-                )
-                .bind(now)
-                .bind(&run_id_string)
-                .execute(&mut **tx)
-                .await?
-                .rows_affected() as u32;
+                    let rows = upsert_stage_summaries_tx(tx, &run_id_string, None, &now).await?;
 
-                // P087: Mark invalidation log rows for this run as consumed
-                crate::repos::projection_invalidation::mark_consumed_entity_tx(
-                    tx,
-                    "stage_summaries",
-                    "stages",
-                    &run_id_string,
-                    now_ms,
-                )
-                .await?;
+                    // P087: Mark invalidation log rows for this run as consumed
+                    crate::repos::projection_invalidation::mark_consumed_entity_tx(
+                        tx,
+                        "stage_summaries",
+                        "stages",
+                        &run_id_string,
+                        now_ms,
+                    )
+                    .await?;
 
-                Ok(((), rows))
+                    Ok(((), rows))
                 })
             })
         },
     )
     .await?;
 
+    Ok(())
+}
+
+/// Publish the operator-visible consequences of a decision in the settlement transaction.
+/// Approval flags belong to the logical stage, including its previous attempts.
+pub async fn refresh_approval_resolution_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    run_id: RunId,
+    stage_id: &str,
+    now: chrono::DateTime<Utc>,
+) -> Result<()> {
+    let run_id = run_id.to_string();
+    let now = now.to_rfc3339();
+    upsert_run_summary_tx(tx, &run_id, &now).await?;
+    upsert_stage_summaries_tx(tx, &run_id, Some(stage_id), &now).await?;
+    rebuild_approval_inbox_tx(tx, &run_id, &now).await?;
     Ok(())
 }
 
@@ -934,6 +959,41 @@ pub async fn rebuild_approval_inbox(pool: &SqlitePool, run_id: RunId) -> Result<
         rebuild_approval_inbox_on_current_thread(&pool, run_id).await
     })
     .await
+}
+
+async fn rebuild_approval_inbox_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    run_id: &str,
+    now: &str,
+) -> Result<u32> {
+    let mut rows = sqlx::query("DELETE FROM approval_inbox WHERE run_id = ?")
+        .bind(run_id)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected() as u32;
+    rows += sqlx::query(
+        r#"INSERT OR IGNORE INTO approval_inbox
+           (approval_id, run_id, stage_id, workflow_title, requested_at, expires_at, updated_at)
+           SELECT
+             a.id,
+             a.run_id,
+             a.stage_id,
+             r.workflow_title,
+             a.requested_at,
+             a.expires_at,
+             ?
+           FROM approvals a
+           JOIN runs r ON r.id = a.run_id
+           WHERE a.run_id = ?
+             AND a.decision IN ('pending','requested')
+             AND r.status NOT IN ('completed', 'failed', 'cancelled')"#,
+    )
+    .bind(now)
+    .bind(run_id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected() as u32;
+    Ok(rows)
 }
 
 async fn rebuild_approval_inbox_on_current_thread(pool: &SqlitePool, run_id: RunId) -> Result<()> {
@@ -951,45 +1011,19 @@ async fn rebuild_approval_inbox_on_current_thread(pool: &SqlitePool, run_id: Run
             let run_id_string = run_id_string.clone();
             Box::new(move |tx| {
                 Box::pin(async move {
-                let mut rows = sqlx::query("DELETE FROM approval_inbox WHERE run_id = ?")
-                    .bind(&run_id_string)
-                    .execute(&mut **tx)
-                    .await?
-                    .rows_affected() as u32;
-                rows += sqlx::query(
-                    r#"INSERT OR IGNORE INTO approval_inbox
-                       (approval_id, run_id, stage_id, workflow_title, requested_at, expires_at, updated_at)
-                       SELECT
-                         a.id,
-                         a.run_id,
-                         a.stage_id,
-                         r.workflow_title,
-                         a.requested_at,
-                         a.expires_at,
-                         ?
-                       FROM approvals a
-                       JOIN runs r ON r.id = a.run_id
-                       WHERE a.run_id = ?
-                         AND a.decision IN ('pending','requested')
-                         AND r.status NOT IN ('completed', 'failed', 'cancelled')"#,
-                )
-                .bind(now)
-                .bind(&run_id_string)
-                .execute(&mut **tx)
-                .await?
-                .rows_affected() as u32;
+                    let rows = rebuild_approval_inbox_tx(tx, &run_id_string, &now).await?;
 
-                // P087: Mark invalidation log rows for this run as consumed
-                crate::repos::projection_invalidation::mark_consumed_entity_tx(
-                    tx,
-                    "approval_inbox",
-                    "approvals",
-                    &run_id_string,
-                    now_ms,
-                )
-                .await?;
+                    // P087: Mark invalidation log rows for this run as consumed
+                    crate::repos::projection_invalidation::mark_consumed_entity_tx(
+                        tx,
+                        "approval_inbox",
+                        "approvals",
+                        &run_id_string,
+                        now_ms,
+                    )
+                    .await?;
 
-                Ok(((), rows))
+                    Ok(((), rows))
                 })
             })
         },
@@ -1469,22 +1503,93 @@ mod tests {
             "stage summary EXISTS(run_id, stage_id) must avoid a run-wide artifact scan"
         );
     }
+
+    #[tokio::test]
+    async fn p117_full_rebuild_publishes_one_run_list_readback_and_propagates_failures() {
+        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
+        crate::writer::register_shared_writer(&pool, writer.clone())
+            .await
+            .unwrap();
+        let idea_id = domain::ids::IdeaId::new();
+        let run_id = RunId::new();
+        let mut run = make_run(run_id, idea_id);
+        run.cancellation_settlement_log =
+            Some(r#"[{"terminal_status":"cancelled","session_close_succeeded":true}]"#.into());
+        crate::repos::ideas::insert(&pool, &make_idea(idea_id))
+            .await
+            .unwrap();
+        crate::repos::runs::insert(&pool, &run).await.unwrap();
+        sqlx::query("CREATE TABLE observed_readbacks (run_id TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TRIGGER count_run_list_refresh AFTER UPDATE OF implementation_completion_json ON run_summaries
+            BEGIN INSERT INTO observed_readbacks VALUES (NEW.run_id); END")
+            .execute(&pool).await.unwrap();
+
+        rebuild_all_for_run(&pool, run_id).await.unwrap();
+        let (applications, cancellation, completion): (i64, String, String) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM observed_readbacks WHERE run_id = ?1),
+                    cancellation_settlement_summary, implementation_completion_json
+             FROM run_summaries WHERE run_id = ?1",
+        )
+        .bind(run_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(applications, 1);
+        assert_eq!(cancellation, "1/1 agents settled, 1 sessions closed");
+        assert!(serde_json::from_str::<serde_json::Value>(&completion).is_ok());
+
+        sqlx::query(
+            "CREATE TRIGGER fail_health_refresh BEFORE UPDATE ON runtime_health_summary
+            BEGIN SELECT RAISE(ABORT,'health projection unavailable'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(rebuild_all_for_run(&pool, run_id).await.is_err());
+        let poisoned: i64 = sqlx::query_scalar(
+            "SELECT is_poisoned FROM projection_cursors
+            WHERE projection_name='run_summaries' AND source_name='runs'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(poisoned, 1);
+        sqlx::query("DROP TRIGGER fail_health_refresh")
+            .execute(&pool)
+            .await
+            .unwrap();
+        rebuild_all_for_run(&pool, run_id).await.unwrap();
+        writer.shutdown().await;
+    }
 }
 
 async fn rebuild_all_for_run_on_current_thread(pool: &SqlitePool, run_id: RunId) -> Result<()> {
-    rebuild_run_summary_on_current_thread(pool, run_id).await?;
-    rebuild_stage_summaries_on_current_thread(pool, run_id).await?;
-    rebuild_approval_inbox_on_current_thread(pool, run_id).await?;
-    upsert_artifact_index_entry_on_current_thread(pool, run_id).await?;
+    // These projections read canonical tables and write independent rows. Submit them
+    // together so a single Class B flush can service the different projection keys.
+    // Wait for every submitted write, including when a sibling fails.
+    let observed = Utc::now();
+    let (summary, stages, inbox, artifacts, noise, health) = tokio::join!(
+        rebuild_run_summary_row(pool, run_id, observed),
+        rebuild_stage_summaries_on_current_thread(pool, run_id),
+        rebuild_approval_inbox_on_current_thread(pool, run_id),
+        upsert_artifact_index_entry_on_current_thread(pool, run_id),
+        rebuild_artifact_noise_summary(pool, run_id),
+        rebuild_runtime_health_summary(pool),
+    );
+    summary?;
+    stages?;
+    inbox?;
+    artifacts?;
     artifact_contracts::rebuild_projection_and_exports(pool, run_id).await?;
-
-    // P087: Rebuild new health/noise projections
-    rebuild_artifact_noise_summary(pool, run_id).await?;
-    rebuild_runtime_health_summary(pool).await?;
-
-    // P088: Bake implementation_completion_json into the run summary so runs.list can
-    // read it without querying the receipts table on every list call.
-    refresh_run_list_readbacks(pool, run_id).await?;
+    noise?;
+    health?;
+    // The enriched fields update the existing summary row. Acknowledge its original
+    // invalidation watermark only after its complete readback has been published.
+    finish_run_summary_readbacks(pool, run_id, observed.timestamp_millis()).await?;
 
     info!(run_id = %run_id, "Full projection rebuild complete");
     Ok(())

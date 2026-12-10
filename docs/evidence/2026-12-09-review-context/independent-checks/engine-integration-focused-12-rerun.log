@@ -1,0 +1,36 @@
+Managed binary: /Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-dad0cdf7ce9f5c8e
+RUST_MIN_STACK=8388608; RUST_TEST_THREADS=1; exact filters
+
+running 12 tests
+test auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invoke ... 
+thread 'projection-rebuild-all-for-run' (131299310) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+ok
+test mcp_resolution_persistence_tests ... ok
+test p092_startup_enforce_completes_stranded_retry_and_enqueues_targeted_advance ... 
+thread 'projection-rebuild-all-for-run' (131299581) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_policy ... ok
+test proposal_057_invoke_agent_imports_declared_contract_output_into_active_index ... ok
+test test_invoke_agent_end_to_end_with_fixture_binary ... ok
+test test_invoke_agent_missing_live_handle_falls_back_to_fresh_generation ... ok
+test test_invoke_agent_persists_runtime_cost_and_next_policy_invalidates_on_cost_budget ... ok
+test test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifact ... ok
+test test_invoke_agent_rehydrates_from_checkpointed_generation_and_persists_checkpoint_artifact ... ok
+test test_invoke_agent_reuses_live_session_generation_end_to_end ... ok
+test test_state_11_to_state_12_happy_path ... 
+thread 'test_state_11_to_state_12_happy_path' (131300551) panicked at crates/engine/tests/integration.rs:20179:5:
+assertion `left == right` failed: run must have transitioned to state_12 (git_push_receipt exists)
+  left: Some("state_11_manual_release")
+ right: Some("state_12_workflow_complete")
+FAILED
+
+failures:
+
+failures:
+    test_state_11_to_state_12_happy_path
+
+test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 207 filtered out; finished in 19.35s
+

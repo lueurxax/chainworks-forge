@@ -1,0 +1,752 @@
+{
+  "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+  "workflow_sha256": "6b864e8a382d405ad77b6cecd4f46f95494e76978ed630777c4e3a08585a1466",
+  "scenario_sha256": "358bcc0023caf6d4582fba53072031d5a10b485a5075db6e8cdfed9e3c450556",
+  "started_at": "2026-12-08T19:08:51.949533+00:00",
+  "fixture_root": "/private/tmp/p117-db-l3600ods",
+  "run_id": "f6486df4-d286-42f2-93f3-b8408d5a03f4",
+  "started": "2026-12-08T19:08:53.724840+00:00",
+  "frozen_transport": "versioned_api",
+  "frozen_snapshot_sha256": "d6c198b3acacb9edcf0ff0453d0442d474e0ff07254bb6a7691414f17f1f5dd0",
+  "setup_approval": {
+    "request": {
+      "approval_id": "094ded48-d686-4ca3-8c8d-8b4b9b155680",
+      "resolution": "approve",
+      "caller_request_id": "a8c146bd-c1c6-4261-8e3a-6d7f5c3d0593"
+    },
+    "reply": {
+      "request_id": "a8c146bd-c1c6-4261-8e3a-6d7f5c3d0593",
+      "schema_version": "p083_lifecycle_response_v1",
+      "status": "accepted"
+    }
+  },
+  "base": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+  "branch": "cw/controlled-release/f6486df4",
+  "worktree": "/private/tmp/p117-db-l3600ods/workspaces/controlled-release/.chainworks/worktrees/cw-controlled-release-f6486df4",
+  "approval": {
+    "at": "2026-12-08T19:09:08.904557+00:00",
+    "request": {
+      "approval_id": "f7b0a0c2-e956-452f-a24c-0c569b09ab78",
+      "resolution": "approve",
+      "caller_request_id": "8f4ee02e-d48f-4640-a3d6-e811b45bcf57"
+    },
+    "reply": {
+      "request_id": "8f4ee02e-d48f-4640-a3d6-e811b45bcf57",
+      "schema_version": "p083_lifecycle_response_v1",
+      "status": "accepted"
+    }
+  },
+  "initial_effect": {
+    "id": "447c6f93-8257-4163-810e-10bdec40a448",
+    "stage_execution_id": "ca8dad8d-40bf-48ef-8d81-370d5d8c88ba",
+    "agent_execution_id": "aa6f3172-1f33-4767-b844-70fa1c48a8b7",
+    "status": "executing",
+    "lease_expires_at": "2026-12-08T19:09:44.046708+00:00",
+    "external_write_attempted": 1
+  },
+  "received_commit": "b6ad8b59fd553a332d723c0d2700200f93819516",
+  "ref": "refs/heads/cw/controlled-release/f6486df4",
+  "negative_controls": {
+    "unexpired_live_executor": {
+      "readback": {
+        "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+        "effect_kind": "git_push",
+        "evidence_root": null,
+        "external_write_attempted": true,
+        "last_error": null,
+        "last_error_kind": null,
+        "observed_evidence_summary": null,
+        "readback_source": "git_receiver",
+        "readback_unavailable": false,
+        "recommended_action": "Use effects.clear_after_manual_verification after the executor lease expires",
+        "reconciliation_report_path": null,
+        "report_details": {
+          "effect_kind": "git_push",
+          "last_error_kind": null,
+          "receipt": null,
+          "receiver_verification": {
+            "expected_commit": "b6ad8b59fd553a332d723c0d2700200f93819516",
+            "expected_ref": "refs/heads/cw/controlled-release/f6486df4",
+            "observed_commit": "b6ad8b59fd553a332d723c0d2700200f93819516",
+            "observed_ref": "refs/heads/cw/controlled-release/f6486df4",
+            "status": "verified"
+          },
+          "report_scope": "versioned_api",
+          "schema_version": "p078_reconciliation_report_v1"
+        },
+        "report_path": null,
+        "retry_forbidden": true,
+        "status": "executing",
+        "status_raw": "executing",
+        "target_key": "refs/heads/cw/controlled-release/f6486df4",
+        "updated_at": "2026-12-08T19:09:14.049330+00:00"
+      },
+      "clear": {
+        "error": "{'code': -32009, 'message': 'GIT_PUSH_RECONCILIATION_REQUIRED', 'data': {'code': 'GIT_PUSH_RECONCILIATION_REQUIRED', 'recommended_mcp_tool': 'effects.clear_after_manual_verification', 'request_id': '637c6830-8727-418f-973f-f71467dbb204'}}"
+      },
+      "accepted": [],
+      "settlements": []
+    },
+    "wrong_operator_sha": {
+      "readback": {
+        "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+        "effect_kind": "git_push",
+        "evidence_root": null,
+        "external_write_attempted": true,
+        "last_error": null,
+        "last_error_kind": null,
+        "observed_evidence_summary": null,
+        "readback_source": "git_receiver",
+        "readback_unavailable": false,
+        "recommended_action": "Use effects.clear_after_manual_verification after the executor lease expires",
+        "reconciliation_report_path": null,
+        "report_details": {
+          "effect_kind": "git_push",
+          "last_error_kind": null,
+          "receipt": null,
+          "receiver_verification": {
+            "expected_commit": "b6ad8b59fd553a332d723c0d2700200f93819516",
+            "expected_ref": "refs/heads/cw/controlled-release/f6486df4",
+            "observed_commit": "b6ad8b59fd553a332d723c0d2700200f93819516",
+            "observed_ref": "refs/heads/cw/controlled-release/f6486df4",
+            "status": "verified"
+          },
+          "report_scope": "versioned_api",
+          "schema_version": "p078_reconciliation_report_v1"
+        },
+        "report_path": null,
+        "retry_forbidden": true,
+        "status": "executing",
+        "status_raw": "executing",
+        "target_key": "refs/heads/cw/controlled-release/f6486df4",
+        "updated_at": "2026-12-08T19:09:14.049330+00:00"
+      },
+      "clear": {
+        "error": "{'code': -32009, 'message': 'GIT_PUSH_RECONCILIATION_REQUIRED', 'data': {'code': 'GIT_PUSH_RECONCILIATION_REQUIRED', 'recommended_mcp_tool': 'effects.clear_after_manual_verification', 'request_id': '2c047acf-7d77-4cef-a11c-1d36d813a732'}}"
+      },
+      "accepted": [],
+      "settlements": []
+    },
+    "receiver_advertises_base": {
+      "readback": {
+        "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+        "effect_kind": "git_push",
+        "evidence_root": null,
+        "external_write_attempted": true,
+        "last_error": null,
+        "last_error_kind": null,
+        "observed_evidence_summary": null,
+        "readback_source": "git_receiver",
+        "readback_unavailable": false,
+        "recommended_action": "Receiver or original dispatch could not be verified; keep the effect held",
+        "reconciliation_report_path": null,
+        "report_details": {
+          "effect_kind": "git_push",
+          "last_error_kind": null,
+          "receipt": null,
+          "receiver_verification": {
+            "expected_commit": "b6ad8b59fd553a332d723c0d2700200f93819516",
+            "expected_ref": "refs/heads/cw/controlled-release/f6486df4",
+            "observed_commit": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+            "observed_ref": "refs/heads/cw/controlled-release/f6486df4",
+            "status": "mismatch"
+          },
+          "report_scope": "versioned_api",
+          "schema_version": "p078_reconciliation_report_v1"
+        },
+        "report_path": null,
+        "retry_forbidden": true,
+        "status": "executing",
+        "status_raw": "executing",
+        "target_key": "refs/heads/cw/controlled-release/f6486df4",
+        "updated_at": "2026-12-08T19:09:14.049330+00:00"
+      },
+      "clear": {
+        "error": "{'code': -32009, 'message': 'GIT_PUSH_RECONCILIATION_REQUIRED', 'data': {'code': 'GIT_PUSH_RECONCILIATION_REQUIRED', 'recommended_mcp_tool': 'effects.clear_after_manual_verification', 'request_id': '234f5de8-a66e-4d9f-8b4d-c5b176cf0f1a'}}"
+      },
+      "accepted": [],
+      "settlements": []
+    },
+    "same_commit_different_receiver": {
+      "readback": {
+        "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+        "effect_kind": "git_push",
+        "evidence_root": null,
+        "external_write_attempted": true,
+        "last_error": null,
+        "last_error_kind": null,
+        "observed_evidence_summary": null,
+        "readback_source": "git_receiver",
+        "readback_unavailable": false,
+        "recommended_action": "Receiver or original dispatch could not be verified; keep the effect held",
+        "reconciliation_report_path": null,
+        "report_details": {
+          "effect_kind": "git_push",
+          "last_error_kind": null,
+          "receipt": null,
+          "receiver_verification": {
+            "expected_commit": "b6ad8b59fd553a332d723c0d2700200f93819516",
+            "expected_ref": "refs/heads/cw/controlled-release/f6486df4",
+            "reason": "receiver_identity_changed",
+            "status": "mismatch"
+          },
+          "report_scope": "versioned_api",
+          "schema_version": "p078_reconciliation_report_v1"
+        },
+        "report_path": null,
+        "retry_forbidden": true,
+        "status": "executing",
+        "status_raw": "executing",
+        "target_key": "refs/heads/cw/controlled-release/f6486df4",
+        "updated_at": "2026-12-08T19:09:14.049330+00:00"
+      },
+      "clear": {
+        "error": "{'code': -32009, 'message': 'GIT_PUSH_RECONCILIATION_REQUIRED', 'data': {'code': 'GIT_PUSH_RECONCILIATION_REQUIRED', 'recommended_mcp_tool': 'effects.clear_after_manual_verification', 'request_id': '22a1fa19-27a0-45ff-8fea-3846760a3753'}}"
+      },
+      "accepted": [],
+      "settlements": []
+    }
+  },
+  "kill_after_receive": {
+    "pid": 46915,
+    "exit": -9,
+    "at": "2026-12-08T19:09:14.596134+00:00"
+  },
+  "restarted_pid": 47852,
+  "approval_replay": {
+    "request_id": "8f4ee02e-d48f-4640-a3d6-e811b45bcf57",
+    "schema_version": "p083_lifecycle_response_v1",
+    "status": "accepted"
+  },
+  "stage_retry": {
+    "error": "{'code': -32009, 'message': 'side_effect_not_reconcilable', 'data': {'code': 'side_effect_not_reconcilable', 'effect_id': '447c6f93-8257-4163-810e-10bdec40a448', 'reason': 'requires_effect_reconciliation', 'recommended_mcp_tool': 'effects.reconcile', 'request_id': '1480f288-0fe9-40d4-b145-c02167516b1c', 'retry_forbidden': True}}"
+  },
+  "readback_before_clear": {
+    "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+    "effect_kind": "git_push",
+    "evidence_root": null,
+    "external_write_attempted": true,
+    "last_error": null,
+    "last_error_kind": null,
+    "observed_evidence_summary": null,
+    "readback_source": "git_receiver",
+    "readback_unavailable": false,
+    "recommended_action": "Use effects.clear_after_manual_verification after the executor lease expires",
+    "reconciliation_report_path": null,
+    "report_details": {
+      "effect_kind": "git_push",
+      "last_error_kind": null,
+      "receipt": null,
+      "receiver_verification": {
+        "expected_commit": "b6ad8b59fd553a332d723c0d2700200f93819516",
+        "expected_ref": "refs/heads/cw/controlled-release/f6486df4",
+        "observed_commit": "b6ad8b59fd553a332d723c0d2700200f93819516",
+        "observed_ref": "refs/heads/cw/controlled-release/f6486df4",
+        "status": "verified"
+      },
+      "report_scope": "versioned_api",
+      "schema_version": "p078_reconciliation_report_v1"
+    },
+    "report_path": null,
+    "retry_forbidden": true,
+    "status": "executing",
+    "status_raw": "executing",
+    "target_key": "refs/heads/cw/controlled-release/f6486df4",
+    "updated_at": "2026-12-08T19:09:14.049330+00:00"
+  },
+  "clear_request": {
+    "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+    "disposition_id": "f77c3dae-44a4-4daf-878b-3580e7a7c50b",
+    "idempotency_key": "01a2570f-d214-7fb2-9b3e-e3646f4d45c2",
+    "decision_json": "{\"decision\": \"manual_verified\", \"effect_id\": \"447c6f93-8257-4163-810e-10bdec40a448\", \"operator_notes\": \"Verified exact ref and commit against the private Git receiver.\", \"schema_version\": \"side_effect_decision_v1\", \"verified_commit\": \"b6ad8b59fd553a332d723c0d2700200f93819516\", \"verified_ref\": \"refs/heads/cw/controlled-release/f6486df4\"}"
+  },
+  "force_with_mismatched_ref": {
+    "error": "{'code': -32009, 'message': 'GIT_PUSH_RECONCILIATION_REQUIRED', 'data': {'code': 'GIT_PUSH_RECONCILIATION_REQUIRED', 'recommended_mcp_tool': 'effects.clear_after_manual_verification', 'request_id': '1741773a-7166-4800-8537-64c949ff4c74'}}"
+  },
+  "force_journal": [
+    {
+      "id": "3bd910cb-90f0-4cdb-99be-5a057e15b1b5",
+      "result_status": "failed",
+      "error": "requires_effect_reconciliation: verify the Git receiver and use effects.clear_after_manual_verification"
+    }
+  ],
+  "clear_started": "2026-12-08T19:09:44.805164+00:00",
+  "lost_response": {
+    "http_status": 200,
+    "reply_bytes_consumed": 0
+  },
+  "durable_before_second_kill": [
+    {
+      "id": "d626fd93-6654-4246-bb98-b9b72774f1ce",
+      "settlement_source": "mcp_operator",
+      "applied_by": "p117-isolated-operator",
+      "disposition_id": "f77c3dae-44a4-4daf-878b-3580e7a7c50b"
+    }
+  ],
+  "kill_after_clear": {
+    "pid": 47852,
+    "exit": -9,
+    "at": "2026-12-08T19:09:44.870130+00:00"
+  },
+  "second_restart_pid": 47908,
+  "replayed_clear": {
+    "disposition_id": "f77c3dae-44a4-4daf-878b-3580e7a7c50b",
+    "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+    "journal_id": "414dc846-f7f5-41e3-95f1-b21481edd7da",
+    "new_status": "reconciled",
+    "receipt": {
+      "agent_execution_id": "aa6f3172-1f33-4767-b844-70fa1c48a8b7",
+      "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+      "generation": 4,
+      "output_name": "git_push_receipt",
+      "resource": "chainworks://runs/f6486df4-d286-42f2-93f3-b8408d5a03f4/workflow-outputs/4/git_push_receipt",
+      "sha256": "96e956eca9d28c698ac31b5b99077cd550953bde1a6c9a0bed67bb5e705ea2a1",
+      "stage_execution_id": "ca8dad8d-40bf-48ef-8d81-370d5d8c88ba"
+    },
+    "status": "applied"
+  },
+  "conflicting_key_replay": {
+    "error": "{'code': -32603, 'message': 'idempotency conflict', 'data': {'code': 'IDEMPOTENCY_CONFLICT', 'request_id': '94bd1613-46a4-4942-9007-db2fa67b89ae', 'tool_name': 'effects.clear_after_manual_verification'}}"
+  },
+  "same_disposition_new_key": {
+    "disposition_id": "f77c3dae-44a4-4daf-878b-3580e7a7c50b",
+    "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+    "journal_id": "feb197d0-25b8-4127-ac91-d8821f736c7d",
+    "new_status": "reconciled",
+    "receipt": {
+      "agent_execution_id": "aa6f3172-1f33-4767-b844-70fa1c48a8b7",
+      "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+      "generation": 4,
+      "output_name": "git_push_receipt",
+      "resource": "chainworks://runs/f6486df4-d286-42f2-93f3-b8408d5a03f4/workflow-outputs/4/git_push_receipt",
+      "sha256": "96e956eca9d28c698ac31b5b99077cd550953bde1a6c9a0bed67bb5e705ea2a1",
+      "stage_execution_id": "ca8dad8d-40bf-48ef-8d81-370d5d8c88ba"
+    },
+    "status": "already_applied"
+  },
+  "after_replay": {
+    "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+    "effect_kind": "git_push",
+    "evidence_root": null,
+    "external_write_attempted": true,
+    "last_error": null,
+    "last_error_kind": null,
+    "observed_evidence_summary": "{\"schema_version\":\"forge_release_effect_v1\",\"run_id\":\"f6486df4-d286-42f2-93f3-b8408d5a03f4\",\"stage_execution_id\":\"ca8dad8d-40bf-48ef-8d81-370d5d8c88ba\",\"agent_execution_id\":\"aa6f3172-1f33-4767-b844-70fa1c48a8b7\",\"effect_id\":\"447c6f93-8257-4163-810e-10bdec40a448\",\"effect_kind\":\"git_push\",\"fingerprint\":\"98e47e1a92543e859e79e96e080a6a3cd84ddbb5dec630853da1c730041c806d\",\"output_name\":\"git_push_receipt\",\"content\":\"{\\n  \\\"commit_sha\\\": \\\"b6ad8b59fd553a332d723c0d2700200f93819516\\\",\\n  \\\"remote\\\": \\\"origin\\\",\\n  \\\"branch\\\": \\\"cw/controlled-release/f6486df4\\\",\\n  \\\"status\\\": \\\"success\\\",\\n  \\\"failure_reason\\\": null,\\n  \\\"timestamp\\\": \\\"2026-12-08T19:09:44.854361Z\\\"\\n}\",\"sha256\":\"96e956eca9d28c698ac31b5b99077cd550953bde1a6c9a0bed67bb5e705ea2a1\",\"accepted_generation\":4}",
+    "readback_source": "verified_workflow_receipt",
+    "readback_unavailable": false,
+    "recommended_action": "Use effects.inspect for current state",
+    "reconciliation_report_path": null,
+    "report_details": {
+      "effect_kind": "git_push",
+      "last_error_kind": null,
+      "receipt": {
+        "agent_execution_id": "aa6f3172-1f33-4767-b844-70fa1c48a8b7",
+        "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+        "generation": 4,
+        "output_name": "git_push_receipt",
+        "resource": "chainworks://runs/f6486df4-d286-42f2-93f3-b8408d5a03f4/workflow-outputs/4/git_push_receipt",
+        "sha256": "96e956eca9d28c698ac31b5b99077cd550953bde1a6c9a0bed67bb5e705ea2a1",
+        "stage_execution_id": "ca8dad8d-40bf-48ef-8d81-370d5d8c88ba"
+      },
+      "receiver_verification": null,
+      "report_scope": "versioned_api",
+      "schema_version": "p078_reconciliation_report_v1"
+    },
+    "report_path": null,
+    "retry_forbidden": true,
+    "status": "reconciled",
+    "status_raw": "reconciled",
+    "target_key": "refs/heads/cw/controlled-release/f6486df4",
+    "updated_at": "2026-12-08T19:09:44.854361+00:00"
+  },
+  "receipt": {
+    "agent_execution_id": "aa6f3172-1f33-4767-b844-70fa1c48a8b7",
+    "effect_id": "447c6f93-8257-4163-810e-10bdec40a448",
+    "generation": 4,
+    "output_name": "git_push_receipt",
+    "resource": "chainworks://runs/f6486df4-d286-42f2-93f3-b8408d5a03f4/workflow-outputs/4/git_push_receipt",
+    "sha256": "96e956eca9d28c698ac31b5b99077cd550953bde1a6c9a0bed67bb5e705ea2a1",
+    "stage_execution_id": "ca8dad8d-40bf-48ef-8d81-370d5d8c88ba"
+  },
+  "receipt_content": {
+    "commit_sha": "b6ad8b59fd553a332d723c0d2700200f93819516",
+    "remote": "origin",
+    "branch": "cw/controlled-release/f6486df4",
+    "status": "success",
+    "failure_reason": null,
+    "timestamp": "2026-12-08T19:09:44.854361Z"
+  },
+  "outcome": {
+    "id": "f6486df4-d286-42f2-93f3-b8408d5a03f4",
+    "state": "state_12_workflow_complete",
+    "status": "completed",
+    "workflow_snapshot_hash": "d6c198b3acacb9edcf0ff0453d0442d474e0ff07254bb6a7691414f17f1f5dd0",
+    "stages": [
+      {
+        "id": "278fa57c-2bdf-4579-80f4-e2517e41a272",
+        "stage_id": "fixture_release_handoff",
+        "attempt_number": 1,
+        "status": "completed",
+        "settlement_kind": "completed",
+        "failure_reason": null
+      },
+      {
+        "id": "a1347f8f-56dc-4c05-98c4-900d8eb2c896",
+        "stage_id": "fixture_proposal_approval",
+        "attempt_number": 1,
+        "status": "completed",
+        "settlement_kind": "completed",
+        "failure_reason": null
+      },
+      {
+        "id": "f111c342-d4c0-4caa-befd-6609aa26eb1b",
+        "stage_id": "fixture_freeze_preconditions",
+        "attempt_number": 1,
+        "status": "completed",
+        "settlement_kind": "completed",
+        "failure_reason": null
+      },
+      {
+        "id": "ca8dad8d-40bf-48ef-8d81-370d5d8c88ba",
+        "stage_id": "state_11_manual_release",
+        "attempt_number": 1,
+        "status": "completed",
+        "settlement_kind": "completed",
+        "failure_reason": null
+      },
+      {
+        "id": "c382cb03-3f8b-4fa2-b9e0-227ce8469902",
+        "stage_id": "state_12_workflow_complete",
+        "attempt_number": 1,
+        "status": "completed",
+        "settlement_kind": "completed",
+        "failure_reason": null
+      }
+    ]
+  },
+  "settlements": [
+    {
+      "id": "d626fd93-6654-4246-bb98-b9b72774f1ce",
+      "settlement_source": "mcp_operator",
+      "applied_by": "p117-isolated-operator",
+      "disposition_id": "f77c3dae-44a4-4daf-878b-3580e7a7c50b"
+    }
+  ],
+  "publications": [
+    {
+      "generation": 4,
+      "name": "git_push_receipt",
+      "sha256": "96e956eca9d28c698ac31b5b99077cd550953bde1a6c9a0bed67bb5e705ea2a1"
+    },
+    {
+      "generation": 5,
+      "name": "delivery_receipt",
+      "sha256": "1c2fbc594b625573620ef819f500983a2d36e72cbcf0ba63836aa54cdaa428e1"
+    }
+  ],
+  "effects": [
+    {
+      "id": "78939ffd-4712-42f6-ad1e-a3df79b58b59",
+      "effect_kind": "git_commit",
+      "status": "settled"
+    },
+    {
+      "id": "447c6f93-8257-4163-810e-10bdec40a448",
+      "effect_kind": "git_push",
+      "status": "reconciled"
+    },
+    {
+      "id": "a1924b56-eda3-45a5-a258-e80cf406b789",
+      "effect_kind": "build_archive",
+      "status": "settled"
+    },
+    {
+      "id": "6f3c0492-461b-45e9-9ef4-a453cc26d739",
+      "effect_kind": "connect_upload",
+      "status": "settled"
+    }
+  ],
+  "decisions": [
+    {
+      "id": "094ded48-d686-4ca3-8c8d-8b4b9b155680",
+      "stage_id": "fixture_proposal_approval",
+      "decision": "granted"
+    },
+    {
+      "id": "f7b0a0c2-e956-452f-a24c-0c569b09ab78",
+      "stage_id": "state_11_manual_release",
+      "decision": "granted"
+    }
+  ],
+  "receiver_updates": [
+    "0000000000000000000000000000000000000000 b6ad8b59fd553a332d723c0d2700200f93819516 refs/heads/cw/controlled-release/f6486df4"
+  ],
+  "git_push_invocations": [
+    [
+      "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+      "push",
+      "--",
+      "/private/tmp/p117-db-l3600ods/receiver.git",
+      "b6ad8b59fd553a332d723c0d2700200f93819516:refs/heads/cw/controlled-release/f6486df4"
+    ]
+  ],
+  "receiver_parent": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+  "receiver_tree": "e3c642d9c80e298e24bb0517a76b768049e3a7e5",
+  "delivery_receipt": {
+    "generation": 5,
+    "sha256": "1c2fbc594b625573620ef819f500983a2d36e72cbcf0ba63836aa54cdaa428e1",
+    "data": {
+      "run_id": "f6486df4-d286-42f2-93f3-b8408d5a03f4",
+      "workflow_id": "full_mvp_live",
+      "idea_title": "controlled-release",
+      "delivery_config": {
+        "repo_identifier": "p117-isolated",
+        "repo_root": "/private/tmp/p117-db-l3600ods/workspaces/controlled-release",
+        "base_branch": "main",
+        "worktree_base_path": "/private/tmp/p117-db-l3600ods/worktrees",
+        "target_branch": "cw/controlled-release/f6486df4",
+        "release_target_id": "private-receiver",
+        "release_mode": "sandbox"
+      },
+      "worktree_root": "/private/tmp/p117-db-l3600ods/workspaces/controlled-release/.chainworks/worktrees/cw-controlled-release-f6486df4",
+      "base_revision": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+      "release_result": {
+        "commit_sha": "b6ad8b59fd553a332d723c0d2700200f93819516",
+        "branch": "cw/controlled-release/f6486df4",
+        "remote": "origin",
+        "files_changed": 1,
+        "succeeded": true,
+        "failure_stage": null,
+        "failure_reason": null
+      },
+      "rollout_contract_readback": {
+        "action_id": "rollout_contract_check:81d61193-30f1-4c7b-8a7f-1c4f46078119",
+        "adoption_metric": {
+          "applicable_proposals": 1,
+          "name": "new_applicable_proposals_with_passing_rollout_contract_percent",
+          "passing_rollout_contracts": 0,
+          "percent": 0.0,
+          "status": "not_green"
+        },
+        "authoritative_record_id": "81d61193-30f1-4c7b-8a7f-1c4f46078119",
+        "backend_decision": "not_applicable",
+        "cutover_policy_revision": null,
+        "diagnostic_redaction": "none",
+        "disabled_reason_code": null,
+        "enabled_state": "enabled",
+        "enforcement_mode": "enforce",
+        "enforcement_mode_reason": null,
+        "failure_reasons": [],
+        "hold_conditions": [],
+        "next_steps": [
+          "no_rollout_contract_action"
+        ],
+        "operator_message": "Rollout contract preflight is not applicable for this run.",
+        "p083_cancel_late_output_overflow": [],
+        "p083_last_preflight_hash": null,
+        "p083_rollback_ttl_expires_at": null,
+        "p087_flap_free_hours_min": 0.0,
+        "p087_graphql_storage_health_compatibility_status": "active",
+        "p087_hot_read_enforcement_status": "observe",
+        "p087_liveness_mode_config_status": "active",
+        "p087_liveness_mode_configured_value": null,
+        "p087_liveness_mode_enforcement_status": "active",
+        "p087_liveness_mode_production_required": false,
+        "p087_maintenance_active_count": 0,
+        "p087_maintenance_status_age_ms": null,
+        "p087_mcp_liveness_status": "active",
+        "p087_mcp_wire_compatibility_status": "active",
+        "p087_per_projection_freshness": "unproven",
+        "p087_per_surface_promotion_budget": [
+          {
+            "circuit_status": "closed",
+            "flap_free_hours": 0.0,
+            "governed_surface": "initialize",
+            "promotion_ready": false,
+            "total_requests": 0,
+            "total_would_open": 0,
+            "would_open_rate_pct": 0.0
+          },
+          {
+            "circuit_status": "closed",
+            "flap_free_hours": 0.0,
+            "governed_surface": "runs.list",
+            "promotion_ready": false,
+            "total_requests": 0,
+            "total_would_open": 0,
+            "would_open_rate_pct": 0.0
+          },
+          {
+            "circuit_status": "closed",
+            "flap_free_hours": 0.0,
+            "governed_surface": "tools.list",
+            "promotion_ready": false,
+            "total_requests": 0,
+            "total_would_open": 0,
+            "would_open_rate_pct": 0.0
+          },
+          {
+            "circuit_status": "closed",
+            "flap_free_hours": 0.0,
+            "governed_surface": "runtime.health",
+            "promotion_ready": false,
+            "total_requests": 0,
+            "total_would_open": 0,
+            "would_open_rate_pct": 0.0
+          },
+          {
+            "circuit_status": "closed",
+            "flap_free_hours": 0.0,
+            "governed_surface": "storage.health",
+            "promotion_ready": false,
+            "total_requests": 0,
+            "total_would_open": 0,
+            "would_open_rate_pct": 0.0
+          },
+          {
+            "circuit_status": "closed",
+            "flap_free_hours": 0.0,
+            "governed_surface": "artifacts.metadata.get",
+            "promotion_ready": false,
+            "total_requests": 0,
+            "total_would_open": 0,
+            "would_open_rate_pct": 0.0
+          }
+        ],
+        "p087_per_tool_circuit_state": "unproven",
+        "p087_projection_invalidation_backlog_status": "active",
+        "p087_projection_rebuild_status": "active",
+        "p087_promotion_budget_met": false,
+        "p087_restart_reaper_last_run": 1796756984987,
+        "p087_runs_list_projection_only_status": "active",
+        "p087_storage_exit_threshold_status": "active",
+        "p087_storage_tiering_status": "active",
+        "p087_total_requests_min": 0,
+        "p087_would_open_rate": 0.0,
+        "projection_integrity": "valid",
+        "proposal_id": "unknown",
+        "proposal_revision_id": "unknown",
+        "rollback_disposition": {
+          "data_loss_risk": "none",
+          "mode": "not_applicable",
+          "schema_version": "rollback_disposition_v1",
+          "steps": []
+        },
+        "rollout_contract_action_id": "p087-enforce-cutover",
+        "rollout_contract_command_lease_ttl_config_state": "not_configured",
+        "rollout_contract_cutover_policy_revision": "p087-r6-2026-05-10-graphql-projection-compatibility",
+        "rollout_contract_decision": "hold",
+        "rollout_contract_diagnostic_redaction": "none",
+        "rollout_contract_disabled_reason_code": null,
+        "rollout_contract_enabled_state": "enabled",
+        "rollout_contract_enforcement_mode": "observe",
+        "rollout_contract_enforcement_mode_reason": "p087_hot_read_promotion_budget_pending",
+        "rollout_contract_failure_reasons": [
+          "p087_hot_read_promotion_budget_pending",
+          "p087_projection_freshness_window_not_met"
+        ],
+        "rollout_contract_hold_conditions": [
+          "p087_hot_read_promotion_budget_pending",
+          "p087_projection_freshness_window_not_met"
+        ],
+        "rollout_contract_next_steps": [
+          "inspect_p087_rollout_holds"
+        ],
+        "rollout_contract_operator_message": "P087 storage tiering read path has rollout holds.",
+        "rollout_contract_projection_integrity": "hold",
+        "rollout_contract_rollback_disposition": {
+          "data_loss_risk": "none",
+          "status": "not_required"
+        },
+        "rollout_contract_shutdown_deadline_config_state": "not_configured",
+        "rollout_contract_source_lane": "storage_health",
+        "rollout_contract_status": "hold",
+        "rollout_contract_waiver_expires_at": null,
+        "rollout_contract_waiver_state": "none",
+        "run_id": "f6486df4-d286-42f2-93f3-b8408d5a03f4",
+        "schema_version": "operator_readback_v1",
+        "source_lane": "release_receipt",
+        "status": "not_applicable",
+        "updated_at": "2026-12-08T19:09:03.858374+00:00",
+        "waiver": null,
+        "waiver_expires_at": null,
+        "waiver_state": "none"
+      },
+      "p080_reconciliation": {
+        "holds": [],
+        "projection_generation": 0,
+        "projection_integrity": "valid",
+        "projection_updated_at": "2026-12-08T19:09:47.692101+00:00",
+        "rollout_contract_decision": "not_applicable",
+        "rollout_contract_status": "disabled",
+        "schema_version": "p080_release_receipt_section_v1",
+        "side_effect_status_summary": {
+          "not_applicable": 0,
+          "retry_safe": 0,
+          "unknown": 0,
+          "unsafe": 0
+        }
+      },
+      "implementation_review_status": null,
+      "timestamp": "2026-12-08T19:09:47.693777Z"
+    }
+  },
+  "finalizers": [
+    {
+      "task": "finalize_run_and_produce_receipts",
+      "mode": "api",
+      "declared_names": [
+        "run_report",
+        "run_state"
+      ],
+      "output_hashes": {
+        "run_report": "8bfe600fc58b3d9eecf525aac715a0c7b05654800426d3697a22718f3159e23e",
+        "run_state": "9c8ea46be520e856d86a1647f115822ad08decb258ec43b64e0b4ade2bfcd19a"
+      },
+      "inputs": {
+        "approved_proposal": {
+          "generation": 2,
+          "sha256": "30ac62d05105d50b8bee0dd47a08e4f0d0297c92f3aa09056e6ad16668b7d48d"
+        },
+        "implementation_review_summary": {
+          "generation": 1,
+          "sha256": "50203157f1cc2a97f00653816b3fb9545eaeb72f836ed90dd91743d4276cf01c"
+        },
+        "release_manifest": {
+          "generation": 4,
+          "sha256": "baa31f3aeeb838d191c2ffbedbdfecef5df495827cd4605d586e82b5a871f7cc"
+        },
+        "git_push_receipt": {
+          "generation": 4,
+          "sha256": "96e956eca9d28c698ac31b5b99077cd550953bde1a6c9a0bed67bb5e705ea2a1"
+        },
+        "release_bundle_manifest": {
+          "generation": 5,
+          "sha256": "466381f1ed97f8abac98f21f1720233b59d1b1ae6213feeaae836840a27d6a7b"
+        },
+        "connect_upload_receipt": {
+          "generation": 5,
+          "sha256": "7ccb7a7e89af28e6941a69c0a365f847f5b70e6130bf4f4b442e90ee4323f686"
+        },
+        "delivery_receipt": {
+          "generation": 5,
+          "sha256": "1c2fbc594b625573620ef819f500983a2d36e72cbcf0ba63836aa54cdaa428e1"
+        }
+      }
+    }
+  ],
+  "checks": {
+    "one_receiver_update_and_push": true,
+    "same_receiver_commit": true,
+    "approved_release_binding": true,
+    "unique_operator_settlement": true,
+    "pinned_generation_and_bytes_survive_redelivery": true,
+    "single_git_and_delivery_receipts": true,
+    "receipt_timed_at_verification": true,
+    "one_reconciled_push_and_one_of_each_other_effect": true,
+    "one_finalizer_reads_approved_proposal_and_both_receipts": true,
+    "terminal_report": true,
+    "no_reconciliation_report_files": true
+  },
+  "finished_at": "2026-12-08T19:09:53.427425+00:00"
+}

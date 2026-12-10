@@ -1,0 +1,15 @@
+
+running 1 test
+test invoke_agent_repairs_missing_required_output_in_same_live_session ... 
+thread 'invoke_agent_repairs_missing_required_output_in_same_live_session' (122381665) panicked at crates/engine/tests/integration.rs:14454:5:
+assertion failed: executor.process_next_item().await.unwrap()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    invoke_agent_repairs_missing_required_output_in_same_live_session
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 217 filtered out; finished in 1.27s
+

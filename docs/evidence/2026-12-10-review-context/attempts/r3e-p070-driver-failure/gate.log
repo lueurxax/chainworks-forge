@@ -1,0 +1,153 @@
+Chainworks gate reports: /Users/user/Library/Application Support/Chainworks Forge/test-reports/gate-qmhe02kq
+PASS
+Review context declaration and normative fixture structure passed
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1709:21
+     |
+1709 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `exclusive_access` is never used
+   --> crates/daemon/src/review_storage.rs:911:8
+    |
+911 |     fn exclusive_access(actual: Ref) -> Result<(), ReviewStorageError> {
+    |        ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.12s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-cd49d683408802c1)
+
+running 2 tests
+test review_context_source_requires_exact_producing_identity ... ok
+test review_context_all_owners_must_verify_and_absence_remains_unknown ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/domain-446f91a285e57bcd)
+
+running 1 test
+test review_evidence::tests::p113_original_json_tokens_and_ambiguous_documents ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 301 filtered out; finished in 0.00s
+
+
+running 11 tests
+test review_context_admission_mismatch_closes_enrollment_preserving_frozen_data ... ok
+test review_context_duplicate_evidence_keys_roll_back_decision ... ok
+test review_context_admission_requires_fresh_system_release_proof ... ok
+test review_context_claim_policy_evidence_and_event_transaction_are_enforced ... ok
+test review_context_merged_criteria_cas_replay_reopen_and_restart ... ok
+test review_context_missing_evidence_pointer_rolls_back_decision ... ok
+test review_context_missing_owners_wrong_sources_and_changed_item_revision_fail_closed ... ok
+test review_context_old_proposal_decisions_do_not_change_current_counters ... ok
+test review_context_oversized_evidence_fragment_rolls_back_decision ... ok
+test review_context_same_issue_and_decision_ids_in_two_runs_remain_isolated ... ok
+test review_measurements_replay_preserves_calls_and_bounded_delivery_percentiles ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.31s
+
+     = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+     = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+     |
+2829 |         fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+     |                                                   +++
+
+warning: `db` (lib test) generated 1 warning (run `cargo fix --lib -p db --tests` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.69s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/db-4ba5cc4c594bae4c)
+
+running 1 test
+test repos::side_effects::side_effect_page_tests::side_effect_pages_seek_past_a_deep_equal_timestamp_prefix ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 456 filtered out; finished in 0.64s
+
+     = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+     = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+     |
+2829 |         fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+     |                                                   +++
+
+warning: `db` (lib test) generated 1 warning (run `cargo fix --lib -p db --tests` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/db-4ba5cc4c594bae4c)
+
+running 1 test
+test repos::native_release_sources::tests::native_release_partner_lookups_stay_bounded ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 456 filtered out; finished in 0.03s
+
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.79s
+     Running tests/workflow_outputs.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/workflow_outputs-31e5571d34273de0)
+
+running 1 test
+test native_release_prefix_on_provider_submit_remains_readable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.62s
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-366693d9c8588386)
+
+running 6 tests
+test review_context_canonical_initial_task_declares_only_the_supported_idea_seed ... ok
+test review_context_default_workflow_keeps_admission_closed ... ok
+test review_context_legacy_frozen_plan_remains_readable ... ok
+test review_context_compiler_rejects_missing_input_and_unbound_split_transition ... ok
+test review_context_opt_in_freezes_system_ownership_and_split_input ... ok
+test review_context_obligation_revision_is_frozen_only_by_new_compiles ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+test review_context_settlement::workspace_tests::review_context_shared_workspace_holds_foreign_policy_only_legacy_projections ... ok
+test review_context_settlement::workspace_tests::review_context_shared_workspace_holds_foreign_v1_projections ... ok
+test review_context_settlement::workspace_tests::review_context_shared_workspace_detects_unindexed_projection_without_a_database_file ... ok
+test review_context_settlement::workspace_tests::review_context_shared_workspace_protects_frozen_idea_before_first_generation ... ok
+test review_context_shadow::tests::review_context_historical_obligation_role_requires_unambiguous_backlog_fields ... ok
+test review_context_settlement::workspace_tests::review_context_upgrade_fences_preexisting_unconfined_execution_without_release_receipt ... ok
+test review_context_settlement::workspace_tests::review_context_provider_and_foreign_policy_serialize_in_both_orders ... ok
+test review_context_shadow::tests::review_context_pre_metadata_v1_writer_resumes_exact_accepted_pass ... ok
+test review_context_shadow::tests::review_context_internal_scope_consumers_do_not_read_historical_tables ... ok
+test review_context_settlement::workspace_tests::review_context_upgrade_serves_existing_sources_and_holds_publication ... ok
+test review_context_shadow::tests::review_context_runtime_shadow_denial_and_missing_scope_hold_existing_frozen_run ... ok
+test rollout_contract_preflight::tests::review_context_approved_sidecar_passes_real_enforce_preflight ... ok
+test review_context_shadow::tests::review_context_runtime_shadow_pass_and_failure_are_real_observations ... ok
+
+test result: ok. 65 passed; 0 failed; 1 ignored; 0 measured; 660 filtered out; finished in 83.37s
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/acp-79898ce6cbec4746)
+
+running 2 tests
+test input_context::review_context_tests::review_context_file_output_binding_preserves_record_transport_invariants ... ok
+test input_context::review_context_tests::review_context_writer_waits_are_a_separate_pinned_block_for_both_transports ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 266 filtered out; finished in 0.00s
+
+thread '<unnamed>' (136668687) panicked at crates/engine/tests/review_context/p070.rs:407:5:
+assertion `left == right` failed
+  left: Running
+ right: Completed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'p070::review_context_p070_r4_accepted_next_review_in_both_transports' (136668683) panicked at crates/engine/tests/review_context/p070.rs:477:10:
+archive replay thread panicked: Any { .. }
+
+
+failures:
+    p070::review_context_p070_r4_accepted_next_review_in_both_transports
+
+test result: FAILED. 6 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 114.89s
+
+error: test failed, to rerun pass `-p engine --test review_context`

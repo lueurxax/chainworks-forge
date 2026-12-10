@@ -1,0 +1,23 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+warning: use of deprecated method `tempfile::Builder::<'a, 'b>::keep`: Use Builder::disable_cleanup
+   --> crates/engine/tests/support/p114_matched_native.rs:120:10
+    |
+120 |         .keep(true)
+    |          ^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: `engine` (test "p114_executor") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 58.30s
+     Running tests/p114_executor.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_executor-a48802547dff1a3a)
+
+running 1 test
+P114 native owned SIGKILL during_second_file: complete generation=2, one publication and advance
+P114 native owned SIGKILL before_commit: complete generation=2, one publication and advance
+P114 native owned SIGKILL after_commit: complete generation=2, one publication and advance
+P114 native owned SIGKILL after_pointer: complete generation=2, one publication and advance
+test p114_native_owned_crash_cutpoints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 30 filtered out; finished in 11.09s
+

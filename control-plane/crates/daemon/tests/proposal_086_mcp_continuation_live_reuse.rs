@@ -101,6 +101,9 @@ while True:
     if turn == 1:
         send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"update": {{"sessionUpdate": "agent_message_chunk", "content": "first turn completed"}}}}}})
     else:
+        send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":session_id,"update":{{"kind":"usage","usage":{{"input_tokens":37,"cached_input_tokens":9}}}}}}}})
+        if os.path.exists(os.path.join(cwd,"interrupt-continuation")):
+            sys.exit(42)
         with open(os.path.join(cwd, "p086-second-turn.txt"), "w") as f:
             f.write("continuation wrote this file\n")
         send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"update": {{"sessionUpdate": "agent_message_chunk", "content": "continuation turn ran ./scripts/test-gate.sh proposal-086 passed"}}}}}})
@@ -196,6 +199,7 @@ while True:
             target_agent_execution_id = line.split(": ", 1)[1]
         if line.startswith("- Provider session id: "):
             provider_session_id = line.split(": ", 1)[1]
+    send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":actual_session_id,"update":{{"kind":"usage","usage":{{"input_tokens":37,"cached_input_tokens":9}}}}}}}})
     with open(os.path.join(cwd, "p086-resurrection-turn.txt"), "w") as f:
         f.write("resurrection continuation wrote this file\n")
     send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"update": {{"sessionUpdate": "agent_message_chunk", "content": "resurrection turn marker " + prompt_marker + " request " + request_fingerprint + " stage " + target_stage_execution_id + " agent " + target_agent_execution_id + " provider_session " + provider_session_id + " ran ./scripts/test-gate.sh proposal-086 passed"}}}}}})
@@ -387,6 +391,17 @@ async fn seed_run_with_completed_code_writer(
     let run_id = RunId::new();
     let stage_execution_id = StageExecutionId::new();
     let agent_execution_id = AgentExecutionId::new();
+    // Provider admission verifies the complete frozen snapshot pair, including
+    // the original stage owner used by these legacy continuation fixtures.
+    let workflow_snapshot_json = serde_json::json!({
+        "id": "wf-p086",
+        "initial_state": "state_10_implementation_refined",
+        "states": {
+            "state_10_implementation_refined": { "owner": "code_writer" }
+        }
+    })
+    .to_string();
+    let catalog_snapshot_json = continuation_catalog_snapshot_json();
 
     ideas::insert(
         pool,
@@ -416,8 +431,23 @@ async fn seed_run_with_completed_code_writer(
             cancellation_settled_at: None,
             current_state: Some("state_10_implementation_refined".into()),
             worktree_root: Some(workspace_root.to_string()),
-            catalog_snapshot_hash: Some("b".repeat(64)),
-            catalog_snapshot_json: Some(continuation_catalog_snapshot_json()),
+            base_branch: None,
+            base_revision: None,
+            target_branch: None,
+            delivery_configuration_json: None,
+            delivery_preflight_json: None,
+            workflow_family: None,
+            project_key: None,
+            risk_class: None,
+            stack: None,
+            workflow_snapshot_hash: Some(db::evidence_spool::sha256_hex(
+                workflow_snapshot_json.as_bytes(),
+            )),
+            catalog_snapshot_hash: Some(db::evidence_spool::sha256_hex(
+                catalog_snapshot_json.as_bytes(),
+            )),
+            workflow_snapshot_json: Some(workflow_snapshot_json),
+            catalog_snapshot_json: Some(catalog_snapshot_json),
             drift_detected_at: None,
             chainworks_meta_root: Some(format!("{workspace_root}/.chainworks/runs/{run_id}")),
             ..crate::test_records::test_run(idea_id)
@@ -529,6 +559,112 @@ async fn seed_run_with_completed_code_writer(
     .unwrap();
 
     (run_id, stage_execution_id, agent_execution_id)
+}
+
+async fn enable_review_usage(
+    pool: &sqlx::SqlitePool,
+    run: RunId,
+    stage: StageExecutionId,
+    agent: AgentExecutionId,
+    prior_ledger: bool,
+) {
+    use db::repos::review_source_access::{admit_provider_release, Recipient};
+    let frozen: String = sqlx::query_scalar("SELECT workflow_snapshot_json FROM runs WHERE id=?")
+        .bind(run.to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let mut snapshot: serde_json::Value = serde_json::from_str(&frozen).unwrap();
+    snapshot["workflow"]["review_context_contract_version"] = serde_json::json!("v1");
+    let frozen = snapshot.to_string();
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=?,workflow_snapshot_hash=? WHERE id=?")
+        .bind(&frozen)
+        .bind(db::evidence_spool::sha256_hex(frozen.as_bytes()))
+        .bind(run.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    admit_provider_release(
+        pool,
+        &Recipient::Agent {
+            run_id: run,
+            stage_execution_id: stage.to_string(),
+            role_id: "code_writer".into(),
+            agent_execution_id: agent.to_string(),
+        },
+        &[],
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE work_items SET payload_json=json_set(payload_json,'$.workflow_output_execution',?,'$.workflow_output_generation',12,'$.p113_reviewer_assignment.review_pass_id','pass-12') WHERE id=?")
+        .bind(agent.to_string()).bind(format!("source-invoke:{agent}")).execute(pool).await.unwrap();
+    if prior_ledger {
+        sqlx::query("INSERT INTO review_provider_calls (agent_execution_id,call_key,run_id,review_pass_id,input_generation,started_at_us,send_state,sent_at_us,send_evidence,provider_status) VALUES (?,'primary',?,'pass-12',12,1,'sent',1,'prompt_flushed','completed')")
+            .bind(agent.to_string()).bind(run.to_string()).execute(pool).await.unwrap();
+    }
+}
+
+async fn assert_continuation_usage_after_redelivery(
+    executor: &BackgroundExecutor,
+    pool: &sqlx::SqlitePool,
+    run: RunId,
+    agent: AgentExecutionId,
+    id: &str,
+    prior_ledger: bool,
+    interrupted: bool,
+) {
+    use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
+    let now = Utc::now();
+    let payload: String = sqlx::query_scalar("SELECT payload_json FROM work_items WHERE kind='process_continuation' AND json_extract(payload_json,'$.continuation_id')=? LIMIT 1")
+        .bind(id).fetch_one(pool).await.unwrap();
+    db::repos::work_items::enqueue(
+        pool,
+        &WorkItem {
+            id: format!("redelivery:{id}"),
+            kind: WorkItemKind::ProcessContinuation,
+            payload_json: payload,
+            status: WorkItemStatus::Pending,
+            run_id: None,
+            stage_id: None,
+            created_at: now,
+            scheduled_at: now,
+            attempt_count: 0,
+            last_error: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(process_due_item(executor, pool).await.unwrap());
+    let json = db::repos::review_context::readback_json(pool, run)
+        .await
+        .unwrap();
+    let usage = &json["provider_usage"];
+    assert_eq!(
+        usage["input_tokens"], 37,
+        "P086 continuation must retain confirmed provider usage once"
+    );
+    assert_eq!(usage["cached_input_tokens"], 9);
+    assert!(usage["output_tokens"].is_null());
+    assert_eq!(
+        usage["call_count"],
+        1 + i64::from(prior_ledger),
+        "attach and redelivery must not count as extra sends"
+    );
+    let key = format!("p086:{id}");
+    let call = usage["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|call| call["call_key"] == key)
+        .expect("continuation ledger identity");
+    assert_eq!(call["agent_execution_id"], agent.to_string());
+    assert_eq!(call["input_generation"], 12);
+    assert_eq!(call["attempt_number"], 1);
+    assert_eq!(call["review_pass_id"], "pass-12");
+    assert!(call["duration_us"].as_i64().is_some_and(|us| us > 0));
+    if interrupted {
+        assert_eq!(call["provider_status"], "dispatch_error");
+    }
 }
 
 async fn call_continue_work(
@@ -722,6 +858,16 @@ async fn p049_resurrection_missing_snapshot_never_launches_provider() {
 #[cfg(unix)]
 #[tokio::test]
 async fn p086_mcp_continue_work_reuses_live_acp_session_and_materializes_terminal_artifacts() {
+    run_reused_continuation(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn p086_mcp_continue_work_interrupted_preserves_received_usage() {
+    run_reused_continuation(true).await;
+}
+
+async fn run_reused_continuation(interrupted: bool) {
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
     let workspace_root_path = tmp.path().canonicalize().unwrap();
@@ -739,6 +885,10 @@ async fn p086_mcp_continue_work_reuses_live_acp_session_and_materializes_termina
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
+    enable_review_usage(&pool, run_id, stage_execution_id, agent_execution_id, true).await;
+    if interrupted {
+        std::fs::write(workspace_root_path.join("interrupt-continuation"), b"1").unwrap();
+    }
 
     let first_result = acp
         .start_session(ExecutionRequest {
@@ -861,6 +1011,20 @@ async fn p086_mcp_continue_work_reuses_live_acp_session_and_materializes_termina
         .await
         .unwrap()
         .expect("continuation row should exist");
+    assert_continuation_usage_after_redelivery(
+        &executor,
+        &pool,
+        run_id,
+        agent_execution_id,
+        &continuation_id,
+        true,
+        interrupted,
+    )
+    .await;
+    if interrupted {
+        assert_eq!(row.status, "failed");
+        return;
+    }
     assert_eq!(row.status, "succeeded");
     assert!(row.canonical_request_artifact_id.is_some());
     assert!(row.attach_receipt_artifact_id.is_some());
@@ -982,6 +1146,7 @@ async fn p086_mcp_continue_work_resurrects_provider_session_and_records_v2_recei
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
+    enable_review_usage(&pool, run_id, stage_execution_id, agent_execution_id, false).await;
     let command_handler = Arc::new(CommandHandler::new(
         pool.clone(),
         events.clone(),
@@ -1047,6 +1212,16 @@ async fn p086_mcp_continue_work_resurrects_provider_session_and_records_v2_recei
         .count();
     assert_eq!(session_new_count, 1);
     assert_eq!(prompt_count, 1);
+    assert_continuation_usage_after_redelivery(
+        &executor,
+        &pool,
+        run_id,
+        agent_execution_id,
+        &continuation_id,
+        false,
+        false,
+    )
+    .await;
 
     let row = db::repos::agent_work_continuations::find_by_id(&pool, &continuation_id)
         .await

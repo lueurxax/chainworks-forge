@@ -1,0 +1,91 @@
+{
+  "schema_version": "proposal_fact_digest_v1",
+  "proposal_revision_id": "p106-r5-refined-0e9db57e",
+  "claims": [
+    {
+      "id": "P106-R5-FACT-001",
+      "claim": "The frozen mission is limited to removing the direct mcp-server to graphql-server workspace dependency while preserving MCP and GraphQL behavior.",
+      "review_status": "supported"
+    },
+    {
+      "id": "P106-R5-FACT-002",
+      "claim": "P106 owns only final request-correlation extraction after two separately owned entry prerequisites remove all non-correlation mcp-server uses of graphql-server.",
+      "review_status": "supported in proposal; immutable prerequisite identities and exact-base evidence remain freeze prerequisites"
+    },
+    {
+      "id": "P106-R5-FACT-003",
+      "claim": "The intended post-change shape is graphql-server and mcp-server directly depending on a workspace-independent http-correlation crate, with no sibling-surface edge or compatibility re-export.",
+      "review_status": "supported"
+    },
+    {
+      "id": "P106-R5-FACT-004",
+      "claim": "GraphQL schema.rs has three compile-required RequestId consumers for response correlation, denial audit, and command-journal ambient correlation, and P106 R5 explicitly scopes their direct http_correlation::RequestId edits.",
+      "review_status": "supported"
+    },
+    {
+      "id": "P106-R5-FACT-005",
+      "claim": "P106 forbids waivers, baseline allowlists, exceptions, compatibility re-exports, duplicated helpers, reverse sibling dependencies, permissive mode, feature flags, and stale old-path shims.",
+      "review_status": "supported"
+    },
+    {
+      "id": "P106-R5-FACT-006",
+      "claim": "The RequestId API and middleware body move without semantic edits; supplied IDs require exact parity while generated UUID cases require structural parity and one propagated generated value.",
+      "review_status": "supported with advisory wording clarification for generated IDs"
+    },
+    {
+      "id": "P106-R5-FACT-007",
+      "claim": "Exactly two logical command results, p106_focus and fast, are required on one candidate, and proposal-106 and p106 are aliases of the same focused result.",
+      "review_status": "supported, subject to the blocking top-level command-summary contract definition"
+    },
+    {
+      "id": "P106-R5-FACT-008",
+      "claim": "P106 changes no database schema, stored data, GraphQL SDL, MCP schema, Swift product code, Xcode project, entitlements, workflow, or agent catalog.",
+      "review_status": "supported"
+    },
+    {
+      "id": "P106-R5-FACT-009",
+      "claim": "Remote XCUITest is not required for the proposed server-only ownership correction unless implementation violates the declared client-neutral scope.",
+      "review_status": "supported by both Apple-platform reviews"
+    },
+    {
+      "id": "P106-R5-FACT-010",
+      "claim": "The runtime selected list contains 23 path occurrences but only five unique artifacts; 18 repeated paths do not create additional votes.",
+      "review_status": "verified"
+    },
+    {
+      "id": "P106-R5-FACT-011",
+      "claim": "Unique review scores are 9.8, 8.4, 10.0, 9.3, and 7.8, totaling 45.3 with average 9.06 and minimum 7.8.",
+      "review_status": "verified"
+    },
+    {
+      "id": "P106-R5-FACT-012",
+      "claim": "The selected corpus contains exactly four unique proposal blockers: OBS-P106-R5-B-001, OBS-P106-R5-B-002, P106-API-R5-B-001, and P106-API-R5-B-002.",
+      "review_status": "verified"
+    },
+    {
+      "id": "P106-R5-FACT-013",
+      "claim": "The exact reviewed candidate is not yet guaranteed to be the merged revision, and changed commits do not yet explicitly require regenerated candidate-bound evidence.",
+      "review_status": "blocking contradiction"
+    },
+    {
+      "id": "P106-R5-FACT-014",
+      "claim": "The four-lane pre-enqueue action is not yet explicitly required to be one equal, fresh action bound to this run, revision, exact base, and a post-review pre-enqueue execution.",
+      "review_status": "blocking contradiction"
+    },
+    {
+      "id": "P106-R5-FACT-015",
+      "claim": "The proposed bounded command result fields do not yet constitute a named and complete versioned top-level command-summary artifact contract.",
+      "review_status": "blocking contradiction"
+    },
+    {
+      "id": "P106-R5-FACT-016",
+      "claim": "The review identity section restates fields not owned by the canonical proposal_review_v1 payload and lacks a complete carrier and join map.",
+      "review_status": "blocking contradiction"
+    },
+    {
+      "id": "P106-R5-FACT-017",
+      "claim": "Because blocker_count is four, the safe route is state_5_proposal_refined; implementation freeze, release, and P070 reassessment remain held.",
+      "review_status": "routing consequence"
+    }
+  ]
+}

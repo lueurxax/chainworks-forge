@@ -1,0 +1,114 @@
+Usage: ./scripts/test-gate.sh <gate>
+
+Available gates:
+  list            Show available gates
+  coverage REPORT_DIR -- COMMAND...
+                  Run a complete coverage job and keep its reports
+  guardrails      Run cheap source-tree guardrails only
+  build           Build the app only
+  fast            Guardrails + build + high-ROI unit/runtime tests
+  ui-smoke        Focused operator-shell UI smoke tests
+  proposal-006    Proposal 006 settings/provider/readiness gate
+  proposal-013    Proposal 013 contract/evidence/recovery gate
+  proposal-014    Proposal 014 design-system and brand adoption gate
+  proposal-015    Proposal 015 skill resolution and runtime injection gate
+  proposal-017    Workflow authority, conflict truth, and lead mediation gate (retained alias)
+  proposal-018    Proposal 018 session lineage reuse and operator reset gate
+  proposal-019    Proposal 019 context-strategy framework gate
+  proposal-022    Proposal 022 feedback fidelity score lift and rereview proof gate
+  proposal-024    Proposal 024 run-surface information architecture gate
+  proposal-025    Proposal 025 per-agent MCP policy and runtime validation gate
+  proposal-026    Proposal 026 ACP-first runtime transport and Goose decoupling gate
+  proposal-027    Proposal 027 Rust+SQLite local control-plane extraction gate
+  proposal-027r   Proposal 027 unified read-only JSON/markdown rendering gate (legacy renderer)
+  proposal-029    Proposal 029 second-wave ACP runtime profiles gate
+  proposal-029-mcp  Proposal 029 MCP northbound auth and capability gate
+  proposal-031,p031  Thin GraphQL-only UI inventory/static guard/write-path guide gate
+  proposal-036,p036  UX Consolidation and Navigation Simplification gate
+  proposal-093,p093  Live Agent Timeline UX and readability gate
+  proposal-103,p103  Proposal 103 Live Agent Timeline UX and readability gate
+  proposal-072,p072  UI action boundary gate: approval-only GraphQL UI mutations and MCP-only command routing
+  proposal-077,p077  Proposal 077 closeout readiness gates (Rust domain/db/engine plus GraphQL/MCP readback parity; UI remote evidence separate)
+  proposal-077-ui,p077-ui  Proposal 077 remote macOS compact/focus/backlink/accessibility runtime proof
+  proposal-078,p078  Proposal 078 durable side-effect ledger gate (migration, CAS races, preflight, MCP tools)
+  proposal-079|p079  Proposal 079 contract-aware output repair and provider fallback gate
+  p079-swift-readback  Proposal 079 Swift DTO/presenter readback decode gate
+  proposal-031-readiness,p031-readiness  Thin UI closeout readiness gate
+  proposal-032    Proposal 032 atomic transition settlement and durable resume cursor gate
+  proposal-033    Proposal 033 ACP-only runtime architecture gate
+  proposal-037    Proposal 037 ACP execution supervision and idle watchdog gate
+  proposal-041    Proposal 041 server parity harness and behavioral diff gate
+  proposal-042    Proposal 042 daemon lifecycle / supervision / packaging gate (Rust)
+  proposal-042-swift  Proposal 042 Swift-side gate (DaemonLifecycleClient + DiagnosticsBundle + PackagedBinary)
+  proposal-042-packaging  Proposal 042 release-host packaging lane (codesign/notarize/Gatekeeper)
+  proposal-043    Proposal 043 GraphQL projection read contract gate
+  proposal-044    Proposal 044 post-approval task execution and release gate completion gate
+  proposal-045    Proposal 045 deterministic release operations gate
+  proposal-047    Proposal 047 control-plane workspace verification gate
+  proposal-048    Proposal 048 evidence/preflight/MCP resolution gate
+  proposal-049    Proposal 049 steward analysis system gate
+  proposal-050    Proposal 050 per-run workspace isolation gate
+  p051-scaffold   Proposal 051 scaffold gate for shared Xcode MCP bridge pool substrate
+  proposal-051|p051  Proposal 051 shared Xcode MCP bridge pool fixture/readback gate
+  proposal-053    Proposal 053 bounded ACP artifact discovery gate
+  proposal-057    Proposal 057 canonical artifact contracts and run-state projection gate
+  proposal-058    Proposal 058 ACP failure classification, artifact ownership, and escalation schema gate
+  proposal-060|p060  Proposal 060 Phase 0a/0b control artifact wrapper gate
+  proposal-060-baseline|p060-baseline
+                  Proposal 060 proposal-review baseline control artifact gate
+  proposal-060-storage|p060-storage
+                  Proposal 060 storage compatibility control artifact gate
+  proposal-060-router-fixtures|p060-router-fixtures
+                  Proposal 060 routing contract fixtures control artifact gate
+  proposal-060-snapshot-inventory|p060-snapshot-inventory
+                  Proposal 060 frozen snapshot inventory control artifact gate
+  proposal-060-fixed-quartet|p060-fixed-quartet
+                  Proposal 060 fixed quartet inventory control artifact gate
+  proposal-060-ticket-map|p060-ticket-map
+                  Proposal 060 implementation ticket map control artifact gate
+  proposal-060-calibration|p060-calibration
+                  Proposal 060 routing calibration control artifact gate
+  proposal-061    Proposal 061 SQLite write serialization and scheduler backpressure gate
+  proposal-064|p064  Proposal 064 Phase 0 main-sync and knowledge readback contract gate
+  proposal-065|p065  Proposal 065 operator retry instruction contract gate
+  proposal-066|p066  Proposal 066 Phase 0 toolchain cache mapping scaffold gate
+  proposal-075|p075  Proposal 075 Phase 1 local persistence write budget scaffold gate
+  proposal-076|p076  Proposal 076 auto-retry observation ledger schema and fixture proof gate
+  proposal-054|p054  Proposal 054 implementation completeness and handoff contract gate
+  proposal-054-v1-retirement|p054-v1-retirement
+                  Proposal 054 release-cut check for zero active non-terminal v1-only runs
+  proposal-084|p084  Proposal 084 executable rollout gates and observability contract gate
+  proposal-080|p080  Proposal 080 continuous stale execution reconciliation — DB + MCP + GraphQL unit tests
+  proposal-081|p081  Proposal 081 Phase 1 boundary-first API and auth contract matrix gate
+  proposal-082|p082  Proposal 082 recovery and retry state-machine matrix proof gate
+  proposal-083|p083  Execution-truth ownership proof gate (retained historical alias)
+  proposal-085|p085  Proposal 085 thin-client read-model parity and affordance contract gate
+  proposal-086|p086|p086-continuation-preflight
+                  Proposal 086 Phase 0 preflight: migration shape, MCP/artifact schemas, and Rust unit tests
+  p086-continuation-readback
+                  Proposal 086 Phase 1 readback gate: operator readback fixture field coverage
+  p086-continuation-negative-fixtures
+                  Proposal 086 Phase 2 hold-condition gate: all negative fixtures present and not placeholder
+  p086-continuation-operator-report
+                  Proposal 086 Phase 1 operator-report gate: operator report field coverage
+  proposal-087|p087  Proposal 087 read-path liveness and storage tiering gate
+  agent-context-skills  Provider-free mission context, frozen Agent Skills, and source-inventory gate
+  review-context      Versioned review provenance, independent decisions, authorized evidence and handoff gate
+  review-storage      Native review-history storage, search, backup, transfer and paired-load gate
+  proposal-114|p114   Retained proposal drafts, bounded repair, recovery and bundle-publication gate
+  codex-planned-variant-slice
+                  Pinned Codex model/effort admission, ACP, readback, and SwiftUI label gate
+  xcode-headless-shim  Offline canonical shim route, socket authority, and temp-process fixtures
+  xcode-headless-catalog  Canonical catalog permissions and direct-command scanner fixtures
+  xcode-headless-project-trust  Offline project-trust admission fixtures
+  xcode-headless-host-startup  Offline opt-in service-startup policy fixtures
+  proposal-094|p094  Proposal 094 workflow-owned blocker-boundary contract/readback gate
+  proposal-096|p096  Proposal 096 bounded tool output and safe-search guard retained alias gate
+  proposal-089|p089  Proposal 089 Junie structured-output proof and ACP canary evidence gate
+  proposal-089-temp-inventory|p089-temp-inventory
+                  Proposal 089 managed temporary artifact inventory smoke gate (read-only inventory, disabled-mode, contract fixtures, mutation guard)
+  proposal-090|p090  Proposal 090 Junie runtime-hardening evidence inventory gate
+  proposal-091|p091  Retained P091 targeted retry authority runtime proof gate
+  proposal-046|p046  Proposal 046 session GraphQL observability gate (read-only queries, subscription, authorization, redaction)
+  proposal-092|p092  Retained historical alias for P092 retry payload target invariants runtime proof gate
+  full            Full xcodebuild test sign-off gate

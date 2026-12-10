@@ -1,0 +1,15 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 47s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/engine-9a10d87c3e083f48)
+
+running 4 tests
+test orchestrator::tests::p114_cohort::p114_condition_keeps_one_generation_across_concurrent_publication ... ok
+test orchestrator::tests::p114_cohort::p114_native_cohort_reads_hold_until_pointer_recovery_and_preserve_pinned_bytes ... ok
+test orchestrator::tests::p114_cohort::p114_actual_review_inputs_keep_three_outputs_across_api_and_file_publication ... ok
+test orchestrator::tests::p114_cohort::p114_actual_implementation_handoff_keeps_three_outputs_across_api_and_file_publication ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 710 filtered out; finished in 13.74s
+

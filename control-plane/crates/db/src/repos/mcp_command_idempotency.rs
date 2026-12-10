@@ -187,8 +187,8 @@ pub async fn claim_pending_for_command_tx(
 /// to avoid overwriting a racing concurrent update.
 /// Returns Ok(true) if the update succeeded (this request owns the result),
 /// Ok(false) if no pending record was found (lost the race or already updated).
-pub async fn update_result(
-    pool: &SqlitePool,
+pub async fn update_result<'e>(
+    executor: impl sqlx::Executor<'e, Database = Sqlite>,
     idempotency_key: &str,
     result_json: &str,
     result_hash: Option<&str>,
@@ -206,7 +206,7 @@ pub async fn update_result(
     .bind(now_ms)
     .bind(idempotency_key)
     .bind(PENDING_SENTINEL)
-    .execute(pool)
+    .execute(executor)
     .await
     .context("mcp_command_idempotency: update_result")?;
     Ok(rows.rows_affected() > 0)

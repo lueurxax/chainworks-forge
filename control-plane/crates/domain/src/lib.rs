@@ -1,3 +1,4 @@
+pub mod review_evidence;
 pub mod agent;
 pub mod approval;
 pub mod artifact;
@@ -29,6 +30,7 @@ pub mod provider;
 pub mod recovery_matrix;
 pub mod retry_authority;
 pub mod retry_instruction;
+pub mod review_context;
 pub mod risk_lineage;
 pub mod routing;
 pub mod run;
@@ -97,3 +99,5 @@ mod migration_inventory;
 mod test_records;
 #[cfg(test)]
 extern crate self as domain;
+
+pub mod snapshot_integrity;

@@ -3,6 +3,7 @@ mod output_discovery;
 mod output_repair;
 
 use output_repair::{RepairInputs, RepairSession};
+pub(crate) use output_discovery::read_direct_file_ref_output_for_retained_draft as read_direct_file_ref_output;
 mod release_agent;
 
 use output_discovery::{
@@ -16,7 +17,7 @@ use output_discovery::{
     trusted_output_root_for_run, write_discovered_output, DeclaredOutputDiscoverySettlement,
 };
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -77,6 +78,10 @@ use domain::provider::ProviderFamily;
 use domain::retry_authority::AdvanceRunPayloadV1;
 use domain::run::DeliveryConfiguration;
 use workflow::catalog::{AgentCatalogFile, AgentEntry};
+
+#[cfg(test)]
+mod accepted_output_replay_tests;
+mod accepted_output_result;
 
 const MAX_P086_OUTPUT_ONLY_SOURCE_SNAPSHOT_BYTES: u64 = 2 * 1024 * 1024;
 const TERMINAL_INVOKE_RECOVERY_SWEEP_INTERVAL: std::time::Duration =
@@ -2120,6 +2125,7 @@ pub struct BackgroundExecutor {
 }
 
 struct BackgroundStewardAgentExecutor {
+    pool: SqlitePool,
     acp: Arc<AcpRuntimeManager>,
     runtime_inputs: Arc<crate::steward::config::StewardRuntimeInputs>,
 }
@@ -2177,6 +2183,10 @@ impl crate::steward::service::StewardAgentExecutor for BackgroundStewardAgentExe
             steward_expected_output_paths(&catalog, agent, &invocation.chainworks_meta_root);
         let prompt =
             build_steward_agent_prompt(&catalog, agent, &invocation, &expected_output_paths);
+        // A synthetic analysis has no owning run or rights to its retained sources.
+        db::repos::review_source_access::admit_unscoped_legacy_workspace(&self.pool, None)
+            .await
+            .context("input_context_review_source_access_denied")?;
         let result = self
             .acp
             .execute(acp::ExecutionRequest {
@@ -2666,12 +2676,19 @@ fn degraded_policy_allows_valid_failed_outputs(
     })
 }
 
-async fn input_manifest_for_continuation(
+#[derive(Debug)]
+struct ContinuationInputs {
+    manifest: Option<acp::input_context::InputManifest>,
+    input_generation: Option<i64>,
+    review_pass_id: Option<String>,
+}
+
+async fn inputs_for_continuation(
     pool: &SqlitePool,
     run_id: RunId,
     stage_execution_id: &str,
     agent_execution_id: &str,
-) -> Result<Option<acp::input_context::InputManifest>> {
+) -> Result<ContinuationInputs> {
     let payloads: Vec<String> = sqlx::query_scalar(
         "SELECT payload_json FROM work_items
          WHERE kind = 'invoke_agent' AND run_id = ?1
@@ -2694,8 +2711,13 @@ async fn input_manifest_for_continuation(
         .get("prompt")
         .and_then(serde_json::Value::as_str)
         .context("input_context_continuation_source_prompt_missing")?;
-    acp::input_context::manifest_from_prompt(prompt)
-        .map_err(|_| anyhow::anyhow!("input_context_continuation_manifest_invalid"))
+    let manifest = acp::input_context::manifest_from_prompt(prompt)
+        .map_err(|_| anyhow::anyhow!("input_context_continuation_manifest_invalid"))?;
+    let input_generation = (payload["workflow_output_execution"].as_str() == Some(agent_execution_id))
+        .then(|| payload["workflow_output_generation"].as_i64()).flatten();
+    let task = payload["task_name"].as_str().or_else(|| payload["stage_id"].as_str()).unwrap_or_default();
+    let review_pass_id = review_context_measurements::invocation_pass_id(&payload, task, Some(stage_execution_id.to_owned()));
+    Ok(ContinuationInputs { manifest, input_generation, review_pass_id })
 }
 
 fn runtime_facts_for_headless_preparation_error(
@@ -3108,8 +3130,19 @@ fn is_work_item_requeued(error: &Error) -> bool {
 }
 
 fn is_transient_persistence_contention_error(error: &Error) -> bool {
-    if acp::input_context::is_input_context_error(error) {
+    if error.is::<accepted_output_result::ProviderReconciliationRequired>() {
         return false;
+    }
+    if acp::input_context::is_input_context_error(error)
+        || error.is::<review_context_measurements::UsageCheckpointFailure>()
+    {
+        return false;
+    }
+    if let Some(error) = error.downcast_ref::<db::review_storage::StorageError>() {
+        return error.retryable();
+    }
+    if error.is::<db::writer::QueuedTransactionDeadline>() {
+        return true;
     }
     let message = format!("{error:#}").to_ascii_lowercase();
     message.contains("error returned from database: (code: 5)")
@@ -6807,7 +6840,7 @@ impl BackgroundExecutor {
             return Ok(());
         }
 
-        let input_manifest = match input_manifest_for_continuation(
+        let continuation_inputs = match inputs_for_continuation(
             &self.pool,
             run_id,
             &cont.stage_execution_id,
@@ -6942,6 +6975,7 @@ impl BackgroundExecutor {
             LivePrompt,
         }
 
+        let input_manifest = continuation_inputs.manifest.clone();
         let build_request =
             |mode: RequestMode, prompt: String, provider_session_id: Option<String>| {
                 let (stage_prefix, keep_session_alive, reuse_existing_session) = match mode {
@@ -7011,6 +7045,12 @@ impl BackgroundExecutor {
                     .await;
             };
 
+            if self
+                .hold_continuation_for_source_access(&run, &cont, evidence.stage_id, evidence.provider, evidence.model, worktree_root.as_deref())
+                .await?
+            {
+                return Ok(());
+            }
             lease.set_phase(ResurrectionPhase::Launching, None).await?;
             let canonical_worktree_root =
                 worktree_root.as_deref().unwrap_or(workspace_root.as_str());
@@ -7316,6 +7356,13 @@ impl BackgroundExecutor {
                     .await;
             }
 
+            if self
+                .hold_continuation_for_source_access(&run, &cont, evidence.stage_id, evidence.provider, evidence.model, worktree_root.as_deref())
+                .await?
+            {
+                let _ = self.acp.close_session(&session_generation_id).await;
+                return Ok(());
+            }
             let inserted = lease.reserve_provider_send().await?;
             if inserted == 0 {
                 let _ = self.acp.close_session(&session_generation_id).await;
@@ -7358,8 +7405,7 @@ impl BackgroundExecutor {
             lease.heartbeat().await?;
 
             let exec_result = self
-                .acp
-                .execute(build_request(
+                .execute_measured_continuation(&cont, &continuation_inputs, build_request(
                     RequestMode::ResurrectedPrompt,
                     continuation_prompt,
                     Some(provider_session_id.clone()),
@@ -7599,6 +7645,13 @@ impl BackgroundExecutor {
                 .await;
         }
 
+        if self
+            .hold_continuation_for_source_access(&run, &cont, evidence.stage_id, evidence.provider, evidence.model, worktree_root.as_deref())
+            .await?
+        {
+            let _ = self.acp.close_session(&session_generation_id).await;
+            return Ok(());
+        }
         let inserted = lease.reserve_provider_send().await?;
         if inserted == 0 {
             warn!(
@@ -7637,8 +7690,7 @@ impl BackgroundExecutor {
 
         // 14. Send the continuation prompt via the existing live ACP session.
         let exec_result = self
-            .acp
-            .execute(build_request(
+            .execute_measured_continuation(&cont, &continuation_inputs, build_request(
                 RequestMode::LivePrompt,
                 continuation_prompt,
                 ctx.provider_session_id.clone(),
@@ -7979,9 +8031,21 @@ impl BackgroundExecutor {
         propagate_errors: bool,
         outcome: Result<()>,
     ) -> Result<bool> {
+        let captured = work_items::find_by_id(&self.pool, item_id).await?;
+        let outcome = if let Some(item) = captured.as_ref() {
+            self.reconcile_processing_result(item, claimed_exec_id, outcome).await
+        } else { outcome };
         match outcome {
             Ok(()) => {
-                if let Err(e) = self.complete_claimed_work_item(item_id, claimed_exec_id, is_invoke).await {
+                let completion = self.complete_claimed_work_item(item_id, claimed_exec_id, is_invoke).await;
+                let completion = if let Some(item) = captured.as_ref() {
+                    self.reconcile_processing_result(item, claimed_exec_id, completion).await
+                } else { completion };
+                if let Err(e) = completion {
+                    if e.is::<accepted_output_result::AcceptedOutputCompletionPending>() {
+                        warn!(item_id = %item_id, error = %e, "Accepted output completion awaits reconciliation");
+                        return Ok(true);
+                    }
                     if is_transient_persistence_contention_error(&e) {
                         let message = e.to_string();
                         match self.requeue_claimed_work_item(item_id, &message, claimed_exec_id, is_invoke).await {
@@ -8010,6 +8074,11 @@ impl BackgroundExecutor {
                         return Err(e);
                     }
                 }
+                Ok(true)
+            }
+            Err(e) if e.is::<accepted_output_result::AcceptedOutputCompletionPending>()
+                || e.is::<record_release::AwaitingGitReceipt>() => {
+                warn!(item_id = %item_id, error = %e, "Leaving durable result pending reconciliation");
                 Ok(true)
             }
             Err(e) if is_work_item_requeued(&e) => {
@@ -8729,6 +8798,13 @@ impl BackgroundExecutor {
         match item.kind {
             WorkItemKind::AdvanceRun => {
                 let run_id = self.extract_run_id(&item)?;
+                if crate::workflow_bundle::ensure_runtime_export(&self.pool, run_id).await.is_err() {
+                    crate::p114_rollout::runtime_hold(&self.pool, run_id, &item.id,
+                        "p114_file_export_pending", chrono::Utc::now()).await?;
+                    crate::proposal_file_control::defer_advance(&self.pool, &item.id).await?;
+                    return Err(WorkItemRequeued { work_item_id: item.id.clone(),
+                        reason: "p114_file_export_pending" }.into());
+                }
                 run_unresolved_effects_preflight(&self.pool, &run_id, "advance_run").await?;
                 let payload = AdvanceRunPayloadV1::parse_json(&item.payload_json)
                     .with_context(|| format!("parse AdvanceRun payload {}", item.id))?;
@@ -8740,6 +8816,18 @@ impl BackgroundExecutor {
             WorkItemKind::InvokeAgent => {
                 let mut payload: serde_json::Value = serde_json::from_str(&item.payload_json)?;
                 let run_id = self.extract_run_id(&item)?;
+                if self
+                    .work_queue
+                    .complete_accepted_output_attempt(
+                        &item.id,
+                        claimed_agent_execution_id_from_invoke_item(&item),
+                    )
+                    .await?
+                {
+                    info!(item_id = %item.id, run_id = %run_id,
+                        "Reconciled accepted workflow output after invocation redelivery");
+                    return Ok(());
+                }
                 // Every InvokeAgent reaches dispatch through the atomic claim/start lane,
                 // including persisted work queued before that lane was introduced.
                 let claimed = claimed_invoke_agent_start_from_payload(
@@ -8826,7 +8914,23 @@ impl BackgroundExecutor {
                 let run = db::repos::runs::find_by_id(&self.pool, run_id)
                     .await?
                     .ok_or_else(|| anyhow::anyhow!("Run not found: {}", run_id))?;
-                if let Some(plan) = crate::command_handler::compile_run_plan_from_snapshot(&run)? {
+                let frozen_plan = crate::command_handler::compile_run_plan_from_snapshot(&run)?;
+                let versioned_outputs = frozen_plan.as_ref().is_some_and(|p| p.versioned_outputs);
+                let p114_refinement = agent_id == "proposal_writer"
+                    && payload["task_name"].as_str() == Some("refine_proposal")
+                    && frozen_plan.as_ref().is_some_and(|plan| {
+                        plan.variables.get("p114_targeted_repair").and_then(serde_json::Value::as_bool) == Some(true)
+                    });
+                let p114_file_control = p114_refinement
+                    && frozen_plan.as_ref().is_some_and(crate::workflow_bundle::uses_file_control);
+                let p114_overall_budget = frozen_plan.as_ref()
+                    .and_then(|plan| plan.variables.get("p114_repair_budget"))
+                    .and_then(|budget| budget.get("max_total_attempts").and_then(serde_json::Value::as_u64).or_else(|| budget.as_u64()))
+                    .unwrap_or(2) as u32;
+                if p114_refinement {
+                    crate::p114_rollout::require_frozen_repair(&self.pool, &run, chrono::Utc::now()).await?;
+                }
+                if let Some(plan) = frozen_plan.as_ref() {
                     crate::orchestrator::append_current_proposal_writer_backlog_context(
                         &plan,
                         &run,
@@ -8960,6 +9064,17 @@ impl BackgroundExecutor {
                 let resolved_model = model.clone().unwrap_or_else(|| "default".into());
                 let now = chrono::Utc::now();
                 let agent_exec_id = claimed.agent_execution_id;
+                let preclaimed_start = Some(claimed.clone());
+                if versioned_outputs
+                    && (worktree_write_enabled || p114_refinement || requires_xcode_host_execution
+                        || xcode_shim_required || xcode_broker_required)
+                {
+                    let has_current_draft: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM workflow_output_submissions WHERE run_id=? AND agent_execution_id=?)",
+                    ).bind(run_id.to_string()).bind(agent_exec_id.to_string())
+                        .fetch_one(&self.pool).await?;
+                    anyhow::ensure!(!has_current_draft, "restore_requires_provider_reconciliation");
+                }
                 append_retry_operator_instruction_for_invocation(
                     &self.pool,
                     &payload,
@@ -9393,7 +9508,7 @@ impl BackgroundExecutor {
                             tx.commit().await?;
                         }
                         projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                        return Ok(());
+                        anyhow::bail!("mcp_resolution_blocked");
                     };
                     self.record_failed_stage_evidence_and_recovery(
                         &run,
@@ -9422,14 +9537,6 @@ impl BackgroundExecutor {
                             status: domain::stage::StageStatus::Failed,
                         });
                     projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                    self.work_queue
-                        .enqueue(
-                            WorkItemKind::AdvanceRun,
-                            Some(run_id),
-                            None,
-                            serde_json::json!({ "run_id": run_id.to_string() }),
-                        )
-                        .await?;
                     info!(
                         run_id = %run_id,
                         stage_id = %stage_id,
@@ -9437,7 +9544,9 @@ impl BackgroundExecutor {
                         blocking_issues = ?mcp_resolution.report.blocking_issues,
                         "InvokeAgent blocked before ACP startup by MCP resolution"
                     );
-                    return Ok(());
+                    // The normal error finalizer fails this exact invocation
+                    // and atomically enqueues its attempt-bound AdvanceRun.
+                    anyhow::bail!("mcp_resolution_blocked");
                 }
 
                 if self.is_release_agent(&agent_id) {
@@ -9446,6 +9555,19 @@ impl BackgroundExecutor {
                     })?;
                     // Native release path: bypass ACP entirely and execute the
                     // deterministic git/publish services.
+                    let release_generation = if versioned_outputs {
+                        Some(
+                            crate::workflow_records::pin(
+                                &self.pool,
+                                run_id,
+                                &item.id,
+                                agent_exec_id,
+                            )
+                            .await?,
+                        )
+                    } else {
+                        None
+                    };
                     return self
                         .process_release_agent(
                             run_id,
@@ -9456,6 +9578,11 @@ impl BackgroundExecutor {
                             agent_id,
                             provider,
                             model,
+                            effort,
+                            worktree_write_enabled,
+                            worktree_strategy,
+                            payload,
+                            release_generation,
                         )
                         .await;
                 }
@@ -9543,22 +9670,148 @@ impl BackgroundExecutor {
                         "Suppressing duplicate agent-returned approved_proposal to preserve frozen implementation handoff"
                     );
                 }
+                let p114_private_paths = if p114_file_control {
+                    let paths = crate::workflow_bundle::private_attempt_outputs(&run, agent_exec_id)?;
+                    anyhow::ensure!(declared_outputs.len() == paths.len(), "p114_private_output_scope");
+                    for declared in &mut declared_outputs {
+                        anyhow::ensure!(declared.companion_path.is_none(), "p114_private_output_scope");
+                        declared.target_path = paths.get(&declared.output_name)
+                            .context("p114_private_output_scope")?.to_string_lossy().into_owned();
+                    }
+                    Some(paths)
+                } else { None };
                 let expected_output_paths: Vec<String> = declared_outputs
                     .iter()
+                    .filter(|_| !versioned_outputs || p114_file_control)
                     .flat_map(|declared| {
                         std::iter::once(declared.target_path.clone())
                             .chain(declared.companion_path.clone().into_iter())
                     })
                     .collect();
-                let expected_outputs = build_expected_output_specs(
-                    &declared_outputs,
-                    &run.workspace_root,
-                    run.worktree_root.as_deref(),
-                    run.chainworks_meta_root.as_deref(),
-                    worktree_write_enabled,
-                );
+                let mut expected_outputs = if versioned_outputs && !p114_file_control {
+                    Vec::new()
+                } else {
+                    build_expected_output_specs(
+                        &declared_outputs,
+                        &run.workspace_root,
+                        run.worktree_root.as_deref(),
+                        run.chainworks_meta_root.as_deref(),
+                        worktree_write_enabled,
+                    )
+                };
+                if let Some(paths) = p114_private_paths.as_ref() {
+                    for spec in &mut expected_outputs {
+                        let parent = paths[&spec.output_name].parent().context("p114_private_output_scope")?;
+                        spec.authorized_roots = vec![domain::discovery::AuthorizedRoot {
+                            root_class: domain::discovery::OutputRootClass::ControlPlaneGenerated,
+                            root_path: parent.to_string_lossy().into_owned(),
+                        }];
+                    }
+                }
 
-                let execution_prompt = if policy_decision.is_some() || !declared_outputs.is_empty()
+                // P113 file workflows retain their frozen file transport while
+                // accepting a byte-exact version alongside each normal settlement.
+                let review_context_v1=frozen_plan.as_ref().is_some_and(crate::review_context_handoff::enabled);
+                let mut record_generation = if review_context_v1 && !versioned_outputs {
+                    Some(crate::workflow_records::pin(&self.pool,run_id,&item.id,agent_exec_id).await?)
+                } else { None };
+                let package = review_context_measurements::DeliveryAttempt::from_payload(run_id, agent_exec_id, &payload);
+                let mut record_manifest = None;
+                if review_context_v1 && !versioned_outputs {
+                    let inputs = if let Some(handoff) = payload.get("p113_review_context") {
+                        let handoff = serde_json::from_value(handoff.clone())?;
+                        review_context_measurements::verify_inputs(&self.pool, run_id, &handoff, package.as_ref()).await?
+                    } else {
+                        crate::workflow_records::inputs(
+                            &self.pool, run_id, record_generation.context("review context generation missing")?,
+                            &task_inputs, &task_name,
+                        ).await?
+                    };
+                    record_manifest = Some(acp::input_context::InputManifest::from_workflow_records_for_file_outputs(
+                        run_id, inputs, &expected_output_paths, &expected_outputs));
+                    legacy_broad_discovery_policy=LegacyBroadDiscoveryPolicy::Disabled;
+                }
+                let mut p114_retry_revision = None;
+                let execution_prompt = if versioned_outputs {
+                    let generation =
+                        crate::workflow_records::pin(&self.pool, run_id, &item.id, agent_exec_id)
+                            .await?;
+                    let mut inputs = if let Some(handoff) = payload.get("p113_review_context") {
+                        let handoff = serde_json::from_value(handoff.clone())?;
+                        review_context_measurements::verify_inputs(&self.pool, run_id, &handoff, package.as_ref()).await?
+                    } else {
+                        crate::workflow_records::inputs(
+                            &self.pool, run_id, generation, &task_inputs, &task_name,
+                        ).await?
+                    };
+                    if stage_attempt_number > 1 && p114_refinement {
+                        let current_basis = crate::workflow_records::draft_basis(
+                            &self.pool, run_id,
+                            &stage_execution_id.context("P114 retry stage missing")?.to_string(),
+                            &agent_exec_id.to_string(), generation, &task_inputs,
+                        ).await?;
+                        p114_retry_revision = db::repos::workflow_outputs::drafts::bind_retry_successor(
+                            &self.pool, &current_basis, &item.id,
+                        ).await?;
+                        if let Some(selected) = p114_retry_revision.as_ref() {
+                            for (name, content) in &selected.outputs {
+                                inputs.push(acp::input_context::WorkflowInput {
+                                    name: format!("retained_draft/{name}"),
+                                    generation: selected.basis.input_generation,
+                                    sha256: selected.output_hashes[name].clone(), content: content.clone(),
+                                });
+                            }
+                        }
+                    } else if stage_attempt_number > 1 {
+                        if let Some(draft) =
+                            db::repos::workflow_outputs::latest_submission_for_task(
+                                &self.pool,
+                                run_id,
+                                &stage_id,
+                                &agent_id,
+                                &task_name,
+                                &agent_exec_id.to_string(),
+                            )
+                            .await?
+                        {
+                            let source_hashes = crate::workflow_records::input_hashes(
+                                &self.pool, run_id, draft.expected_generation, &task_inputs,
+                            ).await?;
+                            let current_hashes = crate::workflow_records::input_hashes(
+                                &self.pool, run_id, generation, &task_inputs,
+                            ).await?;
+                            if draft.expected_generation == generation && source_hashes == current_hashes {
+                                db::repos::workflow_outputs::verify_dispatch_basis(
+                                    &mut *self.pool.acquire().await?, run_id,
+                                    &stage_execution_id.context("workflow record stage missing")?.to_string(), &agent_exec_id.to_string(),
+                                    generation, &task_inputs,
+                                ).await?;
+                            for (name, content) in draft.outputs {
+                                use sha2::Digest;
+                                inputs.push(acp::input_context::WorkflowInput {
+                                    name: format!("retained_draft/{name}"),
+                                    generation: draft.expected_generation,
+                                    sha256: format!("{:x}", sha2::Sha256::digest(content.as_bytes())), content,
+                                });
+                            }
+                            }
+                        }
+                    }
+                    record_manifest = Some(if p114_file_control {
+                        acp::input_context::InputManifest::from_workflow_records_for_file_outputs(
+                            run_id, inputs, &expected_output_paths, &expected_outputs,
+                        )
+                    } else { acp::input_context::InputManifest::from_workflow_records(run_id, inputs) });
+                    record_generation = Some(generation);
+                    legacy_broad_discovery_policy = LegacyBroadDiscoveryPolicy::Disabled;
+                    let output_instruction = p114_private_paths.as_ref()
+                        .map(|paths| crate::proposal_file_control::output_directive(paths, &provider)).transpose()?.unwrap_or_default();
+                    format!("{prompt}\nForge record binding: {}\nBlocks named retained_draft/ are unaccepted drafts for correction.\n{output_instruction}",
+                        serde_json::json!({"run_id":run_id, "stage_id":stage_id, "stage_execution_id":stage_execution_id,
+                        "agent_execution_id":agent_exec_id, "expected_generation":generation, "task_name":task_name,
+                        "outputs":declared_outputs.iter().filter(|d|d.output_name!="changed_files_manifest")
+                            .flat_map(|d| std::iter::once(&d.output_name).chain(d.companion_output_name.iter())).collect::<Vec<_>>()}))
+                } else if policy_decision.is_some() || !declared_outputs.is_empty()
                 {
                     prompt_with_runtime_invocation_contract(
                         prompt.clone(),
@@ -9592,6 +9845,9 @@ impl BackgroundExecutor {
                 } else {
                     prompt.clone()
                 };
+                if let Some(pass) = payload.pointer("/p113_review_context/review_pass_id").and_then(serde_json::Value::as_str) {
+                    record_manifest.as_mut().context("input_context_review_writer_binding_missing")?.bind_review_writer(pass)?;
+                }
                 let estimated_prompt_tokens =
                     std::cmp::max(1_i64, (execution_prompt.chars().count() as i64) / 4);
                 let reuse_existing_session = should_reuse_existing_invocation_session(
@@ -9660,13 +9916,13 @@ impl BackgroundExecutor {
                     toolchain_go_scope_enabled: false,
                     approved_metadata_root: None,
                     p079_repair_canonical_paths: None,
-                    input_manifest: None,
+                    input_manifest: record_manifest,
                 };
                 if let Some(prepared) = &headless_preparation {
                     self.acp.commit_headless_xcode(prepared, &req)?;
                 }
                 let p088_code_writer_completion_candidate =
-                    agent_id == "code_writer" && !declared_outputs.is_empty();
+                    !versioned_outputs && agent_id == "code_writer" && !declared_outputs.is_empty();
                 let p088_operator_retry_completion_recovery = p088_code_writer_completion_candidate
                     && payload_requests_p088_operator_retry_completion_recovery(&payload);
                 let repair_session = RepairSession {
@@ -9698,7 +9954,126 @@ impl BackgroundExecutor {
                     Ok(()) => acp::input_context::bind_request_manifest(&mut req),
                     Err(error) => Err(error),
                 };
+                if p114_refinement {
+                    req.p079_repair_canonical_paths = Some(p114_private_paths.as_ref()
+                        .map(|paths| paths.values().map(|path| path.to_string_lossy().into_owned()).collect())
+                        .unwrap_or_default());
+                    req.mcp_servers.clear();
+                    req.xcode_shim_injection_signal = false;
+                    req.requires_xcode_host_execution = false;
+                    req.keep_session_alive = false;
+                    req.reuse_existing_session = false;
+                }
+                let admission = match acp::input_context::bind_request_manifest(&mut req) {
+                    Ok(()) => crate::review_context_settlement::admit_dispatch_context(
+                        &self.pool, &req, &payload,
+                        frozen_plan.as_ref().is_some_and(crate::review_context_handoff::enabled),
+                    ).await,
+                    result => result,
+                };
+                let p114_permissions_enforced = !p114_refinement || self.acp.supports_p114_enforced_permissions(&provider).await;
+                let mut admission = admission.and_then(|_| {
+                    anyhow::ensure!(
+                        !p114_refinement || (!worktree_write_enabled
+                            && p114_permissions_enforced),
+                        "repair_permission_unavailable"
+                    );
+                    Ok(())
+                });
+                if admission.is_ok() && versioned_outputs && worktree_write_enabled
+                    && agent_id == "proposal_writer" && task_name == "refine_proposal" {
+                    if let (Some(generation), Some(stage)) = (record_generation, stage_execution_id) {
+                        if crate::workflow_records::interrupted_submission(
+                            &self.pool, run_id, &stage.to_string(), &item.id,
+                            &agent_exec_id.to_string(), generation,
+                        ).await?.is_some() {
+                            admission = Err(anyhow::anyhow!("restore_requires_write_reconciliation"));
+                        }
+                    }
+                }
+                let mut recovered_execution = None;
                 if admission.is_ok() {
+                    if let Some(selected) = p114_retry_revision.as_ref() {
+                        if crate::proposal_process::allows_bound_retry_restore(
+                            &self.pool, selected, &agent_exec_id.to_string(),
+                        ).await? {
+                            db::repos::workflow_outputs::submit(&self.pool, &db::repos::workflow_outputs::CommitOutputs {
+                                run_id, stage_execution_id: &stage_execution_id.context("P114 retry stage missing")?.to_string(),
+                                agent_execution_id: Some(&agent_exec_id.to_string()),
+                                expected_generation: selected.basis.input_generation,
+                                idempotency_key: &format!("bound-retry:{}:{}", selected.root_revision_id, agent_exec_id),
+                                inputs: &task_inputs, outputs: &selected.outputs,
+                            }).await?;
+                            recovered_execution = Some(selected.basis.source_agent_execution_id.clone());
+                        } else {
+                            admission = Err(anyhow::anyhow!("restore_requires_provider_reconciliation"));
+                        }
+                    }
+                }
+                if let (Ok(()), Some(generation), Some(stage)) = (
+                    &admission,
+                    record_generation.filter(|_| !worktree_write_enabled && recovered_execution.is_none()),
+                    stage_execution_id,
+                ) {
+                    let stage = stage.to_string();
+                    let execution = agent_exec_id.to_string();
+                    let current = if p114_refinement { None } else {
+                        crate::workflow_records::current_submission(
+                            &self.pool, run_id, &stage, &item.id, &execution, generation,
+                        ).await?
+                    };
+                    let draft = match current {
+                        Some(draft) => Some(draft),
+                        None => crate::workflow_records::interrupted_submission(
+                        &self.pool, run_id, &stage, &item.id, &execution, generation,
+                        ).await?,
+                    };
+                    if let Some(draft) = draft {
+                        if p114_refinement && !crate::proposal_process::allows_interrupted_restore(
+                            &self.pool, run_id, &stage, &item.id, &execution,
+                        ).await? {
+                            anyhow::bail!("restore_requires_provider_reconciliation");
+                        }
+                        let source = draft.agent_execution_id;
+                        let same_execution = source == execution;
+                        let candidate = crate::workflow_records::Candidate {
+                            key: if same_execution { draft.idempotency_key } else {
+                                format!("restore:{source}:{execution}")
+                            },
+                            outputs: draft.outputs,
+                        };
+                        let captured =
+                            crate::workflow_records::captured(&declared_outputs, &candidate)?;
+                        let validated = self
+                            .validate_task_outputs_with_conflict_resolution_context(
+                                run_id,
+                                &stage_id,
+                                &agent_id,
+                                &captured,
+                                Some(generation),
+                            )
+                            .await?;
+                        if !captured.is_empty() && (validated.failure_class.is_none() || p114_refinement) {
+                            db::repos::workflow_outputs::submit(
+                                &self.pool,
+                                &db::repos::workflow_outputs::CommitOutputs {
+                                    run_id,
+                                    stage_execution_id: &stage,
+                                    agent_execution_id: Some(&execution),
+                                    expected_generation: generation,
+                                    idempotency_key: &candidate.key,
+                                    inputs: &task_inputs,
+                                    outputs: &candidate.outputs,
+                                },
+                            )
+                            .await?;
+                            recovered_execution = Some(source);
+                        } else if same_execution {
+                            anyhow::bail!("current immutable Forge submission requires output reconciliation");
+                        }
+                    }
+                }
+                if admission.is_ok() && recovered_execution.is_none() {
                     let _ = self
                         .events
                         .send(domain::events::DomainEvent::RuntimeStatusChanged {
@@ -9710,22 +10085,59 @@ impl BackgroundExecutor {
                         });
                 }
 
-                let execution_result = match admission {
-                    Ok(()) => {
-                        match crate::run_carry_forward::approval::before_execution(&self.pool, &req)
-                            .await
-                        {
-                            Ok(()) => self.acp.execute(req.clone()).await,
-                            Err(error) => Err(error),
-                        }
+                let usage = (review_context_v1 || p114_refinement).then(|| {
+                    let review_pass_id = review_context_measurements::invocation_pass_id(
+                        &payload, &task_name, stage_execution_id.map(|stage| stage.to_string()),
+                    );
+                    db::repos::review_context::measurements::ProviderCall {
+                        run_id, agent_execution_id: agent_exec_id, input_generation: record_generation, review_pass_id,
                     }
-                    Err(error) => Err(error),
+                });
+                if let Some(package) = &package {
+                    if admission.is_err() {
+                        package.observe(&self.pool, "primary", "release_hold").await?;
+                    } else if recovered_execution.is_some() {
+                        package.observe(&self.pool, "primary", "restored").await?;
+                    }
+                }
+                let execution_result = match admission {
+                    Ok(()) if recovered_execution.is_some() => {
+                        info!(%run_id, %agent_exec_id, source_execution = ?recovered_execution, "recovering validated Forge submission before provider dispatch");
+                        Ok(acp::ExecutionResult::from_durable_submission(agent_exec_id))
+                    }
+                    Ok(()) => {
+                        let call = async {
+                            crate::run_carry_forward::approval::before_execution(&self.pool, &req).await?;
+                            if p114_refinement {
+                                let observer = std::sync::Arc::new(crate::proposal_process::LaunchObserver::new(
+                                    self.pool.clone(), run_id,
+                                    stage_execution_id.context("P114 launch stage missing")?.to_string(),
+                                    agent_exec_id.to_string(), "primary",
+                                ));
+                                Box::pin(self.acp.execute_with_launch_observer(req.clone(), observer)).await
+                            } else {
+                                Box::pin(self.acp.execute(req.clone())).await
+                            }
+                        };
+                        review_context_measurements::measured_call(
+                            &self.pool, usage.as_ref(), "primary", package.as_ref(), call,
+                        ).await?
+                    },
+                    Err(error) => {
+                        if p114_refinement {
+                            crate::p114_rollout::runtime_hold(&self.pool, run_id, &item.id,
+                                "p114_provider_repair_mode_unsafe", chrono::Utc::now()).await?;
+                        }
+                        Err(error)
+                    },
                 };
                 let mut result = match execution_result {
                     Ok(result) => result,
                     Err(error) => {
                         let completed_at = chrono::Utc::now();
-                        if acp::input_context::is_input_context_error(&error) {
+                        if acp::input_context::is_input_context_error(&error)
+                            || error.is::<db::repos::review_source_access::AccessError>()
+                        {
                             let runtime_facts =
                                 runtime_facts_for_acp_error(agent_exec_id, &error, completed_at);
                             let persistence_result: Result<()> = async {
@@ -10086,7 +10498,7 @@ impl BackgroundExecutor {
                         .await;
                 let generated_run_state =
                     generate_declared_run_state_output(&self.pool, &run, &expected_outputs).await;
-                let mut declared_output_settlement = if !declared_outputs.is_empty() {
+                let mut declared_output_settlement = if !versioned_outputs && !declared_outputs.is_empty() {
                     let manifest_started = Instant::now();
                     match generate_changed_files_manifest_if_declared(
                         &declared_outputs,
@@ -10629,8 +11041,10 @@ impl BackgroundExecutor {
                     .as_ref()
                     .map(|decision| decision.generation.id.as_str())
                     .or(claimed.session_generation_id.as_deref());
-                let transcript_artifact = self
-                    .persist_transcript_artifact_if_present(
+                let transcript_artifact = if versioned_outputs {
+                    None
+                } else {
+                    self.persist_transcript_artifact_if_present(
                         &run,
                         &stage_id,
                         &agent_id,
@@ -10640,7 +11054,7 @@ impl BackgroundExecutor {
                         completed_at,
                         result.transcript_text.as_deref(),
                     )
-                    .await?;
+                    .await? };
                 let _transcript_exists = transcript_artifact.is_some();
                 if let Some(artifact) = transcript_artifact.as_ref() {
                     persisted_artifacts.push(artifact.clone());
@@ -10659,16 +11073,86 @@ impl BackgroundExecutor {
                         stamp_carry_forward_report(settlement, &fields, &expected_outputs)?;
                     }
                 }
-                let captured_declared_outputs = declared_output_settlement
-                    .as_ref()
-                    .map(|settlement| {
-                        build_captured_outputs_from_discovery_decisions(
+                let record_stage = stage_execution_id.to_string();
+                let record_execution = agent_exec_id.to_string();
+                let mut record_candidate = if let Some(generation) =
+                    record_generation.filter(|_| versioned_outputs && !declared_outputs.is_empty())
+                {
+                    Some(if let Some(paths) = p114_private_paths.as_ref().filter(|_| recovered_execution.is_none()) {
+                        crate::proposal_file_control::capture_candidate(
+                            &self.pool, run_id, &record_stage, &record_execution,
+                            generation, &task_inputs, paths, &expected_outputs,
+                            &result.discovered_artifacts, &result.pre_prompt_expected_outputs,
+                        ).await?
+                    } else {
+                        crate::workflow_records::candidate(
+                            &self.pool,
+                            run_id,
+                            &record_stage,
+                            &record_execution,
+                            generation,
+                            &task_inputs,
                             &declared_outputs,
-                            &settlement.decisions,
-                            &settlement.accepted_payloads,
+                            &result.discovered_artifacts,
                         )
+                        .await?
                     })
-                    .unwrap_or_default();
+                } else {
+                    None
+                };
+                if let Some(candidate) = record_candidate.as_mut() {
+                    if declared_outputs
+                        .iter()
+                        .any(|d| d.output_name == "changed_files_manifest")
+                    {
+                        anyhow::ensure!(
+                            !candidate.outputs.contains_key("changed_files_manifest"),
+                            "changed_files_manifest is control-plane owned"
+                        );
+                        let manifest = crate::git_manifest::collect_changed_files_manifest(
+                            Some(&effective_working_directory),
+                            worktree_write_enabled,
+                        )
+                        .await;
+                        changed_files_manifest_status = Some(manifest.status.clone());
+                        candidate.outputs.insert(
+                            "changed_files_manifest".into(),
+                            serde_json::to_string(&manifest)?,
+                        );
+                    }
+                }
+                let mut private_revision = if p114_refinement
+                    && record_candidate.as_ref().is_some_and(|candidate| !candidate.outputs.is_empty()) {
+                    let basis = if let Some(selected) = p114_retry_revision.as_ref() {
+                        selected.basis.clone()
+                    } else { crate::workflow_records::draft_basis(
+                        &self.pool, run_id, &record_stage, recovered_execution.as_deref().unwrap_or(&record_execution),
+                        record_generation.context("P114 requires Forge records")?, &task_inputs,
+                    ).await? };
+                    let root = db::repos::workflow_outputs::drafts::import_submission_with_budget(&self.pool, &basis, p114_overall_budget).await?;
+                    let selected = db::repos::workflow_outputs::drafts::selected_revision(
+                        &self.pool, &basis, &record_stage, &record_execution,
+                    ).await?.unwrap_or(root);
+                    record_candidate = Some(crate::workflow_records::Candidate {
+                        key: format!("p114:{}:{agent_exec_id}", selected.draft_revision_id),
+                        outputs: selected.outputs.clone(),
+                    });
+                    Some(selected)
+                } else { None };
+                let mut captured_declared_outputs = if let Some(candidate) = record_candidate.as_ref() {
+                    crate::workflow_records::captured(&declared_outputs, candidate)?
+                } else {
+                    declared_output_settlement
+                        .as_ref()
+                        .map(|settlement| {
+                            build_captured_outputs_from_discovery_decisions(
+                                &declared_outputs,
+                                &settlement.decisions,
+                                &settlement.accepted_payloads,
+                            )
+                        })
+                        .unwrap_or_default()
+                };
                 let mut validation_summary_override = if captured_declared_outputs.is_empty() {
                     None
                 } else {
@@ -10678,10 +11162,326 @@ impl BackgroundExecutor {
                             &stage_id,
                             &agent_id,
                             &captured_declared_outputs,
+                            record_generation,
                         )
                         .await?,
                     )
                 };
+                if p114_refinement {
+                    use db::repos::workflow_outputs::drafts;
+                    let p114_backlog = match record_generation {
+                        Some(generation) => db::repos::workflow_outputs::read_at(
+                            &self.pool,
+                            run_id,
+                            "score_lift_backlog",
+                            generation,
+                        )
+                        .await?
+                        .map(|record| serde_json::from_str::<serde_json::Value>(&record.content))
+                        .transpose()?
+                        .unwrap_or(serde_json::Value::Null),
+                        None => serde_json::Value::Null,
+                    };
+                    let mut p114_send_requires_reconciliation = false;
+                    for _ in 0..p114_overall_budget {
+                        if let Some(revision) = private_revision.as_ref() {
+                            if !drafts::reconcile_provider_sends(
+                                &self.pool,
+                                &revision.basis,
+                                &record_stage,
+                                &record_execution,
+                            )
+                            .await?
+                            {
+                                warn!(%run_id, %agent_exec_id, "P114 prior repair send requires reconciliation");
+                                p114_send_requires_reconciliation = true;
+                                break;
+                            }
+                            let selected = drafts::selected_revision(
+                                &self.pool,
+                                &revision.basis,
+                                &record_stage,
+                                &record_execution,
+                            )
+                            .await?
+                            .context("P114 reconciled revision unavailable")?;
+                            if selected.draft_revision_id != revision.draft_revision_id {
+                                let candidate = crate::workflow_records::Candidate {
+                                    key: format!("p114:{}:{agent_exec_id}", selected.draft_revision_id),
+                                    outputs: selected.outputs.clone(),
+                                };
+                                captured_declared_outputs =
+                                    crate::workflow_records::captured(&declared_outputs, &candidate)?;
+                                validation_summary_override = Some(
+                                    self.validate_task_outputs_with_conflict_resolution_context(
+                                        run_id,
+                                        &stage_id,
+                                        &agent_id,
+                                        &captured_declared_outputs,
+                                        record_generation,
+                                    )
+                                    .await?,
+                                );
+                                record_candidate = Some(candidate);
+                                private_revision = Some(selected);
+                            }
+                        }
+                        let mut amendment_diagnostics = Vec::new();
+                        if let Some(revision) = private_revision.as_ref() {
+                            for (grant, bytes) in drafts::rejected_amendment_responses(
+                                &self.pool,
+                                revision,
+                                &record_stage,
+                                &record_execution,
+                            )
+                            .await?
+                            {
+                                amendment_diagnostics.extend(
+                                    crate::proposal_draft_repair::amendment_envelope_diagnostics(
+                                        &grant, &bytes,
+                                    ),
+                                );
+                            }
+                        }
+                        let reflected_amendment_diagnostics =
+                            crate::proposal_refinement::sanitize_diagnostics(&amendment_diagnostics);
+                        let semantic_checks = match (
+                            private_revision.as_ref(),
+                            validation_summary_override.as_mut(),
+                        ) {
+                            (Some(revision), Some(validation)) => {
+                                crate::proposal_semantic_checks::apply_validation(
+                                    revision,
+                                    &p114_backlog,
+                                    validation,
+                                )
+                            }
+                            _ => Vec::new(),
+                        };
+                        let (Some(revision), Some(validation)) = (
+                            private_revision.as_ref(),
+                            validation_summary_override.as_ref(),
+                        ) else {
+                            break;
+                        };
+                        drafts::record_checks(&self.pool, &drafts::RecordChecks {
+                    basis: revision.basis.clone(),
+                    current_stage_execution_id: record_stage.clone(),
+                    current_agent_execution_id: record_execution.clone(),
+                    draft_revision_id: revision.draft_revision_id.clone(),
+                    checks: serde_json::json!({"check_version": "p114_refinement_v1", "semantic_checks": semantic_checks, "amendment_envelope_diagnostics": reflected_amendment_diagnostics, "passed": validation.failure_class.is_none(), "output_results": validation.output_results, "failure_class": validation.failure_class, "failure_summary": validation.failure_summary, "output_hashes": revision.output_hashes, "coverage_counts": crate::proposal_refinement::check_coverage(&p114_backlog, &serde_json::from_str::<serde_json::Value>(revision.outputs.get("proposal_feedback_coverage").map(String::as_str).unwrap_or("null")).unwrap_or(serde_json::Value::Null)).counts}),
+                }).await?;
+                        if validation.failure_class.is_none() {
+                            break;
+                        }
+                        let semantic_failure = semantic_checks
+                            .iter()
+                            .find(|check| !check.failures.is_empty());
+                        let Some(mut plan) = crate::proposal_draft_repair::format_grant(
+                            revision,
+                            validation,
+                            &record_stage,
+                            &record_execution,
+                        )
+                        .or_else(|| {
+                            semantic_failure.and_then(|check| {
+                                crate::proposal_semantic_checks::grant(
+                                    revision,
+                                    check,
+                                    &record_stage,
+                                    &record_execution,
+                                )
+                            })
+                        }) else {
+                            break;
+                        };
+                        plan.max_amendments = p114_overall_budget;
+                        let grant = match drafts::issue_provider_grant(&self.pool, &plan).await {
+                            Ok(grant) => grant,
+                            Err(error) => {
+                                warn!(%run_id, %agent_exec_id, "P114 repair admission held: {error}");
+                                break;
+                            }
+                        };
+                        let diagnostic_paths = match &grant.request.scope {
+                            drafts::AmendmentScope::Json { allowed_paths, .. } =>
+                                BTreeMap::from([(grant.request.output_name.clone(), allowed_paths.clone())]),
+                            drafts::AmendmentScope::Bundle { .. } => semantic_failure
+                                .map(|check| check.allowed_paths.clone()).unwrap_or_default(),
+                            _ => BTreeMap::new(),
+                        };
+                        let mut diagnostics = Vec::new();
+                        for (name, paths) in diagnostic_paths {
+                            let document: serde_json::Value = serde_json::from_str(&revision.outputs[&name])?;
+                            for path in paths {
+                                diagnostics.push(format!("Private field {name}{path}: {}",
+                                    document.pointer(&path).map(crate::proposal_refinement::reflect_json_diagnostic)
+                                        .unwrap_or_else(|| "<absent>".into())));
+                            }
+                        }
+                        diagnostics.splice(0..0, amendment_diagnostics);
+                        diagnostics.extend(
+                            validation
+                                .output_results
+                                .iter()
+                                .filter_map(|output| output.validation_error.clone()),
+                        );
+                        let repair_package = package.as_ref().map(|p|p.new_repair());
+                        let mut repair_request = req.clone();
+                        repair_request.prompt =
+                            if matches!(&grant.request.scope, drafts::AmendmentScope::Bundle { .. }) {
+                                crate::proposal_semantic_checks::prompt(
+                                    &grant,
+                                    semantic_failure.context("P114 semantic witness missing")?,
+                                    &diagnostics,
+                                )?
+                            } else {
+                                crate::proposal_draft_repair::repair_prompt(&grant, &diagnostics)?
+                            };
+                        let schemas: Vec<_> = declared_outputs
+                            .iter()
+                            .filter(|output| output.output_name == grant.request.output_name)
+                            .filter_map(|output| output.schema.as_ref())
+                            .collect();
+                        repair_request.prompt.push_str(&format!(
+                            "\nFrozen output schema: {}",
+                            serde_json::to_string(&schemas)?
+                        ));
+                        repair_request.keep_session_alive = false;
+                        repair_request.reuse_existing_session = false;
+                        repair_request.mcp_servers.clear();
+                        repair_request.expected_output_paths.clear();
+                        repair_request.expected_outputs.clear();
+                        if let Some(manifest) = repair_request.input_manifest.as_mut() {
+                            manifest.clear_file_output_binding();
+                        }
+                        repair_request.p079_repair_canonical_paths = Some(Vec::new());
+                        acp::input_context::bind_request_manifest(&mut repair_request)?;
+                        let repair_key = format!("draft_repair:{}", grant.grant_id);
+                        if review_context_v1 {
+                            review_context_measurements::admit_repair(
+                                &self.pool, &repair_request, &payload, repair_package.as_ref(), &repair_key,
+                            ).await?;
+                        } else {
+                            crate::review_context_settlement::admit_dispatch_context(&self.pool, &repair_request, &payload, false).await?;
+                        }
+                        if !drafts::reserve_provider_send(&self.pool, &grant).await? {
+                            break;
+                        }
+                        let repair_started = Instant::now();
+                        let repaired = match review_context_measurements::measured_call(
+                            &self.pool, usage.as_ref(), &repair_key, repair_package.as_ref(),
+                            self.acp.execute_with_launch_observer(repair_request, std::sync::Arc::new(
+                                crate::proposal_process::LaunchObserver::new(self.pool.clone(), run_id,
+                                    record_stage.clone(), record_execution.clone(), repair_key.clone()),
+                            )),
+                        ).await? {
+                            Ok(result) => result,
+                            Err(error) => {
+                                drafts::finish_provider_send(&self.pool, &grant.grant_id, &serde_json::json!({
+                            "status": "transport_failure", "elapsed_ms": repair_started.elapsed().as_millis() as u64,
+                        })).await?;
+                                p114_send_requires_reconciliation = true;
+                                warn!(%run_id, %agent_exec_id, "P114 repair transport held: {error}");
+                                break;
+                            }
+                        };
+                        drafts::finish_provider_send(&self.pool, &grant.grant_id, &serde_json::json!({
+                    "status": repaired.status, "elapsed_ms": repair_started.elapsed().as_millis() as u64,
+                    "usage": repaired.usage, "cost_cents": repaired.cost_cents,
+                    "returned_outputs": repaired.discovered_artifacts,
+                })).await?;
+                        if let Some(usage) = repaired.usage.as_ref() {
+                            let total = result.usage.get_or_insert_with(Default::default);
+                            for (current, additional) in [
+                                (&mut total.input_tokens, usage.input_tokens),
+                                (&mut total.output_tokens, usage.output_tokens),
+                                (&mut total.cached_input_tokens, usage.cached_input_tokens),
+                                (&mut total.cost_cents, usage.cost_cents),
+                            ] {
+                                if let Some(additional) = additional {
+                                    *current = Some(current.unwrap_or(0).saturating_add(additional));
+                                }
+                            }
+                        }
+                        if let Some(cost) = repaired.cost_cents {
+                            result.cost_cents = Some(result.cost_cents.unwrap_or(0).saturating_add(cost));
+                        }
+                        if !drafts::reconcile_provider_sends(
+                            &self.pool,
+                            &grant.request.basis,
+                            &record_stage,
+                            &record_execution,
+                        )
+                        .await?
+                        {
+                            p114_send_requires_reconciliation = true;
+                            break;
+                        }
+                        if repaired.status != AgentStatus::Completed {
+                            break;
+                        }
+                        let selected = drafts::selected_revision(
+                            &self.pool,
+                            &grant.request.basis,
+                            &record_stage,
+                            &record_execution,
+                        )
+                        .await?
+                        .context("P114 amended revision unavailable")?;
+                        let candidate = crate::workflow_records::Candidate {
+                            key: format!("p114:{}:{agent_exec_id}", selected.draft_revision_id),
+                            outputs: selected.outputs.clone(),
+                        };
+                        captured_declared_outputs =
+                            crate::workflow_records::captured(&declared_outputs, &candidate)?;
+                        validation_summary_override = Some(
+                            self.validate_task_outputs_with_conflict_resolution_context(
+                                run_id,
+                                &stage_id,
+                                &agent_id,
+                                &captured_declared_outputs,
+                                record_generation,
+                            )
+                            .await?,
+                        );
+                        record_candidate = Some(candidate);
+                        private_revision = Some(selected);
+                    }
+                    let semantic_checks = match (
+                        private_revision.as_ref(),
+                        validation_summary_override.as_mut(),
+                    ) {
+                        (Some(revision), Some(validation)) => {
+                            crate::proposal_semantic_checks::apply_validation(
+                                revision,
+                                &p114_backlog,
+                                validation,
+                            )
+                        }
+                        _ => Vec::new(),
+                    };
+                    if p114_send_requires_reconciliation {
+                        crate::p114_rollout::runtime_hold(&self.pool, run_id, &item.id,
+                            "p114_repair_send_requires_reconciliation", chrono::Utc::now()).await?;
+                        if let Some(validation) = validation_summary_override.as_mut() {
+                            validation.failure_class =
+                                Some(domain::validation::ValidationFailureClass::PersistenceFailure);
+                            validation.failure_summary =
+                                Some("p114_repair_send_requires_reconciliation".into());
+                        }
+                    }
+                    if let (Some(revision), Some(validation)) = (
+                        private_revision.as_ref(),
+                        validation_summary_override.as_ref(),
+                    ) {
+                        drafts::record_checks(&self.pool, &drafts::RecordChecks {
+                    basis: revision.basis.clone(), current_stage_execution_id: record_stage.clone(),
+                    current_agent_execution_id: record_execution.clone(), draft_revision_id: revision.draft_revision_id.clone(),
+                    checks: serde_json::json!({"check_version": "p114_refinement_v1", "semantic_checks": semantic_checks, "passed": validation.failure_class.is_none(), "output_results": validation.output_results, "failure_class": validation.failure_class, "failure_summary": validation.failure_summary, "output_hashes": revision.output_hashes, "coverage_counts": crate::proposal_refinement::check_coverage(&p114_backlog, &serde_json::from_str::<serde_json::Value>(revision.outputs.get("proposal_feedback_coverage").map(String::as_str).unwrap_or("null")).unwrap_or(serde_json::Value::Null)).counts}),
+                }).await?;
+                    }
+                }
                 if let Some(summary) = validation_summary_override.as_mut() {
                     classify_malformed_chainworks_output_when_capture_exists(
                         summary,
@@ -10715,20 +11515,24 @@ impl BackgroundExecutor {
                     )?;
                 }
 
-                let mut declared_artifacts = self.prepare_declared_output_artifacts(
-                    &declared_outputs,
-                    declared_output_settlement
-                        .as_ref()
-                        .map(|settlement| settlement.decisions.as_slice()),
-                    &run.workspace_root,
-                    run_id,
-                    &stage_id,
-                    &agent_id,
-                    &provider,
-                    model.clone(),
-                    completed_at,
-                    &mut persisted_paths,
-                )?;
+                let mut declared_artifacts = if versioned_outputs {
+                    Vec::new()
+                } else {
+                    self.prepare_declared_output_artifacts(
+                        &declared_outputs,
+                        declared_output_settlement
+                            .as_ref()
+                            .map(|settlement| settlement.decisions.as_slice()),
+                        &run.workspace_root,
+                        run_id,
+                        &stage_id,
+                        &agent_id,
+                        &provider,
+                        model.clone(),
+                        completed_at,
+                        &mut persisted_paths,
+                    )?
+                };
                 // P017 R5 / API-003: stamp the direct execution-attempt FK
                 // on every declared output artifact so MCP/GraphQL
                 // `execution_attempts.artifacts` can attribute outputs
@@ -10740,8 +11544,10 @@ impl BackgroundExecutor {
                 }
                 persisted_artifacts.extend(declared_artifacts.clone());
 
-                let undeclared_artifacts = self
-                    .persist_undeclared_envelope_artifacts(
+                let undeclared_artifacts = if versioned_outputs {
+                    Vec::new()
+                } else {
+                    self.persist_undeclared_envelope_artifacts(
                         &run,
                         &declared_outputs,
                         &result.discovered_artifacts,
@@ -10751,11 +11557,14 @@ impl BackgroundExecutor {
                         model.clone(),
                         completed_at,
                     )
-                    .await?;
+                    .await? };
                 persisted_artifacts.extend(undeclared_artifacts);
 
-                let supplemental_meta_root_artifact_paths =
-                    bounded_meta_root_artifact_paths(run.chainworks_meta_root.as_deref());
+                let supplemental_meta_root_artifact_paths = bounded_meta_root_artifact_paths(
+                    run.chainworks_meta_root
+                        .as_deref()
+                        .filter(|_| !versioned_outputs),
+                );
                 let supplemental_meta_root_discovery =
                     (!supplemental_meta_root_artifact_paths.root_path.is_empty()
                         || !supplemental_meta_root_artifact_paths.warnings.is_empty())
@@ -10793,49 +11602,113 @@ impl BackgroundExecutor {
                     acp_cap_validation_sample_size,
                     acp_cap_validation_p90_output_bytes,
                     acp_cap_validation_p90_aggregate_bytes,
-                ) = load_p053_cap_validation_metrics(&run.workspace_root);
-                let discovery_diagnostics = declared_output_settlement.as_ref().map(|settlement| {
-                    discovery_diagnostics_for_execution_result(
-                        agent_exec_id,
-                        &settlement.decisions,
-                        &result.pre_prompt_expected_outputs,
-                        supplemental_meta_root_discovery.clone(),
-                        ExecutionDiscoveryMetrics {
-                            acp_pre_initialize_local_latency_ms: result
-                                .acp_pre_initialize_local_latency_ms,
-                            acp_initialize_latency_ms: result.acp_initialize_latency_ms,
-                            acp_session_new_latency_ms: result.acp_session_new_latency_ms,
-                            acp_prompt_duration_ms: result.acp_prompt_duration_ms,
-                            acp_pre_prompt_metadata_latency_ms: result
-                                .acp_pre_prompt_metadata_latency_ms,
-                            acp_pre_prompt_metadata_timeout: result.acp_pre_prompt_metadata_timeout,
-                            acp_pre_prompt_metadata_digest_bytes: result
-                                .acp_pre_prompt_metadata_digest_bytes,
-                            acp_expected_output_spec_count: expected_outputs.len(),
-                            acp_control_plane_manifest_latency_ms,
-                            acp_git_changed_files_latency_ms,
-                            acp_git_manifest_status: acp_git_manifest_status.clone(),
-                            acp_exact_output_acceptance_latency_ms,
-                            acp_exact_output_acceptance_timeout: false,
-                            acp_exact_output_aggregate_bytes: settlement.accepted_aggregate_bytes,
-                            acp_exact_output_aggregate_cap_hit: settlement.aggregate_cap_hit,
-                            acp_legacy_broad_discovery_policy: legacy_broad_discovery_policy_name(
-                                legacy_broad_discovery_policy.clone(),
-                            ),
-                            acp_legacy_broad_discovery_used: legacy_broad_discovery_policy
-                                .allows_broad_discovery(),
-                            acp_discovery_override_status: discovery_override_status.clone(),
-                            acp_legacy_broad_discovery_truncation_reason:
-                                legacy_broad_discovery_truncation_reason(
-                                    result.legacy_broad_discovery_snapshot.as_ref(),
-                                ),
-                            acp_resume_discovery_warning: acp_resume_discovery_warning.clone(),
-                            acp_cap_validation_sample_size,
-                            acp_cap_validation_p90_output_bytes,
-                            acp_cap_validation_p90_aggregate_bytes,
-                        },
-                        completed_at,
+                ) = if versioned_outputs {
+                    (None, None, None)
+                } else {
+                    load_p053_cap_validation_metrics(&run.workspace_root)
+                };
+                // An explicitly empty compiled task still needs a truthful
+                // discovery receipt for completion; absence of declarations
+                // or an unknown frozen task never establishes an empty set.
+                let empty_output_task = declared_outputs.is_empty()
+                    && expected_outputs.is_empty()
+                    && result.status == AgentStatus::Completed
+                    && observed_failure_classification_for_execution_result(
+                        &result.status,
+                        result.transcript_text.as_deref(),
                     )
+                    .is_none()
+                    && result
+                        .runtime_receipt
+                        .as_ref()
+                        .is_none_or(|receipt| receipt.failure_phase.is_none())
+                    && payload
+                        .get("task_outputs")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|outputs| outputs.is_empty())
+                    && frozen_plan
+                        .as_ref()
+                        .and_then(|plan| plan.states.get(&stage_id))
+                        .is_some_and(|state| {
+                            state.tasks.iter().any(|task| {
+                                task.task_name == task_name
+                                    && task.agent.agent_id == agent_id
+                                    && task.outputs.is_empty()
+                            })
+                        });
+                let empty_settlement = DeclaredOutputDiscoverySettlement {
+                    decisions: Vec::new(),
+                    accepted_payloads: HashMap::new(),
+                    idempotency_key: None,
+                    accepted_aggregate_bytes: 0,
+                    aggregate_cap_hit: false,
+                };
+                let discovery_diagnostics = declared_output_settlement
+                    .as_ref()
+                    .or_else(|| empty_output_task.then_some(&empty_settlement))
+                    .map(|settlement| {
+                        discovery_diagnostics_for_execution_result(
+                            agent_exec_id,
+                            &settlement.decisions,
+                            &result.pre_prompt_expected_outputs,
+                            supplemental_meta_root_discovery.clone(),
+                            ExecutionDiscoveryMetrics {
+                                acp_pre_initialize_local_latency_ms: result.acp_pre_initialize_local_latency_ms,
+                                acp_initialize_latency_ms: result.acp_initialize_latency_ms,
+                                acp_session_new_latency_ms: result.acp_session_new_latency_ms,
+                                acp_prompt_duration_ms: result.acp_prompt_duration_ms,
+                                acp_pre_prompt_metadata_latency_ms: result.acp_pre_prompt_metadata_latency_ms,
+                                acp_pre_prompt_metadata_timeout: result.acp_pre_prompt_metadata_timeout,
+                                acp_pre_prompt_metadata_digest_bytes: result
+                                    .acp_pre_prompt_metadata_digest_bytes,
+                                acp_expected_output_spec_count: expected_outputs.len(),
+                                acp_control_plane_manifest_latency_ms,
+                                acp_git_changed_files_latency_ms,
+                                acp_git_manifest_status: acp_git_manifest_status.clone(),
+                                acp_exact_output_acceptance_latency_ms,
+                                acp_exact_output_acceptance_timeout: false,
+                                acp_exact_output_aggregate_bytes: settlement.accepted_aggregate_bytes,
+                                acp_exact_output_aggregate_cap_hit: settlement.aggregate_cap_hit,
+                                acp_legacy_broad_discovery_policy: legacy_broad_discovery_policy_name(
+                                    legacy_broad_discovery_policy.clone(),
+                                ),
+                                acp_legacy_broad_discovery_used: legacy_broad_discovery_policy
+                                    .allows_broad_discovery(),
+                                acp_discovery_override_status: discovery_override_status.clone(),
+                                acp_legacy_broad_discovery_truncation_reason:
+                                    legacy_broad_discovery_truncation_reason(
+                                        result.legacy_broad_discovery_snapshot.as_ref(),
+                                    ),
+                                acp_resume_discovery_warning: acp_resume_discovery_warning.clone(),
+                                acp_cap_validation_sample_size,
+                                acp_cap_validation_p90_output_bytes,
+                                acp_cap_validation_p90_aggregate_bytes,
+                            },
+                            completed_at,
+                        )
+                    });
+                let file_record_candidate = if review_context_v1 && !versioned_outputs {
+                    let mut outputs=std::collections::BTreeMap::new();
+                    for output in &captured_declared_outputs {
+                        if let Some(bytes)=&output.machine_bytes {
+                            outputs.insert(output.declared.output_name.clone(),std::str::from_utf8(bytes)?.to_owned());
+                        }
+                        if let (Some(name),Some(bytes))=(&output.declared.companion_output_name,&output.companion_bytes) {
+                            outputs.insert(name.clone(),std::str::from_utf8(bytes)?.to_owned());
+                        }
+                    }
+                    Some(crate::workflow_records::Candidate{key:format!("p113-file:{agent_exec_id}"),outputs})
+                } else {None};
+                let record_commit = record_candidate.as_ref().or(file_record_candidate.as_ref()).and_then(|candidate| {
+                    record_generation.map(|generation| db::repos::workflow_outputs::CommitOutputs {
+                        run_id,
+                        stage_execution_id: &record_stage,
+                        agent_execution_id: Some(&record_execution),
+                        expected_generation: generation,
+                        idempotency_key: &candidate.key,
+                        inputs: &task_inputs,
+                        outputs: &candidate.outputs,
+                    })
                 });
                 let import_result = self
                     .import_declared_contract_outputs(
@@ -10860,6 +11733,8 @@ impl BackgroundExecutor {
                         &stage_degraded_output_policy,
                         validation_summary_override,
                         repair.succeeded,
+                        record_commit.as_ref(),
+                        private_revision.as_ref(),
                         completed_at,
                     )
                     .await?;
@@ -10949,6 +11824,11 @@ impl BackgroundExecutor {
 
                 if let Some(summary) = validation_summary {
                     if summary.failure_class.is_some() {
+                        let summary = if p114_refinement && private_revision.is_none() {
+                            crate::proposal_refinement::public_validation_summary(&summary)
+                        } else {
+                            summary
+                        };
                         let mut validation_failure_record = build_validation_failure_record(
                             domain::ids::ArtifactId::new(),
                             run_id,
@@ -10960,15 +11840,18 @@ impl BackgroundExecutor {
                             persisted_artifacts
                                 .iter()
                                 .any(|artifact| artifact.name.contains("receipt")),
-                            std::path::Path::new(&format!(
-                                "{}/.chainworks/acp-stderr.log",
-                                run.workspace_root
-                            ))
-                            .exists(),
+                            !versioned_outputs
+                                && std::path::Path::new(&format!(
+                                    "{}/.chainworks/acp-stderr.log",
+                                    run.workspace_root
+                                ))
+                                .exists(),
                         )?;
-                        if validation_failure_is_malformed_chainworks_output(
-                            &validation_failure_record,
-                        ) {
+                        if !versioned_outputs
+                            && validation_failure_is_malformed_chainworks_output(
+                                &validation_failure_record,
+                            )
+                        {
                             if let Ok(Some(paths)) = persist_p088_completion_text_artifacts(
                                 &run.artifact_root,
                                 agent_exec_id,
@@ -11045,9 +11928,11 @@ impl BackgroundExecutor {
                 // workspace paths defined in the YAML artifacts map.
                 // This ensures transition conditions always find files at
                 // the expected location regardless of where the agent wrote them.
-                if let (Some(wf_path), Some(ac_path)) =
-                    (&run.workflow_yaml_path, &run.agent_catalog_yaml_path)
-                {
+                if let (false, Some(wf_path), Some(ac_path)) = (
+                    versioned_outputs,
+                    &run.workflow_yaml_path,
+                    &run.agent_catalog_yaml_path,
+                ) {
                     if let Ok(plan) = workflow::compiler::compile(wf_path, ac_path) {
                         normalize_artifacts(
                             &run.artifact_root,
@@ -11185,6 +12070,7 @@ impl BackgroundExecutor {
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("Steward runtime inputs are not configured"))?;
                 let steward_agent_executor = BackgroundStewardAgentExecutor {
+                    pool: self.pool.clone(),
                     acp: self.acp.clone(),
                     runtime_inputs: runtime_inputs.clone(),
                 };
@@ -11405,6 +12291,8 @@ impl BackgroundExecutor {
             &workflow::plan::DegradedOutputPolicy::default(),
             None,
             false,
+            None,
+            None,
             completed_at,
         )
         .await?;
@@ -11431,11 +12319,21 @@ impl BackgroundExecutor {
         stage_degraded_output_policy: &workflow::plan::DegradedOutputPolicy,
         validation_summary_override: Option<TaskValidationSummary>,
         p079_repair_succeeded: bool,
+        record_commit: Option<&db::repos::workflow_outputs::CommitOutputs<'_>>,
+        private_revision: Option<&db::repos::workflow_outputs::drafts::DraftRevision>,
         completed_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<DeclaredContractImportResult> {
-        let validation_summary = validation_summary_override.or_else(|| {
-            (!declared_outputs.is_empty()).then(|| validate_task_outputs(captured_outputs))
-        });
+        let validation_summary = validation_summary_override
+            .or_else(|| {
+                (!declared_outputs.is_empty()).then(|| validate_task_outputs(captured_outputs))
+            })
+            .map(|summary| {
+                if private_revision.is_some() && summary.failure_class.is_some() {
+                    crate::proposal_refinement::public_validation_summary(&summary)
+                } else {
+                    summary
+                }
+            });
         let validation_failed = validation_summary
             .as_ref()
             .and_then(|summary| summary.failure_class.as_ref())
@@ -11559,6 +12457,52 @@ impl BackgroundExecutor {
             ));
         }
 
+        if let Some(request)=record_commit {
+            let review_context_v1:bool=sqlx::query_scalar("SELECT COALESCE(json_extract(workflow_snapshot_json,'$.workflow.review_context_contract_version')='v1',0) FROM runs WHERE id=?")
+                .bind(request.run_id.to_string()).fetch_one(&self.pool).await?;
+            if review_context_v1 && final_agent_status == AgentStatus::Completed {
+                if let Err(error) = crate::review_context_handoff::validate_review_acceptance(
+                    &self.pool, request.run_id, request.stage_execution_id,
+                    request.expected_generation, request.outputs,
+                ).await {
+                    db::repos::review_context_admission::disable_admission(
+                        &self.pool, "review_manifest_or_projection_mismatch",
+                    ).await?;
+                    return Err(error);
+                }
+            }
+        }
+        let prepared_records = match record_commit {
+            Some(request)
+                if final_agent_status == AgentStatus::Completed && !request.outputs.is_empty() =>
+            {
+                Some(db::repos::workflow_outputs::prepare(&self.pool, request).await?)
+            }
+            _ => None,
+        };
+        // Filesystem durability precedes SQLite authority. File I/O is outside
+        // the queued writer; acceptance below rechecks the same exact outputs.
+        let prepared_files = if prepared_records.is_some() {
+            if let (Some(request), Some(revision)) = (record_commit, private_revision) {
+                let run = runs::find_by_id(&self.pool, request.run_id).await?
+                    .context("p114_file_run_missing")?;
+                if crate::command_handler::compile_run_plan_from_snapshot(&run)?
+                    .as_ref().is_some_and(crate::workflow_bundle::uses_file_control) {
+                    let root = crate::workflow_bundle::runtime_export_root(&run)?;
+                    Some(crate::workflow_bundle::prepare_candidate_from_source(
+                        &self.pool, &run, request.stage_execution_id,
+                        request.agent_execution_id.context("p114_file_execution_missing")?,
+                        request.expected_generation, request.outputs, &root,
+                        Some((&revision.basis.source_stage_execution_id, &revision.basis.source_agent_execution_id)),
+                    ).await?)
+                } else { None }
+            } else { None }
+        } else { None };
+        let mut accepted_file_generation = None;
+        #[cfg(feature = "p114-crash-proof")]
+        if prepared_files.is_some() {
+            crate::proposal_file_control::crash_checkpoint("before_commit", artifact_claim_key.run_id).await?;
+        }
         let original_declared_artifact_count = declared_artifacts_to_insert.len();
         let declared_artifacts_to_insert = filter_duplicate_approved_proposal_declared_artifacts(
             persisted_artifacts,
@@ -11673,6 +12617,52 @@ impl BackgroundExecutor {
             agent_execution_runtime_receipts::upsert_tx(&mut tx, &receipt_record).await?;
         }
         let ignored_late_outputs = late_outputs_ignored > 0;
+        if !ignored_late_outputs {
+            if let (Some(records), Some(request)) = (prepared_records.as_ref(), record_commit) {
+                if let Some(revision) = private_revision {
+                    anyhow::ensure!(*request.outputs == revision.outputs,
+                        "P114 accepted bytes differ from the checked private revision");
+                    db::repos::workflow_outputs::drafts::verify_selected_revision_tx(
+                        &mut tx, &revision.basis, &stage_execution_id.to_string(),
+                        &agent_exec_id.to_string(), &revision.draft_revision_id,
+                    ).await?;
+                }
+                let generation =
+                    db::repos::workflow_outputs::commit_prepared_tx(&mut tx, records).await?;
+                if request.idempotency_key.starts_with("p113-file:") {
+                    crate::review_context_settlement::register_accepted_backlog_tx(
+                        &mut tx, request.run_id, generation, request.outputs,
+                    ).await?;
+                    crate::review_context_settlement::record_author_coverage_tx(&mut tx,request.run_id,request.outputs).await?;
+                } else {
+                    crate::workflow_records::index_accepted(
+                        &mut tx,
+                        request,
+                        generation,
+                        declared_outputs,
+                    )
+                    .await?;
+                }
+                if let Some(files) = prepared_files.as_ref() {
+                    crate::workflow_bundle::accept_prepared_tx(&mut tx, files, generation).await?;
+                    accepted_file_generation = Some(generation);
+                }
+                // A schema-less declared output is validated for presence and non-empty
+                // content. Its accepted bundle is durable proof for queue completion.
+                runtime_facts.valid_required_outputs = true;
+                if p079_repair_succeeded
+                    || private_revision.is_some_and(|revision| revision.parent_revision_id.is_some())
+                {
+                    runtime_facts.output_settlement = AgentOutputSettlement::ValidOutputsFromRepair;
+                } else if runtime_facts.output_settlement == AgentOutputSettlement::None {
+                    runtime_facts.output_settlement = if result_status == AgentStatus::Failed {
+                        AgentOutputSettlement::ValidOutputsFromFailedExecution
+                    } else {
+                        AgentOutputSettlement::ValidOutputsFromCompletedExecution
+                    };
+                }
+            }
+        }
         if ignored_late_outputs {
             runtime_facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs;
             runtime_facts.valid_required_outputs = false;
@@ -11783,8 +12773,42 @@ impl BackgroundExecutor {
             .await?;
         }
         artifact_contracts::close_source_generation_claim_tx(&mut tx, artifact_claim_key).await?;
+        // A retained revision is accepted with its work item and its sole
+        // attempt-bound AdvanceRun. Redelivery cannot reopen an accepted child.
+        let queue_refresh = if private_revision.is_some() && prepared_records.is_some() && !ignored_late_outputs {
+            Some(work_items::complete_attempt_tx(
+                &mut tx,
+                work_item_id,
+                Some(agent_exec_id),
+                &self.work_queue.invoke_agent_capacity_config(),
+            ).await?)
+        } else {
+            None
+        };
         tx.commit().await?;
         db::pool::log_write_transaction("executor.import_declared_outputs", tx_started);
+        if let (Some(files), Some(generation)) = (prepared_files.as_ref(), accepted_file_generation) {
+            #[cfg(feature = "p114-crash-proof")]
+            crate::proposal_file_control::crash_checkpoint("after_commit", artifact_claim_key.run_id).await?;
+            if let Err(error) = crate::workflow_bundle::publish_prepared(&self.pool, files, generation).await {
+                crate::p114_rollout::runtime_hold(&self.pool, artifact_claim_key.run_id,
+                    work_item_id, "p114_file_export_pending", chrono::Utc::now()).await?;
+                warn!(run_id = %artifact_claim_key.run_id, generation, error = %error,
+                    "P114 accepted file bundle awaits publication repair");
+            } else {
+                #[cfg(feature = "p114-crash-proof")]
+                crate::proposal_file_control::crash_checkpoint("after_pointer", artifact_claim_key.run_id).await?;
+            }
+        }
+        if let Some(refresh) = queue_refresh {
+            self.work_queue.publish_scheduler_notification(refresh);
+        }
+        if prepared_records.is_some() && !ignored_late_outputs {
+            tracing::info!(agent_execution_id = %agent_exec_id,
+                native_accepted_at_ms = chrono::Utc::now().timestamp_millis(),
+                "review_storage_native_acceptance");
+        }
+
 
         if final_agent_status == AgentStatus::Failed {
             crate::shadow_escalation::try_write_shadow_escalation_from_runtime_facts(
@@ -11829,6 +12853,7 @@ impl BackgroundExecutor {
         stage_id: &str,
         agent_id: &str,
         captured_outputs: &[CapturedOutput],
+        generation: Option<i64>,
     ) -> Result<TaskValidationSummary> {
         let mut summary = validate_task_outputs(captured_outputs);
         for (captured, result) in captured_outputs.iter().zip(&mut summary.output_results) {
@@ -11902,7 +12927,7 @@ impl BackgroundExecutor {
         }
 
         let backlog_issues = self
-            .proposal_writer_backlog_alignment_issues(run_id, agent_id, captured_outputs)
+            .proposal_writer_backlog_alignment_issues(run_id, agent_id, captured_outputs, generation)
             .await?;
         if backlog_issues.is_empty() {
             return Ok(summary);
@@ -12007,39 +13032,46 @@ impl BackgroundExecutor {
         run_id: RunId,
         agent_id: &str,
         captured_outputs: &[CapturedOutput],
+        generation: Option<i64>,
     ) -> Result<Vec<ProposalWriterBacklogValidationIssue>> {
         if agent_id != "proposal_writer" {
             return Ok(Vec::new());
         }
-        let Some(backlog_artifact) = artifacts::list_by_run(&self.pool, run_id)
-            .await?
-            .into_iter()
-            .filter(|artifact| artifact.name == "score_lift_backlog")
-            .max_by_key(|artifact| artifact.created_at)
-        else {
-            return Ok(Vec::new());
+        let refinement = captured_outputs.iter().any(|output| {
+            output.declared.output_name == "proposal_feedback_coverage"
+        });
+        let backlog_bytes = if let Some(generation) = generation {
+            db::repos::workflow_outputs::read_at(&self.pool, run_id, "score_lift_backlog", generation)
+                .await?.map(|record| record.content.into_bytes())
+        } else {
+            let artifact = artifacts::list_by_run(&self.pool, run_id).await?
+                .into_iter().filter(|artifact| artifact.name == "score_lift_backlog")
+                .max_by_key(|artifact| artifact.created_at);
+            artifact.and_then(|artifact| std::fs::read(&artifact.file_path).ok())
         };
-        let backlog_bytes = match std::fs::read(&backlog_artifact.file_path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                warn!(
-                    run_id = %run_id,
-                    path = %backlog_artifact.file_path,
-                    error = %error,
-                    "proposal_writer backlog alignment validation skipped: unable to read score_lift_backlog"
-                );
-                return Ok(Vec::new());
-            }
+        let Some(backlog_bytes) = backlog_bytes else {
+            return Ok(if refinement {
+                vec![ProposalWriterBacklogValidationIssue {
+                    output_name: "proposal_feedback_coverage".to_string(),
+                    validation_error: "refine_proposal requires an accessible pinned score_lift_backlog".to_string(),
+                }]
+            } else { Vec::new() });
         };
-        let Some(backlog) = parse_proposal_writer_backlog_context(&backlog_bytes) else {
-            return Ok(Vec::new());
-        };
-        let mut issues =
-            proposal_writer_backlog_alignment_issues_from_outputs(captured_outputs, &backlog);
+        let mut issues = parse_proposal_writer_backlog_context(&backlog_bytes)
+            .map(|backlog| proposal_writer_backlog_alignment_issues_from_outputs(captured_outputs, &backlog))
+            .unwrap_or_default();
+        if refinement {
+            let backlog = serde_json::from_slice::<serde_json::Value>(&backlog_bytes)
+                .unwrap_or(serde_json::Value::Null);
+            let coverage = captured_output_json(captured_outputs, "proposal_feedback_coverage")
+                .unwrap_or(serde_json::Value::Null);
+            issues.extend(crate::proposal_refinement::coverage_issues(&backlog, &coverage)
+                .into_iter().map(|validation_error| ProposalWriterBacklogValidationIssue {
+                    output_name: "proposal_feedback_coverage".to_string(), validation_error,
+                }));
+        }
         if let Some(run) = db::repos::runs::find_by_id(&self.pool, run_id).await? {
-            if let Some(issue) =
-                proposal_current_freeze_readiness_issue(captured_outputs, &run.workspace_root)?
-            {
+            if let Some(issue) = proposal_current_freeze_readiness_issue(captured_outputs, &run.workspace_root)? {
                 issues.push(issue);
             }
         }
@@ -12445,27 +13477,45 @@ impl BackgroundExecutor {
     ) -> Result<domain::artifact::Artifact> {
         let artifact_name = format!("validation_failure_{}_{}", agent_id, record.id);
         let path = std::path::Path::new(&run.artifact_root).join(format!("{artifact_name}.json"));
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                anyhow::anyhow!("create validation artifact dir {}: {}", parent.display(), e)
-            })?;
-        }
         let encoded = serde_json::to_string_pretty(&record)?;
-        std::fs::write(&path, encoded).map_err(|e| {
-            anyhow::anyhow!(
-                "write validation failure artifact {}: {}",
-                path.display(),
-                e
-            )
-        })?;
-
-        let artifact = make_artifact(
-            record.artifact_id, run.id, stage_id, agent_id, &artifact_name,
-            "validation_failure_record", ArtifactFormat::Json, path.to_string_lossy().into_owned(),
-            None, Some(path.metadata().map(|meta| meta.len() as i64).unwrap_or(0)),
-            provider, model, chrono::Utc::now(), Some("validation_failure"), Some(1), None,
-        );
-        artifacts::insert(&self.pool, &artifact).await?;
+        let mut artifact = domain::artifact::Artifact {
+            id: record.artifact_id,
+            run_id: run.id,
+            stage_id: stage_id.to_string(),
+            agent_id: agent_id.to_string(),
+            name: artifact_name,
+            contract_id: "validation_failure_record".to_string(),
+            format: ArtifactFormat::Json,
+            file_path: path.to_string_lossy().into_owned(),
+            checksum_sha256: None,
+            size_bytes: Some(encoded.len() as i64),
+            provider: provider.to_string(),
+            model,
+            created_at: chrono::Utc::now(),
+            is_pinned: false,
+            report_kind: Some("validation_failure".to_string()),
+            report_version: Some(1),
+            agent_execution_id: None,
+        };
+        if run.uses_versioned_outputs() {
+            artifact.agent_execution_id = Some(record.agent_execution_id.to_string());
+            db::repos::workflow_outputs::store_diagnostic(&self.pool, &mut artifact, encoded)
+                .await?;
+        } else {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    anyhow::anyhow!("create validation artifact dir {}: {}", parent.display(), e)
+                })?;
+            }
+            std::fs::write(&path, &encoded).map_err(|e| {
+                anyhow::anyhow!(
+                    "write validation failure artifact {}: {}",
+                    path.display(),
+                    e
+                )
+            })?;
+            artifacts::insert(&self.pool, &artifact).await?;
+        }
         validation::insert(&self.pool, &record).await?;
         let _ = self.events.send(domain::events::DomainEvent::ArtifactCreated { run_id: run.id, artifact_id: artifact.id });
         Ok(artifact)
@@ -12778,6 +13828,35 @@ impl BackgroundExecutor {
         provider: &str,
         model: Option<String>,
     ) -> Result<Option<Artifact>> {
+        if crate::command_handler::compile_run_plan_from_snapshot(run)?
+            .is_some_and(|plan| crate::review_context_handoff::enabled(&plan))
+        {
+            return Box::pin(self.prepare_review_context_delivery_artifact(
+                run,
+                delivery_config,
+                release_result,
+                idea_title,
+                review_status,
+                stage_id,
+            ))
+            .await;
+        }
+        let Some(receipt) = self.build_release_delivery_receipt(
+            run, delivery_config, release_result, idea_title, review_status,
+        ).await? else { return Ok(None); };
+        let path = self.resolve_release_artifact_path(run, "delivery_receipt");
+        if std::path::Path::new(&path).exists() {
+            return Ok(None);
+        }
+        self.prepare_release_json_artifact(
+            run, stage_id, "system_delivery", provider, model, "delivery_receipt", &receipt,
+        ).map(Some)
+    }
+
+    async fn build_release_delivery_receipt(
+        &self, run: &domain::run::Run, delivery_config: &DeliveryConfiguration,
+        release_result: &ReleaseResult, idea_title: &str, review_status: Option<&str>,
+    ) -> Result<Option<crate::release::DeliveryReceipt>> {
         // P080: build the release-receipt reconciliation section separately so it
         // appears as a top-level field in the receipt JSON, not nested inside
         // rollout_contract_readback (proposal §8.2 placement requirement).
@@ -12785,12 +13864,13 @@ impl BackgroundExecutor {
             Some(p080::p080_release_receipt_section(&self.pool, &run.id.to_string()).await);
 
         let rollout_contract_readback = {
-            let base = rollout_contract_checks::find_terminal_rollout_contract_check_for_run(
+            let legacy_base = rollout_contract_checks::find_terminal_rollout_contract_check_for_run(
                 &self.pool,
                 run.id.inner(),
             )
             .await?
             .map(|check| check.operator_readback_json_for_lane("release_receipt"));
+            let base = crate::p114_rollout::readback(&self.pool, run.id, "release_receipt").await?.or(legacy_base);
             // Merge live P087 fields into the release_receipt readback lane.
             // P080 is now a separate top-level field (not merged here).
             match base {
@@ -12841,7 +13921,7 @@ impl BackgroundExecutor {
                 None => None,
             }
         };
-        let receipt = match DeliveryReceiptBuilder::build_receipt_with_carry_forward(
+        let mut receipt = DeliveryReceiptBuilder::build_receipt_with_carry_forward(
             run,
             delivery_config,
             Some(release_result),
@@ -12855,27 +13935,12 @@ impl BackgroundExecutor {
                 self.continuation_readback,
             )
             .await?,
-        ) {
-            Some(receipt) => receipt,
-            None => return Ok(None),
-        };
-        let path = self.resolve_release_artifact_path(run, "delivery_receipt");
-        if std::path::Path::new(&path).exists() {
-            return Ok(None);
+        );
+        if let Some(receipt) = &mut receipt {
+            receipt.review_context =
+                Box::pin(review_context_receipt::snapshot_for_run(&self.pool, run)).await?;
         }
-        let mut artifact = self.prepare_release_json_artifact(
-            run,
-            stage_id,
-            "system_delivery",
-            provider,
-            model,
-            "delivery_receipt",
-            &receipt,
-        )?;
-        let (checksum, size_bytes) = declared_artifact_digest(std::path::Path::new(&path))?;
-        artifact.checksum_sha256 = Some(checksum);
-        artifact.size_bytes = Some(size_bytes);
-        Ok(Some(artifact))
+        Ok(receipt)
     }
 
     fn build_advance_run_work_item(&self, run_id: RunId) -> Result<WorkItem> {
@@ -12960,6 +14025,20 @@ impl BackgroundExecutor {
             Some(run) if run.status.is_terminal() => run,
             _ => return Ok(()),
         };
+
+        if crate::command_handler::compile_run_plan_from_snapshot(&run)?
+            .is_some_and(|p| p.versioned_outputs || crate::review_context_handoff::enabled(&p))
+        {
+            // Versioned receipts settle with their external effect. File v1
+            // receipts also require an accepted immutable snapshot; terminal
+            // state alone must never synthesize a fresh review snapshot.
+            if let Some(record) =
+                crate::workflow_records::latest(&self.pool, run_id, "delivery_receipt").await?
+            {
+                serde_json::from_str::<crate::release::DeliveryReceipt>(&record.content)?;
+            }
+            return Ok(());
+        }
 
         if artifacts::list_by_run(&self.pool, run_id)
             .await?
@@ -13126,6 +14205,13 @@ fn release_artifact_path(artifact_root: &str, name: &str) -> String {
         .to_string_lossy()
         .into_owned()
 }
+
+mod record_release;
+mod review_context_measurements;
+mod review_continuation_access;
+mod review_context_receipt;
+#[cfg(test)]
+mod review_context_receipt_tests;
 
 fn suppress_duplicate_approved_proposal_output(
     declared_outputs: &mut Vec<DeclaredOutput>,
@@ -14962,7 +16048,7 @@ fn failed_output_validation_details(validation: &TaskValidationSummary) -> Vec<s
 /// Truncates to `max_bytes`, wraps in the pinned P079 untrusted-content fences, and
 /// redacts known prompt-injection marker sequences (case-insensitive where required)
 /// with `[redacted:injection_marker]` per sec-005.
-fn p079_sanitize_reflected_fragment(text: &str, max_bytes: usize) -> String {
+pub(crate) fn p079_sanitize_reflected_fragment(text: &str, max_bytes: usize) -> String {
     // Case-sensitive exact markers: role tags, special tokens, fence tokens.
     const EXACT_MARKERS: &[&str] = &[
         "<s>",
@@ -15448,8 +16534,6 @@ use output_discovery::{
     build_declared_output_discovery_settlement_with_filesystem, declared_reuse_policy_payload_ref,
     provider_envelope_payload_ref, trusted_output_root,
 };
-#[cfg(test)]
-use std::collections::HashMap;
 
 #[cfg(test)]
 #[path = "executor/tests/p039_readback.rs"]

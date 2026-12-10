@@ -1,0 +1,294 @@
+[
+  {
+    "case": "p070-r14",
+    "format_grant_available": true,
+    "semantic_grant_available": false,
+    "semantic_checks": [
+      {
+        "acceptance_scenarios": [
+          "Run the canonical rollout-contract validator. decision_vocabulary is exactly release/hold/waive/not_applicable; status belongs to rollout_contract_check_v1 and its rollout_contract_status readback. Distinguish waived status from waive decision; no status_vocabulary field is allowed in rollout_contract_v1.",
+          "Read proposal resolution, revision-summary changes and coverage factual claims as independent consumers: none may assert that status_vocabulary was introduced. A true statement that it was removed is allowed. All three must name the existing status owner/readback and actual decision field/readback."
+        ],
+        "allowed_paths": {
+          "proposal_current": [
+            "/rollout_contract_v1/status_vocabulary",
+            "/rollout_contract_v1/decision_vocabulary",
+            "/rollout/status_vs_decision",
+            "/architecture/existing_evidence_binding/readback_semantics",
+            "/architecture/existing_evidence_binding/strict_readback",
+            "/proposal_feedback_resolution/items/1/resolution"
+          ],
+          "proposal_feedback_coverage": [
+            "/factual_claims_added_or_corrected/1"
+          ],
+          "proposal_revision_summary": [
+            "/changes/1"
+          ]
+        },
+        "backlog_item_sha256": "654b08d4f6ecd2417ccf62b27700801f8ede09d3552bfe3997f558d240f642c4",
+        "check_version": "p070-r14-counterexamples-v2-rust-v1",
+        "evidence_refs": [
+          "observability-rollout.json#P070-OBS-R14-001"
+        ],
+        "failures": [
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>unsupported rollout_contract_v1.status_vocabulary remains<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_current/proposal_feedback_resolution/items/1/resolution lacks accurate status owner/decision field or asserts the obsolete field<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_revision_summary/changes/1 lacks accurate status owner/decision field or asserts the obsolete field<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_feedback_coverage/factual_claims_added_or_corrected/1 lacks accurate status owner/decision field or asserts the obsolete field<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>unknown_field: rollout_contract_v1.status_vocabulary is not allowed<<<END_UNTRUSTED_VALIDATOR_ERROR>>>"
+        ],
+        "implementation_sha256": "99c16359ffb018f6ba099477944752fb4674a34156b9e2a8b2aff21cba0a44b9",
+        "issue_id": "P070-OBS-R14-001",
+        "original_checker_sha256": "c4e6824c1939d10ddcba64e434c1900ceef7f9e3d0a15c0b8fca9185fd22d51f",
+        "output_hashes": {
+          "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+          "proposal_feedback_coverage": "ddc5e1943245a7e8d5cdf6d43455c289321cda1be5f7f377e12ed124742d6c83",
+          "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720"
+        },
+        "review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+        "source_input_hashes": {
+          "score_lift_backlog": "34f4a86a956328c1a7c555a2f7c5cf5b6267ee149e5eaa8ffbfe627e16a41ebc"
+        }
+      },
+      {
+        "acceptance_scenarios": [
+          "For ordinary failure, cancellation and usage, exercise full stderr pipe and absent reader. Zero diagnostic bytes are permitted, the selected exit (including 64/130/143) and cleanup remain unchanged, required stdout remains empty, and one monotonic two-second diagnostic deadline applies.",
+          "If F_GETFL or enabling O_NONBLOCK fails, do not attempt a potentially blocking write. Bound partial/zero writes, EAGAIN/EWOULDBLOCK, EPIPE and timeout. Restore exact saved flags when acquired/changed; restoration failure preserves the selected exit and stdout settlement policy.",
+          "Architecture, user-visible outcomes, diagnostic formats, result authority, proposed fixture cases and acceptance criteria must all make stderr conditional/best-effort. The full-pipe/no-reader × ordinary/cancellation/usage fixture plan is proposed evidence, never a claim that runtime tests ran."
+        ],
+        "allowed_paths": {
+          "proposal_current": [
+            "/ux_ui_notes/checker_failure",
+            "/ux_ui_notes/usage_failure",
+            "/ux_ui_notes/diagnostics/format",
+            "/architecture/diagnostics/format",
+            "/architecture/diagnostics/backpressure_contract",
+            "/ux_ui_notes/diagnostics/backpressure_contract",
+            "/architecture/diagnostics/usage_error_contract",
+            "/architecture/result_commit/authority",
+            "/test_plan/inventory_and_output/3",
+            "/test_plan/inventory_and_output/4",
+            "/metrics_and_acceptance/acceptance_criteria/8",
+            "/proposal_feedback_resolution/items/0/resolution"
+          ],
+          "proposal_feedback_coverage": [
+            "/factual_claims_added_or_corrected/0"
+          ],
+          "proposal_revision_summary": [
+            "/changes/0"
+          ]
+        },
+        "backlog_item_sha256": "ee670a0376fa94955a47f3f8d28083bf98dc69cec32da2a745bd0744cfcc088c",
+        "check_version": "p070-r14-counterexamples-v2-rust-v1",
+        "evidence_refs": [
+          "reliability.json#P070-REL-R14-001"
+        ],
+        "failures": [
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/architecture/diagnostics/backpressure_contract lacks zero-write outcome<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/architecture/diagnostics/backpressure_contract lacks preserved selected terminal outcome<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/ux_ui_notes/diagnostics/backpressure_contract lacks zero-write outcome<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/ux_ui_notes/diagnostics/backpressure_contract lacks preserved selected terminal outcome<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/ux_ui_notes/usage_failure lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/ux_ui_notes/diagnostics/format lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/architecture/diagnostics/format lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/architecture/diagnostics/usage_error_contract lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/architecture/result_commit/authority lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/test_plan/inventory_and_output/4 lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/metrics_and_acceptance/acceptance_criteria/8 lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_current/proposal_feedback_resolution/items/0/resolution does not preserve conditional/zero-write stderr truth<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_revision_summary/changes/0 does not preserve conditional/zero-write stderr truth<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_feedback_coverage/factual_claims_added_or_corrected/0 does not preserve conditional/zero-write stderr truth<<<END_UNTRUSTED_VALIDATOR_ERROR>>>"
+        ],
+        "implementation_sha256": "99c16359ffb018f6ba099477944752fb4674a34156b9e2a8b2aff21cba0a44b9",
+        "issue_id": "P070-REL-R14-001",
+        "original_checker_sha256": "c4e6824c1939d10ddcba64e434c1900ceef7f9e3d0a15c0b8fca9185fd22d51f",
+        "output_hashes": {
+          "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+          "proposal_feedback_coverage": "ddc5e1943245a7e8d5cdf6d43455c289321cda1be5f7f377e12ed124742d6c83",
+          "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720"
+        },
+        "review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+        "source_input_hashes": {
+          "score_lift_backlog": "34f4a86a956328c1a7c555a2f7c5cf5b6267ee149e5eaa8ffbfe627e16a41ebc"
+        }
+      }
+    ],
+    "coverage_issues": []
+  },
+  {
+    "case": "p070-r4",
+    "format_grant_available": true,
+    "semantic_grant_available": false,
+    "semantic_checks": [],
+    "coverage_issues": []
+  },
+  {
+    "case": "p106-r5",
+    "format_grant_available": true,
+    "semantic_grant_available": false,
+    "semantic_checks": [],
+    "coverage_issues": []
+  },
+  {
+    "case": "p106-r4",
+    "format_grant_available": true,
+    "semantic_grant_available": false,
+    "semantic_checks": [],
+    "coverage_issues": []
+  },
+  {
+    "case": "semantic-p070-r14",
+    "format_grant_available": false,
+    "semantic_grant_available": true,
+    "semantic_checks": [
+      {
+        "acceptance_scenarios": [
+          "Run the canonical rollout-contract validator. decision_vocabulary is exactly release/hold/waive/not_applicable; status belongs to rollout_contract_check_v1 and its rollout_contract_status readback. Distinguish waived status from waive decision; no status_vocabulary field is allowed in rollout_contract_v1.",
+          "Read proposal resolution, revision-summary changes and coverage factual claims as independent consumers: none may assert that status_vocabulary was introduced. A true statement that it was removed is allowed. All three must name the existing status owner/readback and actual decision field/readback."
+        ],
+        "allowed_paths": {
+          "proposal_current": [
+            "/rollout_contract_v1/status_vocabulary",
+            "/rollout_contract_v1/decision_vocabulary",
+            "/rollout/status_vs_decision",
+            "/architecture/existing_evidence_binding/readback_semantics",
+            "/architecture/existing_evidence_binding/strict_readback",
+            "/proposal_feedback_resolution/items/1/resolution"
+          ],
+          "proposal_feedback_coverage": [
+            "/factual_claims_added_or_corrected/1"
+          ],
+          "proposal_revision_summary": [
+            "/changes/1"
+          ]
+        },
+        "backlog_item_sha256": "654b08d4f6ecd2417ccf62b27700801f8ede09d3552bfe3997f558d240f642c4",
+        "check_version": "p070-r14-counterexamples-v2-rust-v1",
+        "evidence_refs": [
+          "observability-rollout.json#P070-OBS-R14-001"
+        ],
+        "failures": [
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>unsupported rollout_contract_v1.status_vocabulary remains<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_current/proposal_feedback_resolution/items/1/resolution lacks accurate status owner/decision field or asserts the obsolete field<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_revision_summary/changes/1 lacks accurate status owner/decision field or asserts the obsolete field<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_feedback_coverage/factual_claims_added_or_corrected/1 lacks accurate status owner/decision field or asserts the obsolete field<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>unknown_field: rollout_contract_v1.status_vocabulary is not allowed<<<END_UNTRUSTED_VALIDATOR_ERROR>>>"
+        ],
+        "implementation_sha256": "99c16359ffb018f6ba099477944752fb4674a34156b9e2a8b2aff21cba0a44b9",
+        "issue_id": "P070-OBS-R14-001",
+        "original_checker_sha256": "c4e6824c1939d10ddcba64e434c1900ceef7f9e3d0a15c0b8fca9185fd22d51f",
+        "output_hashes": {
+          "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+          "proposal_feedback_coverage": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b",
+          "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720"
+        },
+        "review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+        "source_input_hashes": {
+          "score_lift_backlog": "34f4a86a956328c1a7c555a2f7c5cf5b6267ee149e5eaa8ffbfe627e16a41ebc"
+        }
+      },
+      {
+        "acceptance_scenarios": [
+          "For ordinary failure, cancellation and usage, exercise full stderr pipe and absent reader. Zero diagnostic bytes are permitted, the selected exit (including 64/130/143) and cleanup remain unchanged, required stdout remains empty, and one monotonic two-second diagnostic deadline applies.",
+          "If F_GETFL or enabling O_NONBLOCK fails, do not attempt a potentially blocking write. Bound partial/zero writes, EAGAIN/EWOULDBLOCK, EPIPE and timeout. Restore exact saved flags when acquired/changed; restoration failure preserves the selected exit and stdout settlement policy.",
+          "Architecture, user-visible outcomes, diagnostic formats, result authority, proposed fixture cases and acceptance criteria must all make stderr conditional/best-effort. The full-pipe/no-reader × ordinary/cancellation/usage fixture plan is proposed evidence, never a claim that runtime tests ran."
+        ],
+        "allowed_paths": {
+          "proposal_current": [
+            "/ux_ui_notes/checker_failure",
+            "/ux_ui_notes/usage_failure",
+            "/ux_ui_notes/diagnostics/format",
+            "/architecture/diagnostics/format",
+            "/architecture/diagnostics/backpressure_contract",
+            "/ux_ui_notes/diagnostics/backpressure_contract",
+            "/architecture/diagnostics/usage_error_contract",
+            "/architecture/result_commit/authority",
+            "/test_plan/inventory_and_output/3",
+            "/test_plan/inventory_and_output/4",
+            "/metrics_and_acceptance/acceptance_criteria/8",
+            "/proposal_feedback_resolution/items/0/resolution"
+          ],
+          "proposal_feedback_coverage": [
+            "/factual_claims_added_or_corrected/0"
+          ],
+          "proposal_revision_summary": [
+            "/changes/0"
+          ]
+        },
+        "backlog_item_sha256": "ee670a0376fa94955a47f3f8d28083bf98dc69cec32da2a745bd0744cfcc088c",
+        "check_version": "p070-r14-counterexamples-v2-rust-v1",
+        "evidence_refs": [
+          "reliability.json#P070-REL-R14-001"
+        ],
+        "failures": [
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/architecture/diagnostics/backpressure_contract lacks zero-write outcome<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/architecture/diagnostics/backpressure_contract lacks preserved selected terminal outcome<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/ux_ui_notes/diagnostics/backpressure_contract lacks zero-write outcome<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/ux_ui_notes/diagnostics/backpressure_contract lacks preserved selected terminal outcome<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/ux_ui_notes/usage_failure lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/ux_ui_notes/diagnostics/format lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/architecture/diagnostics/format lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/architecture/diagnostics/usage_error_contract lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/architecture/result_commit/authority lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/test_plan/inventory_and_output/4 lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>/metrics_and_acceptance/acceptance_criteria/8 lacks conditional/best-effort diagnostic obligation<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_current/proposal_feedback_resolution/items/0/resolution does not preserve conditional/zero-write stderr truth<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_revision_summary/changes/0 does not preserve conditional/zero-write stderr truth<<<END_UNTRUSTED_VALIDATOR_ERROR>>>",
+          "<<<UNTRUSTED_VALIDATOR_ERROR>>>proposal_feedback_coverage/factual_claims_added_or_corrected/0 does not preserve conditional/zero-write stderr truth<<<END_UNTRUSTED_VALIDATOR_ERROR>>>"
+        ],
+        "implementation_sha256": "99c16359ffb018f6ba099477944752fb4674a34156b9e2a8b2aff21cba0a44b9",
+        "issue_id": "P070-REL-R14-001",
+        "original_checker_sha256": "c4e6824c1939d10ddcba64e434c1900ceef7f9e3d0a15c0b8fca9185fd22d51f",
+        "output_hashes": {
+          "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+          "proposal_feedback_coverage": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b",
+          "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720"
+        },
+        "review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+        "source_input_hashes": {
+          "score_lift_backlog": "34f4a86a956328c1a7c555a2f7c5cf5b6267ee149e5eaa8ffbfe627e16a41ebc"
+        }
+      }
+    ],
+    "coverage_issues": []
+  },
+  {
+    "case": "semantic-p070-r4",
+    "format_grant_available": false,
+    "semantic_grant_available": false,
+    "semantic_checks": [],
+    "coverage_issues": []
+  },
+  {
+    "case": "semantic-p106-r5",
+    "format_grant_available": false,
+    "semantic_grant_available": false,
+    "semantic_checks": [],
+    "coverage_issues": []
+  },
+  {
+    "case": "semantic-p106-r4",
+    "format_grant_available": false,
+    "semantic_grant_available": false,
+    "semantic_checks": [],
+    "coverage_issues": []
+  },
+  {
+    "case": "heldout-lost_external_wait_owner",
+    "format_grant_available": false,
+    "semantic_grant_available": false,
+    "semantic_checks": [],
+    "coverage_issues": [
+      "coverage item P070-OBSROLL-R4-003 must preserve external wait owner_class"
+    ]
+  },
+  {
+    "case": "heldout-lost_grouped_source_links",
+    "format_grant_available": false,
+    "semantic_grant_available": false,
+    "semantic_checks": [],
+    "coverage_issues": [
+      "coverage item P106-R4-SL-NB-001 must preserve backlog source_issue_ids"
+    ]
+  }
+]

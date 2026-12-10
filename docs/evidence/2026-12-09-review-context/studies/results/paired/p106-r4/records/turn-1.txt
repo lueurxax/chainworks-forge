@@ -1,0 +1,1 @@
+{"action":"read_evidence","refs":["selected/apple-architect.json#/issues/0","selected/apple-architect.json#/blocking_issues/0","selected/observability-rollout.json#/issues/0","selected/observability-rollout.json#/issues/1","selected/api-contract.json#/issues/0"]}

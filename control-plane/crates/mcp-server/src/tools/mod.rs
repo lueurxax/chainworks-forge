@@ -5,8 +5,10 @@ pub mod automation;
 pub mod effects;
 pub mod ideas;
 pub mod p080;
+pub mod p114_rollout;
 pub mod reports;
 pub mod run_continuations;
+pub mod review_context;
 pub mod runs;
 pub mod runtime;
 pub mod scanner;
@@ -14,11 +16,12 @@ pub mod stages;
 pub mod steward;
 pub mod storage;
 pub mod temp_artifacts;
+pub mod workflow_outputs;
 
 use crate::protocol::McpTool;
 use domain::CapabilityToolId;
 
-pub fn all_capability_tool_ids() -> [CapabilityToolId; 63] {
+pub fn all_capability_tool_ids() -> [CapabilityToolId; 72] {
     [
         CapabilityToolId::IdeasCreate,
         CapabilityToolId::IdeasList,
@@ -50,6 +53,15 @@ pub fn all_capability_tool_ids() -> [CapabilityToolId; 63] {
         CapabilityToolId::LegacyDiscoveryOverrideCreate,
         CapabilityToolId::ReportsGet,
         CapabilityToolId::ArtifactsOverrideContract,
+        CapabilityToolId::WorkflowOutputsSubmit,
+        CapabilityToolId::ReviewEvidenceRead,
+        CapabilityToolId::ReviewContextGet,
+        CapabilityToolId::ReviewHistorySearch,
+        CapabilityToolId::ReviewStorageRead,
+        CapabilityToolId::ReviewStorageManage,
+        CapabilityToolId::P114RolloutManage,
+        CapabilityToolId::ReviewSourceAccessConfigure,
+        CapabilityToolId::ReviewContextAdmissionConfigure,
         CapabilityToolId::StewardRunAnalysis,
         CapabilityToolId::StewardListAnalyses,
         CapabilityToolId::StewardGetAnalysis,
@@ -102,6 +114,10 @@ pub fn p064_operator_tool_enabled(tool_name: &str) -> bool {
 pub fn capability_id_for(tool_name: &str) -> Option<CapabilityToolId> {
     let tool_name = canonical_tool_name(tool_name);
     match tool_name {
+        "review_history.search.v1" => Some(CapabilityToolId::ReviewHistorySearch),
+        p114_rollout::NAME => Some(CapabilityToolId::P114RolloutManage),
+        "review_storage.get.v1" => Some(CapabilityToolId::ReviewStorageRead),
+        "review_storage.route.v1" | "review_storage.transfer.v1" | "review_storage.backup.v1" | "review_storage.admission.get.v1" | "review_storage.admission.attest.v1" | "review_storage.admission.disable.v1" => Some(CapabilityToolId::ReviewStorageManage),
         "ideas.create" => Some(CapabilityToolId::IdeasCreate),
         "ideas.list" => Some(CapabilityToolId::IdeasList),
         "runs.start" => Some(CapabilityToolId::RunsStart),
@@ -136,6 +152,11 @@ pub fn capability_id_for(tool_name: &str) -> Option<CapabilityToolId> {
         "legacy_discovery_override_create" => Some(CapabilityToolId::LegacyDiscoveryOverrideCreate),
         "reports.get" => Some(CapabilityToolId::ReportsGet),
         "artifacts.override_contract" => Some(CapabilityToolId::ArtifactsOverrideContract),
+        "review_evidence.read.v1" => Some(CapabilityToolId::ReviewEvidenceRead),
+        "review_context.get.v1" => Some(CapabilityToolId::ReviewContextGet),
+        "review_context.admission.get.v1" | "review_context.admission.attest.v1" | "review_context.admission.enable.v1" | "review_context.admission.disable.v1" => Some(CapabilityToolId::ReviewContextAdmissionConfigure),
+        "review_source_access.configure.v1" => Some(CapabilityToolId::ReviewSourceAccessConfigure),
+        "workflow_outputs.submit" | "workflow_outputs.amend_draft.v1" => Some(CapabilityToolId::WorkflowOutputsSubmit),
         "steward.run_analysis" => Some(CapabilityToolId::StewardRunAnalysis),
         "steward.list_analyses" => Some(CapabilityToolId::StewardListAnalyses),
         "steward.get_analysis" => Some(CapabilityToolId::StewardGetAnalysis),
@@ -213,6 +234,24 @@ pub fn canonical_tool_name(tool_name: &str) -> &str {
         "workflow_loop_budget_extend" => "workflow_loop_budget.extend",
         "reports_get" => "reports.get",
         "artifacts_override_contract" => "artifacts.override_contract",
+        "p114_rollout_manage_v1" => p114_rollout::NAME,
+        "review_history_search_v1" => "review_history.search.v1",
+        "review_storage_get_v1" => "review_storage.get.v1",
+        "review_storage_route_v1" => "review_storage.route.v1",
+        "review_storage_transfer_v1" => "review_storage.transfer.v1",
+        "review_storage_backup_v1" => "review_storage.backup.v1",
+        "review_storage_admission_get_v1" => "review_storage.admission.get.v1",
+        "review_storage_admission_attest_v1" => "review_storage.admission.attest.v1",
+        "review_storage_admission_disable_v1" => "review_storage.admission.disable.v1",
+        "review_evidence_read_v1" => "review_evidence.read.v1",
+        "review_context_get_v1" => "review_context.get.v1",
+        "review_context_admission_attest_v1" => "review_context.admission.attest.v1",
+        "review_context_admission_get_v1" => "review_context.admission.get.v1",
+        "review_context_admission_enable_v1" => "review_context.admission.enable.v1",
+        "review_context_admission_disable_v1" => "review_context.admission.disable.v1",
+        "review_source_access_configure_v1" => "review_source_access.configure.v1",
+        "workflow_outputs_submit" => "workflow_outputs.submit",
+        "workflow_outputs_amend_draft_v1" => "workflow_outputs.amend_draft.v1",
         "steward_run_analysis" => "steward.run_analysis",
         "steward_list_analyses" => "steward.list_analyses",
         "steward_get_analysis" => "steward.get_analysis",
@@ -277,6 +316,15 @@ pub fn mcp_tool_for(id: CapabilityToolId) -> McpTool {
         CapabilityToolId::RunsContinuationAbort => {
             tool_spec_by_name(run_continuations::tool_specs(), "runs.continuation_abort")
         }
+        CapabilityToolId::ReviewHistorySearch => tool_spec_by_name(review_storage::tool_specs(), "review_history.search.v1"),
+        CapabilityToolId::ReviewStorageRead => tool_spec_by_name(review_storage::tool_specs(), "review_storage.get.v1"),
+        CapabilityToolId::P114RolloutManage => p114_rollout::tool_spec(),
+        CapabilityToolId::ReviewStorageManage => tool_spec_by_name(review_storage::tool_specs(), "review_storage.admission.get.v1"),
+        CapabilityToolId::ReviewContextAdmissionConfigure => tool_spec_by_name(review_context::tool_specs(), "review_context.admission.get.v1"),
+        CapabilityToolId::ReviewEvidenceRead => tool_spec_by_name(review_context::tool_specs(), "review_evidence.read.v1"),
+        CapabilityToolId::ReviewContextGet => tool_spec_by_name(review_context::tool_specs(), "review_context.get.v1"),
+        CapabilityToolId::ReviewSourceAccessConfigure => tool_spec_by_name(review_context::tool_specs(), "review_source_access.configure.v1"),
+        CapabilityToolId::WorkflowOutputsSubmit => workflow_outputs::submit_spec(),
         // These capabilities govern the authenticated offline operator CLI.
         // They are deliberately absent from all_capability_tool_ids and the MCP registry.
         CapabilityToolId::XcodeEffectsDiagnostics
@@ -447,6 +495,9 @@ pub fn all_tool_specs() -> Vec<McpTool> {
     specs.extend(approvals::tool_specs());
     specs.extend(stages::tool_specs());
     specs.extend(reports::tool_specs());
+    specs.extend(review_context::tool_specs());
+    specs.extend(review_storage::tool_specs());
+    specs.push(p114_rollout::tool_spec());
     specs.extend(artifacts::tool_specs());
     specs.extend(steward::tool_specs());
     specs.extend(runtime::tool_specs());
@@ -456,6 +507,7 @@ pub fn all_tool_specs() -> Vec<McpTool> {
     specs.extend(agents::tool_specs());
     specs.extend(p080::tool_specs());
     specs.extend(temp_artifacts::tool_specs());
+    specs.push(workflow_outputs::amend_spec());
     specs
 }
 
@@ -469,6 +521,12 @@ fn tool_spec_by_name(specs: Vec<McpTool>, name: &str) -> McpTool {
 #[cfg(test)]
 mod tests {
     use domain::CapabilityToolId;
+
+    #[test]
+    fn p114_amendment_routes_with_the_submission_capability() {
+        assert_eq!(super::capability_id_for("workflow_outputs.amend_draft.v1"), Some(CapabilityToolId::WorkflowOutputsSubmit));
+        assert_eq!(super::canonical_tool_name("workflow_outputs_amend_draft_v1"), "workflow_outputs.amend_draft.v1");
+    }
 
     #[test]
     fn xcode_operator_capabilities_are_not_advertised_or_routed_over_mcp() {
@@ -625,3 +683,5 @@ mod tests {
         );
     }
 }
+
+pub mod review_storage;

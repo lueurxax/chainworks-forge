@@ -1,0 +1,39 @@
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1709:21
+     |
+1709 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+warning: `mcp-server` (lib) generated 2 warnings
+warning: function `publish` is never used
+ --> crates/mcp-server/tests/../../engine/tests/support/versioned_release_pairs.rs:9:14
+  |
+9 | pub async fn publish(
+  |              ^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (test "proposal_078_effects_tools") generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running tests/proposal_078_effects_tools.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_078_effects_tools-4b5de916807de259)
+
+running 8 tests
+test native_git_recovery_force_reconcile_preserves_original_effect ... ok
+test native_git_recovery_holds_an_unverifiable_receiver ... ok
+test native_git_recovery_reuses_manifest_from_bound_prior_execution ... ok
+test native_git_recovery_publishes_once_and_advances_original_invoke ... ok
+test paired_manifest::native_git_recovery_paired_manifests_follow_exact_output_policy ... ok
+test paired_manifest::native_git_recovery_published_manifests_hold_on_index_loss ... ok
+test paired_manifest::native_git_recovery_reused_archive_retains_original_ancestry ... ok
+test paired_manifest::native_git_recovery_unpublished_archive_records_original_inputs ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 22.20s
+

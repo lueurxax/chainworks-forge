@@ -1,0 +1,665 @@
+{
+  "backlog": {
+    "review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+    "source_proposal_artifact": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/5130f641-768f-45e9-8562-015367637657/proposals/current/proposal.md",
+    "items": [
+      {
+        "id": "P070-REL-R14-001",
+        "priority": 1,
+        "classification": "blocking_required_change",
+        "owner_class": "proposal_writer",
+        "source_reviewer_id": "proposal_reviewer_reliability",
+        "summary": "Bound every diagnostic and usage stderr path against backpressure.",
+        "required_change": "Add a monotonic diagnostic-write deadline and a best-effort nonblocking stderr emission contract covering partial writes, EAGAIN, EPIPE, timeout, and exact flag restoration. Diagnostic failure must not delay worker settlement or terminal exit indefinitely. Add full-pipe and absent-reader fixtures for ordinary failure, cancellation, and usage-error paths.",
+        "expected_score_lift": "Clears the reliability blocker and permits reconsideration of the9.2 review.",
+        "evidence_refs": [
+          "reliability.json#P070-REL-R14-001"
+        ]
+      },
+      {
+        "id": "P070-OBS-R14-001",
+        "priority": 2,
+        "classification": "blocking_required_change",
+        "owner_class": "proposal_writer",
+        "source_reviewer_id": "proposal_reviewer_observability_rollout",
+        "summary": "Correct the machine-readable rollout status-versus-decision vocabulary contradiction.",
+        "required_change": "Use the canonical rollout-contract schema to encode pass/fail/waived/not_applicable/timeout as statuses and release/hold/waive/not_applicable as downstream decisions, including canonical waived-versus-waive spelling, then rerun contract validation.",
+        "expected_score_lift": "Clears the observability-rollout blocker and permits reconsideration of the9.4 review.",
+        "evidence_refs": [
+          "observability-rollout.json#P070-OBS-R14-001"
+        ]
+      },
+      {
+        "id": "P070-OBS-R14-ADV-001",
+        "priority": 3,
+        "classification": "advisory_follow_up",
+        "owner_class": "proposal_writer",
+        "source_reviewer_id": "proposal_reviewer_observability_rollout",
+        "summary": "Describe p070_current_candidate_gate_conformance_ratio as conformance or readiness, not adoption.",
+        "recommended_change": "State explicitly that Phase0 adds no usage or adoption telemetry because the gate is manual and introduces no runtime subsystem.",
+        "evidence_refs": [
+          "observability-rollout.json#P070-OBS-R14-ADV-001"
+        ]
+      },
+      {
+        "id": "P070-OBS-R14-ADV-002",
+        "priority": 4,
+        "classification": "advisory_follow_up",
+        "owner_class": "proposal_writer",
+        "source_reviewer_id": "proposal_reviewer_observability_rollout",
+        "summary": "Clarify the limited authority of the shared P084 fixture.",
+        "recommended_change": "Make rollout-contract commentary explicit that the P084 fixture proves only generic projection shape and can never replace current P070 alias results, active generations, conformance, or governed fingerprints.",
+        "evidence_refs": [
+          "observability-rollout.json#P070-OBS-R14-ADV-002"
+        ]
+      },
+      {
+        "id": "P070-REL-R14-ADV-001",
+        "priority": 5,
+        "classification": "implementation_evidence_follow_up",
+        "owner_class": "implementation_reviewer",
+        "source_reviewer_id": "proposal_reviewer_reliability",
+        "summary": "Prove top-level cleanup for unexpected parent exceptions.",
+        "recommended_change": "Require one top-level try/finally around the active-worker slot so unexpected catchable parent exceptions settle, close, and reap the worker before internal_failure is emitted; document SIGKILL and host loss as outside in-process recovery.",
+        "evidence_refs": [
+          "reliability.json"
+        ]
+      },
+      {
+        "id": "P070-REL-R14-ADV-002",
+        "priority": 6,
+        "classification": "implementation_evidence_follow_up",
+        "owner_class": "implementation_reviewer",
+        "source_reviewer_id": "proposal_reviewer_reliability",
+        "summary": "Pin bounded worker-channel framing and draining behavior.",
+        "recommended_change": "Specify maximum handshake, report, finish, and cancellation-control frame sizes and prove bounded behavior for stalled, closed, and backpressured peers with concurrent draining.",
+        "evidence_refs": [
+          "reliability.json"
+        ]
+      },
+      {
+        "id": "P070-APPLE-R14-ADV-001",
+        "priority": 7,
+        "classification": "implementation_evidence_follow_up",
+        "owner_class": "implementation_reviewer",
+        "source_reviewer_id": "proposal_reviewer_apple_architect",
+        "summary": "Verify Apple-platform and routing containment during implementation review.",
+        "recommended_change": "Confirm both aliases dispatch before unrelated Xcode setup, representative non-P070 routes remain unchanged, forbidden Apple and Xcode paths are untouched, and the Python and POSIX lifecycle runs on the approved macOS arm64 APFS host.",
+        "evidence_refs": [
+          "apple-architect.json"
+        ]
+      }
+    ]
+  },
+  "base": {
+    "proposal_current": {
+      "proposal_revision_id": "p070-phase0-r15-diagnostic-backpressure-rollout-vocabulary",
+      "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "rollout_contract_v1": {
+        "schema_version": "rollout_contract_v1",
+        "applicability": "required",
+        "gate_aliases": [
+          "proposal-070",
+          "p070"
+        ],
+        "commands": {
+          "allowlist": [
+            "./scripts/test-gate.sh proposal-070",
+            "./scripts/test-gate.sh p070"
+          ],
+          "commentary": "Both commands are declarative expectations for the same strict manual gate; the rollout linter does not execute them. The shared P084 fixture proves only generic projection shape and cannot replace current P070 alias results, active generations, conformance, or governed fingerprints."
+        },
+        "migrations": {
+          "not_applicable": true,
+          "justification": "Phase 0 changes repository scripts, focused fixtures/tests, and two reference subsections only; it has no schema or data migration."
+        },
+        "metrics": {
+          "adoption_metric": "p070_current_candidate_gate_conformance_ratio"
+        },
+        "readback_lanes": [
+          "run_report",
+          "mcp",
+          "release_receipt",
+          "graphql"
+        ],
+        "readback_fields": [
+          "rollout_contract_status",
+          "rollout_contract_decision",
+          "rollout_contract_failure_reasons",
+          "rollout_contract_waiver_state",
+          "rollout_contract_waiver_expires_at",
+          "rollout_contract_enforcement_mode",
+          "rollout_contract_enforcement_mode_reason",
+          "rollout_contract_hold_conditions",
+          "rollout_contract_rollback_disposition",
+          "rollout_contract_source_lane",
+          "rollout_contract_enabled_state",
+          "rollout_contract_disabled_reason_code",
+          "rollout_contract_action_id",
+          "rollout_contract_operator_message",
+          "rollout_contract_projection_integrity",
+          "rollout_contract_cutover_policy_revision",
+          "rollout_contract_diagnostic_redaction",
+          "rollout_contract_next_steps"
+        ],
+        "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json",
+        "operator_report_fields": [
+          "rollout_contract_status",
+          "rollout_contract_decision",
+          "rollout_contract_failure_reasons",
+          "rollout_contract_waiver_state",
+          "rollout_contract_waiver_expires_at",
+          "rollout_contract_enforcement_mode",
+          "rollout_contract_enforcement_mode_reason",
+          "rollout_contract_hold_conditions",
+          "rollout_contract_rollback_disposition",
+          "rollout_contract_source_lane",
+          "rollout_contract_enabled_state",
+          "rollout_contract_disabled_reason_code",
+          "rollout_contract_action_id",
+          "rollout_contract_operator_message",
+          "rollout_contract_projection_integrity",
+          "rollout_contract_cutover_policy_revision",
+          "rollout_contract_diagnostic_redaction",
+          "rollout_contract_next_steps"
+        ],
+        "hold_conditions": [
+          "The current repository still contains mcp-server -> graphql-server or another forbidden layer edge.",
+          "Fresh nonblocking review of p070-phase0-r14-global-lifecycle-held is missing.",
+          "Either alias is missing, differs semantically, accepts extra arguments, reports zero required execution, or disagrees on effective inputs.",
+          "A dependency-policy, fixture-watchdog, lifecycle, cancellation, cleanup, output-restoration, inventory, diagnostics, Python-host, routing, or containment check fails.",
+          "Governed pre-execution, post-execution, and closeout fingerprints are not identical.",
+          "The actual tests_result validator/materializer does not preserve metrics.p070_current_candidate_gate_conformance_ratio, or its current value is not 1.",
+          "Current active evidence is failed, cancelled, timed out, unavailable, stale, superseded, tamper-suspect, or fingerprint-mismatched.",
+          "Current readback is waived, permissive, disabled, stale, tamper-detected, or differs from contract pass, backend release, no waiver, enforce, enabled, and valid projection.",
+          "Required normal proposal, review, implementation, audit, security, prepush, documentation, test, rollout-contract, or sandbox-release evidence is missing."
+        ],
+        "rollback_disposition": {
+          "mode": "reviewed_code_revert",
+          "data_loss_risk": "none",
+          "steps": [
+            "Hold implementation or release and preserve normal run evidence.",
+            "For a checker defect or unrelated regression, revert only the P070 aliases, checker, fixtures/tests, and two directly owned reference subsections through review.",
+            "For a genuine dependency violation, hold for separately authorized graph correction and do not remove, waive, or disable a correct gate.",
+            "Invalidate the current closeout decision and regenerate both alias results, containment proof, and sandbox-release evidence for the resulting fingerprint."
+          ]
+        },
+        "decision_vocabulary": [
+          "release",
+          "hold",
+          "waive",
+          "not_applicable"
+        ],
+        "negative_fixtures": {
+          "invalid_contract": "docs/evidence/rollout-contract/negative/missing-hold-and-rollback.json",
+          "incomplete_readback": "docs/evidence/rollout-contract/negative/missing-operator-decision-fields.json"
+        },
+        "status_vocabulary": [
+          "pass",
+          "fail",
+          "waived",
+          "not_applicable",
+          "timeout"
+        ]
+      },
+      "test_plan": {
+        "inventory_and_output": [
+          null,
+          null,
+          null,
+          "Diagnostic and usage stderr tests cover full-pipe, absent-reader, EAGAIN, EPIPE, timeout, and partial-write scenarios for ordinary failure, cancellation, and usage-error paths, proving that diagnostic failure does not delay worker settlement or terminal exit beyond the 2-second deadline.",
+          "Every failure reason produces bounded redacted stderr with stable code, phase, operation, and remediation; secret/path fixtures prove redaction."
+        ]
+      },
+      "proposal_feedback_resolution": {
+        "items": [
+          {
+            "resolution": "Added a monotonic 2-second diagnostic-write deadline and backpressure-safe nonblocking stderr emission contract covering partial writes, EAGAIN, EPIPE, timeout, and exact flag restoration. Diagnostic failure must not delay worker settlement or terminal exit. Added full-pipe and absent-reader fixtures for ordinary failure, cancellation, and usage-error paths.",
+            "id": "P070-REL-R14-001"
+          },
+          {
+            "resolution": "Corrected the rollout_contract_v1 vocabulary: renamed decision_vocabulary to status_vocabulary with pass/fail/waived/not_applicable/timeout, and added decision_vocabulary with release/hold/waive/not_applicable. Aligned waived versus waive spelling with the canonical contract.",
+            "id": "P070-OBS-R14-001"
+          }
+        ]
+      },
+      "architecture": {
+        "result_commit": {
+          "authority": "Authority requires complete canonical bytes including LF, successful exact flag restoration, and no extra bytes. Result failure after a partial write exits 2 with bounded stderr."
+        },
+        "existing_evidence_binding": {
+          "no_new_subsystem": "P070 defines no custom attempt, candidate, prerequisite, host, diagnostics, selection, recovery, retention, API, or telemetry artifact.",
+          "changed_files": "Use the engine-owned changed_files_manifest_v1 for the current implementation worktree. Its union of changed path arrays must be available and contained in the owned boundary; docs review also checks that shared reference changes remain inside P070 subsections.",
+          "candidate_identity": "Use the existing implementation_closeout_readiness_v1 fingerprint and active artifact generations. Older or superseded passes are audit history only and cannot replace a current failed, cancelled, timed-out, stale, unavailable, tamper-suspect, HEAD-mismatched, or dirty-digest-mismatched execution.",
+          "pre_post_fingerprint": "Managed execution records one governed worktree fingerprint immediately before the first alias and another immediately after the second alias and negative fixture. They must be byte-identical to each other and to the current closeout fingerprint's HEAD plus dirty/changed-file digest. Any difference is a hold and requires a fresh governed sequence.",
+          "tests_result_contract": "Current tests_result_v1 validation normalizes the required status and does not declare a closed payload that rejects an additional metrics object. Therefore metrics.p070_current_candidate_gate_conformance_ratio can be recorded without schema work. Implementation review must still pass a representative artifact containing this key through the actual materializer/validator and read it back unchanged; failure is a hold because schema expansion is outside this slice.",
+          "conformance_ratio": "In the active tests_result artifact, metrics.p070_current_candidate_gate_conformance_ratio is 0, 0.5, or 1. The numerator is distinct exact allowlisted aliases with exit 0, a complete passing result, and matching pre/post/closeout identity; denominator is 2. Release requires 1 plus the expected exit-1 negative fixture and containment proof. This is a conformance or readiness metric, not an adoption metric. Phase 0 intentionally adds no usage or adoption telemetry because the gate is manual and introduces no runtime subsystem.",
+          "readback_semantics": "Gate-result status pass/fail/error is checker output. rollout_contract_check status uses pass/fail/waived/not_applicable/timeout, while downstream decision is separately release/hold/waive/not_applicable. A dependency failure yields gate fail and a downstream hold; it never means a release decision named fail.",
+          "strict_readback": "At acceptance, current rollout_contract_check_v1 and operator_readback_v1 projections on every lane report contract status pass, backend decision release, waiver_state none, waiver_expires_at null, enforcement_mode enforce, enforcement_mode_reason null, enabled_state enabled, disabled_reason_code null, and projection_integrity valid.",
+          "shared_fixture_scope": "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json proves only the existing generic four-lane projection shape. It cannot and must not be used to prove current P070 commands, results, conformance, generation, or fingerprint. Current P070 acceptance must come from active run evidence and governed fingerprints, never from the shared fixture alone."
+        },
+        "diagnostics": {
+          "usage_error_contract": "Usage errors (exit 64) use the same backpressure-safe stderr emission contract. The fixed usage line is written with the same 2-second deadline and flag restoration. If the write fails or times out, the process still exits 64 with empty stdout.",
+          "backpressure_contract": "Every diagnostic and usage stderr write uses a monotonic deadline of 2 seconds. Before writing, save stderr's exact file-status flags with F_GETFL. Set O_NONBLOCK and use poll with partial-write accounting. On EAGAIN, continue polling until deadline or completion. On EPIPE, stop writing and treat as terminal. On timeout, stop writing. In one finally path, restore the exact saved flags with F_SETFL on success, EPIPE, EAGAIN, timeout, partial-write, and other write failures before unblocking signals or returning. A restoration failure is internal_failure; any prefix is nonauthoritative and no second object is written. Diagnostic failure must not delay worker settlement or terminal exit beyond the 2-second deadline.",
+          "format": "Each checker failure writes at least one bounded line containing code=<stable_code> phase=<fixture|metadata|inventory|result|internal> operation=<token> detail=<redacted_text> remediation=<fixed_text>."
+        }
+      },
+      "ux_ui_notes": {
+        "diagnostics": {
+          "format": "Each checker failure writes at least one bounded line containing code=<stable_code> phase=<fixture|metadata|inventory|result|internal> operation=<token> detail=<redacted_text> remediation=<fixed_text>.",
+          "backpressure_contract": "Every diagnostic and usage stderr write uses a monotonic deadline of 2 seconds. Before writing, save stderr's exact file-status flags with F_GETFL. Set O_NONBLOCK and use poll with partial-write accounting. On EAGAIN, continue polling until deadline or completion. On EPIPE, stop writing and treat as terminal. On timeout, stop writing. In one finally path, restore the exact saved flags with F_SETFL on success, EPIPE, EAGAIN, timeout, partial-write, and other write failures before unblocking signals or returning. A restoration failure is internal_failure; any prefix is nonauthoritative and no second object is written. Diagnostic failure must not delay worker settlement or terminal exit beyond the 2-second deadline."
+        },
+        "usage_failure": "Any extra alias argument exits 64 before the checker starts, with empty stdout and one fixed stderr usage line.",
+        "checker_failure": "Exit 2 with status=error and one of fixture_failure, metadata_failure, inventory_failure, or internal_failure when a complete bounded result can be committed. Output-size, pipe, backpressure, partial-write, or post-write restoration failures exit 2 with bounded stderr; any stdout prefix is nonauthoritative and no replacement is attempted."
+      },
+      "rollout": {
+        "status_vs_decision": "Checker pass/fail/error is not the downstream release decision. Rollout contract status pass enables decision release only when all hold conditions are clear; checker fail or error produces downstream hold."
+      },
+      "metrics_and_acceptance": {
+        "acceptance_criteria": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          "Each checker failure class and usage error emits bounded actionable redacted diagnostics with backpressure-safe emission, and leaks none of the seeded secret/path values. Full-pipe and absent-reader fixtures prove that diagnostic failure does not delay worker settlement or terminal exit beyond the 2-second deadline."
+        ]
+      }
+    },
+    "proposal_revision_summary": {
+      "proposal_revision_id": "p070-phase0-r15-diagnostic-backpressure-rollout-vocabulary",
+      "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "changes": [
+        "Added monotonic 2-second diagnostic-write deadline and backpressure-safe nonblocking stderr emission contract for diagnostics and usage errors.",
+        "Corrected rollout_contract_v1 vocabulary: status_vocabulary for pass/fail/waived/not_applicable/timeout, decision_vocabulary for release/hold/waive/not_applicable."
+      ]
+    },
+    "proposal_feedback_coverage": {
+      "proposal_revision_id": "p070-phase0-r15-diagnostic-backpressure-rollout-vocabulary",
+      "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "factual_claims_added_or_corrected": [
+        "Diagnostic and usage stderr writes are bounded by a 2-second monotonic deadline with backpressure-safe nonblocking emission.",
+        "rollout_contract_v1 now separates status_vocabulary from decision_vocabulary with canonical spellings."
+      ]
+    }
+  },
+  "status_fixed": {
+    "proposal_current": {
+      "proposal_revision_id": "acceptance-165ef827500b3cde",
+      "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "test_plan": {
+        "inventory_and_output": [
+          null,
+          null,
+          null,
+          "Diagnostic and usage stderr tests cover full-pipe, absent-reader, EAGAIN, EPIPE, timeout, and partial-write scenarios for ordinary failure, cancellation, and usage-error paths, proving that diagnostic failure does not delay worker settlement or terminal exit beyond the 2-second deadline.",
+          "Every failure reason produces bounded redacted stderr with stable code, phase, operation, and remediation; secret/path fixtures prove redaction."
+        ]
+      },
+      "rollout_contract_v1": {
+        "schema_version": "rollout_contract_v1",
+        "applicability": "required",
+        "gate_aliases": [
+          "proposal-070",
+          "p070"
+        ],
+        "commands": {
+          "allowlist": [
+            "./scripts/test-gate.sh proposal-070",
+            "./scripts/test-gate.sh p070"
+          ],
+          "commentary": "Both commands are declarative expectations for the same strict manual gate; the rollout linter does not execute them. The shared P084 fixture proves only generic projection shape and cannot replace current P070 alias results, active generations, conformance, or governed fingerprints."
+        },
+        "migrations": {
+          "not_applicable": true,
+          "justification": "Phase 0 changes repository scripts, focused fixtures/tests, and two reference subsections only; it has no schema or data migration."
+        },
+        "metrics": {
+          "adoption_metric": "p070_current_candidate_gate_conformance_ratio"
+        },
+        "readback_lanes": [
+          "run_report",
+          "mcp",
+          "release_receipt",
+          "graphql"
+        ],
+        "readback_fields": [
+          "rollout_contract_status",
+          "rollout_contract_decision",
+          "rollout_contract_failure_reasons",
+          "rollout_contract_waiver_state",
+          "rollout_contract_waiver_expires_at",
+          "rollout_contract_enforcement_mode",
+          "rollout_contract_enforcement_mode_reason",
+          "rollout_contract_hold_conditions",
+          "rollout_contract_rollback_disposition",
+          "rollout_contract_source_lane",
+          "rollout_contract_enabled_state",
+          "rollout_contract_disabled_reason_code",
+          "rollout_contract_action_id",
+          "rollout_contract_operator_message",
+          "rollout_contract_projection_integrity",
+          "rollout_contract_cutover_policy_revision",
+          "rollout_contract_diagnostic_redaction",
+          "rollout_contract_next_steps"
+        ],
+        "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json",
+        "operator_report_fields": [
+          "rollout_contract_status",
+          "rollout_contract_decision",
+          "rollout_contract_failure_reasons",
+          "rollout_contract_waiver_state",
+          "rollout_contract_waiver_expires_at",
+          "rollout_contract_enforcement_mode",
+          "rollout_contract_enforcement_mode_reason",
+          "rollout_contract_hold_conditions",
+          "rollout_contract_rollback_disposition",
+          "rollout_contract_source_lane",
+          "rollout_contract_enabled_state",
+          "rollout_contract_disabled_reason_code",
+          "rollout_contract_action_id",
+          "rollout_contract_operator_message",
+          "rollout_contract_projection_integrity",
+          "rollout_contract_cutover_policy_revision",
+          "rollout_contract_diagnostic_redaction",
+          "rollout_contract_next_steps"
+        ],
+        "hold_conditions": [
+          "The current repository still contains mcp-server -> graphql-server or another forbidden layer edge.",
+          "Fresh nonblocking review of p070-phase0-r14-global-lifecycle-held is missing.",
+          "Either alias is missing, differs semantically, accepts extra arguments, reports zero required execution, or disagrees on effective inputs.",
+          "A dependency-policy, fixture-watchdog, lifecycle, cancellation, cleanup, output-restoration, inventory, diagnostics, Python-host, routing, or containment check fails.",
+          "Governed pre-execution, post-execution, and closeout fingerprints are not identical.",
+          "The actual tests_result validator/materializer does not preserve metrics.p070_current_candidate_gate_conformance_ratio, or its current value is not 1.",
+          "Current active evidence is failed, cancelled, timed out, unavailable, stale, superseded, tamper-suspect, or fingerprint-mismatched.",
+          "Current readback is waived, permissive, disabled, stale, tamper-detected, or differs from contract pass, backend release, no waiver, enforce, enabled, and valid projection.",
+          "Required normal proposal, review, implementation, audit, security, prepush, documentation, test, rollout-contract, or sandbox-release evidence is missing."
+        ],
+        "rollback_disposition": {
+          "mode": "reviewed_code_revert",
+          "data_loss_risk": "none",
+          "steps": [
+            "Hold implementation or release and preserve normal run evidence.",
+            "For a checker defect or unrelated regression, revert only the P070 aliases, checker, fixtures/tests, and two directly owned reference subsections through review.",
+            "For a genuine dependency violation, hold for separately authorized graph correction and do not remove, waive, or disable a correct gate.",
+            "Invalidate the current closeout decision and regenerate both alias results, containment proof, and sandbox-release evidence for the resulting fingerprint."
+          ]
+        },
+        "decision_vocabulary": [
+          "release",
+          "hold",
+          "waive",
+          "not_applicable"
+        ],
+        "negative_fixtures": {
+          "invalid_contract": "docs/evidence/rollout-contract/negative/missing-hold-and-rollback.json",
+          "incomplete_readback": "docs/evidence/rollout-contract/negative/missing-operator-decision-fields.json"
+        }
+      },
+      "proposal_feedback_resolution": {
+        "items": [
+          {
+            "resolution": "Added a monotonic 2-second diagnostic-write deadline and backpressure-safe nonblocking stderr emission contract covering partial writes, EAGAIN, EPIPE, timeout, and exact flag restoration. Diagnostic failure must not delay worker settlement or terminal exit. Added full-pipe and absent-reader fixtures for ordinary failure, cancellation, and usage-error paths.",
+            "id": "P070-REL-R14-001"
+          },
+          {
+            "resolution": "Corrected the rollout_contract_v1 vocabulary: removed the unsupported status_vocabulary field and retained decision_vocabulary with release/hold/waive/not_applicable. Aligned waived versus waive spelling with the canonical contract and reran contract validation. Confirmed that rollout_contract_check owns the status domain (pass/fail/waived/not_applicable/timeout) and rollout_contract_v1 owns the decision domain (release/hold/waive/not_applicable).",
+            "id": "P070-OBS-R14-001"
+          }
+        ]
+      },
+      "architecture": {
+        "result_commit": {
+          "authority": "Authority requires complete canonical bytes including LF, successful exact flag restoration, and no extra bytes. Result failure after a partial write exits 2 with bounded stderr."
+        },
+        "existing_evidence_binding": {
+          "no_new_subsystem": "P070 defines no custom attempt, candidate, prerequisite, host, diagnostics, selection, recovery, retention, API, or telemetry artifact.",
+          "changed_files": "Use the engine-owned changed_files_manifest_v1 for the current implementation worktree. Its union of changed path arrays must be available and contained in the owned boundary; docs review also checks that shared reference changes remain inside P070 subsections.",
+          "candidate_identity": "Use the existing implementation_closeout_readiness_v1 fingerprint and active artifact generations. Older or superseded passes are audit history only and cannot replace a current failed, cancelled, timed-out, stale, unavailable, tamper-suspect, HEAD-mismatched, or dirty-digest-mismatched execution.",
+          "pre_post_fingerprint": "Managed execution records one governed worktree fingerprint immediately before the first alias and another immediately after the second alias and negative fixture. They must be byte-identical to each other and to the current closeout fingerprint's HEAD plus dirty/changed-file digest. Any difference is a hold and requires a fresh governed sequence.",
+          "tests_result_contract": "Current tests_result_v1 validation normalizes the required status and does not declare a closed payload that rejects an additional metrics object. Therefore metrics.p070_current_candidate_gate_conformance_ratio can be recorded without schema work. Implementation review must still pass a representative artifact containing this key through the actual materializer/validator and read it back unchanged; failure is a hold because schema expansion is outside this slice.",
+          "conformance_ratio": "In the active tests_result artifact, metrics.p070_current_candidate_gate_conformance_ratio is 0, 0.5, or 1. The numerator is distinct exact allowlisted aliases with exit 0, a complete passing result, and matching pre/post/closeout identity; denominator is 2. Release requires 1 plus the expected exit-1 negative fixture and containment proof. This is a conformance or readiness metric, not an adoption metric. Phase 0 intentionally adds no usage or adoption telemetry because the gate is manual and introduces no runtime subsystem.",
+          "readback_semantics": "Gate-result status pass/fail/error is checker output. rollout_contract_check status uses pass/fail/waived/not_applicable/timeout, while downstream decision is separately release/hold/waive/not_applicable. A dependency failure yields gate fail and a downstream hold; it never means a release decision named fail.",
+          "strict_readback": "At acceptance, current rollout_contract_check_v1 and operator_readback_v1 projections on every lane report contract status pass, backend decision release, waiver_state none, waiver_expires_at null, enforcement_mode enforce, enforcement_mode_reason null, enabled_state enabled, disabled_reason_code null, and projection_integrity valid.",
+          "shared_fixture_scope": "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json proves only the existing generic four-lane projection shape. It cannot and must not be used to prove current P070 commands, results, conformance, generation, or fingerprint. Current P070 acceptance must come from active run evidence and governed fingerprints, never from the shared fixture alone."
+        },
+        "diagnostics": {
+          "usage_error_contract": "Usage errors (exit 64) use the same backpressure-safe stderr emission contract. The fixed usage line is written with the same 2-second deadline and flag restoration. If the write fails or times out, the process still exits 64 with empty stdout.",
+          "backpressure_contract": "Every diagnostic and usage stderr write uses a monotonic deadline of 2 seconds. Before writing, save stderr's exact file-status flags with F_GETFL. Set O_NONBLOCK and use poll with partial-write accounting. On EAGAIN, continue polling until deadline or completion. On EPIPE, stop writing and treat as terminal. On timeout, stop writing. In one finally path, restore the exact saved flags with F_SETFL on success, EPIPE, EAGAIN, timeout, partial-write, and other write failures before unblocking signals or returning. A restoration failure is internal_failure; any prefix is nonauthoritative and no second object is written. Diagnostic failure must not delay worker settlement or terminal exit beyond the 2-second deadline.",
+          "format": "Each checker failure writes at least one bounded line containing code=<stable_code> phase=<fixture|metadata|inventory|result|internal> operation=<token> detail=<redacted_text> remediation=<fixed_text>."
+        }
+      },
+      "ux_ui_notes": {
+        "diagnostics": {
+          "format": "Each checker failure writes at least one bounded line containing code=<stable_code> phase=<fixture|metadata|inventory|result|internal> operation=<token> detail=<redacted_text> remediation=<fixed_text>.",
+          "backpressure_contract": "Every diagnostic and usage stderr write uses a monotonic deadline of 2 seconds. Before writing, save stderr's exact file-status flags with F_GETFL. Set O_NONBLOCK and use poll with partial-write accounting. On EAGAIN, continue polling until deadline or completion. On EPIPE, stop writing and treat as terminal. On timeout, stop writing. In one finally path, restore the exact saved flags with F_SETFL on success, EPIPE, EAGAIN, timeout, partial-write, and other write failures before unblocking signals or returning. A restoration failure is internal_failure; any prefix is nonauthoritative and no second object is written. Diagnostic failure must not delay worker settlement or terminal exit beyond the 2-second deadline."
+        },
+        "usage_failure": "Any extra alias argument exits 64 before the checker starts, with empty stdout and one fixed stderr usage line.",
+        "checker_failure": "Exit 2 with status=error and one of fixture_failure, metadata_failure, inventory_failure, or internal_failure when a complete bounded result can be committed. Output-size, pipe, backpressure, partial-write, or post-write restoration failures exit 2 with bounded stderr; any stdout prefix is nonauthoritative and no replacement is attempted."
+      },
+      "rollout": {
+        "status_vs_decision": "Checker pass/fail/error is not the downstream release decision. Rollout contract status pass enables decision release only when all hold conditions are clear; checker fail or error produces downstream hold."
+      },
+      "metrics_and_acceptance": {
+        "acceptance_criteria": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          "Each checker failure class and usage error emits bounded actionable redacted diagnostics with backpressure-safe emission, and leaks none of the seeded secret/path values. Full-pipe and absent-reader fixtures prove that diagnostic failure does not delay worker settlement or terminal exit beyond the 2-second deadline."
+        ]
+      }
+    },
+    "proposal_revision_summary": {
+      "proposal_revision_id": "acceptance-165ef827500b3cde",
+      "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "changes": [
+        "Added monotonic 2-second diagnostic-write deadline and backpressure-safe nonblocking stderr emission contract for diagnostics and usage errors.",
+        "Corrected rollout_contract_v1 vocabulary: removed unsupported status_vocabulary field and retained decision_vocabulary for release/hold/waive/not_applicable. Clarified that rollout_contract_check owns status readback (pass/fail/waived/not_applicable/timeout) and rollout_contract_v1 owns decision readback (release/hold/waive/not_applicable)."
+      ]
+    },
+    "proposal_feedback_coverage": {
+      "proposal_revision_id": "acceptance-165ef827500b3cde",
+      "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "factual_claims_added_or_corrected": [
+        "Diagnostic and usage stderr writes are bounded by a 2-second monotonic deadline with backpressure-safe nonblocking emission.",
+        "rollout_contract_v1 now uses decision_vocabulary for release/hold/waive/not_applicable and relies on rollout_contract_check for status readback."
+      ]
+    }
+  },
+  "all_fixed": {
+    "proposal_current": {
+      "proposal_revision_id": "acceptance-165ef827500b3cde",
+      "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "test_plan": {
+        "inventory_and_output": [
+          null,
+          null,
+          null,
+          "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran. Plan full-pipe and no-reader fixtures for ordinary failure, cancellation and usage; retain selected 64/130/143 exits and empty stdout when required.",
+          "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran."
+        ]
+      },
+      "rollout_contract_v1": {
+        "schema_version": "rollout_contract_v1",
+        "applicability": "required",
+        "gate_aliases": [
+          "proposal-070",
+          "p070"
+        ],
+        "commands": {
+          "allowlist": [
+            "./scripts/test-gate.sh proposal-070",
+            "./scripts/test-gate.sh p070"
+          ],
+          "commentary": "Both commands are declarative expectations for the same strict manual gate; the rollout linter does not execute them. The shared P084 fixture proves only generic projection shape and cannot replace current P070 alias results, active generations, conformance, or governed fingerprints."
+        },
+        "migrations": {
+          "not_applicable": true,
+          "justification": "Phase 0 changes repository scripts, focused fixtures/tests, and two reference subsections only; it has no schema or data migration."
+        },
+        "metrics": {
+          "adoption_metric": "p070_current_candidate_gate_conformance_ratio"
+        },
+        "readback_lanes": [
+          "run_report",
+          "mcp",
+          "release_receipt",
+          "graphql"
+        ],
+        "readback_fields": [
+          "rollout_contract_status",
+          "rollout_contract_decision",
+          "rollout_contract_failure_reasons",
+          "rollout_contract_waiver_state",
+          "rollout_contract_waiver_expires_at",
+          "rollout_contract_enforcement_mode",
+          "rollout_contract_enforcement_mode_reason",
+          "rollout_contract_hold_conditions",
+          "rollout_contract_rollback_disposition",
+          "rollout_contract_source_lane",
+          "rollout_contract_enabled_state",
+          "rollout_contract_disabled_reason_code",
+          "rollout_contract_action_id",
+          "rollout_contract_operator_message",
+          "rollout_contract_projection_integrity",
+          "rollout_contract_cutover_policy_revision",
+          "rollout_contract_diagnostic_redaction",
+          "rollout_contract_next_steps"
+        ],
+        "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json",
+        "operator_report_fields": [
+          "rollout_contract_status",
+          "rollout_contract_decision",
+          "rollout_contract_failure_reasons",
+          "rollout_contract_waiver_state",
+          "rollout_contract_waiver_expires_at",
+          "rollout_contract_enforcement_mode",
+          "rollout_contract_enforcement_mode_reason",
+          "rollout_contract_hold_conditions",
+          "rollout_contract_rollback_disposition",
+          "rollout_contract_source_lane",
+          "rollout_contract_enabled_state",
+          "rollout_contract_disabled_reason_code",
+          "rollout_contract_action_id",
+          "rollout_contract_operator_message",
+          "rollout_contract_projection_integrity",
+          "rollout_contract_cutover_policy_revision",
+          "rollout_contract_diagnostic_redaction",
+          "rollout_contract_next_steps"
+        ],
+        "hold_conditions": [
+          "The current repository still contains mcp-server -> graphql-server or another forbidden layer edge.",
+          "Fresh nonblocking review of p070-phase0-r14-global-lifecycle-held is missing.",
+          "Either alias is missing, differs semantically, accepts extra arguments, reports zero required execution, or disagrees on effective inputs.",
+          "A dependency-policy, fixture-watchdog, lifecycle, cancellation, cleanup, output-restoration, inventory, diagnostics, Python-host, routing, or containment check fails.",
+          "Governed pre-execution, post-execution, and closeout fingerprints are not identical.",
+          "The actual tests_result validator/materializer does not preserve metrics.p070_current_candidate_gate_conformance_ratio, or its current value is not 1.",
+          "Current active evidence is failed, cancelled, timed out, unavailable, stale, superseded, tamper-suspect, or fingerprint-mismatched.",
+          "Current readback is waived, permissive, disabled, stale, tamper-detected, or differs from contract pass, backend release, no waiver, enforce, enabled, and valid projection.",
+          "Required normal proposal, review, implementation, audit, security, prepush, documentation, test, rollout-contract, or sandbox-release evidence is missing."
+        ],
+        "rollback_disposition": {
+          "mode": "reviewed_code_revert",
+          "data_loss_risk": "none",
+          "steps": [
+            "Hold implementation or release and preserve normal run evidence.",
+            "For a checker defect or unrelated regression, revert only the P070 aliases, checker, fixtures/tests, and two directly owned reference subsections through review.",
+            "For a genuine dependency violation, hold for separately authorized graph correction and do not remove, waive, or disable a correct gate.",
+            "Invalidate the current closeout decision and regenerate both alias results, containment proof, and sandbox-release evidence for the resulting fingerprint."
+          ]
+        },
+        "decision_vocabulary": [
+          "release",
+          "hold",
+          "waive",
+          "not_applicable"
+        ],
+        "negative_fixtures": {
+          "invalid_contract": "docs/evidence/rollout-contract/negative/missing-hold-and-rollback.json",
+          "incomplete_readback": "docs/evidence/rollout-contract/negative/missing-operator-decision-fields.json"
+        }
+      },
+      "proposal_feedback_resolution": {
+        "items": [
+          {
+            "resolution": "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran.",
+            "id": "P070-REL-R14-001"
+          },
+          {
+            "resolution": "Corrected the rollout_contract_v1 vocabulary: removed the unsupported status_vocabulary field and retained decision_vocabulary with release/hold/waive/not_applicable. Aligned waived versus waive spelling with the canonical contract and reran contract validation. Confirmed that rollout_contract_check owns the status domain (pass/fail/waived/not_applicable/timeout) and rollout_contract_v1 owns the decision domain (release/hold/waive/not_applicable).",
+            "id": "P070-OBS-R14-001"
+          }
+        ]
+      },
+      "architecture": {
+        "result_commit": {
+          "authority": "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran."
+        },
+        "existing_evidence_binding": {
+          "no_new_subsystem": "P070 defines no custom attempt, candidate, prerequisite, host, diagnostics, selection, recovery, retention, API, or telemetry artifact.",
+          "changed_files": "Use the engine-owned changed_files_manifest_v1 for the current implementation worktree. Its union of changed path arrays must be available and contained in the owned boundary; docs review also checks that shared reference changes remain inside P070 subsections.",
+          "candidate_identity": "Use the existing implementation_closeout_readiness_v1 fingerprint and active artifact generations. Older or superseded passes are audit history only and cannot replace a current failed, cancelled, timed-out, stale, unavailable, tamper-suspect, HEAD-mismatched, or dirty-digest-mismatched execution.",
+          "pre_post_fingerprint": "Managed execution records one governed worktree fingerprint immediately before the first alias and another immediately after the second alias and negative fixture. They must be byte-identical to each other and to the current closeout fingerprint's HEAD plus dirty/changed-file digest. Any difference is a hold and requires a fresh governed sequence.",
+          "tests_result_contract": "Current tests_result_v1 validation normalizes the required status and does not declare a closed payload that rejects an additional metrics object. Therefore metrics.p070_current_candidate_gate_conformance_ratio can be recorded without schema work. Implementation review must still pass a representative artifact containing this key through the actual materializer/validator and read it back unchanged; failure is a hold because schema expansion is outside this slice.",
+          "conformance_ratio": "In the active tests_result artifact, metrics.p070_current_candidate_gate_conformance_ratio is 0, 0.5, or 1. The numerator is distinct exact allowlisted aliases with exit 0, a complete passing result, and matching pre/post/closeout identity; denominator is 2. Release requires 1 plus the expected exit-1 negative fixture and containment proof. This is a conformance or readiness metric, not an adoption metric. Phase 0 intentionally adds no usage or adoption telemetry because the gate is manual and introduces no runtime subsystem.",
+          "readback_semantics": "Gate-result status pass/fail/error is checker output. rollout_contract_check status uses pass/fail/waived/not_applicable/timeout, while downstream decision is separately release/hold/waive/not_applicable. A dependency failure yields gate fail and a downstream hold; it never means a release decision named fail.",
+          "strict_readback": "At acceptance, current rollout_contract_check_v1 and operator_readback_v1 projections on every lane report contract status pass, backend decision release, waiver_state none, waiver_expires_at null, enforcement_mode enforce, enforcement_mode_reason null, enabled_state enabled, disabled_reason_code null, and projection_integrity valid.",
+          "shared_fixture_scope": "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json proves only the existing generic four-lane projection shape. It cannot and must not be used to prove current P070 commands, results, conformance, generation, or fingerprint. Current P070 acceptance must come from active run evidence and governed fingerprints, never from the shared fixture alone."
+        },
+        "diagnostics": {
+          "usage_error_contract": "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran.",
+          "backpressure_contract": "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran.",
+          "format": "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran."
+        }
+      },
+      "ux_ui_notes": {
+        "diagnostics": {
+          "format": "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran.",
+          "backpressure_contract": "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran."
+        },
+        "usage_failure": "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran.",
+        "checker_failure": "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran."
+      },
+      "rollout": {
+        "status_vs_decision": "Checker pass/fail/error is not the downstream release decision. Rollout contract status pass enables decision release only when all hold conditions are clear; checker fail or error produces downstream hold."
+      },
+      "metrics_and_acceptance": {
+        "acceptance_criteria": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran."
+        ]
+      }
+    },
+    "proposal_revision_summary": {
+      "proposal_revision_id": "acceptance-165ef827500b3cde",
+      "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "changes": [
+        "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran.",
+        "Corrected rollout_contract_v1 vocabulary: removed unsupported status_vocabulary field and retained decision_vocabulary for release/hold/waive/not_applicable. Clarified that rollout_contract_check owns status readback (pass/fail/waived/not_applicable/timeout) and rollout_contract_v1 owns decision readback (release/hold/waive/not_applicable)."
+      ]
+    },
+    "proposal_feedback_coverage": {
+      "proposal_revision_id": "acceptance-165ef827500b3cde",
+      "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "factual_claims_added_or_corrected": [
+        "Diagnostics use a monotonic 2-second best-effort deadline. Save F_GETFL flags and use F_SETFL O_NONBLOCK only when available; on acquisition failure do not write. Handle partial and zero bytes, EAGAIN/EWOULDBLOCK, EPIPE and timeout without retry beyond the limit. Restore exactly saved flags when changed; restoration failure preserves the original selected exit and cleanup. This is a proposed contract, not a claim that runtime tests ran.",
+        "rollout_contract_v1 now uses decision_vocabulary for release/hold/waive/not_applicable and relies on rollout_contract_check for status readback."
+      ]
+    }
+  }
+}

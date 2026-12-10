@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'orchestrator::tests::persisted_dynamic_health_fallback_payload_uses_frozen_target_profile_authority' (122327947) panicked at crates/engine/src/orchestrator.rs:11480:10:
+attested health fallback must remain compatible with the frozen plan: frozen_snapshot_contract_incompatible: V1 retry payload field 'model' differs from frozen authority
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test orchestrator::tests::persisted_dynamic_health_fallback_payload_uses_frozen_target_profile_authority ... FAILED
+
+failures:
+
+failures:
+    orchestrator::tests::persisted_dynamic_health_fallback_payload_uses_frozen_target_profile_authority
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 646 filtered out; finished in 0.10s
+

@@ -1,0 +1,23 @@
+{
+  "proposal_revision_id": "p106-r6-refined-0e9db57e",
+  "source_review_pass_id": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852",
+  "changes": [
+    "Bound P106 completion to the exact reviewed candidate_commit with regeneration of all candidate-bound evidence on any commit change (OBS-P106-R5-B-001).",
+    "Required one identical pre-enqueue action_id across all four readback lanes, bound to this run, proposal revision, exact base, and post-review execution (OBS-P106-R5-B-002).",
+    "Defined a named versioned top-level command-summary artifact contract p106_command_summary_v1 with complete shape, types, cardinality, ordering, candidate binding, aggregate computation, nullability, bounds, owner, path, validation order, and digest target (P106-API-R5-B-001).",
+    "Aligned review_identity_contract with canonical proposal_review_v1 fields via a field-by-field carrier and validation map across all relevant payloads and engine metadata, including proposal_digest source and aggregation joins (P106-API-R5-B-002).",
+    "Documented a minimal post-merge support checklist using existing signals with named owner and window (OBS-P106-R5-NB-001).",
+    "Made whole-gate rerun generation and supersession explicit with immutable two-record summaries and historical evidence retention (REL-P106-R5-NB-001).",
+    "Added a time-bounded escalation checkpoint for started reverts with nonpassing or unsettled surviving gates (REL-P106-R5-NB-002).",
+    "Distinguished exact comparison for caller-supplied IDs from structural UUID comparison for generated IDs (P106-API-R5-NB-001).",
+    "Kept Apple-client proof conditional on actual client or wire-contract changes (APPLE-P106-R5-ADV-001)."
+  ],
+  "preserved": [
+    "All prior valid decisions, scope constraints, non-goals, architecture, and behavior-preservation requirements.",
+    "The two separately owned entry prerequisites and their freeze entry gate.",
+    "The no-waiver, no-baseline, no-exception hard constraint.",
+    "The four-lane readback and Swift decoder shape.",
+    "The rollback procedure and data-loss risk assessment."
+  ],
+  "notes": "This revision addresses all four blocking issues and five advisory items from the p106-r5 review pass. The proposal remains not implementation-ready until fresh nonblocking proposal review, entry prerequisites, census, exact-candidate binding, and pre-enqueue action readback pass."
+}

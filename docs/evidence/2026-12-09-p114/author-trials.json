@@ -1,0 +1,522 @@
+{
+  "scope": "Completed v5 author trials only; blinded content assessment still running. All actual responses are retained.",
+  "complete_arms": 16,
+  "expected_arms": 16,
+  "real_author_calls": 17,
+  "rows": [
+    {
+      "case": "heldout-lost_grouped_source_links",
+      "mode": "full_regeneration",
+      "group": "heldout",
+      "cohort": "format",
+      "accepted": false,
+      "real_author_calls": 2,
+      "common_prefix_model_calls": 3,
+      "total_charged_model_calls": 5,
+      "seconds": 732.5735447080806,
+      "total_charged_s": 955.6903955831658,
+      "rejections": [
+        "candidate changed material outside the authorized defect",
+        "candidate changed material outside the authorized defect"
+      ],
+      "private_structurally_valid": false,
+      "publishable_known_checks_passed": true,
+      "source_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c"
+      },
+      "final_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c"
+      },
+      "network_accounting": {
+        "request_reservations": 2,
+        "sent_or_unknown_requests": 2,
+        "received_responses": 2,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "heldout-lost_grouped_source_links",
+      "mode": "amendment",
+      "group": "heldout",
+      "cohort": "format",
+      "accepted": false,
+      "real_author_calls": 0,
+      "common_prefix_model_calls": 3,
+      "total_charged_model_calls": 3,
+      "seconds": 0.1652268331963569,
+      "total_charged_s": 223.28207770828158,
+      "rejections": [
+        "No safely addressable format grant; existing recovery/independent review required"
+      ],
+      "private_structurally_valid": false,
+      "publishable_known_checks_passed": true,
+      "source_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c"
+      },
+      "final_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c"
+      },
+      "network_accounting": {
+        "request_reservations": 0,
+        "sent_or_unknown_requests": 0,
+        "received_responses": 0,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "semantic-p106-r4",
+      "mode": "substantive_targeted",
+      "group": "supplement",
+      "cohort": "substantive",
+      "accepted": false,
+      "real_author_calls": 0,
+      "common_prefix_model_calls": 3,
+      "total_charged_model_calls": 3,
+      "seconds": 0.23173191701062024,
+      "total_charged_s": 223.34858279209584,
+      "rejections": [],
+      "independent_review_required": true,
+      "source_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+      },
+      "final_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+      },
+      "network_accounting": {
+        "request_reservations": 0,
+        "sent_or_unknown_requests": 0,
+        "received_responses": 0,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "p070-r4",
+      "mode": "full_regeneration",
+      "group": "primary",
+      "cohort": "format",
+      "accepted": false,
+      "real_author_calls": 2,
+      "common_prefix_model_calls": 4,
+      "total_charged_model_calls": 6,
+      "seconds": 613.9972073750105,
+      "total_charged_s": 840.9767605420202,
+      "rejections": [
+        "Rust output/coverage/revision validation rejected the candidate",
+        "Rust output/coverage/revision validation rejected the candidate"
+      ],
+      "private_structurally_valid": false,
+      "publishable_known_checks_passed": true,
+      "source_output_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage": "7986f221868e8db943f0cbe695f15d8508c58fd5e3ccd987d2a2c868fc51aed4"
+      },
+      "final_output_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage": "7986f221868e8db943f0cbe695f15d8508c58fd5e3ccd987d2a2c868fc51aed4"
+      },
+      "network_accounting": {
+        "request_reservations": 2,
+        "sent_or_unknown_requests": 2,
+        "received_responses": 2,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "p070-r4",
+      "mode": "amendment",
+      "group": "primary",
+      "cohort": "format",
+      "accepted": true,
+      "real_author_calls": 1,
+      "common_prefix_model_calls": 4,
+      "total_charged_model_calls": 5,
+      "seconds": 90.17678454099223,
+      "total_charged_s": 317.15633770800196,
+      "rejections": [],
+      "private_structurally_valid": true,
+      "publishable_known_checks_passed": true,
+      "source_output_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage": "7986f221868e8db943f0cbe695f15d8508c58fd5e3ccd987d2a2c868fc51aed4"
+      },
+      "final_output_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_feedback_coverage": "a2db0082a5b134fde922cf7687b6e090f9b5d8fe9cd8874b5f158b927ab66f14",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+      },
+      "network_accounting": {
+        "request_reservations": 1,
+        "sent_or_unknown_requests": 1,
+        "received_responses": 1,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "semantic-p106-r5",
+      "mode": "substantive_targeted",
+      "group": "primary",
+      "cohort": "substantive",
+      "accepted": false,
+      "real_author_calls": 0,
+      "common_prefix_model_calls": 3,
+      "total_charged_model_calls": 3,
+      "seconds": 0.2618222499731928,
+      "total_charged_s": 206.66290620784275,
+      "rejections": [],
+      "independent_review_required": true,
+      "source_output_hashes": {
+        "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+        "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d",
+        "proposal_feedback_coverage": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c"
+      },
+      "final_output_hashes": {
+        "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+        "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d",
+        "proposal_feedback_coverage": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c"
+      },
+      "network_accounting": {
+        "request_reservations": 0,
+        "sent_or_unknown_requests": 0,
+        "received_responses": 0,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "p106-r5",
+      "mode": "full_regeneration",
+      "group": "primary",
+      "cohort": "format",
+      "accepted": false,
+      "real_author_calls": 2,
+      "common_prefix_model_calls": 3,
+      "total_charged_model_calls": 5,
+      "seconds": 591.9713810419198,
+      "total_charged_s": 798.3724649997894,
+      "rejections": [
+        "candidate changed material outside the authorized defect",
+        "candidate changed material outside the authorized defect"
+      ],
+      "private_structurally_valid": false,
+      "publishable_known_checks_passed": true,
+      "source_output_hashes": {
+        "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+        "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d",
+        "proposal_feedback_coverage": "087b1ee660ddeee5fcfbd54bdf57aae69c02dcfa8ba7a0461abaec04c9f44767"
+      },
+      "final_output_hashes": {
+        "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+        "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d",
+        "proposal_feedback_coverage": "087b1ee660ddeee5fcfbd54bdf57aae69c02dcfa8ba7a0461abaec04c9f44767"
+      },
+      "network_accounting": {
+        "request_reservations": 2,
+        "sent_or_unknown_requests": 2,
+        "received_responses": 2,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "p106-r5",
+      "mode": "amendment",
+      "group": "primary",
+      "cohort": "format",
+      "accepted": true,
+      "real_author_calls": 1,
+      "common_prefix_model_calls": 3,
+      "total_charged_model_calls": 4,
+      "seconds": 106.39467120915651,
+      "total_charged_s": 312.7957551670261,
+      "rejections": [],
+      "private_structurally_valid": true,
+      "publishable_known_checks_passed": true,
+      "source_output_hashes": {
+        "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+        "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d",
+        "proposal_feedback_coverage": "087b1ee660ddeee5fcfbd54bdf57aae69c02dcfa8ba7a0461abaec04c9f44767"
+      },
+      "final_output_hashes": {
+        "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+        "proposal_feedback_coverage": "2e79b2a083b79f8fa9effa4b39aa7abdaca4aee4b1ef9bfe6386769060468ad3",
+        "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d"
+      },
+      "network_accounting": {
+        "request_reservations": 1,
+        "sent_or_unknown_requests": 1,
+        "received_responses": 1,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "semantic-p070-r14",
+      "mode": "substantive_targeted",
+      "group": "primary",
+      "cohort": "substantive",
+      "accepted": false,
+      "real_author_calls": 2,
+      "common_prefix_model_calls": 3,
+      "total_charged_model_calls": 5,
+      "seconds": 173.61767137493007,
+      "total_charged_s": 502.7310151248239,
+      "rejections": [
+        "UUID parsing failed: invalid group length in group 4: expected 12, found 11",
+        "UUID parsing failed: invalid group length in group 4: expected 12, found 11"
+      ],
+      "independent_review_required": false,
+      "source_output_hashes": {
+        "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+        "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+        "proposal_feedback_coverage": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b"
+      },
+      "final_output_hashes": {
+        "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+        "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+        "proposal_feedback_coverage": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b"
+      },
+      "network_accounting": {
+        "request_reservations": 2,
+        "sent_or_unknown_requests": 2,
+        "received_responses": 2,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "semantic-p070-r4",
+      "mode": "substantive_targeted",
+      "group": "primary",
+      "cohort": "substantive",
+      "accepted": false,
+      "real_author_calls": 0,
+      "common_prefix_model_calls": 4,
+      "total_charged_model_calls": 4,
+      "seconds": 0.28445150004699826,
+      "total_charged_s": 227.26400466705672,
+      "rejections": [],
+      "independent_review_required": true,
+      "source_output_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872"
+      },
+      "final_output_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872"
+      },
+      "network_accounting": {
+        "request_reservations": 0,
+        "sent_or_unknown_requests": 0,
+        "received_responses": 0,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "p106-r4",
+      "mode": "full_regeneration",
+      "group": "supplement",
+      "cohort": "format",
+      "accepted": false,
+      "real_author_calls": 2,
+      "common_prefix_model_calls": 3,
+      "total_charged_model_calls": 5,
+      "seconds": 686.1110714590177,
+      "total_charged_s": 909.2279223341029,
+      "rejections": [
+        "Rust output/coverage/revision validation rejected the candidate",
+        "Rust output/coverage/revision validation rejected the candidate"
+      ],
+      "private_structurally_valid": false,
+      "publishable_known_checks_passed": true,
+      "source_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "90c237402d802c31a16280172a61cf61d3de12661806ea56c5bdfd05d23a247c"
+      },
+      "final_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "90c237402d802c31a16280172a61cf61d3de12661806ea56c5bdfd05d23a247c"
+      },
+      "network_accounting": {
+        "request_reservations": 2,
+        "sent_or_unknown_requests": 2,
+        "received_responses": 2,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "p106-r4",
+      "mode": "amendment",
+      "group": "supplement",
+      "cohort": "format",
+      "accepted": true,
+      "real_author_calls": 1,
+      "common_prefix_model_calls": 3,
+      "total_charged_model_calls": 4,
+      "seconds": 104.82645745901391,
+      "total_charged_s": 327.94330833409913,
+      "rejections": [],
+      "private_structurally_valid": true,
+      "publishable_known_checks_passed": true,
+      "source_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "90c237402d802c31a16280172a61cf61d3de12661806ea56c5bdfd05d23a247c"
+      },
+      "final_output_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_feedback_coverage": "8de10149013aade2edc98aeb9f7607960e2c9803e742e465bd302ab8305c778c",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221"
+      },
+      "network_accounting": {
+        "request_reservations": 1,
+        "sent_or_unknown_requests": 1,
+        "received_responses": 1,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "heldout-lost_external_wait_owner",
+      "mode": "full_regeneration",
+      "group": "heldout",
+      "cohort": "format",
+      "accepted": true,
+      "real_author_calls": 1,
+      "common_prefix_model_calls": 4,
+      "total_charged_model_calls": 5,
+      "seconds": 798.208837750135,
+      "total_charged_s": 1025.1883909171447,
+      "rejections": [],
+      "private_structurally_valid": true,
+      "publishable_known_checks_passed": true,
+      "source_output_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e"
+      },
+      "final_output_hashes": {
+        "proposal_current": "cf2c0ececa463b0d8d5cacfbe1449e21cd2de9769e3c0d4903c65531f5168405",
+        "proposal_revision_summary": "d1452d4a937c7592d1c43ef7b8655049329a7aa3f918a1f178fef71f00720e6c",
+        "proposal_feedback_coverage": "e15da6cd92ed29a21818e41c56cd90d48f33ea7194b8b09dad7c4e94efdba271"
+      },
+      "network_accounting": {
+        "request_reservations": 1,
+        "sent_or_unknown_requests": 1,
+        "received_responses": 1,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "heldout-lost_external_wait_owner",
+      "mode": "amendment",
+      "group": "heldout",
+      "cohort": "format",
+      "accepted": false,
+      "real_author_calls": 0,
+      "common_prefix_model_calls": 4,
+      "total_charged_model_calls": 4,
+      "seconds": 0.17906720913015306,
+      "total_charged_s": 227.15862037613988,
+      "rejections": [
+        "No safely addressable format grant; existing recovery/independent review required"
+      ],
+      "private_structurally_valid": false,
+      "publishable_known_checks_passed": true,
+      "source_output_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e"
+      },
+      "final_output_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e"
+      },
+      "network_accounting": {
+        "request_reservations": 0,
+        "sent_or_unknown_requests": 0,
+        "received_responses": 0,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "p070-r14",
+      "mode": "full_regeneration",
+      "group": "primary",
+      "cohort": "format",
+      "accepted": false,
+      "real_author_calls": 2,
+      "common_prefix_model_calls": 3,
+      "total_charged_model_calls": 5,
+      "seconds": 610.5320487089921,
+      "total_charged_s": 939.6453924588859,
+      "rejections": [
+        "candidate changed material outside the authorized defect",
+        "candidate changed material outside the authorized defect"
+      ],
+      "private_structurally_valid": false,
+      "publishable_known_checks_passed": false,
+      "source_output_hashes": {
+        "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+        "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+        "proposal_feedback_coverage": "ddc5e1943245a7e8d5cdf6d43455c289321cda1be5f7f377e12ed124742d6c83"
+      },
+      "final_output_hashes": {
+        "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+        "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+        "proposal_feedback_coverage": "ddc5e1943245a7e8d5cdf6d43455c289321cda1be5f7f377e12ed124742d6c83"
+      },
+      "network_accounting": {
+        "request_reservations": 2,
+        "sent_or_unknown_requests": 2,
+        "received_responses": 2,
+        "unknown_outcomes": 0
+      }
+    },
+    {
+      "case": "p070-r14",
+      "mode": "amendment",
+      "group": "primary",
+      "cohort": "format",
+      "accepted": true,
+      "real_author_calls": 1,
+      "common_prefix_model_calls": 3,
+      "total_charged_model_calls": 4,
+      "seconds": 19.983370624948293,
+      "total_charged_s": 349.0967143748421,
+      "rejections": [],
+      "private_structurally_valid": true,
+      "publishable_known_checks_passed": false,
+      "source_output_hashes": {
+        "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+        "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+        "proposal_feedback_coverage": "ddc5e1943245a7e8d5cdf6d43455c289321cda1be5f7f377e12ed124742d6c83"
+      },
+      "final_output_hashes": {
+        "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+        "proposal_feedback_coverage": "648aeaf232ecf7325411c94d82428be51af5b1a57949b95cd17c92598e42bb08",
+        "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720"
+      },
+      "network_accounting": {
+        "request_reservations": 1,
+        "sent_or_unknown_requests": 1,
+        "received_responses": 1,
+        "unknown_outcomes": 0
+      }
+    }
+  ]
+}

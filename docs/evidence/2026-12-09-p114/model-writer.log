@@ -1,0 +1,16 @@
+Finished p070-r14 full_regeneration accepted False calls 2 seconds 610.53
+Finished p070-r14 amendment accepted True calls 1 seconds 19.98
+Finished p070-r4 amendment accepted True calls 1 seconds 90.18
+Finished p070-r4 full_regeneration accepted False calls 2 seconds 614.0
+Finished p106-r5 full_regeneration accepted False calls 2 seconds 591.97
+Finished p106-r5 amendment accepted True calls 1 seconds 106.39
+Finished p106-r4 amendment accepted True calls 1 seconds 104.83
+Finished p106-r4 full_regeneration accepted False calls 2 seconds 686.11
+Finished semantic-p070-r14 substantive_targeted accepted False calls 2
+Finished semantic-p070-r4 substantive_targeted accepted False calls 0
+Finished semantic-p106-r5 substantive_targeted accepted False calls 0
+Finished semantic-p106-r4 substantive_targeted accepted False calls 0
+Finished heldout-lost_external_wait_owner full_regeneration accepted True calls 1 seconds 798.21
+Finished heldout-lost_external_wait_owner amendment accepted False calls 0 seconds 0.18
+Finished heldout-lost_grouped_source_links amendment accepted False calls 0 seconds 0.17
+Finished heldout-lost_grouped_source_links full_regeneration accepted False calls 2 seconds 732.57

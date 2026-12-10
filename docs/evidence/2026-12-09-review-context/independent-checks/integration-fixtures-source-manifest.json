@@ -1,0 +1,11 @@
+{
+  "scope": "Selected source seam manifest captured during final integration run; not a whole-workspace dependency manifest.",
+  "captured_at": "2026-12-10T07:32:34.052831+00:00",
+  "git_head": "3993a954a89efd725868b79cc08999b01711721b",
+  "files": {
+    "control-plane/crates/engine/tests/integration.rs": "e8bd082a9e2ba0d234ad45a9631b393dce9271c1ef586b5ad8f331eca7f58242",
+    "control-plane/crates/db/src/repos/work_items.rs": "4a4fbd730cb0a05268457a16ae8b93e2a6d5253b2b66888246d90f24e4c11785",
+    "control-plane/crates/engine/src/executor.rs": "b6dc5e87be56b331658c5bc74452fc5de4fc6182bfcfdca9efaf0741ac6ee2d0",
+    "examples/workflows/full-mvp-live.yaml": "81744053287900270c01d163ae169505468a74df9d9594aa82ec76dcac49a4fa"
+  }
+}

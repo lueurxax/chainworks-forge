@@ -1,0 +1,9 @@
+{
+  "utc": "2026-12-08T14:44:07.315227+00:00",
+  "parent_registration_sha256": "b6eb675c5b8e4d3ecfbe8053293bf8d9e60450893d082f8509f1f37fd7dae16e",
+  "archive_runner_sha256": "d2f457f6bac121c0a552afc33705824f049e3d81bc5d9ba986638de7a8c45027",
+  "supplements": [
+    "Separate P070-R4 pair consumes unchanged archive trials/p070-r4/fast. Original repair 8 of 9 structured. Fast covers all 9 by deferring P070-OBSROLL-R4-003.",
+    "Separate P106 original stock replay. Missing authentic workspace fixtures at state 5 are populated by their prior registered hashes and the exact same historical response is redelivered on stages.retry."
+  ]
+}

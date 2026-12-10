@@ -1,0 +1,3 @@
+    Blocking waiting for file lock on artifact directory
+
+SUPERSEDED: queued focused command cancelled before tests; final engine --lib run (parent session9435) owns verification. No pass claimed here.

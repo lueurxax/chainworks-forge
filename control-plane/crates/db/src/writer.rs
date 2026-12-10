@@ -189,6 +189,16 @@ where
     Box::new(|pool, cancel| Box::pin(f(pool, cancel)))
 }
 
+/// A transaction that expired before the caller obtained a writer lease.
+/// The typed cause distinguishes local retryability from provider error text.
+#[derive(Debug, thiserror::Error)]
+pub enum QueuedTransactionDeadline {
+    #[error("DbWriter queued transaction {context} timed out during admission")]
+    Admission { context: &'static str },
+    #[error("DbWriter queued transaction {context} timed out before begin")]
+    BeforeBegin { context: &'static str },
+}
+
 pub fn class_a_operation(
     operation_name: &'static str,
     lane: WriteLane,
@@ -1270,7 +1280,7 @@ impl DbWriter {
         let lane_tx = self.lane_sender(op.lane);
         match tokio::time::timeout(deadline, lane_tx.send(msg)).await {
             Err(_elapsed) => {
-                anyhow::bail!("DbWriter queued transaction {context} timed out during admission")
+                return Err(QueuedTransactionDeadline::Admission { context }.into());
             }
             Ok(Err(_channel_closed)) => {
                 anyhow::bail!("DbWriter queued transaction {context} lane closed")
@@ -1289,12 +1299,12 @@ impl DbWriter {
             .checked_sub(submit_start.elapsed())
             .unwrap_or(Duration::ZERO);
         if remaining == Duration::ZERO {
-            anyhow::bail!("DbWriter queued transaction {context} timed out before begin");
+            return Err(QueuedTransactionDeadline::BeforeBegin { context }.into());
         }
         let tx = tokio::time::timeout(remaining, tx_ready_rx)
             .await
             .map_err(|_| {
-                anyhow::anyhow!("DbWriter queued transaction {context} timed out before begin")
+                QueuedTransactionDeadline::BeforeBegin { context }
             })?
             .map_err(|_| {
                 anyhow::anyhow!("DbWriter queued transaction {context} worker dropped before begin")

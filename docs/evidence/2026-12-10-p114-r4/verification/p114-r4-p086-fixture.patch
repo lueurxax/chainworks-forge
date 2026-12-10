@@ -1,0 +1,63 @@
+--- a/control-plane/crates/daemon/tests/proposal_086_mcp_continuation_live_reuse.rs
++++ b/control-plane/crates/daemon/tests/proposal_086_mcp_continuation_live_reuse.rs
+@@ -391,6 +391,17 @@
+     let run_id = RunId::new();
+     let stage_execution_id = StageExecutionId::new();
+     let agent_execution_id = AgentExecutionId::new();
++    // Provider admission verifies the complete frozen snapshot pair, including
++    // the original stage owner used by these legacy continuation fixtures.
++    let workflow_snapshot_json = serde_json::json!({
++        "id": "wf-p086",
++        "initial_state": "state_10_implementation_refined",
++        "states": {
++            "state_10_implementation_refined": { "owner": "code_writer" }
++        }
++    })
++    .to_string();
++    let catalog_snapshot_json = continuation_catalog_snapshot_json();
+ 
+     ideas::insert(
+         pool,
+@@ -436,10 +447,14 @@
+             project_key: None,
+             risk_class: None,
+             stack: None,
+-            workflow_snapshot_hash: None,
+-            catalog_snapshot_hash: Some("b".repeat(64)),
+-            workflow_snapshot_json: None,
+-            catalog_snapshot_json: Some(continuation_catalog_snapshot_json()),
++            workflow_snapshot_hash: Some(db::evidence_spool::sha256_hex(
++                workflow_snapshot_json.as_bytes(),
++            )),
++            catalog_snapshot_hash: Some(db::evidence_spool::sha256_hex(
++                catalog_snapshot_json.as_bytes(),
++            )),
++            workflow_snapshot_json: Some(workflow_snapshot_json),
++            catalog_snapshot_json: Some(catalog_snapshot_json),
+             drift_detected_at: None,
+             drift_details_json: None,
+             chainworks_meta_root: Some(format!("{workspace_root}/.chainworks/runs/{run_id}")),
+@@ -610,8 +625,21 @@
+     prior_ledger: bool,
+ ) {
+     use db::repos::review_source_access::{admit_provider_release, Recipient};
+-    sqlx::query("UPDATE runs SET workflow_snapshot_json=json_object('workflow',json_object('review_context_contract_version','v1')) WHERE id=?")
+-        .bind(run.to_string()).execute(pool).await.unwrap();
++    let frozen: String = sqlx::query_scalar("SELECT workflow_snapshot_json FROM runs WHERE id=?")
++        .bind(run.to_string())
++        .fetch_one(pool)
++        .await
++        .unwrap();
++    let mut snapshot: serde_json::Value = serde_json::from_str(&frozen).unwrap();
++    snapshot["workflow"]["review_context_contract_version"] = serde_json::json!("v1");
++    let frozen = snapshot.to_string();
++    sqlx::query("UPDATE runs SET workflow_snapshot_json=?,workflow_snapshot_hash=? WHERE id=?")
++        .bind(&frozen)
++        .bind(db::evidence_spool::sha256_hex(frozen.as_bytes()))
++        .bind(run.to_string())
++        .execute(pool)
++        .await
++        .unwrap();
+     admit_provider_release(
+         pool,
+         &Recipient::Agent {

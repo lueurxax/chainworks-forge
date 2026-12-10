@@ -1,0 +1,1698 @@
+[
+  {
+    "name": "p106-r4",
+    "run": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+    "stage": "86d94251-74f2-4592-b1a2-c4a9519faa79",
+    "work": "p058-invoke:86d94251-74f2-4592-b1a2-c4a9519faa79:0",
+    "pass_id": "p106-r4-aggregate-0e9db57e-18d98fc0",
+    "original_role": "Draft and refine the proposal from the current idea and all reviewer feedback.\nProduce one clear proposal document that is easy to review and easy to implement.\nCover problem, goals, non-goals, UX/UI notes, architecture, rollout, metrics, risks, and open questions.\nFor every proposal where the rollout gate is applicable, include a strict top-level rollout_contract_v1 object that conforms to docs/reference/executable-rollout-gate-template.md before the proposal can be frozen for implementation; do not nest the canonical rollout_contract_v1 only under rollout.\nTreat score_lift_backlog.review_pass_id and score_lift_backlog.items as the authoritative blocker list for this refine pass.\nIf proposal_current contains older reviewer_feedback_resolution text, blocker mappings, or self-summaries that disagree with the current score_lift_backlog, rewrite or remove the stale material instead of carrying it forward.\nproposal_feedback_coverage.source_review_pass_id must match the current score_lift_backlog.review_pass_id, and every backlog item listed as addressed, unresolved, deferred, or disputed must come from that current score_lift_backlog.\nproposal_revision_summary and proposal_current must not claim blocker IDs that are absent from the current score_lift_backlog.\nResolve reviewer feedback explicitly; do not silently ignore disagreements.\nOptimize for a proposal that can reach an aggregate score above 9 without hiding trade-offs.\n\nFrozen mission context:\n{\"schema_version\": \"agent_mission_context_v1\", \"run_id\": \"3ebb7bfd-200f-4b5a-bb09-bda6bf96c770\", \"idea_id\": \"a7932c0c-8a42-4c3e-b923-1a8ea0c1f82d\", \"mission\": {\"operator_request_title\": \"P070 prerequisite: separate MCP and GraphQL server surfaces\", \"operator_request_body\": \"Implement the smallest separately owned architectural prerequisite that removes the direct workspace dependency mcp-server -> graphql-server. Preserve existing MCP and GraphQL behavior by relocating only genuinely shared HTTP request-correlation support to an appropriate neutral boundary. Do not add a waiver, baseline allowlist, or exception. This work is outside frozen P070 Phase 0 and must produce fresh review evidence before P070 can be reassessed.\", \"workflow_family\": \"full_mvp_live\"}, \"stage\": {\"state_id\": \"state_5_proposal_refined\", \"label\": \"Proposal refined\"}, \"assignment\": {\"kind\": \"task\", \"origin\": \"static\", \"task\": \"refine_proposal\", \"agent_id\": \"proposal_writer\", \"phase\": 0, \"parallel\": false, \"declared_outputs\": [\"proposal_current\", \"proposal_revision_summary\", \"proposal_feedback_coverage\"], \"provider_outputs\": [\"proposal_current\", \"proposal_revision_summary\", \"proposal_feedback_coverage\"], \"engine_owned_outputs\": [], \"consumers\": [{\"kind\": \"transition\", \"target_state_id\": \"state_4_proposal_reviewed\", \"owner_id\": \"lead_orchestrator\", \"when\": \"true\"}], \"completion\": {\"kind\": \"declared_output_contracts\"}}, \"runtime\": {\"permission_profile\": \"PROPOSAL_WRITE\", \"worktree_write_enabled\": true, \"procedure\": {\"kind\": \"resolved\", \"id\": \"proposal_writer_core\", \"source_kind\": \"inline\", \"skill_snapshot_hash\": \"9ebf8141eceb2927df40f29f2d418d0b1ebeb2a09433a508a9023a2279d4f7e7\"}}}\n\nFrozen skill:\nType: inline\n\nDraft and refine product/technical proposals from idea + review feedback.",
+    "files": [
+      {
+        "name": "idea_brief",
+        "path": "corpus/p106-r4/idea_brief",
+        "sha256": "70e719ae146bf886c6488485ae54f2f1a5b75295c88c666c45e9fe402fd3d1a2",
+        "size": 848
+      },
+      {
+        "name": "proposal_current",
+        "path": "corpus/p106-r4/proposal_current",
+        "sha256": "e53073a2dee9a83e5a14564feaa52cd85ac1b5ec66f177c9489f632f098e25ac",
+        "size": 36619
+      },
+      {
+        "name": "proposal_review_summary",
+        "path": "corpus/p106-r4/proposal_review_summary",
+        "sha256": "f624ee6c7b954c609bd83285a41a58e0c54e16b8d44feeaa4d076dacd0c75d1f",
+        "size": 5663
+      },
+      {
+        "name": "review_corpus_bundle_v2",
+        "path": "corpus/p106-r4/review_corpus_bundle_v2",
+        "sha256": "cfa7ed0a622d3accc13dca00de076eb601b4ce6cac9494c0f86b3e58fb685bc7",
+        "size": 2769
+      },
+      {
+        "name": "score_lift_backlog",
+        "path": "corpus/p106-r4/score_lift_backlog",
+        "sha256": "7c39641cf0c02ed28b6fcad149928068ec590b564f0cc278c43c8a47c79985a0",
+        "size": 4137
+      },
+      {
+        "name": "proposal_fact_digest",
+        "path": "corpus/p106-r4/proposal_fact_digest",
+        "sha256": "8ad0d7afc03b3ce80b74fba301e00c1acb10936c7f47ccbee89d72917ff6ca36",
+        "size": 2895
+      },
+      {
+        "name": "run_state",
+        "path": "corpus/p106-r4/run_state",
+        "sha256": "52a8089e342eac047d79c76c18b8a3c696cd8afa4b4e2562a20ef59c03e83a4a",
+        "size": 2002
+      },
+      {
+        "name": "selected/apple-architect.json",
+        "path": "corpus/p106-r4/selected/apple-architect.json",
+        "sha256": "a6f76d2b5a605207560058d24db1bd4febbb24f39cf7d9b16c6fee360b17bcc5",
+        "size": 4683
+      },
+      {
+        "name": "selected/observability-rollout.json",
+        "path": "corpus/p106-r4/selected/observability-rollout.json",
+        "sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "size": 7735
+      },
+      {
+        "name": "selected/macos.json",
+        "path": "corpus/p106-r4/selected/macos.json",
+        "sha256": "32fec2efa07555e8317daabc1f7bb5a2645c6372a47d19e9c0498df8b20b3d80",
+        "size": 1135
+      },
+      {
+        "name": "selected/reliability.json",
+        "path": "corpus/p106-r4/selected/reliability.json",
+        "sha256": "654a9a70388d1f29ec8204ff77801496a613b4561d7117b3c92df8b4cd50c1ad",
+        "size": 3714
+      },
+      {
+        "name": "selected/api-contract.json",
+        "path": "corpus/p106-r4/selected/api-contract.json",
+        "sha256": "e24f0673ab4cc28e47f0f1c246c87a8b1e6e9ac16b363167d58ffc051cf3a8a2",
+        "size": 5775
+      }
+    ],
+    "common": [
+      "idea_brief",
+      "proposal_current"
+    ],
+    "open_items": [
+      {
+        "record": {
+          "id": "P106-R4-SL-B-001",
+          "priority": "blocking",
+          "owner_class": "proposal_writer",
+          "summary": "Permit compile-required schema.rs RequestId path edits.",
+          "required_change": "Add request-correlation-only schema.rs edits to scope and prove direct http_correlation::RequestId use across correlation, denial-audit, and command-journal paths without a compatibility re-export.",
+          "source_issue_ids": [
+            "P106-APPLE-R4-B-001"
+          ]
+        },
+        "links": [
+          "selected/apple-architect.json#/issues/0",
+          "selected/apple-architect.json#/blocking_issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-R4-SL-B-002",
+          "priority": "blocking",
+          "owner_class": "proposal_writer",
+          "summary": "Make check-level metrics computable.",
+          "required_change": "Add a bounded versioned per-check result contract with membership, uniqueness, terminal-state, enum, and digest rules, or reduce metrics to command-level evidence.",
+          "source_issue_ids": [
+            "OBS-P106-R4-B-001"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-R4-SL-B-003",
+          "priority": "blocking",
+          "owner_class": "proposal_writer",
+          "summary": "Candidate-bind the mandatory fast gate.",
+          "required_change": "Include fast in the trusted command and review binding or remove it consistently from completion; deduplicate proposal-106 and p106 as aliases.",
+          "source_issue_ids": [
+            "OBS-P106-R4-B-002"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/1"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-R4-SL-B-004",
+          "priority": "blocking",
+          "owner_class": "proposal_writer",
+          "summary": "Define phase-specific versioned review identity.",
+          "required_change": "Separate proposal-review and implementation-review bindings, assign identity fields to existing payload and envelope owners, and define reproducible lowercase SHA-256 digest encoding.",
+          "source_issue_ids": [
+            "P106-API-R4-B-001"
+          ]
+        },
+        "links": [
+          "selected/api-contract.json#/issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-R4-SL-NB-001",
+          "priority": "advisory",
+          "owner_class": "proposal_writer",
+          "summary": "Unify cancellation and interruption mapping.",
+          "required_change": "Map cancelled, interrupted, and signalled commands deterministically to fail plus bounded reason codes and a hold.",
+          "source_issue_ids": [
+            "OBS-P106-R4-N-001",
+            "P106-API-R4-NB-001",
+            "REL-P106-R4-NB-001"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/2",
+          "selected/reliability.json#/issues",
+          "selected/api-contract.json#/issues/1"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-R4-SL-NB-002",
+          "priority": "advisory",
+          "owner_class": "proposal_writer",
+          "summary": "Bind pre-enqueue action identity.",
+          "required_change": "Record the existing preflight decision and action ID in freeze evidence and expose it through the existing four readback lanes.",
+          "source_issue_ids": [
+            "OBS-P106-R4-N-002"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/3"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-R4-SL-NB-003",
+          "priority": "advisory",
+          "owner_class": "release_planner",
+          "summary": "Name rollback owner, escalation, and readback.",
+          "required_change": "Identify the existing role and authoritative signals for regression confirmation, holds, reviewed revert initiation, escalation, and restored or nonconforming operator status.",
+          "source_issue_ids": [
+            "OBS-P106-R4-N-003",
+            "REL-P106-R4-NB-002"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/4",
+          "selected/reliability.json#/issues"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-R4-SL-NB-004",
+          "priority": "advisory",
+          "owner_class": "proposal_writer",
+          "summary": "Scope not_applicable hold semantics.",
+          "required_change": "Clarify that the hold applies to rollout applicability or pre-enqueue decisions, not migrations.not_applicable.",
+          "source_issue_ids": [
+            "OBS-P106-R4-N-004"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/5"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-R4-SL-NB-005",
+          "priority": "advisory",
+          "owner_class": "implementation_planner",
+          "summary": "Reference existing command lifecycle controls.",
+          "required_change": "Bind evidence to the repository's bounded timeout, signal handling, descendant cleanup, and whole-gate rerun policies without adding a supervisor.",
+          "source_issue_ids": [
+            "REL-P106-R4-NB-003"
+          ]
+        },
+        "links": [
+          "selected/reliability.json#/issues"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-R4-SL-NB-006",
+          "priority": "advisory",
+          "owner_class": "proposal_writer",
+          "summary": "Clarify old RequestId path removal and census coverage.",
+          "required_change": "Document intentional old-path incompatibility and scan all workspace source forms and build variants for stale consumers.",
+          "source_issue_ids": [
+            "P106-API-R4-NB-002"
+          ]
+        },
+        "links": [
+          "selected/api-contract.json#/issues/2"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-R4-SL-NB-007",
+          "priority": "advisory",
+          "owner_class": "proposal_writer",
+          "summary": "State that no remote UI gate is required.",
+          "required_change": "Record the server-only Apple-neutral test disposition while keeping decoder proof assigned to any future readback-owning proposal.",
+          "source_issue_ids": [
+            "P106-APPLE-R4-NB-001"
+          ]
+        },
+        "links": [
+          "selected/apple-architect.json#/issues/1"
+        ]
+      }
+    ],
+    "evidence": {
+      "selected/apple-architect.json#/issues/0": {
+        "ref": "selected/apple-architect.json#/issues/0",
+        "source_sha256": "a6f76d2b5a605207560058d24db1bd4febbb24f39cf7d9b16c6fee360b17bcc5",
+        "record": {
+          "id": "P106-APPLE-R4-B-001",
+          "severity": "blocking",
+          "category": "server_boundary_and_changed_path_scope",
+          "finding": "The extraction plan and changed-path policy are internally inconsistent. Current source uses crate::request_id::RequestId at control-plane/crates/graphql-server/src/schema.rs:533, :613, and :5503, but the allowed GraphQL source paths include only lib.rs, server.rs correlation imports, tests, and deletion of request_id.rs. Once pub mod request_id is removed, these schema.rs consumers lose the typed request extension used for denial-audit correlation and CallerContext command-journal propagation.",
+          "required_change": "Add control-plane/crates/graphql-server/src/schema.rs request-correlation import/type-path edits only to the allowed changed-path families and implementation sequence. Require those three consumers to use the single http_correlation::RequestId identity directly, prohibit an inline or compatibility request_id re-export, and include them in the downstream compile/API and correlation/journal parity proof."
+        }
+      },
+      "selected/apple-architect.json#/blocking_issues/0": {
+        "ref": "selected/apple-architect.json#/blocking_issues/0",
+        "source_sha256": "a6f76d2b5a605207560058d24db1bd4febbb24f39cf7d9b16c6fee360b17bcc5",
+        "record": {
+          "id": "P106-APPLE-R4-B-001",
+          "summary": "The frozen changed-path scope excludes graphql-server/src/schema.rs even though deleting the old request_id module requires updating three typed RequestId consumers there.",
+          "required_change": "Permit request-correlation-only schema.rs type-path edits and prove direct use of http_correlation::RequestId without a compatibility re-export."
+        }
+      },
+      "selected/observability-rollout.json#/issues/0": {
+        "ref": "selected/observability-rollout.json#/issues/0",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": {
+          "id": "OBS-P106-R4-B-001",
+          "severity": "blocking",
+          "classification": "proposal_defect",
+          "area": "telemetry_and_evidence",
+          "finding": "The declared metrics cannot be reproduced from their stated source. gate_summary_bounds permits only command identity, argv, terminal status, bounded reason codes, timestamps, and log digests, while the adoption and operational metrics require registered check IDs plus rule, case, and outcome records. No bounded per-check result schema, enum registry, uniqueness rule, or digest binding is defined.",
+          "evidence": [
+            "evidence_and_review_contract.gate_summary_bounds",
+            "metrics.adoption_metric",
+            "metrics.operational_metrics",
+            "validation_and_acceptance.focused_gate_contents"
+          ],
+          "required_change": "Either add a bounded, versioned per-check result section with exact membership, uniqueness, terminal-state, enum, and digest-binding rules, or redefine the metrics so they are computable solely from the command-level summary already specified."
+        }
+      },
+      "selected/observability-rollout.json#/issues/1": {
+        "ref": "selected/observability-rollout.json#/issues/1",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": {
+          "id": "OBS-P106-R4-B-002",
+          "severity": "blocking",
+          "classification": "proposal_defect",
+          "area": "rollout_evidence_binding",
+          "finding": "The fast gate is mandatory in the implementation sequence, completion boundary, acceptance criteria, and hold conditions, but rollout_contract_v1.commands.allowlist contains only the two focused-gate aliases and candidate_identity/review_binding bind only the focused gate-summary digest. The proposal therefore lacks an exact candidate-bound proof path for a required completion condition.",
+          "evidence": [
+            "implementation_plan.sequence",
+            "validation_and_acceptance.canonical_commands",
+            "rollout.completion_boundary",
+            "rollout_contract_v1.commands.allowlist",
+            "evidence_and_review_contract.candidate_identity",
+            "evidence_and_review_contract.review_binding"
+          ],
+          "required_change": "Include the fast-gate result in the reviewed trusted command set and candidate/reviewer evidence binding, or remove it consistently from completion and hold semantics. Define alias deduplication so proposal-106 and p106 do not count as two distinct contract checks."
+        }
+      },
+      "selected/api-contract.json#/issues/0": {
+        "ref": "selected/api-contract.json#/issues/0",
+        "source_sha256": "e24f0673ab4cc28e47f0f1c246c87a8b1e6e9ac16b363167d58ffc051cf3a8a2",
+        "record": {
+          "id": "P106-API-R4-B-001",
+          "severity": "blocking",
+          "classification": "proposal_contract_defect",
+          "category": "artifact_identity_and_review_versioning",
+          "evidence": [
+            "The freeze criteria require a fresh proposal review before an implementation candidate and focused gate summary exist.",
+            "evidence_and_review_contract.review_binding nevertheless says the review corpus must bind every review to a candidate commit and focused gate-summary digest.",
+            "The active proposal_review_v1 output contract has no dedicated proposal identity, candidate commit, gate-summary digest, review-pass identity, or artifact-digest fields; the proposal does not name an engine-owned envelope/schema that supplies them.",
+            "candidate_identity requires SHA-256 of canonical proposal JSON and a gate-summary digest but does not define whether hashing covers exact immutable bytes or a named canonical JSON encoding."
+          ],
+          "impact": "A pre-implementation proposal review cannot satisfy the stated binding, and independent producers cannot deterministically reproduce the authoritative digests. Exact reviewer-set aggregation and stale-evidence rejection therefore lack an implementable, versioned contract.",
+          "required_change": "Define separate phase-specific bindings for proposal reviews and implementation reviews. Name the existing versioned payload and engine-owned metadata envelope, map every required identity field to its owner, and permit candidate_commit and focused_gate_summary_digest to be absent for proposal review while requiring them for implementation review. Define each digest over either the exact immutable artifact bytes or a named canonicalization algorithm, including the lowercase sha256:<64-hex> representation. This can be a documentation-only clarification and does not require a new activation or attestation subsystem."
+        }
+      },
+      "selected/observability-rollout.json#/issues/2": {
+        "ref": "selected/observability-rollout.json#/issues/2",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": {
+          "id": "OBS-P106-R4-N-001",
+          "severity": "non_blocking",
+          "classification": "proposal_defect",
+          "area": "operator_state_mapping",
+          "finding": "The command evidence model permits cancelled, but rollout_contract_v1.decision_vocabulary contains only pass, fail, and timeout. Although cancellation is declared nonpassing, its deterministic rollout decision, reason code, and operator next step are unspecified.",
+          "evidence": [
+            "implementation_plan.failure_model",
+            "evidence_and_review_contract.gate_summary_bounds",
+            "rollout_contract_v1.decision_vocabulary"
+          ],
+          "required_change": "Specify that cancelled deterministically maps to fail with a bounded cancellation reason code and hold, or add cancelled to the vocabulary if the existing rollout contract supports it."
+        }
+      },
+      "selected/reliability.json#/issues": {
+        "ref": "selected/reliability.json#/issues",
+        "source_sha256": "654a9a70388d1f29ec8204ff77801496a613b4561d7117b3c92df8b4cd50c1ad",
+        "record": "REL-P106-R4-NB-001: The failure model names interrupted commands, while gate_summary_bounds permits only pass, fail, timeout, and cancelled statuses. Define the deterministic mapping of process interruption or signal termination to cancelled or fail, including its bounded reason code, so recovery cannot produce an unrepresentable terminal result. REL-P106-R4-NB-002: The rollback objective says to begin a reviewed revert within one working hour but does not name the responsible operator or the escalation path when review cannot be obtained within that objective. This does not make the architectural cutover unsafe, because P106 and P070 remain held, but it weakens the operational objective. REL-P106-R4-NB-003: Candidate evidence correctly treats cancellation and timeout as nonpassing, but implementation evidence should identify the existing gate-level timeout and descendant-process settlement policy relied upon by proposal-106; P106 should not create a second supervisor."
+      },
+      "selected/api-contract.json#/issues/1": {
+        "ref": "selected/api-contract.json#/issues/1",
+        "source_sha256": "e24f0673ab4cc28e47f0f1c246c87a8b1e6e9ac16b363167d58ffc051cf3a8a2",
+        "record": {
+          "id": "P106-API-R4-NB-001",
+          "severity": "advisory",
+          "classification": "proposal_contract_defect",
+          "category": "status_vocabulary_mapping",
+          "evidence": [
+            "The focused gate summary admits pass, fail, timeout, and cancelled statuses.",
+            "rollout_contract_v1.decision_vocabulary admits only pass, fail, and timeout.",
+            "The failure model says cancellation is nonpassing but does not define its readback mapping."
+          ],
+          "impact": "A cancelled command could be rendered inconsistently across run-report, MCP, release-receipt, and GraphQL lanes despite the unchanged-readback requirement.",
+          "required_change": "Specify that a cancelled check deterministically maps to the existing top-level fail decision with a bounded cancellation reason code, or name an already-versioned mapping that does so. Do not add cancelled to northbound vocabulary unless the owning compatibility proposal changes and tests all four lanes and the Swift decoder."
+        }
+      },
+      "selected/observability-rollout.json#/issues/3": {
+        "ref": "selected/observability-rollout.json#/issues/3",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": {
+          "id": "OBS-P106-R4-N-002",
+          "severity": "non_blocking",
+          "classification": "proposal_defect",
+          "area": "pre_enqueue_supportability",
+          "finding": "The proposal requires an exact no-waiver pre-enqueue result but says the preflight may create an ordinary decision row and does not require its action identity to be recorded in the freeze evidence. This weakens operator traceability between the reviewed proposal and the scheduling decision.",
+          "evidence": [
+            "ux_ui_notes.swift_operator_shell_boundary",
+            "rollout.pre_enqueue_no_waiver_rule",
+            "validation_and_acceptance.freeze_criteria",
+            "rollout_contract_v1.readback_fields"
+          ],
+          "required_change": "Require the existing-schema preflight decision and action ID to be durably recorded in the P106 freeze evidence and readable through the existing four lanes before enqueue; no new schema or service is needed."
+        }
+      },
+      "selected/observability-rollout.json#/issues/4": {
+        "ref": "selected/observability-rollout.json#/issues/4",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": {
+          "id": "OBS-P106-R4-N-003",
+          "severity": "non_blocking",
+          "classification": "proposal_defect",
+          "area": "rollback_supportability",
+          "finding": "The rollback steps and one-working-hour objective are useful, but the proposal does not identify who confirms the release-blocking regression, who marks P106 nonpassing and P070 held, or where behavior-restored versus architecture-nonconforming status is surfaced to operators.",
+          "evidence": [
+            "rollout.rollback",
+            "rollout_contract_v1.rollback_disposition"
+          ],
+          "required_change": "Name the existing operational owner or role, escalation boundary, authoritative confirmation signal, and existing readback location used for rollback and restoration status."
+        }
+      },
+      "selected/observability-rollout.json#/issues/5": {
+        "ref": "selected/observability-rollout.json#/issues/5",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": {
+          "id": "OBS-P106-R4-N-004",
+          "severity": "non_blocking",
+          "classification": "proposal_defect",
+          "area": "hold_semantics",
+          "finding": "The no-waiver rule says any not_applicable result is a hold, while the same rollout contract correctly marks migrations.not_applicable=true. The intended field scope is inferable but not explicit, which can confuse operators or validators.",
+          "evidence": [
+            "rollout.pre_enqueue_no_waiver_rule",
+            "rollout_contract_v1.applicability",
+            "rollout_contract_v1.migrations"
+          ],
+          "required_change": "State that the forbidden not_applicable value applies to rollout applicability or the pre-enqueue decision, not to the independently justified migration applicability field."
+        }
+      },
+      "selected/api-contract.json#/issues/2": {
+        "ref": "selected/api-contract.json#/issues/2",
+        "source_sha256": "e24f0673ab4cc28e47f0f1c246c87a8b1e6e9ac16b363167d58ffc051cf3a8a2",
+        "record": {
+          "id": "P106-API-R4-NB-002",
+          "severity": "advisory",
+          "classification": "proposal_contract_defect",
+          "category": "rust_source_compatibility",
+          "evidence": [
+            "P106 claims preservation of the complete RequestId Rust API while deleting graphql_server::request_id and prohibiting a compatibility re-export.",
+            "The freeze census is phrased around consumers within mcp-server rather than every workspace source, doctest, example, and feature-gated target that could import the old public path."
+          ],
+          "impact": "The intended atomic internal path migration is reasonable, but the compatibility claim could be read as preserving the old source path, and a conditionally compiled stale consumer could escape the narrow token census.",
+          "required_change": "State explicitly that behavior and API shape are preserved at http_correlation while the old internal import path is intentionally source-incompatible and unsupported after the atomic cutover. Extend the stale-path census to all workspace sources, tests, doctests, examples, and target/feature variants, while retaining the no-re-export rule."
+        }
+      },
+      "selected/apple-architect.json#/issues/1": {
+        "ref": "selected/apple-architect.json#/issues/1",
+        "source_sha256": "a6f76d2b5a605207560058d24db1bd4febbb24f39cf7d9b16c6fee360b17bcc5",
+        "record": {
+          "id": "P106-APPLE-R4-NB-001",
+          "severity": "non_blocking",
+          "category": "apple_validation_disposition",
+          "finding": "The proposal correctly declares no macOS UI change, but the validation section does not explicitly record the repository-policy consequence that remote XCUITest is not required for this server-only extraction.",
+          "required_change": "State that no remote UI gate is required because no SwiftUI/AppKit behavior or accessibility surface changes. Preserve focused Swift decoder/mapping proof as an obligation only for a separately owned change that alters rollout readback shape or casing."
+        }
+      },
+      "selected/apple-architect.json#/non_blocking_issues/0": {
+        "ref": "selected/apple-architect.json#/non_blocking_issues/0",
+        "source_sha256": "a6f76d2b5a605207560058d24db1bd4febbb24f39cf7d9b16c6fee360b17bcc5",
+        "record": {
+          "id": "P106-APPLE-R4-NB-001",
+          "summary": "Make the no-UI-test disposition explicit for this Apple-neutral server-only change.",
+          "required_change": "Record that remote XCUITest is not required unless a later owning change touches SwiftUI/AppKit behavior."
+        }
+      },
+      "selected/observability-rollout.json#/blocking_issues/0": {
+        "ref": "selected/observability-rollout.json#/blocking_issues/0",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": "OBS-P106-R4-B-001"
+      },
+      "selected/observability-rollout.json#/blocking_issues/1": {
+        "ref": "selected/observability-rollout.json#/blocking_issues/1",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": "OBS-P106-R4-B-002"
+      },
+      "selected/observability-rollout.json#/non_blocking_issues/0": {
+        "ref": "selected/observability-rollout.json#/non_blocking_issues/0",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": "OBS-P106-R4-N-001"
+      },
+      "selected/observability-rollout.json#/non_blocking_issues/1": {
+        "ref": "selected/observability-rollout.json#/non_blocking_issues/1",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": "OBS-P106-R4-N-002"
+      },
+      "selected/observability-rollout.json#/non_blocking_issues/2": {
+        "ref": "selected/observability-rollout.json#/non_blocking_issues/2",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": "OBS-P106-R4-N-003"
+      },
+      "selected/observability-rollout.json#/non_blocking_issues/3": {
+        "ref": "selected/observability-rollout.json#/non_blocking_issues/3",
+        "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+        "record": "OBS-P106-R4-N-004"
+      },
+      "selected/api-contract.json#/blocking_issues/0": {
+        "ref": "selected/api-contract.json#/blocking_issues/0",
+        "source_sha256": "e24f0673ab4cc28e47f0f1c246c87a8b1e6e9ac16b363167d58ffc051cf3a8a2",
+        "record": "P106-API-R4-B-001"
+      },
+      "selected/api-contract.json#/non_blocking_issues/0": {
+        "ref": "selected/api-contract.json#/non_blocking_issues/0",
+        "source_sha256": "e24f0673ab4cc28e47f0f1c246c87a8b1e6e9ac16b363167d58ffc051cf3a8a2",
+        "record": "P106-API-R4-NB-001"
+      },
+      "selected/api-contract.json#/non_blocking_issues/1": {
+        "ref": "selected/api-contract.json#/non_blocking_issues/1",
+        "source_sha256": "e24f0673ab4cc28e47f0f1c246c87a8b1e6e9ac16b363167d58ffc051cf3a8a2",
+        "record": "P106-API-R4-NB-002"
+      }
+    },
+    "all_ids": [
+      "P106-R4-SL-B-001",
+      "P106-R4-SL-B-002",
+      "P106-R4-SL-B-003",
+      "P106-R4-SL-B-004",
+      "P106-R4-SL-NB-001",
+      "P106-R4-SL-NB-002",
+      "P106-R4-SL-NB-003",
+      "P106-R4-SL-NB-004",
+      "P106-R4-SL-NB-005",
+      "P106-R4-SL-NB-006",
+      "P106-R4-SL-NB-007"
+    ],
+    "pass": "p106-r4-aggregate-0e9db57e-18d98fc0"
+  },
+  {
+    "name": "p070-r14",
+    "run": "5130f641-768f-45e9-8562-015367637657",
+    "stage": "c894efb2-2d72-4246-8ffd-f6a8bed63984",
+    "work": "p058-invoke:c894efb2-2d72-4246-8ffd-f6a8bed63984:0",
+    "pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+    "original_role": "Draft and refine the proposal from the current idea and all reviewer feedback.\nProduce one clear proposal document that is easy to review and easy to implement.\nCover problem, goals, non-goals, UX/UI notes, architecture, rollout, metrics, risks, and open questions.\nFor every proposal where the rollout gate is applicable, include a strict top-level rollout_contract_v1 object that conforms to docs/reference/executable-rollout-gate-template.md before the proposal can be frozen for implementation; do not nest the canonical rollout_contract_v1 only under rollout.\nTreat score_lift_backlog.review_pass_id and score_lift_backlog.items as the authoritative blocker list for this refine pass.\nIf proposal_current contains older reviewer_feedback_resolution text, blocker mappings, or self-summaries that disagree with the current score_lift_backlog, rewrite or remove the stale material instead of carrying it forward.\nproposal_feedback_coverage.source_review_pass_id must match the current score_lift_backlog.review_pass_id, and every backlog item listed as addressed, unresolved, deferred, or disputed must come from that current score_lift_backlog.\nproposal_revision_summary and proposal_current must not claim blocker IDs that are absent from the current score_lift_backlog.\nResolve reviewer feedback explicitly; do not silently ignore disagreements.\nOptimize for a proposal that can reach an aggregate score above 9 without hiding trade-offs.\n\nFrozen mission context:\n{\"schema_version\": \"agent_mission_context_v1\", \"run_id\": \"5130f641-768f-45e9-8562-015367637657\", \"idea_id\": \"181a279e-0821-42ff-8ad5-a7ef39ca3760\", \"mission\": {\"operator_request_title\": \"P070 Phase 0 architecture dependency gates\", \"operator_request_body\": \"Implement only the smallest roadmap-owned P070 Phase 0 architecture-gate slice from docs/proposals/070-control-plane-architecture-consolidation-and-typed-boundary-refactor.md.\\n\\nRequired outcome:\\n- Add real proposal-070 and p070 test-gate aliases that execute behavioral checks.\\n- Add a deterministic cargo-metadata-based dependency-shape check. It must fail if mcp-server depends on graphql-server and enforce the explicitly documented allowed Rust crate layers.\\n- Add a bounded file-size inventory to the gate output. Threshold crossings are warnings in this slice; dependency violations are failures.\\n- Update only the directly owned rust-control-plane and test-gates reference sections.\\n- Add focused tests/fixtures proving pass and fail graph shapes and nonzero gate execution.\\n\\nStrict scope:\\n- Do not implement P070 Phases 1-7.\\n- Do not move RequestId, create a new surface crate, type work-item payloads, refactor MCP/GraphQL read models, or split engine modules.\\n- Do not change runtime, API, workflow, authentication, release, or SwiftUI behavior.\\n- Do not add feature flags or optional disable paths. The architecture gate is active by default.\\n- Preserve unrelated dirty files and existing run worktrees.\\n\\nAcceptance:\\n- ./scripts/test-gate.sh proposal-070 passes.\\n- ./scripts/test-gate.sh p070 passes.\\n- The negative dependency fixture demonstrably fails.\\n- Existing relevant guardrails remain green.\\n- Produce normal Chainworks proposal, review, implementation, audit, security, prepush, docs, tests, and sandbox release evidence for this bounded slice.\", \"workflow_family\": \"full_mvp_live\"}, \"stage\": {\"state_id\": \"state_5_proposal_refined\", \"label\": \"Proposal refined\"}, \"assignment\": {\"kind\": \"task\", \"origin\": \"static\", \"task\": \"refine_proposal\", \"agent_id\": \"proposal_writer\", \"phase\": 0, \"parallel\": false, \"declared_outputs\": [\"proposal_current\", \"proposal_revision_summary\", \"proposal_feedback_coverage\"], \"provider_outputs\": [\"proposal_current\", \"proposal_revision_summary\", \"proposal_feedback_coverage\"], \"engine_owned_outputs\": [], \"consumers\": [{\"kind\": \"transition\", \"target_state_id\": \"state_4_proposal_reviewed\", \"owner_id\": \"lead_orchestrator\", \"when\": \"true\"}], \"completion\": {\"kind\": \"declared_output_contracts\"}}, \"runtime\": {\"permission_profile\": \"PROPOSAL_WRITE\", \"worktree_write_enabled\": true, \"procedure\": {\"kind\": \"resolved\", \"id\": \"proposal_writer_core\", \"source_kind\": \"inline\", \"skill_snapshot_hash\": \"9ebf8141eceb2927df40f29f2d418d0b1ebeb2a09433a508a9023a2279d4f7e7\"}}}\n\nFrozen skill:\nType: inline\n\nDraft and refine product/technical proposals from idea + review feedback.",
+    "files": [
+      {
+        "name": "idea_brief",
+        "path": "corpus/p070-r14/idea_brief",
+        "sha256": "e52f3fca2c558c4acb7d72aeea62d80c6d063c6083caceacbd09cd4d0747239c",
+        "size": 1931
+      },
+      {
+        "name": "proposal_current",
+        "path": "corpus/p070-r14/proposal_current",
+        "sha256": "2ea37b5ad9ac88d498cf2abb7e59ea7513be88831188591c62711ad1b928a208",
+        "size": 48256
+      },
+      {
+        "name": "proposal_review_summary",
+        "path": "corpus/p070-r14/proposal_review_summary",
+        "sha256": "58c8253b737e4058000c6d137ea06fd8b7fe1a5469491f21c224610b9b33fcf5",
+        "size": 3238
+      },
+      {
+        "name": "review_corpus_bundle_v2",
+        "path": "corpus/p070-r14/review_corpus_bundle_v2",
+        "sha256": "d1509c2df4f55b84cc251f632e9dc4046e98a7593da33e78266d5ab6987850ed",
+        "size": 2440
+      },
+      {
+        "name": "score_lift_backlog",
+        "path": "corpus/p070-r14/score_lift_backlog",
+        "sha256": "580c0e6cf405cbd6ee7761617624b40ada477f592f528a8d8d9b6d498f4b124f",
+        "size": 4409
+      },
+      {
+        "name": "proposal_fact_digest",
+        "path": "corpus/p070-r14/proposal_fact_digest",
+        "sha256": "3330ed32db919b1df0bcbb8560c0b584fe81a7d0c794f176baa59f3a6e880d31",
+        "size": 3903
+      },
+      {
+        "name": "run_state",
+        "path": "corpus/p070-r14/run_state",
+        "sha256": "d24d64ce5c5428029a9b449d9d2610573406c2938c41bc158f47ed61ed704ffa",
+        "size": 2002
+      },
+      {
+        "name": "selected/api-contract.json",
+        "path": "corpus/p070-r14/selected/api-contract.json",
+        "sha256": "46922afcbc055494a7cedcbd6f289823c4777e9257d202f3a687c5d98049f355",
+        "size": 2296
+      },
+      {
+        "name": "selected/apple-architect.json",
+        "path": "corpus/p070-r14/selected/apple-architect.json",
+        "sha256": "93952164e997ec80df13db76a6506a061c0b3333fd6d87f76b0444b6bda84d9e",
+        "size": 2291
+      },
+      {
+        "name": "selected/observability-rollout.json",
+        "path": "corpus/p070-r14/selected/observability-rollout.json",
+        "sha256": "6cfc023a77dee2413fcbb6a0998fc4cfd9da5ec6b00a5fc78a3256d9647986e6",
+        "size": 4884
+      },
+      {
+        "name": "selected/reliability.json",
+        "path": "corpus/p070-r14/selected/reliability.json",
+        "sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+        "size": 4937
+      },
+      {
+        "name": "selected/macos.json",
+        "path": "corpus/p070-r14/selected/macos.json",
+        "sha256": "f4a69ee31395e5bf264ebc9c5ffb3c8cfd2b22a7e1216074a4a7c2f52f4c2d59",
+        "size": 729
+      }
+    ],
+    "common": [
+      "idea_brief",
+      "proposal_current"
+    ],
+    "open_items": [
+      {
+        "record": {
+          "id": "P070-REL-R14-001",
+          "priority": 1,
+          "classification": "blocking_required_change",
+          "owner_class": "proposal_writer",
+          "source_reviewer_id": "proposal_reviewer_reliability",
+          "summary": "Bound every diagnostic and usage stderr path against backpressure.",
+          "required_change": "Add a monotonic diagnostic-write deadline and a best-effort nonblocking stderr emission contract covering partial writes, EAGAIN, EPIPE, timeout, and exact flag restoration. Diagnostic failure must not delay worker settlement or terminal exit indefinitely. Add full-pipe and absent-reader fixtures for ordinary failure, cancellation, and usage-error paths.",
+          "expected_score_lift": "Clears the reliability blocker and permits reconsideration of the9.2 review.",
+          "evidence_refs": [
+            "reliability.json#P070-REL-R14-001"
+          ]
+        },
+        "links": [
+          "selected/reliability.json#/issues/0",
+          "selected/reliability.json#/issues/1",
+          "selected/reliability.json#/blocking_issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-OBS-R14-001",
+          "priority": 2,
+          "classification": "blocking_required_change",
+          "owner_class": "proposal_writer",
+          "source_reviewer_id": "proposal_reviewer_observability_rollout",
+          "summary": "Correct the machine-readable rollout status-versus-decision vocabulary contradiction.",
+          "required_change": "Use the canonical rollout-contract schema to encode pass/fail/waived/not_applicable/timeout as statuses and release/hold/waive/not_applicable as downstream decisions, including canonical waived-versus-waive spelling, then rerun contract validation.",
+          "expected_score_lift": "Clears the observability-rollout blocker and permits reconsideration of the9.4 review.",
+          "evidence_refs": [
+            "observability-rollout.json#P070-OBS-R14-001"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/0",
+          "selected/observability-rollout.json#/blocking_issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-OBS-R14-ADV-001",
+          "priority": 3,
+          "classification": "advisory_follow_up",
+          "owner_class": "proposal_writer",
+          "source_reviewer_id": "proposal_reviewer_observability_rollout",
+          "summary": "Describe p070_current_candidate_gate_conformance_ratio as conformance or readiness, not adoption.",
+          "recommended_change": "State explicitly that Phase0 adds no usage or adoption telemetry because the gate is manual and introduces no runtime subsystem.",
+          "evidence_refs": [
+            "observability-rollout.json#P070-OBS-R14-ADV-001"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/1"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-OBS-R14-ADV-002",
+          "priority": 4,
+          "classification": "advisory_follow_up",
+          "owner_class": "proposal_writer",
+          "source_reviewer_id": "proposal_reviewer_observability_rollout",
+          "summary": "Clarify the limited authority of the shared P084 fixture.",
+          "recommended_change": "Make rollout-contract commentary explicit that the P084 fixture proves only generic projection shape and can never replace current P070 alias results, active generations, conformance, or governed fingerprints.",
+          "evidence_refs": [
+            "observability-rollout.json#P070-OBS-R14-ADV-002"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/2"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-REL-R14-ADV-001",
+          "priority": 5,
+          "classification": "implementation_evidence_follow_up",
+          "owner_class": "implementation_reviewer",
+          "source_reviewer_id": "proposal_reviewer_reliability",
+          "summary": "Prove top-level cleanup for unexpected parent exceptions.",
+          "recommended_change": "Require one top-level try/finally around the active-worker slot so unexpected catchable parent exceptions settle, close, and reap the worker before internal_failure is emitted; document SIGKILL and host loss as outside in-process recovery.",
+          "evidence_refs": [
+            "reliability.json"
+          ]
+        },
+        "links": [
+          "selected/reliability.json#/non_blocking_issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-REL-R14-ADV-002",
+          "priority": 6,
+          "classification": "implementation_evidence_follow_up",
+          "owner_class": "implementation_reviewer",
+          "source_reviewer_id": "proposal_reviewer_reliability",
+          "summary": "Pin bounded worker-channel framing and draining behavior.",
+          "recommended_change": "Specify maximum handshake, report, finish, and cancellation-control frame sizes and prove bounded behavior for stalled, closed, and backpressured peers with concurrent draining.",
+          "evidence_refs": [
+            "reliability.json"
+          ]
+        },
+        "links": [
+          "selected/reliability.json#/non_blocking_issues/1"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-APPLE-R14-ADV-001",
+          "priority": 7,
+          "classification": "implementation_evidence_follow_up",
+          "owner_class": "implementation_reviewer",
+          "source_reviewer_id": "proposal_reviewer_apple_architect",
+          "summary": "Verify Apple-platform and routing containment during implementation review.",
+          "recommended_change": "Confirm both aliases dispatch before unrelated Xcode setup, representative non-P070 routes remain unchanged, forbidden Apple and Xcode paths are untouched, and the Python and POSIX lifecycle runs on the approved macOS arm64 APFS host.",
+          "evidence_refs": [
+            "apple-architect.json"
+          ]
+        },
+        "links": [
+          "selected/apple-architect.json#/suggestions/0",
+          "selected/apple-architect.json#/suggestions/1",
+          "selected/apple-architect.json#/suggestions/2"
+        ]
+      }
+    ],
+    "evidence": {
+      "selected/reliability.json#/issues/0": {
+        "ref": "selected/reliability.json#/issues/0",
+        "source_sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+        "record": "P070-REL-R14-001 (blocking proposal defect): All diagnostic and usage stderr paths lack a nonblocking, deadline-governed write contract. A byte cap does not prevent a write from blocking forever when stderr is an unread or saturated pipe. This contradicts the goal of bounding diagnostic work and can prevent exits1,2,64,130, or143 after worker cleanup has completed."
+      },
+      "selected/reliability.json#/issues/1": {
+        "ref": "selected/reliability.json#/issues/1",
+        "source_sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+        "record": "Implementation evidence gap, nonblocking for proposal readiness once P070-REL-R14-001 is fixed: prove that every unexpected parent-side exception while a validated worker slot is active passes through a top-level finally path invoking the idempotent settlement routine, rather than merely covering enumerated protocol failures."
+      },
+      "selected/reliability.json#/blocking_issues/0": {
+        "ref": "selected/reliability.json#/blocking_issues/0",
+        "source_sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+        "record": "P070-REL-R14-001: Add an explicit monotonic deadline and backpressure-safe emission protocol for every stderr path. Define behavior for partial writes, EAGAIN, EPIPE, timeout, and flag-restoration failure; diagnostic failure must never delay worker settlement or terminal exit indefinitely. Add full-pipe and absent-reader fixtures, including cancellation and usage-error paths."
+      },
+      "selected/observability-rollout.json#/issues/0": {
+        "ref": "selected/observability-rollout.json#/issues/0",
+        "source_sha256": "6cfc023a77dee2413fcbb6a0998fc4cfd9da5ec6b00a5fc78a3256d9647986e6",
+        "record": {
+          "id": "P070-OBS-R14-001",
+          "severity": "blocking",
+          "category": "rollout_contract",
+          "finding": "rollout_contract_v1.decision_vocabulary contains the contract-status values pass, fail, waived, not_applicable, and timeout. Elsewhere the proposal explicitly defines downstream decision values as release, hold, waive, and not_applicable, and acceptance requires backend decision release. The machine-readable contract therefore does not encode the separation the prose claims.",
+          "required_change": "Rename the field to status_vocabulary if the rollout_contract_v1 schema permits that field, or populate decision_vocabulary with release, hold, waive, and not_applicable and represent the status vocabulary in its proper schema field. Align waived versus waive with the canonical contract and rerun contract validation."
+        }
+      },
+      "selected/observability-rollout.json#/blocking_issues/0": {
+        "ref": "selected/observability-rollout.json#/blocking_issues/0",
+        "source_sha256": "6cfc023a77dee2413fcbb6a0998fc4cfd9da5ec6b00a5fc78a3256d9647986e6",
+        "record": "P070-OBS-R14-001: Correct the machine-readable status-versus-decision vocabulary contradiction in rollout_contract_v1."
+      },
+      "selected/observability-rollout.json#/issues/1": {
+        "ref": "selected/observability-rollout.json#/issues/1",
+        "source_sha256": "6cfc023a77dee2413fcbb6a0998fc4cfd9da5ec6b00a5fc78a3256d9647986e6",
+        "record": {
+          "id": "P070-OBS-R14-ADV-001",
+          "severity": "non_blocking",
+          "category": "metrics",
+          "finding": "p070_current_candidate_gate_conformance_ratio measures current-candidate verification completeness, not adoption. Calling it an adoption metric may mislead operators looking for execution frequency or coverage across candidates.",
+          "recommended_change": "Describe it consistently as a conformance or readiness metric and explicitly state that Phase0 intentionally has no usage/adoption telemetry because the gate is manual and introduces no runtime subsystem."
+        }
+      },
+      "selected/observability-rollout.json#/issues/2": {
+        "ref": "selected/observability-rollout.json#/issues/2",
+        "source_sha256": "6cfc023a77dee2413fcbb6a0998fc4cfd9da5ec6b00a5fc78a3256d9647986e6",
+        "record": {
+          "id": "P070-OBS-R14-ADV-002",
+          "severity": "non_blocking",
+          "category": "evidence_scope",
+          "finding": "The rollout contract names the shared P084 readback fixture while the proposal correctly states that this fixture cannot prove current P070 command results, generations, conformance, or fingerprints.",
+          "recommended_change": "Keep the fixture only as generic projection-shape evidence and make the contract commentary explicit that current P070 acceptance must come from active run evidence and governed fingerprints, never from the shared fixture alone."
+        }
+      },
+      "selected/reliability.json#/non_blocking_issues/0": {
+        "ref": "selected/reliability.json#/non_blocking_issues/0",
+        "source_sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+        "record": "Require a top-level parent cleanup guard that settles any active worker after unexpected exceptions and document that an uncatchable parent SIGKILL or host loss is outside the in-process recovery guarantee and requires a fresh invocation plus external process cleanup inspection."
+      },
+      "selected/reliability.json#/non_blocking_issues/1": {
+        "ref": "selected/reliability.json#/non_blocking_issues/1",
+        "source_sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+        "record": "Pin maximum sizes and framing for every worker handshake, report, finish, and cancellation-control message, and verify the reader drains while the writer is active so bounded payloads cannot deadlock on pipe capacity."
+      },
+      "selected/apple-architect.json#/suggestions/0": {
+        "ref": "selected/apple-architect.json#/suggestions/0",
+        "source_sha256": "93952164e997ec80df13db76a6506a061c0b3333fd6d87f76b0444b6bda84d9e",
+        "record": "During implementation review, verify that both aliases dispatch before unrelated Xcode or application setup and that representative non-P070 routes remain unchanged."
+      },
+      "selected/apple-architect.json#/suggestions/1": {
+        "ref": "selected/apple-architect.json#/suggestions/1",
+        "source_sha256": "93952164e997ec80df13db76a6506a061c0b3333fd6d87f76b0444b6bda84d9e",
+        "record": "Use the proposed changed-path audit to confirm that the Swift application, Xcode project, test plans, entitlements, and Apple tests remain untouched."
+      },
+      "selected/apple-architect.json#/suggestions/2": {
+        "ref": "selected/apple-architect.json#/suggestions/2",
+        "source_sha256": "93952164e997ec80df13db76a6506a061c0b3333fd6d87f76b0444b6bda84d9e",
+        "record": "Validate the Python and POSIX process-lifecycle contract on the approved macOS arm64 APFS host; no Swift build or UI-test evidence is necessary unless implementation escapes the declared boundary."
+      },
+      "selected/observability-rollout.json#/non_blocking_issues/0": {
+        "ref": "selected/observability-rollout.json#/non_blocking_issues/0",
+        "source_sha256": "6cfc023a77dee2413fcbb6a0998fc4cfd9da5ec6b00a5fc78a3256d9647986e6",
+        "record": "P070-OBS-R14-ADV-001: The conformance ratio should not be characterized as genuine adoption telemetry."
+      },
+      "selected/observability-rollout.json#/non_blocking_issues/1": {
+        "ref": "selected/observability-rollout.json#/non_blocking_issues/1",
+        "source_sha256": "6cfc023a77dee2413fcbb6a0998fc4cfd9da5ec6b00a5fc78a3256d9647986e6",
+        "record": "P070-OBS-R14-ADV-002: Clarify that the P084 fixture proves only generic readback shape and cannot substitute for current P070 evidence."
+      },
+      "selected/reliability.json#/issues/2": {
+        "ref": "selected/reliability.json#/issues/2",
+        "source_sha256": "1a350b43cea7580cfb9e74df0051ba4113140941de8fe502922871b5c30b7ed5",
+        "record": "Implementation evidence gap, nonblocking: worker report/control channels should demonstrate explicit maximum frame sizes, concurrent draining, and bounded behavior for a stalled, closed, or backpressured peer."
+      }
+    },
+    "all_ids": [
+      "P070-REL-R14-001",
+      "P070-OBS-R14-001",
+      "P070-OBS-R14-ADV-001",
+      "P070-OBS-R14-ADV-002",
+      "P070-REL-R14-ADV-001",
+      "P070-REL-R14-ADV-002",
+      "P070-APPLE-R14-ADV-001"
+    ],
+    "pass": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc"
+  },
+  {
+    "name": "p070-r4",
+    "run": "5130f641-768f-45e9-8562-015367637657",
+    "stage": "4822248c-cfb7-4b42-845a-31871927cfbc",
+    "work": "p058-invoke:4822248c-cfb7-4b42-845a-31871927cfbc:0",
+    "pass_id": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+    "original_role": "Draft and refine the proposal from the current idea and all reviewer feedback.\nProduce one clear proposal document that is easy to review and easy to implement.\nCover problem, goals, non-goals, UX/UI notes, architecture, rollout, metrics, risks, and open questions.\nFor every proposal where the rollout gate is applicable, include a strict top-level rollout_contract_v1 object that conforms to docs/reference/executable-rollout-gate-template.md before the proposal can be frozen for implementation; do not nest the canonical rollout_contract_v1 only under rollout.\nTreat score_lift_backlog.review_pass_id and score_lift_backlog.items as the authoritative blocker list for this refine pass.\nIf proposal_current contains older reviewer_feedback_resolution text, blocker mappings, or self-summaries that disagree with the current score_lift_backlog, rewrite or remove the stale material instead of carrying it forward.\nproposal_feedback_coverage.source_review_pass_id must match the current score_lift_backlog.review_pass_id, and every backlog item listed as addressed, unresolved, deferred, or disputed must come from that current score_lift_backlog.\nproposal_revision_summary and proposal_current must not claim blocker IDs that are absent from the current score_lift_backlog.\nResolve reviewer feedback explicitly; do not silently ignore disagreements.\nOptimize for a proposal that can reach an aggregate score above 9 without hiding trade-offs.\n\nFrozen mission context:\n{\"schema_version\": \"agent_mission_context_v1\", \"run_id\": \"5130f641-768f-45e9-8562-015367637657\", \"idea_id\": \"181a279e-0821-42ff-8ad5-a7ef39ca3760\", \"mission\": {\"operator_request_title\": \"P070 Phase 0 architecture dependency gates\", \"operator_request_body\": \"Implement only the smallest roadmap-owned P070 Phase 0 architecture-gate slice from docs/proposals/070-control-plane-architecture-consolidation-and-typed-boundary-refactor.md.\\n\\nRequired outcome:\\n- Add real proposal-070 and p070 test-gate aliases that execute behavioral checks.\\n- Add a deterministic cargo-metadata-based dependency-shape check. It must fail if mcp-server depends on graphql-server and enforce the explicitly documented allowed Rust crate layers.\\n- Add a bounded file-size inventory to the gate output. Threshold crossings are warnings in this slice; dependency violations are failures.\\n- Update only the directly owned rust-control-plane and test-gates reference sections.\\n- Add focused tests/fixtures proving pass and fail graph shapes and nonzero gate execution.\\n\\nStrict scope:\\n- Do not implement P070 Phases 1-7.\\n- Do not move RequestId, create a new surface crate, type work-item payloads, refactor MCP/GraphQL read models, or split engine modules.\\n- Do not change runtime, API, workflow, authentication, release, or SwiftUI behavior.\\n- Do not add feature flags or optional disable paths. The architecture gate is active by default.\\n- Preserve unrelated dirty files and existing run worktrees.\\n\\nAcceptance:\\n- ./scripts/test-gate.sh proposal-070 passes.\\n- ./scripts/test-gate.sh p070 passes.\\n- The negative dependency fixture demonstrably fails.\\n- Existing relevant guardrails remain green.\\n- Produce normal Chainworks proposal, review, implementation, audit, security, prepush, docs, tests, and sandbox release evidence for this bounded slice.\", \"workflow_family\": \"full_mvp_live\"}, \"stage\": {\"state_id\": \"state_5_proposal_refined\", \"label\": \"Proposal refined\"}, \"assignment\": {\"kind\": \"task\", \"origin\": \"static\", \"task\": \"refine_proposal\", \"agent_id\": \"proposal_writer\", \"phase\": 0, \"parallel\": false, \"declared_outputs\": [\"proposal_current\", \"proposal_revision_summary\", \"proposal_feedback_coverage\"], \"provider_outputs\": [\"proposal_current\", \"proposal_revision_summary\", \"proposal_feedback_coverage\"], \"engine_owned_outputs\": [], \"consumers\": [{\"kind\": \"transition\", \"target_state_id\": \"state_4_proposal_reviewed\", \"owner_id\": \"lead_orchestrator\", \"when\": \"true\"}], \"completion\": {\"kind\": \"declared_output_contracts\"}}, \"runtime\": {\"permission_profile\": \"PROPOSAL_WRITE\", \"worktree_write_enabled\": true, \"procedure\": {\"kind\": \"resolved\", \"id\": \"proposal_writer_core\", \"source_kind\": \"inline\", \"skill_snapshot_hash\": \"9ebf8141eceb2927df40f29f2d418d0b1ebeb2a09433a508a9023a2279d4f7e7\"}}}\n\nFrozen skill:\nType: inline\n\nDraft and refine product/technical proposals from idea + review feedback.",
+    "files": [
+      {
+        "name": "idea_brief",
+        "path": "corpus/p070-r4/idea_brief",
+        "sha256": "e52f3fca2c558c4acb7d72aeea62d80c6d063c6083caceacbd09cd4d0747239c",
+        "size": 1931
+      },
+      {
+        "name": "proposal_current",
+        "path": "corpus/p070-r4/proposal_current",
+        "sha256": "1a59918866e1940c3b75862567b2ec1aa9d783c60a41d6039e19621b1bca9ffa",
+        "size": 55441
+      },
+      {
+        "name": "proposal_review_summary",
+        "path": "corpus/p070-r4/proposal_review_summary",
+        "sha256": "aa4c8496f5278042304cd88c354e0304098de16b3b38a79644f7f2f6bbd83635",
+        "size": 6486
+      },
+      {
+        "name": "review_corpus_bundle_v2",
+        "path": "corpus/p070-r4/review_corpus_bundle_v2",
+        "sha256": "47e0cc3f1547c7421e3784307b9384d9a4a2a3d6a52073aaf7a68d1b6b3fbaa7",
+        "size": 1992
+      },
+      {
+        "name": "score_lift_backlog",
+        "path": "corpus/p070-r4/score_lift_backlog",
+        "sha256": "de41b86c7926552186ab34776a0f1b9deb43425e693a5610fa0d274bcc6b964d",
+        "size": 3169
+      },
+      {
+        "name": "proposal_fact_digest",
+        "path": "corpus/p070-r4/proposal_fact_digest",
+        "sha256": "5045795593c5ad4425fca4c4479551d02b6871393de963eb377b2d1e29097133",
+        "size": 2409
+      },
+      {
+        "name": "run_state",
+        "path": "corpus/p070-r4/run_state",
+        "sha256": "5edbb5a9b66adf9fb1e1c086ba01a3843b14cfac3f3b4b2fb8ef9d9a22a564b8",
+        "size": 2002
+      },
+      {
+        "name": "selected/api-contract.json",
+        "path": "corpus/p070-r4/selected/api-contract.json",
+        "sha256": "06fe1d98e3d572fe6c9d7b2f211a61a5eaac285993804d10bfe179f6e322d50d",
+        "size": 6541
+      },
+      {
+        "name": "selected/apple-architect.json",
+        "path": "corpus/p070-r4/selected/apple-architect.json",
+        "sha256": "b765782cdc8aba07035a0e3cf7976f336addbbc9ec29dff7facb91117421cae6",
+        "size": 3332
+      },
+      {
+        "name": "selected/observability-rollout.json",
+        "path": "corpus/p070-r4/selected/observability-rollout.json",
+        "sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "size": 10713
+      },
+      {
+        "name": "selected/reliability.json",
+        "path": "corpus/p070-r4/selected/reliability.json",
+        "sha256": "efb858cfa14bfbef37c1fecf007d5ba9005e3fd445202069a714a9ab41cd7191",
+        "size": 7126
+      },
+      {
+        "name": "selected/macos.json",
+        "path": "corpus/p070-r4/selected/macos.json",
+        "sha256": "bd7cd71b7a0214707641117b0ff12373d2bc2df6dd1874edaae28f54a5da5407",
+        "size": 775
+      }
+    ],
+    "common": [
+      "idea_brief",
+      "proposal_current"
+    ],
+    "open_items": [
+      {
+        "record": {
+          "id": "P070-API-R4-001",
+          "priority": 1,
+          "owner_class": "proposal_writer",
+          "status": "required_before_re_review",
+          "action": "Close workspace_revision semantics for every early and complete terminal class using domain-separated phase states and tested canonical sentinels.",
+          "scope_guard": "Proposal and fixtures only; no runtime or API changes."
+        },
+        "links": [
+          "selected/api-contract.json#/issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-API-R4-002",
+          "priority": 1,
+          "owner_class": "proposal_writer",
+          "status": "required_before_re_review",
+          "action": "Fully define declaration identity, logical-edge deduplication, violation accounting, subject grammar, ordering, and duplicate fixtures.",
+          "scope_guard": "Architecture-gate contract only."
+        },
+        "links": [
+          "selected/api-contract.json#/issues/1"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-API-R4-003",
+          "priority": 1,
+          "owner_class": "proposal_writer",
+          "status": "required_before_re_review",
+          "action": "Remove the unsupported implication that generic rollout readback enforces the P070 prerequisite; bind the hold to proposal/workflow state.",
+          "scope_guard": "Do not add runtime population, persistence, GraphQL, or MCP fields."
+        },
+        "links": [
+          "selected/api-contract.json#/issues/2",
+          "selected/observability-rollout.json#/issues/4",
+          "selected/observability-rollout.json#/assumptions/3"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-OBSROLL-R4-001",
+          "priority": 1,
+          "owner_class": "proposal_writer",
+          "status": "required_before_re_review",
+          "action": "Separate fixture timeout, subprocess timeout, and output-delivery failure from assertion and internal-contract failures.",
+          "scope_guard": "No waiver, disable path, or runtime telemetry."
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-OBSROLL-R4-002",
+          "priority": 2,
+          "owner_class": "proposal_writer",
+          "status": "required_before_re_review",
+          "action": "Describe p070_alias_result_total truthfully as an invocation-outcome metric and keep future graduation criteria advisory and out of Phase0 enforcement.",
+          "scope_guard": "No automatic lane integration."
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/1"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-OBSROLL-R4-003",
+          "priority": 1,
+          "owner_class": "external_prerequisite_owner",
+          "status": "external_hold",
+          "action": "Through separately authorized work, remove the live mcp-server to graphql-server dependency and supply locked/offline metadata proof before implementation freeze.",
+          "scope_guard": "Phase0 must not edit manifests, Cargo.lock, or crate source and must not add an exception."
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/2"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-REL-R4-001",
+          "priority": 1,
+          "owner_class": "proposal_writer",
+          "status": "required_before_re_review",
+          "action": "Specify atomic PREPARING-to-DELIVERY-to-COMMITTED terminal states, cancellation precedence, signal handling, and race tests.",
+          "scope_guard": "Gate implementation contract only."
+        },
+        "links": [
+          "selected/reliability.json#/issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-REL-R4-002",
+          "priority": 1,
+          "owner_class": "proposal_writer",
+          "status": "required_before_re_review",
+          "action": "Budget and supervise rustup and Cargo, including process groups, drains, quiescence verification, cleanup reserve, and failure semantics.",
+          "scope_guard": "No shared-cache mutation or broader sandbox subsystem."
+        },
+        "links": [
+          "selected/reliability.json#/issues/1"
+        ]
+      },
+      {
+        "record": {
+          "id": "P070-REL-R4-003",
+          "priority": 1,
+          "owner_class": "proposal_writer",
+          "status": "required_before_re_review",
+          "action": "Create a distinct retryable stdout-delivery failure classification and fresh-capture retry rules while reserving output-contract failure for checker defects.",
+          "scope_guard": "No durable gate-owned evidence store."
+        },
+        "links": [
+          "selected/reliability.json#/issues/2"
+        ]
+      }
+    ],
+    "evidence": {
+      "selected/api-contract.json#/issues/0": {
+        "ref": "selected/api-contract.json#/issues/0",
+        "source_sha256": "06fe1d98e3d572fe6c9d7b2f211a61a5eaac285993804d10bfe179f6e322d50d",
+        "record": {
+          "id": "P070-API-R4-001",
+          "severity": "blocking",
+          "category": "evidence_identity",
+          "finding": "workspace_revision is required and identical on every record, including bootstrap, usage, fixture, metadata, inventory, cancellation, and delivery failures, but its definition always incorporates metadata stdout, inventory_digest, and completed pre/post verification. Several specified early-terminal streams occur before one or more of those inputs exist or become authoritative. The contract does not define canonical representations for not-started, unavailable, partial, or invalid phases, so a producer cannot generate reproducible schema-valid records for every required terminal class.",
+          "evidence": "gate_record_contract.common_rules requires workspace_revision on all records; stable_input_binding.revision includes metadata stdout digest and inventory_digest; metric_presence explicitly permits termination before metadata or inventory completion.",
+          "required_change": "Define a versioned, domain-separated workspace_revision encoding for each phase state, including not-started, unavailable, complete, and incomplete inputs. Specify canonical sentinel or tagged values, which captured inputs remain included for each early-terminal class, and whether partial subprocess bytes contribute. Add reproducibility fixtures for every exit class and prove that the same frozen inputs and terminal state yield the same revision."
+        }
+      },
+      "selected/api-contract.json#/issues/1": {
+        "ref": "selected/api-contract.json#/issues/1",
+        "source_sha256": "06fe1d98e3d572fe6c9d7b2f211a61a5eaac285993804d10bfe179f6e322d50d",
+        "record": {
+          "id": "P070-API-R4-002",
+          "severity": "blocking",
+          "category": "dependency_accounting",
+          "finding": "The proposal retains declaration-level attributes and counts but deduplicates the policy verdict to a logical dependent-to-dependency edge. It then defines violation ordering using declaration-specific fields such as kind, target, optional, and rename without defining whether duplicate forbidden declarations produce one violation or several, which declaration represents a collapsed edge, or how the rendered subject encodes that identity. Consequently the full, rendered, and omitted violation metrics can have multiple conforming interpretations.",
+          "evidence": "metadata_parser_contract.declaration_coverage says to retain full declaration counts while deduplicating logical edges for the layer verdict; dependency_render_budget sorts violations using declaration fields; gate_record_contract only calls subject a sanitized edge identifier.",
+          "required_change": "Define the exact logical-edge identity, declaration identity, and violation cardinality. State whether violation totals count logical edges or declarations; if declarations collapse, specify deterministic representative selection or an ordered declaration-set digest. Define a closed subject grammar, duplicate handling, applicable bounds, and ordering. Add fixtures for repeated normal/build/dev/optional/renamed/target-specific declarations that verify declaration totals, logical-edge totals, reason selection, subjects, and full/rendered/omitted violation counts."
+        }
+      },
+      "selected/api-contract.json#/issues/2": {
+        "ref": "selected/api-contract.json#/issues/2",
+        "source_sha256": "06fe1d98e3d572fe6c9d7b2f211a61a5eaac285993804d10bfe179f6e322d50d",
+        "record": {
+          "id": "P070-API-R4-003",
+          "severity": "blocking",
+          "category": "rollout_readback",
+          "finding": "The proposal claims that the run's existing rollout_contract_check_v1 truthfully remains fail/hold before the external prerequisite, while also stating that P070 adds no runtime population path and that the reused P084 fixture proves only generic schema parity. Fixture validation cannot establish that an existing GraphQL, MCP, run-report, or release-receipt projection contains a P070-specific prerequisite decision.",
+          "evidence": "architecture.rollout_readback says P070 adds no fields, resolvers, persistence, or runtime population path and that static fixture presence does not substitute for alias execution, yet proposal_state_readback attributes a fail/hold state to the existing preflight.",
+          "required_change": "Remove the unsupported runtime-preflight claim. Bind the external prerequisite hold to the proposal and workflow approval state unless an existing populated field and producer rule can be cited directly. Describe the P084 fixture strictly as rollout_contract_v1/operator_readback_v1 schema and four-lane parity evidence, not P070 telemetry or prerequisite enforcement. Preserve the statement that no GraphQL, MCP, persistence, or migration change is introduced."
+        }
+      },
+      "selected/observability-rollout.json#/issues/4": {
+        "ref": "selected/observability-rollout.json#/issues/4",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": {
+          "id": "P070-OBSROLL-R4-005",
+          "severity": "non_blocking",
+          "category": "readback_and_evidence_coupling",
+          "title": "The declared rollout readback lanes do not expose P070 gate outcomes",
+          "evidence": "The proposal correctly states that the reused P084 fixture proves only generic rollout schema parity and that no P070 runtime population path exists. Nevertheless, the listed readback lanes can appear to operators to represent gate execution, and the proposal separately claims the generic preflight remains fail/hold before prerequisite clearance even though structural lint success produces pass/release.",
+          "impact": "An operator may infer that green rollout readback proves both aliases executed and passed, or that generic readback enforces the external hold, when neither is true.",
+          "required_change": "Apply cross-review blocker P070-API-R4-003 by binding the prerequisite hold to proposal and workflow approval state and removing the unsupported preflight fail/hold claim. State in the owned test-gates subsection that complete captured P070 stdout is the only P070 result source and that the P084 fixture is shared schema/parity evidence, not P070 telemetry."
+        }
+      },
+      "selected/observability-rollout.json#/assumptions/3": {
+        "ref": "selected/observability-rollout.json#/assumptions/3",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": "The unsupported generic fail/hold readback claim is already owned by cross-review blocker P070-API-R4-003 and is not assigned a duplicate observability blocker ID."
+      },
+      "selected/observability-rollout.json#/issues/0": {
+        "ref": "selected/observability-rollout.json#/issues/0",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": {
+          "id": "P070-OBSROLL-R4-001",
+          "severity": "blocking",
+          "category": "supportability_diagnostics",
+          "title": "Fixture and delivery deadline expiry are misclassified as checker regressions",
+          "evidence": "The proposal assigns five-second budgets to the fixture and render-and-delivery phases, but its reason vocabulary defines a timeout reason only for live metadata. Fixture timeout therefore falls under P070_FIXTURE_FAILURE with test_failure and exit22, while delivery timeout, EPIPE, and partial delivery fall under P070_OUTPUT_CONTRACT_FAILURE with internal_failure and exit23. The operator action for both reasons says to treat the event as a checker regression and revert or fix the slice.",
+          "impact": "Ordinary host slowness or a backpressured evidence consumer can direct an operator to revert a healthy checker. The resulting telemetry also overstates checker defects and corrupts the stability evidence intended to support future lane adoption.",
+          "required_change": "Add distinct infrastructure reasons for fixture timeout and output delivery or sink timeout, with fresh-invocation retry guidance. Preserve fixture assertion failures as test failures and rendering or schema-invalid output as internal failures. Test every declared phase budget against the closed reason and operator-action tables."
+        }
+      },
+      "selected/observability-rollout.json#/issues/1": {
+        "ref": "selected/observability-rollout.json#/issues/1",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": {
+          "id": "P070-OBSROLL-R4-002",
+          "severity": "blocking",
+          "category": "adoption_metrics_and_graduation",
+          "title": "The declared adoption metric cannot measure adoption and future lane graduation is not objectively decidable",
+          "evidence": "p070_alias_result_total has a fixed value of one per manually invoked alias and is emitted only in stdout captured by normal evidence owners. Phase0 adds no durable telemetry sink, automatic lane integration, invocation obligation, accountable invocation owner, observation window, sample threshold, or false-positive graduation threshold. The proposal nevertheless calls this an adoption metric and defers automatic integration until unspecified manual evidence establishes stability.",
+          "impact": "Operators cannot determine whether relevant changes invoked the gate, whether dependency regressions remain undetected, or when a future automatic-lane proposal is justified. Manual rollout may persist indefinitely without an explicit decision.",
+          "required_change": "Keep the no-feature-flag and no-lane-wiring scope. Rename the metric as a per-invocation outcome metric or explicitly state that Phase0 does not measure adoption. In the owned test-gates reference subsection, name the role responsible for invoking both aliases and the applicable change classes. Define numerical graduation criteria tied to a named existing run evidence artifact, including sample count, distinct observation dates or window, false-policy-verdict threshold, and duration target."
+        }
+      },
+      "selected/observability-rollout.json#/issues/2": {
+        "ref": "selected/observability-rollout.json#/issues/2",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": {
+          "id": "P070-OBSROLL-R4-003",
+          "severity": "blocking_external_prerequisite",
+          "category": "external_prerequisite_hold",
+          "title": "The live sibling-surface dependency still prevents a passing rollout",
+          "evidence": "control-plane/crates/mcp-server/Cargo.toml currently declares graphql-server as a path dependency. Under the proposed closed layer policy this is P070_POLICY_SIBLING_SURFACE with exit20, while acceptance requires both aliases to exit zero on the conforming live workspace.",
+          "impact": "Implementing before prerequisite clearance would make the first operator invocation fail with no in-scope repair, defeating operator confidence and contradicting acceptance.",
+          "required_change": "No Phase0 proposal change is authorized for this edge. A separately authorized owner must remove all mcp-server uses of graphql-server, update the manifest and Cargo.lock as necessary, provide locked and offline metadata evidence, and trigger re-review before implementation freeze."
+        }
+      },
+      "selected/reliability.json#/issues/0": {
+        "ref": "selected/reliability.json#/issues/0",
+        "source_sha256": "efb858cfa14bfbef37c1fecf007d5ba9005e3fd445202069a714a9ab41cd7191",
+        "record": {
+          "id": "P070-REL-R4-001",
+          "classification": "proposal_defect",
+          "severity": "blocking",
+          "category": "cancellation_terminalization",
+          "finding": "The proposed terminal linearization is not implementable without an explicit atomic delivery-state transition.",
+          "evidence": "terminal_linearization_and_delivery says cancellation latched before commit wins, defines commit as successful delivery of the final byte, and allows cancellation during the nonblocking write to invalidate partially delivered bytes. It only states that SIGINT and SIGTERM remain masked after the final byte. A signal arriving after the last latch sample but before or during the final write therefore has no unambiguous rule for whether the frozen record, exit24, or exit23 wins.",
+          "impact": "A boundary race can make process status disagree with the fully delivered gate_result, or can turn a cancellation into an internal delivery failure after emitting records for another outcome.",
+          "required_change": "Specify a finite state machine such as PREPARING, DELIVERY, and COMMITTED. Block SIGINT and SIGTERM while atomically sampling pending cancellation, freezing the terminal outcome, and entering DELIVERY. Define signals arriving after entry to DELIVERY as deferred and unable to change the frozen outcome. Keep successful final-byte delivery as the evidence-validity point, but classify write failure separately. Add deterministic tests for cancellation immediately before outcome freeze, between freeze and first write, after partial writes, during the final write, and after successful final-byte delivery."
+        }
+      },
+      "selected/reliability.json#/issues/1": {
+        "ref": "selected/reliability.json#/issues/1",
+        "source_sha256": "efb858cfa14bfbef37c1fecf007d5ba9005e3fd445202069a714a9ab41cd7191",
+        "record": {
+          "id": "P070-REL-R4-002",
+          "classification": "proposal_defect",
+          "severity": "blocking",
+          "category": "shutdown_stuck_state",
+          "finding": "The deadline and shutdown contract does not explicitly supervise every external subprocess or define a bounded failure result when quiescence cannot be proven.",
+          "evidence": "The producer contract invokes rustup before Cargo, while subprocess_bounds describes one process group and Cargo-oriented metadata supervision. The phase budgets already consume the full45 seconds, leaving no stated allocation for bootstrap and rustup resolution. The proposal requires verification that no process group remains before terminal commit but does not define the bounded algorithm, reason code, cleanup disposition, or terminal behavior when TERM, KILL, reap, or group verification fails.",
+          "impact": "A hung rustup, unreaped child, surviving process-group member, or pipe held by a descendant can exhaust the deadline, prevent terminalization, leak invocation-private state, or leave the operator without a truthful retry classification.",
+          "required_change": "Place rustup and Cargo under the same monotonic supervisor contract with closed stdin, bounded concurrent pipe draining, separate process groups, and subdeadlines derived from the single45-second deadline. Reserve explicit bootstrap/producer time rather than allowing phase maxima to exceed the overall budget. Bound TERM, KILL, direct-child reap, pipe closure, and group probes; on failed quiescence, stop waiting, fail closed with a distinct subprocess-quiescence infrastructure reason, and define whether private temporary state is intentionally retained for safety. Test rustup timeout, Cargo timeout, TERM-resistant descendants, held pipes, failed group verification, and exhaustion of the cleanup reserve."
+        }
+      },
+      "selected/reliability.json#/issues/2": {
+        "ref": "selected/reliability.json#/issues/2",
+        "source_sha256": "efb858cfa14bfbef37c1fecf007d5ba9005e3fd445202069a714a9ab41cd7191",
+        "record": {
+          "id": "P070-REL-R4-003",
+          "classification": "proposal_defect",
+          "severity": "blocking",
+          "category": "retry_recovery_classification",
+          "finding": "Retryable output transport failures are incorrectly classified as output-contract regressions.",
+          "evidence": "EPIPE, backpressure timeout, zero progress, and partial delivery all map to exit23/P070_OUTPUT_CONTRACT_FAILURE, while the operator action for that reason says to treat the event as a checker regression and revert or fix the P070 slice. Rendering or schema-invalid output is an internal defect; a closed or stalled caller-owned stdout sink is an infrastructure failure. The proposal also does not state the SIGPIPE disposition or require retries to use a fresh, non-appending capture.",
+          "impact": "Operators can revert correct code for a transient sink failure, repeatedly retry a genuine schema defect, or concatenate a partial attempt with a later complete attempt and create ambiguous recovery evidence.",
+          "required_change": "Reserve P070_OUTPUT_CONTRACT_FAILURE for render, schema, ordering, or self-validation defects. Add a distinct retryable output-delivery reason or subtype for EPIPE, backpressure deadline, zero progress, and partial delivery, with infrastructure-oriented exit and operator guidance. Explicitly ignore or block SIGPIPE so EPIPE follows the mapped path. Require every retry to start a fresh invocation and fresh capture artifact; consumers must reject concatenated attempts, sequence resets, multiple gate_start records, and streams lacking exactly one final gate_result. Add fixtures for each sink failure and for partial-attempt-plus-retry recovery."
+        }
+      },
+      "selected/api-contract.json#/blocking_issues/0": {
+        "ref": "selected/api-contract.json#/blocking_issues/0",
+        "source_sha256": "06fe1d98e3d572fe6c9d7b2f211a61a5eaac285993804d10bfe179f6e322d50d",
+        "record": "P070-API-R4-001"
+      },
+      "selected/api-contract.json#/blocking_issues/1": {
+        "ref": "selected/api-contract.json#/blocking_issues/1",
+        "source_sha256": "06fe1d98e3d572fe6c9d7b2f211a61a5eaac285993804d10bfe179f6e322d50d",
+        "record": "P070-API-R4-002"
+      },
+      "selected/api-contract.json#/blocking_issues/2": {
+        "ref": "selected/api-contract.json#/blocking_issues/2",
+        "source_sha256": "06fe1d98e3d572fe6c9d7b2f211a61a5eaac285993804d10bfe179f6e322d50d",
+        "record": "P070-API-R4-003"
+      },
+      "selected/apple-architect.json#/issues/0": {
+        "ref": "selected/apple-architect.json#/issues/0",
+        "source_sha256": "b765782cdc8aba07035a0e3cf7976f336addbbc9ec29dff7facb91117421cae6",
+        "record": "Non-blocking migration risk: scripts/test-gate.sh is shared by Swift build and test workflows. Although the design routes only the two exact P070 aliases through the early bootstrap, implementation evidence should show that representative non-P070 dispatch and list/help behavior remain unchanged."
+      },
+      "selected/apple-architect.json#/issues/1": {
+        "ref": "selected/apple-architect.json#/issues/1",
+        "source_sha256": "b765782cdc8aba07035a0e3cf7976f336addbbc9ec29dff7facb91117421cae6",
+        "record": "External hold: the live forbidden Rust dependency must be removed by separately authorized work before this strict gate can pass; no Apple-platform work is needed or authorized to resolve it."
+      },
+      "selected/apple-architect.json#/non_blocking_issues/0": {
+        "ref": "selected/apple-architect.json#/non_blocking_issues/0",
+        "source_sha256": "b765782cdc8aba07035a0e3cf7976f336addbbc9ec29dff7facb91117421cae6",
+        "record": "Require focused dispatch-regression evidence showing that the early P070 branch does not alter existing Swift build, guardrail, full-test, list, or help routing semantics."
+      },
+      "selected/apple-architect.json#/non_blocking_issues/1": {
+        "ref": "selected/apple-architect.json#/non_blocking_issues/1",
+        "source_sha256": "b765782cdc8aba07035a0e3cf7976f336addbbc9ec29dff7facb91117421cae6",
+        "record": "Use the implementation changed-file inventory to affirm that no Swift source, Xcode project, entitlement, TestPlan, SwiftData model, or Apple test file changed."
+      },
+      "selected/observability-rollout.json#/issues/3": {
+        "ref": "selected/observability-rollout.json#/issues/3",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": {
+          "id": "P070-OBSROLL-R4-004",
+          "severity": "non_blocking",
+          "category": "metrics_target_design",
+          "title": "The duration confidence target provides no headroom below the hard deadline",
+          "evidence": "The confidence target requires completion within45 seconds, exactly matching the overall deadline and the sum of the declared phase budgets. Any successful invocation already satisfies this condition, and the supported measurement host is not identified.",
+          "impact": "The duration metric cannot provide early warning before timeout behavior begins and is not comparable across host classes.",
+          "required_change": "Define an advisory duration target strictly below the hard deadline, identify the supported host class, and use a percentile or explicit consecutive-sample rule."
+        }
+      },
+      "selected/observability-rollout.json#/issues/5": {
+        "ref": "selected/observability-rollout.json#/issues/5",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": {
+          "id": "P070-OBSROLL-R4-006",
+          "severity": "non_blocking",
+          "category": "operator_action_completeness",
+          "title": "Cancellation and usage-error outcomes lack documented operator actions",
+          "evidence": "P070_CANCELLED and P070_USAGE_ERROR are terminal reasons and alias-result outcomes, but the operator-action table has no corresponding rows.",
+          "impact": "Operators lack an explicit recovery path for two expected terminal states, and action-table completeness cannot be tested against the closed terminal vocabulary.",
+          "required_change": "Document that cancellation produces no evidence and requires a complete rerun, while usage error requires invoking either alias with no arguments. Add semantic action-table completeness checks."
+        }
+      },
+      "selected/observability-rollout.json#/issues/6": {
+        "ref": "selected/observability-rollout.json#/issues/6",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": {
+          "id": "P070-OBSROLL-R4-007",
+          "severity": "non_blocking",
+          "category": "rollback_and_blast_radius",
+          "title": "The post-land policy-failure containment boundary is only implicit",
+          "evidence": "Both aliases intentionally have no waiver or disable path and are not integrated into fast, full, guardrails, pre-push, CI, or release lanes. Rollback is appropriately limited to P070-owned files and excludes the separately authorized prerequisite, manifests, persisted data, caches, unrelated dirt, and run worktrees.",
+          "impact": "Without an explicit containment statement, operators may overestimate a policy failure's impact or revert the checker instead of holding the offending architecture change.",
+          "required_change": "State that a policy failure blocks the invoking operator and offending change only; it does not make unrelated shared lanes red. Retain the no-waiver posture and targeted reviewed rollback."
+        }
+      },
+      "selected/observability-rollout.json#/blocking_issues/0": {
+        "ref": "selected/observability-rollout.json#/blocking_issues/0",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": "P070-OBSROLL-R4-001"
+      },
+      "selected/observability-rollout.json#/blocking_issues/1": {
+        "ref": "selected/observability-rollout.json#/blocking_issues/1",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": "P070-OBSROLL-R4-002"
+      },
+      "selected/observability-rollout.json#/blocking_issues/2": {
+        "ref": "selected/observability-rollout.json#/blocking_issues/2",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": "P070-OBSROLL-R4-003"
+      },
+      "selected/observability-rollout.json#/non_blocking_issues/0": {
+        "ref": "selected/observability-rollout.json#/non_blocking_issues/0",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": "P070-OBSROLL-R4-004"
+      },
+      "selected/observability-rollout.json#/non_blocking_issues/1": {
+        "ref": "selected/observability-rollout.json#/non_blocking_issues/1",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": "P070-OBSROLL-R4-005"
+      },
+      "selected/observability-rollout.json#/non_blocking_issues/2": {
+        "ref": "selected/observability-rollout.json#/non_blocking_issues/2",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": "P070-OBSROLL-R4-006"
+      },
+      "selected/observability-rollout.json#/non_blocking_issues/3": {
+        "ref": "selected/observability-rollout.json#/non_blocking_issues/3",
+        "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+        "record": "P070-OBSROLL-R4-007"
+      },
+      "selected/reliability.json#/blocking_issues/0": {
+        "ref": "selected/reliability.json#/blocking_issues/0",
+        "source_sha256": "efb858cfa14bfbef37c1fecf007d5ba9005e3fd445202069a714a9ab41cd7191",
+        "record": "P070-REL-R4-001"
+      },
+      "selected/reliability.json#/blocking_issues/1": {
+        "ref": "selected/reliability.json#/blocking_issues/1",
+        "source_sha256": "efb858cfa14bfbef37c1fecf007d5ba9005e3fd445202069a714a9ab41cd7191",
+        "record": "P070-REL-R4-002"
+      },
+      "selected/reliability.json#/blocking_issues/2": {
+        "ref": "selected/reliability.json#/blocking_issues/2",
+        "source_sha256": "efb858cfa14bfbef37c1fecf007d5ba9005e3fd445202069a714a9ab41cd7191",
+        "record": "P070-REL-R4-003"
+      }
+    },
+    "all_ids": [
+      "P070-API-R4-001",
+      "P070-API-R4-002",
+      "P070-API-R4-003",
+      "P070-OBSROLL-R4-001",
+      "P070-OBSROLL-R4-002",
+      "P070-OBSROLL-R4-003",
+      "P070-REL-R4-001",
+      "P070-REL-R4-002",
+      "P070-REL-R4-003"
+    ],
+    "pass": "f0050972-3c01-4fe8-b243-5b11a03f429a"
+  },
+  {
+    "name": "p106-r5",
+    "run": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+    "stage": "83b0ec40-f736-4103-88ff-990f95ab6260",
+    "work": "p058-invoke:83b0ec40-f736-4103-88ff-990f95ab6260:0",
+    "pass_id": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852",
+    "original_role": "Draft and refine the proposal from the current idea and all reviewer feedback.\nProduce one clear proposal document that is easy to review and easy to implement.\nCover problem, goals, non-goals, UX/UI notes, architecture, rollout, metrics, risks, and open questions.\nFor every proposal where the rollout gate is applicable, include a strict top-level rollout_contract_v1 object that conforms to docs/reference/executable-rollout-gate-template.md before the proposal can be frozen for implementation; do not nest the canonical rollout_contract_v1 only under rollout.\nTreat score_lift_backlog.review_pass_id and score_lift_backlog.items as the authoritative blocker list for this refine pass.\nIf proposal_current contains older reviewer_feedback_resolution text, blocker mappings, or self-summaries that disagree with the current score_lift_backlog, rewrite or remove the stale material instead of carrying it forward.\nproposal_feedback_coverage.source_review_pass_id must match the current score_lift_backlog.review_pass_id, and every backlog item listed as addressed, unresolved, deferred, or disputed must come from that current score_lift_backlog.\nproposal_revision_summary and proposal_current must not claim blocker IDs that are absent from the current score_lift_backlog.\nResolve reviewer feedback explicitly; do not silently ignore disagreements.\nOptimize for a proposal that can reach an aggregate score above 9 without hiding trade-offs.\n\nFrozen mission context:\n{\"schema_version\": \"agent_mission_context_v1\", \"run_id\": \"3ebb7bfd-200f-4b5a-bb09-bda6bf96c770\", \"idea_id\": \"a7932c0c-8a42-4c3e-b923-1a8ea0c1f82d\", \"mission\": {\"operator_request_title\": \"P070 prerequisite: separate MCP and GraphQL server surfaces\", \"operator_request_body\": \"Implement the smallest separately owned architectural prerequisite that removes the direct workspace dependency mcp-server -> graphql-server. Preserve existing MCP and GraphQL behavior by relocating only genuinely shared HTTP request-correlation support to an appropriate neutral boundary. Do not add a waiver, baseline allowlist, or exception. This work is outside frozen P070 Phase 0 and must produce fresh review evidence before P070 can be reassessed.\", \"workflow_family\": \"full_mvp_live\"}, \"stage\": {\"state_id\": \"state_5_proposal_refined\", \"label\": \"Proposal refined\"}, \"assignment\": {\"kind\": \"task\", \"origin\": \"static\", \"task\": \"refine_proposal\", \"agent_id\": \"proposal_writer\", \"phase\": 0, \"parallel\": false, \"declared_outputs\": [\"proposal_current\", \"proposal_revision_summary\", \"proposal_feedback_coverage\"], \"provider_outputs\": [\"proposal_current\", \"proposal_revision_summary\", \"proposal_feedback_coverage\"], \"engine_owned_outputs\": [], \"consumers\": [{\"kind\": \"transition\", \"target_state_id\": \"state_4_proposal_reviewed\", \"owner_id\": \"lead_orchestrator\", \"when\": \"true\"}], \"completion\": {\"kind\": \"declared_output_contracts\"}}, \"runtime\": {\"permission_profile\": \"PROPOSAL_WRITE\", \"worktree_write_enabled\": true, \"procedure\": {\"kind\": \"resolved\", \"id\": \"proposal_writer_core\", \"source_kind\": \"inline\", \"skill_snapshot_hash\": \"9ebf8141eceb2927df40f29f2d418d0b1ebeb2a09433a508a9023a2279d4f7e7\"}}}\n\nFrozen skill:\nType: inline\n\nDraft and refine product/technical proposals from idea + review feedback.",
+    "files": [
+      {
+        "name": "idea_brief",
+        "path": "corpus/p106-r5/idea_brief",
+        "sha256": "70e719ae146bf886c6488485ae54f2f1a5b75295c88c666c45e9fe402fd3d1a2",
+        "size": 848
+      },
+      {
+        "name": "proposal_current",
+        "path": "corpus/p106-r5/proposal_current",
+        "sha256": "10fe1ddb9b7bcf2b3e95f37abbc06d149321815e909cfdca844fb49605801099",
+        "size": 50410
+      },
+      {
+        "name": "proposal_review_summary",
+        "path": "corpus/p106-r5/proposal_review_summary",
+        "sha256": "4d753811ca0852070f1e44f20fdef1e7853181aa199ddfb4e076f85e8dc64993",
+        "size": 6091
+      },
+      {
+        "name": "review_corpus_bundle_v2",
+        "path": "corpus/p106-r5/review_corpus_bundle_v2",
+        "sha256": "b80985fb046e20f90b84929f60f1ac2c1be2cd492ea2de038d886ee650dc4641",
+        "size": 4132
+      },
+      {
+        "name": "score_lift_backlog",
+        "path": "corpus/p106-r5/score_lift_backlog",
+        "sha256": "16d04652f7d19436614bf0390309e09210ac8943c4cfa689267e7a456458c48f",
+        "size": 4680
+      },
+      {
+        "name": "proposal_fact_digest",
+        "path": "corpus/p106-r5/proposal_fact_digest",
+        "sha256": "0c8a31196b73e4f5ae4e094506bc16cc7f83a52b8da3f02e4625c82e7b135738",
+        "size": 4809
+      },
+      {
+        "name": "run_state",
+        "path": "corpus/p106-r5/run_state",
+        "sha256": "0e0ba4e3bbd3005ccf5e512cf52bccb02e6e71620db4bafc711e223ef0372b80",
+        "size": 2002
+      },
+      {
+        "name": "selected/apple-architect.json",
+        "path": "corpus/p106-r5/selected/apple-architect.json",
+        "sha256": "cd78cda1ae41c09de309ab5aee7241f6038ed619f63c0e41e9590b36687ff9ca",
+        "size": 2316
+      },
+      {
+        "name": "selected/observability-rollout.json",
+        "path": "corpus/p106-r5/selected/observability-rollout.json",
+        "sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+        "size": 6072
+      },
+      {
+        "name": "selected/macos.json",
+        "path": "corpus/p106-r5/selected/macos.json",
+        "sha256": "96d97411af8e431877f3d47d1f4fb41d21b3f538fffd4c6e49504951df425ea3",
+        "size": 794
+      },
+      {
+        "name": "selected/reliability.json",
+        "path": "corpus/p106-r5/selected/reliability.json",
+        "sha256": "ce4a2fe1db02e68a161d3607a0a82fa49688e9903add93f6a3ef6a3537779443",
+        "size": 4116
+      },
+      {
+        "name": "selected/api-contract.json",
+        "path": "corpus/p106-r5/selected/api-contract.json",
+        "sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+        "size": 4520
+      }
+    ],
+    "common": [
+      "idea_brief",
+      "proposal_current"
+    ],
+    "open_items": [
+      {
+        "record": {
+          "id": "OBS-P106-R5-B-001",
+          "priority": "blocking",
+          "owner_class": "proposal_writer",
+          "summary": "Bind completion to the exact reviewed and merged candidate.",
+          "required_change": "Require the merged revision to equal candidate_commit, or require p106_focus, fast, and fresh candidate-bound implementation reviews on every changed commit before completion or P070 handoff.",
+          "source_issue_ids": [
+            "OBS-P106-R5-B-001"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/0",
+          "selected/observability-rollout.json#/blocking_issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "OBS-P106-R5-B-002",
+          "priority": "blocking",
+          "owner_class": "proposal_writer",
+          "summary": "Bind one current pre-enqueue action across all four readback lanes.",
+          "required_change": "Require an identical action_id on run_report, MCP, release_receipt, and GraphQL, bound through existing metadata to this run, proposal revision, exact base commit, and a post-review pre-enqueue execution; reject unequal, stale, superseded, missing, or cross-run evidence.",
+          "source_issue_ids": [
+            "OBS-P106-R5-B-002"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/1",
+          "selected/observability-rollout.json#/blocking_issues/1"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-API-R5-B-001",
+          "priority": "blocking",
+          "owner_class": "proposal_writer",
+          "summary": "Define a complete versioned top-level command-summary contract.",
+          "required_change": "Define or reuse a named contract with schema version, full shape and types, exactly-two ordered results, candidate and aggregate computation, nullability and bounds, artifact owner and path, validation behavior, and exact-byte digest target.",
+          "source_issue_ids": [
+            "P106-API-R5-B-001"
+          ]
+        },
+        "links": [
+          "selected/api-contract.json#/issues/0",
+          "selected/api-contract.json#/blocking_issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-API-R5-B-002",
+          "priority": "blocking",
+          "owner_class": "proposal_writer",
+          "summary": "Align review identity with canonical proposal_review_v1 and map every carrier and join.",
+          "required_change": "Do not redefine v1 fields. Map each identity field across proposal_review_v1, review_corpus_bundle_v2, proposal_review_summary_v2, proposal metadata, and review artifact-generation metadata, including proposal_digest source and aggregation joins.",
+          "source_issue_ids": [
+            "P106-API-R5-B-002"
+          ]
+        },
+        "links": [
+          "selected/api-contract.json#/issues/1",
+          "selected/api-contract.json#/blocking_issues/1"
+        ]
+      },
+      {
+        "record": {
+          "id": "OBS-P106-R5-NB-001",
+          "priority": "advisory",
+          "owner_class": "release_planner",
+          "summary": "Document a small post-merge support checklist using existing signals.",
+          "required_change": "Name the owner and window for checking existing traces, response and error request IDs, denial-audit and command-journal correlation, gates, and rollout readback without new telemetry.",
+          "source_issue_ids": [
+            "OBS-P106-R5-NB-001"
+          ]
+        },
+        "links": [
+          "selected/observability-rollout.json#/issues/2"
+        ]
+      },
+      {
+        "record": {
+          "id": "REL-P106-R5-NB-001",
+          "priority": "advisory",
+          "owner_class": "proposal_writer",
+          "summary": "Clarify immutable whole-gate rerun generations and active supersession.",
+          "required_change": "Make each rerun a fresh immutable two-record summary, select one active generation for metrics and review, and retain prior bounded attempts as historical evidence.",
+          "source_issue_ids": [
+            "REL-P106-R5-NB-001"
+          ]
+        },
+        "links": [
+          "selected/reliability.json#/issues/0"
+        ]
+      },
+      {
+        "record": {
+          "id": "REL-P106-R5-NB-002",
+          "priority": "advisory",
+          "owner_class": "release_planner",
+          "summary": "Bound escalation when a started revert remains nonpassing or unsettled.",
+          "required_change": "Add a time-bounded existing-channel escalation checkpoint while preserving P106 and P070 holds and prohibiting automatic or partial retries.",
+          "source_issue_ids": [
+            "REL-P106-R5-NB-002"
+          ]
+        },
+        "links": [
+          "selected/reliability.json#/issues/1"
+        ]
+      },
+      {
+        "record": {
+          "id": "P106-API-R5-NB-001",
+          "priority": "advisory",
+          "owner_class": "proposal_writer",
+          "summary": "Distinguish exact and structural request-ID parity.",
+          "required_change": "Use exact comparison for supplied IDs and structural UUID comparison for generated IDs, requiring a single generated value across all applicable propagation sites.",
+          "source_issue_ids": [
+            "P106-API-R5-NB-001"
+          ]
+        },
+        "links": [
+          "selected/api-contract.json#/issues/2"
+        ]
+      },
+      {
+        "record": {
+          "id": "APPLE-P106-R5-ADV-001",
+          "priority": "advisory",
+          "owner_class": "implementation_reviewer",
+          "summary": "Keep Apple-client proof conditional on a real client or wire-contract change.",
+          "required_change": "Enforce the path scope and require Swift decoder or remote UI proof only if Swift, generated client contracts, operator readback, or the GraphQL request-ID wire boundary changes.",
+          "source_issue_ids": []
+        },
+        "links": [
+          "selected/apple-architect.json#/suggestions/0",
+          "selected/apple-architect.json#/suggestions/1"
+        ]
+      }
+    ],
+    "evidence": {
+      "selected/observability-rollout.json#/issues/0": {
+        "ref": "selected/observability-rollout.json#/issues/0",
+        "source_sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+        "record": {
+          "id": "OBS-P106-R5-B-001",
+          "severity": "blocking",
+          "category": "candidate_binding",
+          "finding": "The implementation gates and reviews bind to candidate_commit, but the merge phase does not require the merged commit to equal that exact reviewed candidate or prescribe renewed evidence when the merge creates a different commit.",
+          "evidence": "review_identity_contract requires an exact40-hex candidate_commit and rollout completion follows an atomic merge, while the only post-merge safeguard is a hold if evidence no longer matches merged code. No acceptance rule defines how that match is established before completion.",
+          "required_change": "Add a pre-merge/completion invariant that the merged revision is the exact reviewed candidate_commit, such as a fast-forward-only merge. If any merge, rebase, conflict resolution, or generated lockfile change produces a different commit, require p106_focus, fast, and candidate-bound implementation reviews to be regenerated for that commit before P106 completion or P070 handoff."
+        }
+      },
+      "selected/observability-rollout.json#/blocking_issues/0": {
+        "ref": "selected/observability-rollout.json#/blocking_issues/0",
+        "source_sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+        "record": {
+          "id": "OBS-P106-R5-B-001",
+          "summary": "Bind completion to the exact merged candidate or regenerate all candidate-bound evidence after any commit change."
+        }
+      },
+      "selected/observability-rollout.json#/issues/1": {
+        "ref": "selected/observability-rollout.json#/issues/1",
+        "source_sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+        "record": {
+          "id": "OBS-P106-R5-B-002",
+          "severity": "blocking",
+          "category": "rollout_readback_identity",
+          "finding": "The pre-enqueue contract requires a nonempty action_id and matching decisions on four lanes but does not explicitly prove that all four records describe the same current P106 preflight action or bind that action to this run, proposal revision, and exact implementation base.",
+          "evidence": "AC-11 and pre_enqueue_no_waiver_rule specify pass/enforce/none/enabled/valid and action-ID visibility, but no freeze-evidence identity rule requires action-ID equality across lanes, current-revision/base association, or freshness. A stale or cross-action readback could therefore satisfy the prose as written.",
+          "required_change": "Require freeze evidence to record one identical action_id across all four lanes and bind it, through the existing engine-owned envelope or existing rollout action record, to run_id3ebb7bfd-200f-4b5a-bb09-bda6bf96c770, proposal revision p106-r5-refined-0e9db57e, the exact P106 base commit, and a pre-enqueue execution after this revision's accepted review. Reject missing, unequal, stale, superseded, or cross-run bindings without changing operator_readback_v1."
+        }
+      },
+      "selected/observability-rollout.json#/blocking_issues/1": {
+        "ref": "selected/observability-rollout.json#/blocking_issues/1",
+        "source_sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+        "record": {
+          "id": "OBS-P106-R5-B-002",
+          "summary": "Bind one equal, current pre-enqueue action ID across all four lanes to this run, proposal revision, and exact base."
+        }
+      },
+      "selected/api-contract.json#/issues/0": {
+        "ref": "selected/api-contract.json#/issues/0",
+        "source_sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+        "record": "P106-API-R5-B-001: command_evidence_contract defines individual result fields but not a named, versioned top-level combined-summary schema. The proposal makes command_summary_digest mandatory without specifying the containing JSON object's schema_version, field layout, aggregate decision, result array ownership, nullability, size bounds, validation order, or canonical artifact identity. Independent producers and implementation reviewers therefore cannot deterministically create or validate the artifact whose exact bytes are review-bound."
+      },
+      "selected/api-contract.json#/blocking_issues/0": {
+        "ref": "selected/api-contract.json#/blocking_issues/0",
+        "source_sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+        "record": "P106-API-R5-B-001: Define or explicitly reuse a named versioned top-level command-summary artifact contract. Specify its schema_version, complete JSON shape and types, exactly-two-results cardinality, ordering, candidate binding, aggregate/pass computation, nullability and bounds, artifact owner/path, validation behavior, and exact-byte digest target."
+      },
+      "selected/api-contract.json#/issues/1": {
+        "ref": "selected/api-contract.json#/issues/1",
+        "source_sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+        "record": "P106-API-R5-B-002: review_identity_contract states that proposal_review_v1 owns findings and recommendations, but the active proposal_review_v1 contract owns summary, issues, blocking_issues, non_blocking_issues, suggestions, and assumptions. It also lists proposal_digest and other required bindings without mapping every field to an exact existing payload or engine-envelope carrier and join rule. This risks an incompatible reinterpretation of a v1 payload and makes aggregation conformance ambiguous."
+      },
+      "selected/api-contract.json#/blocking_issues/1": {
+        "ref": "selected/api-contract.json#/blocking_issues/1",
+        "source_sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+        "record": "P106-API-R5-B-002: Align review_identity_contract with the canonical proposal_review_v1 fields without silently changing v1. Provide a field-by-field carrier and validation map across proposal_review_v1, review_corpus_bundle_v2, proposal_review_summary_v2, the proposal artifact metadata, and review artifact-generation metadata, including the source of proposal_digest and the joins used by aggregation."
+      },
+      "selected/observability-rollout.json#/issues/2": {
+        "ref": "selected/observability-rollout.json#/issues/2",
+        "source_sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+        "record": {
+          "id": "OBS-P106-R5-NB-001",
+          "severity": "non_blocking",
+          "category": "supportability",
+          "finding": "The rollback trigger names runtime regressions, but the proposal does not identify a concise existing-signal checklist by which support or the release owner confirms correlation, routing, authentication, denial-audit, or journal regressions after merge.",
+          "evidence": "The proposal deliberately adds no runtime telemetry or observation phase. Its focused gates prove candidate behavior, while rollout readback primarily communicates rollout state rather than detecting HTTP behavior regressions.",
+          "recommended_change": "Document a minimal post-merge support checklist using existing traces, response or error request IDs, denial-audit and command-journal correlation, and current gate/readback evidence. Name the observation window and owner, while keeping new telemetry, canaries, and dashboards out of scope."
+        }
+      },
+      "selected/reliability.json#/issues/0": {
+        "ref": "selected/reliability.json#/issues/0",
+        "source_sha256": "ce4a2fe1db02e68a161d3607a0a82fa49688e9903add93f6a3ef6a3537779443",
+        "record": {
+          "id": "REL-P106-R5-NB-001",
+          "severity": "advisory",
+          "category": "retry_idempotency",
+          "finding": "The proposal requires a whole-gate rerun after every nonpass and requires exactly one result per logical command, but it does not explicitly state whether a rerun creates a new immutable command-summary generation that supersedes the prior attempt. Appending attempts would permanently violate uniqueness, while overwriting would erase useful failed-attempt evidence.",
+          "evidence": "implementation_plan.command_lifecycle_binding requires whole-gate reruns; command_evidence_contract.bounded_command_result requires exactly two records with no duplicate IDs; review_identity_contract binds implementation review to one command_summary_digest but does not define retry-attempt selection or supersession.",
+          "required_change": "Before implementation, state that each whole-gate rerun creates a fresh immutable two-record summary, that the engine-selected active generation supersedes rather than appends to the prior summary, and that prior nonpassing attempts remain bounded historical evidence outside current metric membership."
+        }
+      },
+      "selected/reliability.json#/issues/1": {
+        "ref": "selected/reliability.json#/issues/1",
+        "source_sha256": "ce4a2fe1db02e68a161d3607a0a82fa49688e9903add93f6a3ef6a3537779443",
+        "record": {
+          "id": "REL-P106-R5-NB-002",
+          "severity": "advisory",
+          "category": "rollback_stuck_state",
+          "finding": "Rollback remains safely held when restoration fails, but the one-working-hour escalation rule covers inability to obtain revert review rather than repeated timeout or failure after the revert starts. This can leave restoration indefinitely nonterminal without a time-bounded escalation checkpoint.",
+          "evidence": "rollout.rollback.escalation triggers when revert review cannot be obtained; the procedure requires surviving gates but does not assign an elapsed-time escalation when those gates repeatedly fail, time out, or cannot settle.",
+          "required_change": "Use the existing release channel and readback to add a bounded escalation checkpoint for a started revert whose surviving gates remain nonpassing or unsettled, while preserving the P106/P070 holds and prohibiting automatic or partial retries."
+        }
+      },
+      "selected/api-contract.json#/issues/2": {
+        "ref": "selected/api-contract.json#/issues/2",
+        "source_sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+        "record": "P106-API-R5-NB-001: The client-observable promise uses literal byte-for-byte compatibility even for generated UUID cases. The parity contract should distinguish exact comparison for caller-supplied IDs from structural comparison for newly generated IDs, while requiring the same generated value across the response header, typed extension, GraphQL/MCP error field, and applicable propagation sites."
+      },
+      "selected/apple-architect.json#/suggestions/0": {
+        "ref": "selected/apple-architect.json#/suggestions/0",
+        "source_sha256": "cd78cda1ae41c09de309ab5aee7241f6038ed619f63c0e41e9590b36687ff9ca",
+        "record": "During implementation review, enforce the declared scope gate so any Swift source, Xcode project, entitlement, generated client contract, or operator-readback shape change returns to proposal ownership instead of being absorbed into P106."
+      },
+      "selected/apple-architect.json#/suggestions/1": {
+        "ref": "selected/apple-architect.json#/suggestions/1",
+        "source_sha256": "cd78cda1ae41c09de309ab5aee7241f6038ed619f63c0e41e9590b36687ff9ca",
+        "record": "Treat the GraphQL HTTP header and extensions.requestId parity tests as the Apple-client compatibility boundary; require focused Swift decoder or remote UI proof only if those wire contracts or existing readback mappings actually change."
+      },
+      "selected/observability-rollout.json#/non_blocking_issues/0": {
+        "ref": "selected/observability-rollout.json#/non_blocking_issues/0",
+        "source_sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+        "record": {
+          "id": "OBS-P106-R5-NB-001",
+          "summary": "Add a small existing-signal support checklist for confirming post-merge regressions and invoking rollback."
+        }
+      },
+      "selected/reliability.json#/non_blocking_issues/0": {
+        "ref": "selected/reliability.json#/non_blocking_issues/0",
+        "source_sha256": "ce4a2fe1db02e68a161d3607a0a82fa49688e9903add93f6a3ef6a3537779443",
+        "record": "REL-P106-R5-NB-001"
+      },
+      "selected/reliability.json#/non_blocking_issues/1": {
+        "ref": "selected/reliability.json#/non_blocking_issues/1",
+        "source_sha256": "ce4a2fe1db02e68a161d3607a0a82fa49688e9903add93f6a3ef6a3537779443",
+        "record": "REL-P106-R5-NB-002"
+      },
+      "selected/api-contract.json#/non_blocking_issues/0": {
+        "ref": "selected/api-contract.json#/non_blocking_issues/0",
+        "source_sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+        "record": "P106-API-R5-NB-001: Replace or qualify the byte-for-byte compatibility statement for generated request IDs with deterministic semantic comparison rules. No GraphQL SDL, MCP schema, YAML, stored-data, or migration blocker was otherwise found."
+      }
+    },
+    "all_ids": [
+      "OBS-P106-R5-B-001",
+      "OBS-P106-R5-B-002",
+      "P106-API-R5-B-001",
+      "P106-API-R5-B-002",
+      "OBS-P106-R5-NB-001",
+      "REL-P106-R5-NB-001",
+      "REL-P106-R5-NB-002",
+      "P106-API-R5-NB-001",
+      "APPLE-P106-R5-ADV-001"
+    ],
+    "pass": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852"
+  }
+]

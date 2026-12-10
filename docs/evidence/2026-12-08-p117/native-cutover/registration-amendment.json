@@ -1,0 +1,31 @@
+{
+  "utc": "2026-12-08T14:29:50.609965+00:00",
+  "original_registration_sha256": "7d2908882ce1caf9ce67c32eb75ea73dfb1df890119bace0f9270e42ce01730b",
+  "binary_sha256": "67845c47da38fb304cc029980a77994a1809b3f18dade9b6b63f74ca87751b83",
+  "first_started_window": "load-1-A, t0 2026-12-08T14:23:04.180Z",
+  "first_window_independent_frozen_mode_audit_sha256": "a15a858defef640949bd302e31bebed69a8d5c924f00d8482b8ca6adfd83a59f",
+  "changes": [
+    "The checked-in stock YAML already selects versioned_api. Explicitly override the existing key for the files arm before the first formal stock replay. Missing keys retain the legacy default in generated workflows.",
+    "Read the actual stored workflow snapshot for each runs.start and each initialized command target. Record and assert the effective transport. The already running first API window has a separate read-only audit for every one of its 10 workload and 40 command target runs.",
+    "Hash file bytes immediately after the peer writes each declared path. Cross-check native artifact identity, run, stage, source execution where present and the post-registration file read. Capture workspace run-file inventories at each rejection and crash checkpoint. These are additional observations without a product or workload change.",
+    "Permit an orderly pause between completed WAL windows. An archive/restart correctness slot and release-suffix slot may run while the timed driver is stopped. No concurrent separate Forge tests or builds are planned during timed and drain intervals."
+  ],
+  "source_sha256": {
+    "common.py": {
+      "original": "a268638b82b1b3e4f408e9d0f7036691eb57ee9f8db0ccabcd69c9c2894c9d5b",
+      "amended": "2d6fe067e0c6b6120d66e067c2febefd375640d668ba33b7f369cba9b78397ef"
+    },
+    "archive.py": {
+      "original": "c743b794d0ea31313285b0dd5e0fa010779599241f2d7a01d47496acecc5b243",
+      "amended": "5e067af67cc3eacb6550f4c33541febce1646193972f8fcb7c8fca2dd2ea63d1"
+    },
+    "peer.py": {
+      "original": "aefbbc7d8a123c7ecb2501715bdcbccb371a7833cdc695492fa3afdbc97580fc",
+      "amended": "7c737a76d54998cad24b82442957b0664f7fce9926355025f0fa131f02541b65"
+    },
+    "load.py": {
+      "original": "861fee5148cdefe3dc06dd517821c327e40caee912f7172e5369b46651599554",
+      "amended": "b460f52ecd5badf779a00ef7dd8418d535f6056d590e0a478e3668e0aa8a23e3"
+    }
+  }
+}

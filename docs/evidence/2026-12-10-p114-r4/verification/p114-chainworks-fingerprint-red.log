@@ -1,0 +1,25 @@
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 46.90s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/engine-149d4ff9c6483448)
+
+running 1 test
+test review_storage_activation::fingerprint::p114_native_source_tests::source_fingerprint_ignores_generated_chainworks_files ... FAILED
+
+failures:
+
+---- review_storage_activation::fingerprint::p114_native_source_tests::source_fingerprint_ignores_generated_chainworks_files stdout ----
+
+thread 'review_storage_activation::fingerprint::p114_native_source_tests::source_fingerprint_ignores_generated_chainworks_files' (135942487) panicked at crates/engine/src/review_storage_activation/fingerprint.rs:121:13:
+assertion `left == right` failed: changing control-plane/.chainworks/worktrees/run/src/lib.rs must preserve the admission fingerprint
+  left: "5704354c6c996ae3c2d78ed9f6917c122709090d841a72b52c123c22cd6e52fe"
+ right: "84599c75571764918cac8c7dedb801528e2021bd86d47d0958c9caccd388faab"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    review_storage_activation::fingerprint::p114_native_source_tests::source_fingerprint_ignores_generated_chainworks_files
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 725 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p engine --lib`

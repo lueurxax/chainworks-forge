@@ -1,0 +1,993 @@
+{
+  "scope": "frozen local archive retrieval, no Forge dispatch",
+  "model": "qwen3.8:27b-dflash2-nvfp4",
+  "embedder": "bge-m3:latest",
+  "records": 311,
+  "index_embedding_seconds": 5.7248191251419485,
+  "measurements": [
+    {
+      "question": 1,
+      "language": "en",
+      "query": "How many preflight checks may run at once and where can an operator see the backlog?",
+      "goal_run": "07c0635c",
+      "goal_id": "lift-p084-r5-010",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "07c0635c",
+          "id": "lift-p084-r5-010"
+        },
+        {
+          "run": "07c0635c",
+          "id": "lift-p084-r5-006"
+        },
+        {
+          "run": "2c74aef7",
+          "id": "REL-P089-R16-NB-003"
+        }
+      ],
+      "answer": {
+        "run": "07c0635c",
+        "id": "lift-p084-r5-010",
+        "quote": "expose queued, running, timeout, retry-exhausted, and backpressured counts"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 1.0838111250195652,
+      "total_seconds": 2.6344124160241336,
+      "prompt_tokens": 425,
+      "output_tokens": 47,
+      "prefill_ms": 878.099666,
+      "generation_ms": 666.186292,
+      "done_reason": "stop"
+    },
+    {
+      "question": 1,
+      "language": "ru",
+      "query": "Сколько предварительных проверок можно запустить одновременно и где оператор увидит очередь?",
+      "goal_run": "07c0635c",
+      "goal_id": "lift-p084-r5-010",
+      "ranks": {
+        "fts": null,
+        "dense": 28,
+        "rrf": 28
+      },
+      "top3": [
+        {
+          "run": "d9cdaa6f",
+          "id": "PO-R14-001"
+        },
+        {
+          "run": "1517fe8b",
+          "id": "macos-r10-nb-001"
+        },
+        {
+          "run": "bd83a310",
+          "id": "P095-ADVISORY-V15-DECOMPOSITION"
+        }
+      ],
+      "answer": {
+        "run": "UNKNOWN",
+        "id": "UNKNOWN",
+        "quote": "UNKNOWN"
+      },
+      "correct_source": false,
+      "verifiable_quote": false,
+      "correct_source_with_quote": false,
+      "search_seconds": 0.0305886659771204,
+      "total_seconds": 2.066499625099823,
+      "prompt_tokens": 852,
+      "output_tokens": 13,
+      "prefill_ms": 1732.526999,
+      "generation_ms": 278.960791,
+      "done_reason": "stop"
+    },
+    {
+      "question": 2,
+      "language": "en",
+      "query": "When should the budget snapshot refresh if its measurements were collected at different times?",
+      "goal_run": "0e6e657a",
+      "goal_id": "SLB-02",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "0e6e657a",
+          "id": "SLB-02"
+        },
+        {
+          "run": "260ec20f",
+          "id": "UI-076-R14-003"
+        },
+        {
+          "run": "6b36bf79",
+          "id": "P080-R28-LIFT-NB-015"
+        }
+      ],
+      "answer": {
+        "run": "UNKNOWN",
+        "id": "UNKNOWN",
+        "quote": "UNKNOWN"
+      },
+      "correct_source": false,
+      "verifiable_quote": false,
+      "correct_source_with_quote": false,
+      "search_seconds": 0.02814599988050759,
+      "total_seconds": 1.3191862909588963,
+      "prompt_tokens": 474,
+      "output_tokens": 13,
+      "prefill_ms": 1008.046083,
+      "generation_ms": 279.637375,
+      "done_reason": "stop"
+    },
+    {
+      "question": 2,
+      "language": "ru",
+      "query": "Когда обновлять снимок бюджета, если показатели собраны в разное время?",
+      "goal_run": "0e6e657a",
+      "goal_id": "SLB-02",
+      "ranks": {
+        "fts": null,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "0e6e657a",
+          "id": "SLB-02"
+        },
+        {
+          "run": "3ebb7bfd",
+          "id": "P106-R12-OBS-SUPPORT"
+        },
+        {
+          "run": "b4f4b41c",
+          "id": "REL-046-R4-002"
+        }
+      ],
+      "answer": {
+        "run": "0e6e657a",
+        "id": "SLB-02",
+        "quote": "Define budget snapshot refresh semantics for mixed-freshness metrics"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.025939084123820066,
+      "total_seconds": 1.6734418750274926,
+      "prompt_tokens": 519,
+      "output_tokens": 34,
+      "prefill_ms": 1107.855084,
+      "generation_ms": 536.458375,
+      "done_reason": "stop"
+    },
+    {
+      "question": 3,
+      "language": "en",
+      "query": "What placeholder should a restored window display when there are no saved rows?",
+      "goal_run": "1517fe8b",
+      "goal_id": "apple-arch-r7-nb-002",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "1517fe8b",
+          "id": "apple-arch-r7-nb-002"
+        },
+        {
+          "run": "1517fe8b",
+          "id": "ui-r10-nb-006"
+        },
+        {
+          "run": "d9cdaa6f",
+          "id": "UI-077-R14-03"
+        }
+      ],
+      "answer": {
+        "run": "1517fe8b",
+        "id": "ui-r10-nb-006",
+        "quote": "first_load_no_prior_result, complete_empty, and disabled all present a copy-distinct placeholder"
+      },
+      "correct_source": false,
+      "verifiable_quote": false,
+      "correct_source_with_quote": false,
+      "search_seconds": 0.02833033283241093,
+      "total_seconds": 2.6030742910224944,
+      "prompt_tokens": 710,
+      "output_tokens": 45,
+      "prefill_ms": 1798.989043,
+      "generation_ms": 771.756375,
+      "done_reason": "stop"
+    },
+    {
+      "question": 3,
+      "language": "ru",
+      "query": "Что должно отображаться на месте данных в восстановленном окне, если сохранённых строк нет?",
+      "goal_run": "1517fe8b",
+      "goal_id": "apple-arch-r7-nb-002",
+      "ranks": {
+        "fts": null,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "1517fe8b",
+          "id": "apple-arch-r7-nb-002"
+        },
+        {
+          "run": "6b36bf79",
+          "id": "P080-R28-LIFT-NB-025"
+        },
+        {
+          "run": "6b36bf79",
+          "id": "P080-R28-LIFT-NB-014"
+        }
+      ],
+      "answer": {
+        "run": "UNKNOWN",
+        "id": "UNKNOWN",
+        "quote": "UNKNOWN"
+      },
+      "correct_source": false,
+      "verifiable_quote": false,
+      "correct_source_with_quote": false,
+      "search_seconds": 0.026628333842381835,
+      "total_seconds": 2.0319516249001026,
+      "prompt_tokens": 650,
+      "output_tokens": 23,
+      "prefill_ms": 1446.571874,
+      "generation_ms": 554.943292,
+      "done_reason": "stop"
+    },
+    {
+      "question": 4,
+      "language": "en",
+      "query": "How can the operator reveal the evidence file in Finder?",
+      "goal_run": "260ec20f",
+      "goal_id": "MACOS-076-R14-002",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "260ec20f",
+          "id": "MACOS-076-R14-002"
+        },
+        {
+          "run": "667fcf4e",
+          "id": "P095-SL-B-004"
+        },
+        {
+          "run": "0edb8156",
+          "id": "ADV-004"
+        }
+      ],
+      "answer": {
+        "run": "260ec20f",
+        "id": "MACOS-076-R14-002",
+        "quote": "Add a native Reveal in Finder context-menu action"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.02884541591629386,
+      "total_seconds": 1.51174437510781,
+      "prompt_tokens": 388,
+      "output_tokens": 40,
+      "prefill_ms": 828.443625,
+      "generation_ms": 651.941875,
+      "done_reason": "stop"
+    },
+    {
+      "question": 4,
+      "language": "ru",
+      "query": "Как оператору открыть расположение файла с доказательством в Finder?",
+      "goal_run": "260ec20f",
+      "goal_id": "MACOS-076-R14-002",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "260ec20f",
+          "id": "MACOS-076-R14-002"
+        },
+        {
+          "run": "6b36bf79",
+          "id": "P080-R28-LIFT-NB-014"
+        },
+        {
+          "run": "bd83a310",
+          "id": "P095-ADVISORY-V15-MACOS-MOTION"
+        }
+      ],
+      "answer": {
+        "run": "260ec20f",
+        "id": "MACOS-076-R14-002",
+        "quote": "Add a native Reveal in Finder context-menu action"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.028690374922007322,
+      "total_seconds": 2.201274166814983,
+      "prompt_tokens": 618,
+      "output_tokens": 40,
+      "prefill_ms": 1377.058625,
+      "generation_ms": 792.281375,
+      "done_reason": "stop"
+    },
+    {
+      "question": 5,
+      "language": "en",
+      "query": "What prevents the row from jumping when the inspector opens in a narrow window?",
+      "goal_run": "2c74aef7",
+      "goal_id": "MACOS-P089-R16-NB-001",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "2c74aef7",
+          "id": "MACOS-P089-R16-NB-001"
+        },
+        {
+          "run": "1517fe8b",
+          "id": "ui-r10-nb-005"
+        },
+        {
+          "run": "1517fe8b",
+          "id": "apple-arch-r7-nb-003"
+        }
+      ],
+      "answer": {
+        "run": "2c74aef7",
+        "id": "MACOS-P089-R16-NB-001",
+        "quote": "Narrow-width inspector implementation should avoid inline table-row expansion jitter"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.030782083980739117,
+      "total_seconds": 1.7548093341756612,
+      "prompt_tokens": 506,
+      "output_tokens": 44,
+      "prefill_ms": 1086.485166,
+      "generation_ms": 634.636084,
+      "done_reason": "stop"
+    },
+    {
+      "question": 5,
+      "language": "ru",
+      "query": "Как избежать скачка строки при раскрытии инспектора в узком окне?",
+      "goal_run": "2c74aef7",
+      "goal_id": "MACOS-P089-R16-NB-001",
+      "ranks": {
+        "fts": null,
+        "dense": 2,
+        "rrf": 2
+      },
+      "top3": [
+        {
+          "run": "b0e74a3e",
+          "id": "SL-03"
+        },
+        {
+          "run": "2c74aef7",
+          "id": "MACOS-P089-R16-NB-001"
+        },
+        {
+          "run": "07c0635c",
+          "id": "lift-p084-r5-006"
+        }
+      ],
+      "answer": {
+        "run": "2c74aef7",
+        "id": "MACOS-P089-R16-NB-001",
+        "quote": "Narrow-width inspector implementation should avoid inline table-row expansion jitter."
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.02762887510471046,
+      "total_seconds": 2.0746069580782205,
+      "prompt_tokens": 588,
+      "output_tokens": 45,
+      "prefill_ms": 1321.460042,
+      "generation_ms": 659.177375,
+      "done_reason": "stop"
+    },
+    {
+      "question": 6,
+      "language": "en",
+      "query": "How should inputs be normalized before calculating the audit digest?",
+      "goal_run": "4dd7c886",
+      "goal_id": "API-NB-005",
+      "ranks": {
+        "fts": 13,
+        "dense": 5,
+        "rrf": 3
+      },
+      "top3": [
+        {
+          "run": "667fcf4e",
+          "id": "P095-SL-NB-006"
+        },
+        {
+          "run": "6ad4e80a",
+          "id": "missing-inputs-block-1"
+        },
+        {
+          "run": "4dd7c886",
+          "id": "API-NB-005"
+        }
+      ],
+      "answer": {
+        "run": "4dd7c886",
+        "id": "API-NB-005",
+        "quote": "Pin UTF-8 encoding, object key ordering, null handling, integer formatting, timestamp representation"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.029495291877537966,
+      "total_seconds": 1.6986971669830382,
+      "prompt_tokens": 365,
+      "output_tokens": 56,
+      "prefill_ms": 818.378292,
+      "generation_ms": 847.79425,
+      "done_reason": "stop"
+    },
+    {
+      "question": 6,
+      "language": "ru",
+      "query": "Как привести входные данные к единому виду перед вычислением контрольной суммы аудита?",
+      "goal_run": "4dd7c886",
+      "goal_id": "API-NB-005",
+      "ranks": {
+        "fts": null,
+        "dense": 16,
+        "rrf": 16
+      },
+      "top3": [
+        {
+          "run": "3ebb7bfd",
+          "id": "P106-R12-OBS-SUPPORT"
+        },
+        {
+          "run": "6b36bf79",
+          "id": "P080-R28-LIFT-NB-007"
+        },
+        {
+          "run": "0e6e657a",
+          "id": "SLB-03"
+        }
+      ],
+      "answer": {
+        "run": "UNKNOWN",
+        "id": "UNKNOWN",
+        "quote": "UNKNOWN"
+      },
+      "correct_source": false,
+      "verifiable_quote": false,
+      "correct_source_with_quote": false,
+      "search_seconds": 0.02744254213757813,
+      "total_seconds": 1.7346071670763195,
+      "prompt_tokens": 613,
+      "output_tokens": 13,
+      "prefill_ms": 1345.8055,
+      "generation_ms": 278.206084,
+      "done_reason": "stop"
+    },
+    {
+      "question": 7,
+      "language": "en",
+      "query": "How is the remaining time capped by one monotonic deadline for a phase?",
+      "goal_run": "5130f641",
+      "goal_id": "P070-R16-IMPL-ADV-003",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "5130f641",
+          "id": "P070-R16-IMPL-ADV-003"
+        },
+        {
+          "run": "6b36bf79",
+          "id": "P080-R28-LIFT-NB-027"
+        },
+        {
+          "run": "e49976db",
+          "id": "REL-18"
+        }
+      ],
+      "answer": {
+        "run": "5130f641",
+        "id": "P070-R16-IMPL-ADV-003",
+        "quote": "one monotonic deadline per phase with remaining-budget clipping"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.028225542046129704,
+      "total_seconds": 1.826838209060952,
+      "prompt_tokens": 484,
+      "output_tokens": 44,
+      "prefill_ms": 1135.755625,
+      "generation_ms": 659.885916,
+      "done_reason": "stop"
+    },
+    {
+      "question": 7,
+      "language": "ru",
+      "query": "Как ограничить оставшееся время единым монотонным сроком на весь этап?",
+      "goal_run": "5130f641",
+      "goal_id": "P070-R16-IMPL-ADV-003",
+      "ranks": {
+        "fts": null,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "5130f641",
+          "id": "P070-R16-IMPL-ADV-003"
+        },
+        {
+          "run": "2c74aef7",
+          "id": "REL-P089-R16-NB-003"
+        },
+        {
+          "run": "8456e930",
+          "id": "PO-4"
+        }
+      ],
+      "answer": {
+        "run": "5130f641",
+        "id": "P070-R16-IMPL-ADV-003",
+        "quote": "Implement one monotonic deadline per phase"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.027803082950413227,
+      "total_seconds": 1.5206161250825971,
+      "prompt_tokens": 340,
+      "output_tokens": 41,
+      "prefill_ms": 764.706875,
+      "generation_ms": 725.366416,
+      "done_reason": "stop"
+    },
+    {
+      "question": 8,
+      "language": "en",
+      "query": "How do we distinguish App Nap from the computer waking up?",
+      "goal_run": "6b36bf79",
+      "goal_id": "P080-R28-LIFT-NB-001",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "6b36bf79",
+          "id": "P080-R28-LIFT-NB-001"
+        },
+        {
+          "run": "4dd7c886",
+          "id": "APPLE-NB-003"
+        },
+        {
+          "run": "bd83a310",
+          "id": "P095-APPLE-V16-IMPLEMENTATION-NOTE"
+        }
+      ],
+      "answer": {
+        "run": "6b36bf79",
+        "id": "P080-R28-LIFT-NB-001",
+        "quote": "separate system wake, app activation, subscription reconnect"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.023978374898433685,
+      "total_seconds": 1.7922917080577463,
+      "prompt_tokens": 502,
+      "output_tokens": 42,
+      "prefill_ms": 1086.995042,
+      "generation_ms": 646.462167,
+      "done_reason": "stop"
+    },
+    {
+      "question": 8,
+      "language": "ru",
+      "query": "Чем приостановка приложения в App Nap отличается от пробуждения всей системы?",
+      "goal_run": "6b36bf79",
+      "goal_id": "P080-R28-LIFT-NB-001",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "6b36bf79",
+          "id": "P080-R28-LIFT-NB-001"
+        },
+        {
+          "run": "4dd7c886",
+          "id": "APPLE-NB-003"
+        },
+        {
+          "run": "bd83a310",
+          "id": "P095-APPLE-V16-IMPLEMENTATION-NOTE"
+        }
+      ],
+      "answer": {
+        "run": "6b36bf79",
+        "id": "P080-R28-LIFT-NB-001",
+        "quote": "separate system wake, app activation"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.029125041095539927,
+      "total_seconds": 1.8553597501013428,
+      "prompt_tokens": 508,
+      "output_tokens": 39,
+      "prefill_ms": 1130.014083,
+      "generation_ms": 692.560875,
+      "done_reason": "stop"
+    },
+    {
+      "question": 9,
+      "language": "en",
+      "query": "Which history entries are protected and which can be evicted first?",
+      "goal_run": "8456e930",
+      "goal_id": "ARCH-NB-004",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "8456e930",
+          "id": "ARCH-NB-004"
+        },
+        {
+          "run": "1517fe8b",
+          "id": "apple-arch-r7-nb-002"
+        },
+        {
+          "run": "1517fe8b",
+          "id": "ui-r10-nb-006"
+        }
+      ],
+      "answer": {
+        "run": "8456e930",
+        "id": "ARCH-NB-004",
+        "quote": "protected entries, collapsible entries, eviction order"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.028443540912121534,
+      "total_seconds": 1.5627462910488248,
+      "prompt_tokens": 481,
+      "output_tokens": 34,
+      "prefill_ms": 1057.573416,
+      "generation_ms": 473.607083,
+      "done_reason": "stop"
+    },
+    {
+      "question": 9,
+      "language": "ru",
+      "query": "Какие записи истории нужно защитить и какие можно вытеснить первыми?",
+      "goal_run": "8456e930",
+      "goal_id": "ARCH-NB-004",
+      "ranks": {
+        "fts": null,
+        "dense": 10,
+        "rrf": 10
+      },
+      "top3": [
+        {
+          "run": "0d3908d4",
+          "id": "OBS-SCOPE-AND-EVIDENCE"
+        },
+        {
+          "run": "1517fe8b",
+          "id": "apple-arch-r7-nb-002"
+        },
+        {
+          "run": "07c0635c",
+          "id": "lift-p084-r5-003"
+        }
+      ],
+      "answer": {
+        "run": "UNKNOWN",
+        "id": "UNKNOWN",
+        "quote": "UNKNOWN"
+      },
+      "correct_source": false,
+      "verifiable_quote": false,
+      "correct_source_with_quote": false,
+      "search_seconds": 0.029181583784520626,
+      "total_seconds": 1.4601126248016953,
+      "prompt_tokens": 499,
+      "output_tokens": 13,
+      "prefill_ms": 1095.75375,
+      "generation_ms": 320.049375,
+      "done_reason": "stop"
+    },
+    {
+      "question": 10,
+      "language": "en",
+      "query": "How should draining be tested on a clean shutdown or a missed heartbeat?",
+      "goal_run": "976f3d1b",
+      "goal_id": "REL-NB-005",
+      "ranks": {
+        "fts": 1,
+        "dense": 2,
+        "rrf": 2
+      },
+      "top3": [
+        {
+          "run": "6b36bf79",
+          "id": "P080-R28-LIFT-NB-027"
+        },
+        {
+          "run": "976f3d1b",
+          "id": "REL-NB-005"
+        },
+        {
+          "run": "e49976db",
+          "id": "REL-16"
+        }
+      ],
+      "answer": {
+        "run": "976f3d1b",
+        "id": "REL-NB-005",
+        "quote": "Graceful shutdown and missed-heartbeat drain behavior should be fixture-backed"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.02800370892509818,
+      "total_seconds": 1.804051874903962,
+      "prompt_tokens": 556,
+      "output_tokens": 38,
+      "prefill_ms": 1239.996292,
+      "generation_ms": 532.720625,
+      "done_reason": "stop"
+    },
+    {
+      "question": 10,
+      "language": "ru",
+      "query": "Как проверить завершение оставшейся работы при штатной остановке или пропуске сигнала о работоспособности?",
+      "goal_run": "976f3d1b",
+      "goal_id": "REL-NB-005",
+      "ranks": {
+        "fts": null,
+        "dense": 11,
+        "rrf": 11
+      },
+      "top3": [
+        {
+          "run": "0edb8156",
+          "id": "ADV-002"
+        },
+        {
+          "run": "e49976db",
+          "id": "REL-16"
+        },
+        {
+          "run": "3ebb7bfd",
+          "id": "P106-R13-IMPLEMENTATION-PARITY"
+        }
+      ],
+      "answer": {
+        "run": "e49976db",
+        "id": "REL-16",
+        "quote": "Write a synthetic side_effect_attempts row during graceful shutdown"
+      },
+      "correct_source": false,
+      "verifiable_quote": false,
+      "correct_source_with_quote": false,
+      "search_seconds": 0.028242459055036306,
+      "total_seconds": 2.1694475419353694,
+      "prompt_tokens": 632,
+      "output_tokens": 31,
+      "prefill_ms": 1538.336458,
+      "generation_ms": 599.26675,
+      "done_reason": "stop"
+    },
+    {
+      "question": 11,
+      "language": "en",
+      "query": "What should the approvals inbox display when there are no outstanding requests?",
+      "goal_run": "e2f7c47c",
+      "goal_id": "UI-072-001",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "e2f7c47c",
+          "id": "UI-072-001"
+        },
+        {
+          "run": "b0e74a3e",
+          "id": "SL-04"
+        },
+        {
+          "run": "b0e74a3e",
+          "id": "SL-02"
+        }
+      ],
+      "answer": {
+        "run": "e2f7c47c",
+        "id": "UI-072-001",
+        "quote": "centered 'checkmark.seal' icon with 'All caught up' text"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.027884500101208687,
+      "total_seconds": 2.671706791035831,
+      "prompt_tokens": 855,
+      "output_tokens": 43,
+      "prefill_ms": 1886.478417,
+      "generation_ms": 754.106375,
+      "done_reason": "stop"
+    },
+    {
+      "question": 11,
+      "language": "ru",
+      "query": "Что увидит оператор в списке согласований, если ни одного запроса ещё нет?",
+      "goal_run": "e2f7c47c",
+      "goal_id": "UI-072-001",
+      "ranks": {
+        "fts": null,
+        "dense": 3,
+        "rrf": 3
+      },
+      "top3": [
+        {
+          "run": "6ad4e80a",
+          "id": "missing-inputs-block-1"
+        },
+        {
+          "run": "2478fbf5",
+          "id": "B-R1-REL-02"
+        },
+        {
+          "run": "e2f7c47c",
+          "id": "UI-072-001"
+        }
+      ],
+      "answer": {
+        "run": "e2f7c47c",
+        "id": "UI-072-001",
+        "quote": "centered 'checkmark.seal' icon with 'All caught up' text"
+      },
+      "correct_source": true,
+      "verifiable_quote": true,
+      "correct_source_with_quote": true,
+      "search_seconds": 0.029134958051145077,
+      "total_seconds": 1.7933547080028802,
+      "prompt_tokens": 516,
+      "output_tokens": 43,
+      "prefill_ms": 1103.679041,
+      "generation_ms": 657.260167,
+      "done_reason": "stop"
+    },
+    {
+      "question": 12,
+      "language": "en",
+      "query": "What limits the number of unique label combinations per metric?",
+      "goal_run": "e49976db",
+      "goal_id": "OBS-RO-001",
+      "ranks": {
+        "fts": 1,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "e49976db",
+          "id": "OBS-RO-001"
+        },
+        {
+          "run": "4dd7c886",
+          "id": "OBS-NB-002"
+        },
+        {
+          "run": "1517fe8b",
+          "id": "ui-r10-nb-002"
+        }
+      ],
+      "answer": {
+        "run": "4dd7c886",
+        "id": "OBS-NB-002",
+        "quote": "Document metric cardinality budgets, label allow-lists, aggregation or sampling rules"
+      },
+      "correct_source": false,
+      "verifiable_quote": false,
+      "correct_source_with_quote": false,
+      "search_seconds": 0.07276079198345542,
+      "total_seconds": 1.8235765001736581,
+      "prompt_tokens": 491,
+      "output_tokens": 40,
+      "prefill_ms": 1076.972333,
+      "generation_ms": 647.903375,
+      "done_reason": "stop"
+    },
+    {
+      "question": 12,
+      "language": "ru",
+      "query": "Какое ограничение действует на число уникальных комбинаций меток у каждой метрики?",
+      "goal_run": "e49976db",
+      "goal_id": "OBS-RO-001",
+      "ranks": {
+        "fts": null,
+        "dense": 1,
+        "rrf": 1
+      },
+      "top3": [
+        {
+          "run": "e49976db",
+          "id": "OBS-RO-001"
+        },
+        {
+          "run": "b4edcf82",
+          "id": "P087-RUST-NB-005"
+        },
+        {
+          "run": "4dd7c886",
+          "id": "OBS-NB-005"
+        }
+      ],
+      "answer": {
+        "run": "UNKNOWN",
+        "id": "UNKNOWN",
+        "quote": "UNKNOWN"
+      },
+      "correct_source": false,
+      "verifiable_quote": false,
+      "correct_source_with_quote": false,
+      "search_seconds": 0.030128584010526538,
+      "total_seconds": 1.2748220420908183,
+      "prompt_tokens": 402,
+      "output_tokens": 13,
+      "prefill_ms": 917.829292,
+      "generation_ms": 323.848291,
+      "done_reason": "stop"
+    }
+  ]
+}

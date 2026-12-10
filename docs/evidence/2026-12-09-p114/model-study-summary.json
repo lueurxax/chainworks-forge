@@ -1,0 +1,371 @@
+{
+  "groups": {
+    "format_primary_three": {
+      "full_regeneration": {
+        "completed_arms": 3,
+        "expected_arms": 3,
+        "accepted": 0,
+        "nondelivered": 0,
+        "fresh_author_calls": 6,
+        "total_charged_model_calls": 16,
+        "writer_total_charged_s": 2578.9946180006955,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 2578.9946180006955,
+        "time_scope": "contemporary measured work plus separately charged historical common prefix"
+      },
+      "amendment": {
+        "completed_arms": 3,
+        "expected_arms": 3,
+        "accepted": 3,
+        "nondelivered": 0,
+        "fresh_author_calls": 3,
+        "total_charged_model_calls": 13,
+        "writer_total_charged_s": 979.0488072498702,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 979.0488072498702,
+        "time_scope": "contemporary measured work plus separately charged historical common prefix"
+      }
+    },
+    "format_all_four": {
+      "full_regeneration": {
+        "completed_arms": 4,
+        "expected_arms": 4,
+        "accepted": 0,
+        "nondelivered": 0,
+        "fresh_author_calls": 8,
+        "total_charged_model_calls": 21,
+        "writer_total_charged_s": 3488.2225403347984,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 3488.2225403347984,
+        "time_scope": "contemporary measured work plus separately charged historical common prefix"
+      },
+      "amendment": {
+        "completed_arms": 4,
+        "expected_arms": 4,
+        "accepted": 4,
+        "nondelivered": 0,
+        "fresh_author_calls": 4,
+        "total_charged_model_calls": 17,
+        "writer_total_charged_s": 1306.9921155839693,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 1306.9921155839693,
+        "time_scope": "contemporary measured work plus separately charged historical common prefix"
+      }
+    },
+    "substantive_primary_three": {
+      "substantive_targeted": {
+        "completed_arms": 3,
+        "expected_arms": 3,
+        "accepted": 0,
+        "nondelivered": 0,
+        "fresh_author_calls": 2,
+        "total_charged_model_calls": 12,
+        "writer_total_charged_s": 936.6579259997234,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 936.6579259997234,
+        "time_scope": "contemporary measured work plus separately charged historical common prefix"
+      }
+    },
+    "substantive_all_four": {
+      "substantive_targeted": {
+        "completed_arms": 4,
+        "expected_arms": 4,
+        "accepted": 0,
+        "nondelivered": 0,
+        "fresh_author_calls": 2,
+        "total_charged_model_calls": 15,
+        "writer_total_charged_s": 1160.0065087918192,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 1160.0065087918192,
+        "time_scope": "contemporary measured work plus separately charged historical common prefix"
+      }
+    },
+    "historical_primary_three": {
+      "links_control": {
+        "completed_arms": 3,
+        "expected_arms": 3,
+        "accepted": 3,
+        "nondelivered": 0,
+        "fresh_author_calls": 0,
+        "total_charged_model_calls": 8,
+        "writer_total_charged_s": 848.6172221656889,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 848.6172221656889,
+        "time_scope": "historical end-to-end"
+      },
+      "retained_without_semantic_retry": {
+        "completed_arms": 3,
+        "expected_arms": 3,
+        "accepted": 3,
+        "nondelivered": 0,
+        "fresh_author_calls": 0,
+        "total_charged_model_calls": 10,
+        "writer_total_charged_s": 762.4939808747731,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 762.4939808747731,
+        "time_scope": "historical end-to-end"
+      },
+      "new_reviewer_ordinary_retry": {
+        "completed_arms": 3,
+        "expected_arms": 3,
+        "accepted": 3,
+        "nondelivered": 0,
+        "fresh_author_calls": 0,
+        "total_charged_model_calls": 16,
+        "writer_total_charged_s": 904.2995907918084,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 904.2995907918084,
+        "time_scope": "historical end-to-end"
+      },
+      "same_reviewer_text_criterion": {
+        "completed_arms": 3,
+        "expected_arms": 3,
+        "accepted": 3,
+        "nondelivered": 0,
+        "fresh_author_calls": 0,
+        "total_charged_model_calls": 17,
+        "writer_total_charged_s": 901.7050101256464,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 901.7050101256464,
+        "time_scope": "historical end-to-end"
+      }
+    },
+    "historical_all_four": {
+      "links_control": {
+        "completed_arms": 4,
+        "expected_arms": 4,
+        "accepted": 3,
+        "nondelivered": 1,
+        "fresh_author_calls": 0,
+        "total_charged_model_calls": 12,
+        "writer_total_charged_s": 1246.308423082577,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 1246.308423082577,
+        "time_scope": "historical end-to-end"
+      },
+      "retained_without_semantic_retry": {
+        "completed_arms": 4,
+        "expected_arms": 4,
+        "accepted": 4,
+        "nondelivered": 0,
+        "fresh_author_calls": 0,
+        "total_charged_model_calls": 13,
+        "writer_total_charged_s": 985.6108317498583,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 985.6108317498583,
+        "time_scope": "historical end-to-end"
+      },
+      "new_reviewer_ordinary_retry": {
+        "completed_arms": 4,
+        "expected_arms": 4,
+        "accepted": 4,
+        "nondelivered": 0,
+        "fresh_author_calls": 0,
+        "total_charged_model_calls": 20,
+        "writer_total_charged_s": 1140.029200083809,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 1140.029200083809,
+        "time_scope": "historical end-to-end"
+      },
+      "same_reviewer_text_criterion": {
+        "completed_arms": 4,
+        "expected_arms": 4,
+        "accepted": 4,
+        "nondelivered": 0,
+        "fresh_author_calls": 0,
+        "total_charged_model_calls": 21,
+        "writer_total_charged_s": 1137.4244383336045,
+        "blind_assessed": 0,
+        "invalid_grader_responses": 0,
+        "grades": {
+          "full": 0,
+          "partial": 0,
+          "unresolved": 0
+        },
+        "structurally_valid_candidates": 0,
+        "fresh_grader_calls": 0,
+        "writer_and_blind_assessment_total_s": 1137.4244383336045,
+        "time_scope": "historical end-to-end"
+      }
+    },
+    "heldout": {
+      "full_regeneration": {
+        "completed_arms": 2,
+        "expected_arms": 2,
+        "accepted": 1,
+        "fresh_author_calls": 3,
+        "blind_assessed": 0,
+        "expected_structure_verdicts": {
+          "heldout-lost_external_wait_owner": "valid",
+          "heldout-lost_grouped_source_links": "invalid"
+        }
+      },
+      "amendment": {
+        "completed_arms": 2,
+        "expected_arms": 2,
+        "accepted": 0,
+        "fresh_author_calls": 0,
+        "blind_assessed": 0,
+        "expected_structure_verdicts": {
+          "heldout-lost_external_wait_owner": "invalid"
+        }
+      }
+    }
+  },
+  "decision": "hold",
+  "blind_checks_complete": false,
+  "expected_blind_candidates": 31,
+  "network_accounting": {
+    "call_count_semantics": "sent_or_unknown counts durable dispatch starts conservatively; received_responses is separate. Unknown or incomplete attempts remain charged and prohibit automatic resend.",
+    "authors": {
+      "request_reservations": 17,
+      "sent_or_unknown_requests": 17,
+      "received_responses": 17,
+      "unknown_outcomes": 0,
+      "incomplete_arms": []
+    },
+    "graders": {
+      "request_reservations": 6,
+      "sent_or_unknown_requests": 6,
+      "received_responses": 6,
+      "unknown_outcomes": 0,
+      "incomplete_arms": []
+    }
+  },
+  "gate_and_binary_preparation": {
+    "gate": "proposal-114",
+    "exit_code": 0,
+    "source_fingerprint": "277d0407706caa1698086aa46de6830423658d35e80d1ea9d0bc9b65021cf7ad",
+    "protocol_sha256": "3578cf264ddd4fe0b98b1cf226d41e8237ffbb0356b120c11b7c9b224b94520b",
+    "log_sha256": "dd62be0fd7b9977baf5a9d8b70be4ca3ea8909dd8542f17d9fb3d911b0efb4f7",
+    "native_gate_seconds": 263.6635833750479,
+    "replay_binary": {
+      "path": "bin/p114_acceptance_replay",
+      "sha256": "966137174a4d6a6b377c9f7c7f681e18941e956e6efc2eec4ca15c44c7b6053d",
+      "source_fingerprint": "277d0407706caa1698086aa46de6830423658d35e80d1ea9d0bc9b65021cf7ad",
+      "build_and_preparation_seconds": 77.81121629080735,
+      "build_log_sha256": "de3b3f8c762806400c341b403eb799f10a634a1c625396aa303dbc965e2365a2"
+    }
+  },
+  "additional_full_classifications": [],
+  "previous_full_classification_losses": [],
+  "historical_control_failures": [
+    {
+      "case": "p106-r4",
+      "arm": "links_control",
+      "historical": true,
+      "seconds": 397.6912009168882,
+      "model_calls": 4,
+      "accepted": false,
+      "original_failure": "'proposal_feedback_coverage'",
+      "three_output_hashes": {},
+      "semantic_grades": null
+    }
+  ],
+  "reason": "Report concrete check outcomes and independent blind quality separately. Historical links-control timing is labeled historical; auxiliary truncated full regeneration cannot establish production speedup. Enabling requires applicable native checks, preserved full results and coverage, matched timing evidence and rollout authorization.",
+  "checker_development_and_maintenance_time": "Tracked separately in development evidence; excluded from author-stage timings, never silently zeroed."
+}

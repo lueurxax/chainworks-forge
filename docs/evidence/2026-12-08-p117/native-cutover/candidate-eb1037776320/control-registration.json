@@ -1,0 +1,7 @@
+{
+  "utc": "2026-12-08T14:46:50.288259+00:00",
+  "binary_sha256": "eb1037776320177bdca1ebe1956d45089f22f521edafb5c51d3be0114e230032",
+  "scope": "Functional diagnostic before release eligibility is settled. One superimposed stock P106-R5 pair with two actual rollout files seeded before runs.start. Count SDK files under both workflow roots. Timing windows excluded.",
+  "archive_runner_sha256": "a87ef7425ab56b74277ab4743a468ae45a28ed6452dcad5ecac4c15c6ef57516",
+  "lab_sha256": "bf50d9e272e8d075397c0be5eaff300d29f26763bbe3902e40a6ccd7261851d9"
+}

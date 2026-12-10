@@ -19,6 +19,62 @@
 # Phase 1: seed entries only.  Phase 2 adds the first routed producer entries.
 
 [[operations]]
+operation_name = "review_context_admission.enable"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "expected_revision/system_owned_proof_reference"
+duplicate_application_test_path = "crates/db/tests/review_context.rs::review_context_admission_requires_fresh_system_release_proof"
+
+[[operations]]
+operation_name = "review_context_admission.disable"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "current_admission_state/hold_reason"
+duplicate_application_test_path = "crates/db/tests/review_context.rs::review_context_admission_requires_fresh_system_release_proof"
+
+[[operations]]
+operation_name = "workflow_outputs.diagnostic"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "artifact_id"
+duplicate_application_test_path = ""
+
+[[operations]]
+operation_name = "workflow_outputs.pin"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "run_id/work_item_id/agent_execution_id"
+duplicate_application_test_path = ""
+
+[[operations]]
+operation_name = "orchestrator.PublishReviewSelection"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/stage_execution_id/selection_name"
+duplicate_application_test_path = "crates/engine/tests/integration.rs::p117_dynamic_review_routes_and_aggregates_without_artifact_files"
+
+[[operations]]
+operation_name = "orchestrator.PublishReviewCorpus"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/stage_execution_id/review_corpus_bundle_v2"
+duplicate_application_test_path = "crates/engine/tests/integration.rs::p117_dynamic_review_routes_and_aggregates_without_artifact_files"
+
+[[operations]]
+operation_name = "orchestrator.PublishQualityGateBoundary"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "run_id/stage_execution_id/evaluate"
+duplicate_application_test_path = "crates/engine/src/orchestrator/tests/versioned_boundary_outputs.rs::p117_boundary_approval_uses_exact_versions_without_workflow_files"
+
+[[operations]]
+operation_name = "orchestrator.LinkQualityGateBoundary"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "run_id/stage_execution_id/link"
+duplicate_application_test_path = "crates/engine/src/orchestrator/tests/versioned_boundary_outputs.rs::p117_boundary_approval_uses_exact_versions_without_workflow_files"
+
+[[operations]]
 operation_name = "xcode_effect.prepare"
 class = "A"
 replay_policy = "caller_guarded"
@@ -1105,3 +1161,328 @@ class = "A"
 replay_policy = "caller_guarded"
 idempotency_key_kind = "(caller_fingerprint, caller_request_id, command, intent_sha256)"
 duplicate_application_test_path = "crates/db/tests/proposal_039_storage.rs::explicit_reconciliation_records_a_hold_without_retry_or_releasing_unknown_owner"
+
+
+[[operations]]
+operation_name = "workflow_outputs.submit"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run-scoped execution submission and request digest"
+duplicate_application_test_path = "control-plane/crates/db/tests/workflow_outputs.rs"
+
+[[operations]]
+operation_name = "workflow_outputs.commit"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run-scoped accepted output command and request digest"
+duplicate_application_test_path = "control-plane/crates/db/tests/workflow_outputs.rs"
+
+[[operations]]
+operation_name = "executor.release_record_dispatch"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "side effect id and executor lease"
+duplicate_application_test_path = "crates/engine/tests/release.rs::versioned_release_settles_receipts_and_native_bundle_with_one_local_receiver_update"
+
+[[operations]]
+operation_name = "executor.release_private_effect"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "side effect id and executor lease"
+duplicate_application_test_path = "crates/engine/tests/release.rs::versioned_release_settles_receipts_and_native_bundle_with_one_local_receiver_update"
+
+[[operations]]
+operation_name = "executor.release_record_bundle"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run, release stage and effect identity"
+duplicate_application_test_path = "crates/engine/tests/release.rs::versioned_release_settles_receipts_and_native_bundle_with_one_local_receiver_update"
+
+[[operations]]
+operation_name = "review_source_access.configure"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run policy expected version and exact rule payload"
+duplicate_application_test_path = "crates/db/tests/review_source_access.rs"
+
+[[operations]]
+operation_name = "review_source_access.admit_release"
+class = "A"
+replay_policy = "caller_guarded"
+# Migration 128 backfills the durable owner and recipient reservations before runtime.
+# Scoped and unscoped provider admissions insert both reservation keys within this barrier.
+idempotency_key_kind = "release receipt identity and exact recipient policy/source; unconfined owner and owner/role/stage/agent reservation keys"
+duplicate_application_test_path = "crates/db/tests/review_source_access.rs"
+
+[[operations]]
+operation_name = "workflow_outputs.draft_import"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run and immutable source execution"
+duplicate_application_test_path = "control-plane/crates/db/tests/p114_workflow_drafts.rs"
+
+[[operations]]
+operation_name = "workflow_outputs.draft_process"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run, current execution, dispatch slot and observed process identity"
+duplicate_application_test_path = "control-plane/crates/engine/src/proposal_process/tests.rs"
+
+[[operations]]
+operation_name = "workflow_outputs.draft_successor"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run, current execution, work item and immutable original root"
+duplicate_application_test_path = "control-plane/crates/db/tests/p114_workflow_drafts.rs"
+
+[[operations]]
+operation_name = "workflow_outputs.draft_grant"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run, parent, current execution, defect and output with durable attempt state"
+duplicate_application_test_path = "control-plane/crates/db/tests/p114_workflow_drafts.rs"
+
+[[operations]]
+operation_name = "workflow_outputs.draft_amend"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run and amendment idempotency key with request digest"
+duplicate_application_test_path = "control-plane/crates/db/tests/p114_workflow_drafts.rs"
+
+[[operations]]
+operation_name = "workflow_outputs.draft_checks"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "revision, checking execution and evidence digest"
+duplicate_application_test_path = "control-plane/crates/db/tests/p114_workflow_drafts.rs"
+
+[[operations]]
+operation_name = "review_context_admission.observe"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run, execution and verified delivery fingerprint"
+duplicate_application_test_path = "control-plane/crates/engine/src/review_context_shadow.rs"
+
+[[operations]]
+operation_name = "workflow_outputs.draft_dispatch"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "engine-issued grant id"
+duplicate_application_test_path = "control-plane/crates/db/tests/p114_workflow_drafts.rs"
+
+[[operations]]
+operation_name = "workflow_outputs.draft_dispatch_finish"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "grant id and immutable actual result"
+duplicate_application_test_path = "control-plane/crates/db/tests/p114_workflow_drafts.rs"
+
+[[operations]]
+operation_name = "workflow_outputs.draft_dispatch_reconcile"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "grant id and reconciled original-root response"
+duplicate_application_test_path = "control-plane/crates/db/tests/p114_workflow_drafts.rs"
+
+[[operations]]
+operation_name = "workflow_outputs.recover_source"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "current execution and immutable original submission source"
+duplicate_application_test_path = "control-plane/crates/db/tests/p114_workflow_drafts.rs"
+
+[[operations]]
+operation_name = "review_context_admission.attest_and_enable"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "admission expected revision and native gate receipt digest"
+duplicate_application_test_path = "crates/engine/src/review_context_activation/tests.rs"
+
+[[operations]]
+operation_name = "review_storage.route"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.freeze"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.reserve"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.prepared"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.renew"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.search_snapshot"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.projection_ack"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.backup_begin"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.backup_finish"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.backup_cancel"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.cleanup_mark"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.cleanup_finish"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.reader_pin"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.transfer_begin"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.transfer_finish"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.archive_record"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.admission_attest"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.admission_disable"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
+duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.backfill"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/route_epoch/verified_legacy_history_digest"
+duplicate_application_test_path = "crates/db/tests/review_storage.rs::pre_upgrade_review_history_transfers_and_preserves_receipts_and_absences"
+
+[[operations]]
+operation_name = "workflow_outputs.approval_link_intent"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/stage_execution_id/quality_gate_boundary_link_v1/accepted_source_basis"
+duplicate_application_test_path = "crates/db/tests/review_storage.rs::system_approval_link_intent_survives_rollback_and_rejects_changed_basis"
+
+[[operations]]
+operation_name = "review_context.freeze_snapshot"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/snapshot_sha256"
+duplicate_application_test_path = "crates/mcp-server/tests/review_evidence.rs::p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction"
+
+[[operations]]
+operation_name = "review_provider_calls.begin"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "execution id and call key"
+duplicate_application_test_path = "crates/db/tests/review_context.rs::review_measurements_replay_preserves_calls_and_bounded_delivery_percentiles"
+
+[[operations]]
+operation_name = "review_provider_calls.finish"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "execution id and call key with pending status"
+duplicate_application_test_path = "crates/db/tests/review_context.rs::review_measurements_replay_preserves_calls_and_bounded_delivery_percentiles"
+
+[[operations]]
+operation_name = "review_package_samples.observe"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run id and immutable delivery attempt"
+duplicate_application_test_path = "crates/db/tests/review_context.rs::review_measurements_replay_preserves_calls_and_bounded_delivery_percentiles"
+
+[[operations]]
+operation_name = "review_provider_calls.confirm_send"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "execution, call key and observed prompt send"
+duplicate_application_test_path = "crates/db/tests/review_context.rs::review_measurements_replay_preserves_calls_and_bounded_delivery_percentiles"
+
+[[operations]]
+operation_name = "review_context.admit_page"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "page_release_admission_uuid"
+duplicate_application_test_path = "crates/mcp-server/tests/review_evidence.rs::p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction"
+
+[[operations]]
+operation_name = "review_provider_calls.checkpoint_usage"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "agent execution id, call key and cumulative observed dimensions"
+duplicate_application_test_path = "crates/engine/src/executor/review_context_usage_crash_tests.rs::review_context_transport_sigkill_retains_usage_and_separate_retry"

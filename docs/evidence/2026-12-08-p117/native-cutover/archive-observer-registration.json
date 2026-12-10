@@ -1,0 +1,10 @@
+{
+  "utc": "2026-12-08T14:31:07.646744+00:00",
+  "parent_amendment_sha256": "2a3721f609a486c01f4ba7a46cdff3229728c4f67b89b7a3eeb0f53ec4a7db43",
+  "purpose": "The archive receipt now checks actual ACP input body bytes against the digest and links file readback to a native record and provider invocation. Registered before any formal archive replay. No load tasks declare inputs.",
+  "source_sha256": {
+    "peer.py": "2b232067daa2c5cb54fe8dbc61e8d06f11be3a8e434b1c50acca244f47955d4a",
+    "archive.py": "5312fd53eaa19d066163d010be90aa06a5f7bc78e66fbd28e929cab49f62ab18",
+    "archive_checks.py": "caf84f812e06824db4a0224c719a1aedf93f95531b2cb1584a842671fdd0c300"
+  }
+}

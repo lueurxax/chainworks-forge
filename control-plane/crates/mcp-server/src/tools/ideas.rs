@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use sqlx::SqlitePool;
 use std::path::{Path, PathBuf};
 
-use db::repos::ideas;
+use graphql_server::review_context::{visible_idea, visible_ideas};
 use domain::commands::{Command, CreateIdeaCmd};
 use engine::command_handler::{CommandHandler, CommandResult};
 
@@ -54,7 +54,7 @@ pub async fn execute(
     match tool_name {
         "ideas.list" => {
             let include_archived = params["include_archived"].as_bool().unwrap_or(false);
-            let items = ideas::list(pool, include_archived).await?;
+            let items = visible_ideas(pool, None, include_archived, principal).await?;
             Ok(serde_json::to_value(items)?)
         }
         "ideas.create" => {
@@ -88,10 +88,10 @@ pub async fn execute(
                 )
                 .await?;
             match commanded.result {
-                CommandResult::IdeaCreated { idea } => Ok(serde_json::json!({
-                    "idea": idea,
-                    "journal_id": commanded.journal_id,
-                })),
+                CommandResult::IdeaCreated { idea } => {
+                    let idea = visible_idea(pool,idea.id,principal).await?.ok_or(db::repos::review_source_access::AccessError::NotFound)?;
+                    Ok(serde_json::json!({"idea": idea, "journal_id": commanded.journal_id}))
+                }
                 _ => Err(anyhow::anyhow!(
                     "ideas.create returned unexpected command result"
                 )),

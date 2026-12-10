@@ -1,10 +1,13 @@
 pub mod adapters;
 pub mod input_context;
 pub mod manager;
+pub mod prompt_observation;
 pub mod session;
+pub mod storage_credentials;
 pub mod toolchain_lease;
 pub mod toolchain_mapper;
 pub mod transport;
+pub mod p114_lifetime;
 pub mod xcode_broker;
 pub mod xcode_coordinator;
 pub mod xcode_effect_journal;
@@ -217,6 +220,13 @@ fn default_attempt_number() -> u32 {
 }
 
 impl ExecutionRequest {
+    pub(crate) fn uses_workflow_records(&self) -> bool {
+        self.input_manifest
+            .as_ref()
+            .and_then(input_context::InputManifest::workflow_records)
+            .is_some()
+    }
+
     pub fn execution_root(&self) -> Result<&str> {
         Ok(domain::execution_root::select_execution_root(
             &self.workspace_root,
@@ -393,6 +403,15 @@ pub struct ExecutionResult {
 }
 
 impl ExecutionResult {
+    /// Recover a validated durable submission without claiming another provider call.
+    pub fn from_durable_submission(agent_execution_id: AgentExecutionId) -> Self {
+        Self::completed_without_provider_session(agent_execution_id)
+    }
+
+    pub(crate) fn completed_without_provider_session(agent_execution_id: AgentExecutionId) -> Self {
+        Self::new(agent_execution_id, AgentStatus::Completed)
+    }
+
     /// Starts a result with an explicit execution identity and status, before attaching evidence.
     pub fn new(agent_execution_id: AgentExecutionId, status: AgentStatus) -> Self {
         Self {

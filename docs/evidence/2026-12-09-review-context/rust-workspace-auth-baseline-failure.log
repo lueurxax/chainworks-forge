@@ -1,0 +1,745 @@
+   Compiling tokio v1.53.1
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling auth v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/auth)
+   Compiling tokio-util v0.7.19
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+   Compiling hyper v1.11.1
+   Compiling tower v0.5.3
+   Compiling tokio-tungstenite v0.29.0
+   Compiling tokio-stream v0.1.19
+   Compiling hyper-util v0.1.20
+   Compiling sqlx-core v0.9.0
+   Compiling workflow v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/workflow)
+   Compiling axum v0.8.9
+   Compiling sqlx-postgres v0.9.0
+   Compiling sqlx-sqlite v0.9.0
+   Compiling async-graphql-axum v7.2.1
+   Compiling sqlx v0.9.0
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+warning: hiding a lifetime that's elided elsewhere is confusing
+    --> crates/db/src/writer.rs:2819:17
+     |
+2819 |         fn code(&self) -> Option<std::borrow::Cow<str>> {
+     |                 ^^^^^            ^^^^^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+     |                 |
+     |                 the lifetime is elided here
+     |
+     = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+     = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+     |
+2819 |         fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+     |                                                   +++
+
+warning: unused import: `list_unresolved_for_stage`
+ --> crates/db/tests/proposal_078_side_effects.rs:5:5
+  |
+5 |     list_unresolved_for_stage, mark_external_write_started, reaper_transition_cas,
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `db` (test "proposal_078_side_effects") generated 1 warning (run `cargo fix --test "proposal_078_side_effects" -p db` to apply 1 suggestion)
+warning: `db` (lib test) generated 1 warning (run `cargo fix --lib -p db --tests` to apply 1 suggestion)
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1638:15
+     |
+1638 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1673:21
+     |
+1673 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+   Compiling daemon v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/daemon)
+warning: `mcp-server` (lib) generated 2 warnings
+warning: static `TOOLCHAIN_DIAGNOSTICS_QUERY` is never used
+   --> crates/graphql-server/tests/proposal_066_toolchain_mapping.rs:205:8
+    |
+205 | static TOOLCHAIN_DIAGNOSTICS_QUERY: &str = r#"
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphql-server` (test "proposal_066_toolchain_mapping") generated 1 warning
+warning: `mcp-server` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 04s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/acp-2b8d8767bcb28adc)
+
+running 256 tests
+test adapters::auggie::tests::launch_spec_enters_auggie_acp_mode ... ok
+test adapters::claude::tests::claude_record_mode_keeps_sdk_events_on_the_transport ... ok
+test adapters::claude::tests::claude_resurrection_capability_declares_session_new_identity_proof ... ok
+test adapters::claude::tests::claude_resurrection_request_includes_resume_session_id ... ok
+test adapters::claude::tests::claude_session_enables_bounded_sdk_diagnostics_for_execution ... ok
+test adapters::codex::tests::codex_effort_inputs_enter_exactly_one_lane ... ok
+test adapters::codex::tests::handles_trailing_slash ... ok
+test adapters::codex::tests::launch_spec_records_exact_runtime_home_for_transport_monitor ... ok
+test adapters::codex::tests::lowercases_both_halves ... ok
+test adapters::codex::tests::runtime_home_installs_safe_search_wrappers ... ok
+test adapters::codex::tests::safe_search_wrapper_caps_lines_and_bytes ... ok
+test adapters::codex::tests::safe_search_wrapper_matches_domain_matrix_for_broad_and_narrow_find ... ok
+test adapters::codex::tests::safe_search_wrapper_matches_domain_matrix_for_broad_and_narrow_rg ... ok
+test adapters::codex::tests::safe_search_wrapper_script_denies_broad_root_searches ... ok
+test adapters::codex::tests::sanitize_runtime_config_strips_operator_tooling ... ok
+test adapters::codex::tests::session_environment_adds_provider_bins_when_daemon_path_is_minimal ... ok
+test adapters::codex::tests::session_environment_keeps_toolchain_cache_outside_runtime_home ... ok
+test adapters::codex::tests::session_environment_uses_shared_cargo_target_and_sccache_when_available ... ok
+test adapters::codex::tests::splits_bare_model ... ok
+test adapters::codex::tests::splits_combined_model ... ok
+test adapters::gemini::tests::gemini_args_include_run_meta_root_as_workspace_directory ... ok
+test adapters::gemini::tests::gemini_args_pin_requested_model_at_process_launch ... ok
+test adapters::gemini::tests::gemini_args_preserve_absolute_run_meta_root ... ok
+test adapters::gemini::tests::launch_spec_includes_run_meta_root_as_workspace_directory ... ok
+test adapters::junie::tests::fixture_execution_tolerates_junie_acp_launch_args ... ok
+test adapters::junie::tests::junie_requests_permission_grant_debounce_in_session_config ... ok
+test adapters::junie::tests::junie_supports_brokered_xcode_http_mcp_probe_path ... ok
+test adapters::junie::tests::launch_spec_enters_junie_acp_mode ... ok
+test adapters::junie::tests::live_junie_smoke_is_gated_by_environment ... ok
+test adapters::junie::tests::proposal_090_tool_path_preflight_checks_project_and_output_write_paths_before_launch ... ok
+test adapters::junie::tests::proposal_090_tool_path_preflight_enforcement_ignores_disable_env ... ok
+test adapters::junie::tests::proposal_090_tool_path_preflight_fails_before_launch_for_missing_project_root ... ok
+test adapters::junie::tests::proposal_090_tool_path_preflight_remediates_missing_runtime_cache_once ... ok
+test adapters::junie::tests::proposal_090_tool_path_preflight_remediates_wrong_cwd_once_before_launch ... ok
+test adapters::tests::capability_probe_timeout_uses_provider_specific_handshake_budget ... ok
+test adapters::tests::chainworks_meta_root_is_frozen_before_capability_fingerprint ... ok
+test adapters::tests::launch_preflight_creates_missing_chainworks_meta_root_directories ... ok
+test adapters::tests::launch_spec_default_path_keeps_xcode_shim_attachment_fingerprint_stable ... ok
+test adapters::tests::launch_spec_rejects_capability_drift_after_preflight ... ok
+test adapters::tests::p082_launch_preflight_rejects_symlinked_chainworks_meta_root_component ... ok
+test adapters::tests::probe_key_changes_when_binary_content_changes ... ok
+test adapters::tests::provider_capability_cache_hits_only_identical_probe_key ... ok
+test adapters::tests::provider_execution_root_prefers_write_enabled_worktree ... ok
+test adapters::tests::provider_path_adds_interactive_tool_dirs_to_launchd_path ... ok
+test adapters::tests::provider_session_resurrection_support_is_adapter_capability_owned ... ok
+test adapters::tests::register_xcode_shim_grant_for_child_captures_live_process_binding ... ok
+test adapters::tests::review_storage_credentials_execution_child_receives_only_allowed_environment ... ok
+test adapters::tests::review_storage_credentials_execution_rejects_explicit_service_configuration ... ok
+test adapters::tests::review_storage_credentials_probe_child_does_not_inherit_daemon_environment ... ok
+test adapters::tests::review_storage_credentials_probe_rejects_injected_credentials_without_disclosing_them ... ok
+test adapters::tests::rust_cache_env_is_frozen_before_capability_fingerprint ... ok
+test execution_root::tests::pinned_root_detects_replacement_and_missing_worktree ... ok
+test execution_root::tests::root_canonical_alias_is_an_observation_not_a_second_root ... ok
+test execution_root::tests::session_new_uses_shared_worktree_and_rejects_missing_required_root ... ok
+test input_context::review_context_tests::review_context_file_output_binding_preserves_record_transport_invariants ... ok
+test manager::tests::broker_disabled_env_rejects_required_xcode_shim_injection ... ok
+test manager::tests::close_session_releases_orphaned_xcode_lease_cleanup_when_live_session_is_missing ... ok
+test manager::tests::go_toolchain_scope_enabled_without_session_generation_id_fails_before_launch ... ok
+test manager::tests::go_toolchain_scope_enabled_without_toolchain_home_fails_before_launch ... ok
+test manager::tests::headless_execute_checks_commit_before_adapter_execution ... ok
+test manager::tests::headless_execute_keeps_active_guard_until_error_or_cancellation ... ok
+test manager::tests::headless_kill_switch_denies_launch_paths_and_shim_attachment ... ok
+test manager::tests::headless_kill_switch_performs_no_preparation_effects ... ok
+test manager::tests::headless_kill_switch_rejects_before_project_resolution ... ok
+test manager::tests::headless_shim_binds_invocation_before_exposing_launch_runtime ... ok
+test manager::tests::headless_shim_reuse_is_rejected_before_live_session_lookup ... ok
+test manager::tests::keep_alive_request_preserves_failed_prompt_for_output_repair ... ok
+test manager::tests::provider_aliases_resolve_to_registered_acp_adapters ... ok
+test manager::tests::provider_session_id_ref_is_stable_and_redacted ... ok
+test manager::tests::provider_session_identity_mismatch_message_omits_raw_handles ... ok
+test manager::tests::required_worktree_fails_before_new_reuse_or_resurrection ... ok
+test manager::tests::returns_configured_xcode_runtime_observation_sink ... ok
+test manager::tests::xcode_shim_runtime_attachment_is_persisted_as_observation ... ok
+test session::tests::claude_session_store_ignores_transcript_for_different_provider_session_id ... ok
+test session::tests::claude_session_store_recovers_latest_transcript_output_for_provider_session_id ... ok
+test session::tests::claude_session_store_recovery_requires_matching_p086_target ... ok
+test session::tests::claude_session_store_returns_none_without_chainworks_output ... ok
+test session::tests::close_signal_is_delivered_without_waiting_for_session_lock ... ok
+test session::tests::codex_task_complete_recovery_extracts_last_agent_message_outputs ... ok
+test session::tests::finalize_provider_session_store_capture_archives_failed_capture_with_metadata ... ok
+test session::tests::finalize_provider_session_store_capture_removes_staged_copy_on_success ... ok
+test session::tests::finalize_provider_session_store_refreshes_claude_staging_before_archive ... ok
+test session::tests::stage_claude_session_store_copies_native_transcript_by_provider_session_id ... ok
+test session::tests::stage_codex_session_store_copies_only_session_directories ... ok
+test session::tests::stage_codex_session_store_is_noop_when_no_session_dirs_exist ... ok
+test session::tests::stage_junie_session_store_copies_native_session_directory ... ok
+test session::tests::stage_runtime_receipt_capture_creates_fallback_when_provider_store_missing ... ok
+test storage_credentials::tests::review_storage_environment_is_closed_and_preserves_provider_toolchains ... ok
+test storage_credentials::tests::review_storage_environment_rejects_all_storage_injection_aliases ... ok
+test toolchain_lease::tests::p066_xcode_run_lease_acquired_immediately ... ok
+test toolchain_lease::tests::p066_xcode_run_lease_deadline_capped_at_max ... ok
+test toolchain_lease::tests::p066_xcode_run_lease_different_runs_do_not_contend ... ok
+test toolchain_lease::tests::p066_xcode_run_lease_queue_timeout_separate_from_setup ... ok
+test toolchain_lease::tests::p066_xcode_run_lease_released_after_guard_drop ... ok
+test transport::tests::claude_local_activity_clears_background_task_on_terminal_status ... ok
+test transport::tests::claude_local_activity_clears_open_tool_use_on_tool_result ... ok
+test transport::tests::claude_local_activity_detects_open_tool_use_as_progress ... ok
+test transport::tests::claude_local_activity_missing_or_still_jsonl_does_not_extend_watchdog ... ok
+test transport::tests::claude_local_activity_tracks_background_task_after_tool_result ... ok
+test transport::tests::claude_sdk_content_stream_extends_watchdog_but_usage_does_not ... ok
+test transport::tests::claude_session_limit_prompt_error_is_provider_quota ... ok
+test transport::tests::claude_watchdog_cancel_drains_raw_boundary_and_terminal_response ... ok
+test transport::tests::claude_watchdog_cancel_receipt_distinguishes_terminal_flush ... ok
+test transport::tests::client_request_ids_are_namespaced_strings ... ok
+test transport::tests::codex_acp_thought_chunk_preserves_declared_session_update_kind ... ok
+test transport::tests::codex_local_activity_classifies_cumulative_tool_output_budget ... ok
+test transport::tests::codex_local_activity_classifies_wrapper_truncation_marker_as_budget_exceeded ... ok
+test transport::tests::codex_local_activity_unbounded_output_becomes_tool_session_failure ... ok
+test transport::tests::codex_monitor_uses_explicit_runtime_home_before_bounded_workspace_scan ... ok
+test transport::tests::codex_read_and_search_updates_count_as_meaningful_provider_activity ... ok
+test transport::tests::codex_session_store_credits_exhausted_becomes_provider_quota ... ok
+test transport::tests::codex_wait_agent_keeps_watchdog_open_until_its_result_arrives ... ok
+test transport::tests::final_prompt_response_output_field_is_captured_as_text ... ok
+test transport::tests::gemini_capacity_prompt_error_is_provider_quota ... ok
+test transport::tests::gemini_uses_longer_handshake_timeout ... ok
+test transport::tests::json_chainworks_output_extraction_caps_declared_payload_before_settlement ... ok
+test transport::tests::json_chainworks_output_is_extracted_from_fenced_final_text_with_trailing_prose ... ok
+test transport::tests::junie_exit_payment_required_agent_failure_is_provider_quota ... ok
+test transport::tests::junie_provider_quota_detection_is_provider_scoped ... ok
+test transport::tests::junie_provider_quota_detection_tolerates_wrapped_native_events ... ok
+test transport::tests::labeled_expected_output_json_fences_are_extracted_without_chainworks_envelope ... ok
+test transport::tests::meaningful_session_updates_refresh_progress_deadline ... ok
+test transport::tests::non_gemini_providers_keep_default_handshake_timeout ... ok
+test transport::tests::normalize_jsonrpc_id_accepts_numbers_and_strings ... ok
+test transport::tests::open_provider_local_work_uses_bounded_progress_grace ... ok
+test transport::tests::output_envelope_extraction_caps_declared_payload_before_settlement ... ok
+test transport::tests::permission_grant_keeps_allow_once_before_non_read_only_allow_always ... ok
+test transport::tests::permission_grant_prefers_read_only_allow_always_to_avoid_repeated_junie_roundtrips ... ok
+test transport::tests::permission_grant_preserves_provider_request_id_shape ... ok
+test transport::tests::permission_preflight_denies_broad_rg_with_typed_error ... ok
+test transport::tests::permission_summaries_normalize_jsonrpc_ids ... ok
+test transport::tests::prompt_error_appends_to_existing_streamed_transcript ... ok
+test transport::tests::prompt_error_is_returned_as_failure_transcript ... ok
+test transport::tests::proposal_053_acp_prompt_metadata_uses_discovery_filesystem_fake ... ok
+test transport::tests::proposal_088_completion_capture_classifies_empty_terminal_final_response ... ok
+test transport::tests::proposal_088_completion_capture_prefers_terminal_final_response_after_large_streamed_prelude ... ok
+test transport::tests::proposal_088_completion_capture_reports_truncated_extraction_input_metadata ... ok
+test transport::tests::proposal_088_completion_capture_streamed_tail_finds_output_after_large_prelude_without_terminal_text ... ok
+test transport::tests::proposal_089_completion_capture_uses_assistant_text_chunks_not_tool_or_thought_chunks ... ok
+test transport::tests::proposal_090_provider_authored_failure_envelope_is_not_extracted_as_output ... ok
+test transport::tests::provider_session_store_final_response_is_used_before_streamed_tail ... ok
+test transport::tests::runtime_receipt_captures_permission_payload_and_post_grant_outcome ... ok
+test transport::tests::runtime_receipt_marks_permission_timeout_without_post_grant_event ... ok
+test transport::tests::runtime_receipt_persists_sanitized_claude_sdk_boundary_events ... ok
+test transport::tests::runtime_receipt_records_claude_local_activity_summary ... ok
+test transport::tests::sec_acp_002_provider_request_id_always_hashed ... ok
+test transport::tests::sec_high_001_path_check_rejects_symlinked_final_component ... ok
+test transport::tests::sec_med_001_sanitized_event_label_excludes_provider_controlled_content ... ok
+test transport::tests::sec_med_001_sanitized_label_with_credential_like_resource_kind_is_safe ... ok
+test transport::tests::sec_p079_001_repair_grant_returns_none_when_no_options ... ok
+test transport::tests::sec_p079_001_repair_grant_returns_none_when_only_allow_always_offered ... ok
+test transport::tests::sec_p079_001_repair_grant_selects_allow_once_when_both_options_present ... ok
+test transport::tests::sec_p079_001_repair_grant_selects_correct_allow_once_option_id ... ok
+test transport::tests::sec_p079_002_extract_decision_fields_caps_tool_name_length ... ok
+test transport::tests::sec_p079_002_extract_decision_fields_strips_control_chars_from_tool_name ... ok
+test transport::tests::sec_p079_002_extract_decision_fields_strips_newlines_from_tool_name ... ok
+test transport::tests::sec_p079_002_sanitize_method_name_preserves_legitimate_tool_names ... ok
+test transport::tests::sec_p079_002_sanitize_method_name_redacts_absolute_path ... ok
+test transport::tests::sec_p079_002_sanitize_method_name_redacts_bearer_credential ... ok
+test transport::tests::sec_p079_002_sanitize_method_name_utf8_safe_truncation_no_panic ... ok
+test transport::tests::sec_p079_med_004_sanitize_method_name_preserves_safe_tool_names ... ok
+test transport::tests::sec_p079_med_004_sanitize_method_name_redacts_common_token_prefixes ... ok
+test transport::tests::sec_p079_med_004_sanitize_method_name_redacts_embedded_path ... ok
+test transport::tests::sec_p079_posture_denied_allows_duplicate_path_fields_with_same_value ... ok
+test transport::tests::sec_p079_posture_denied_allows_single_canonical_path ... ok
+test transport::tests::sec_p079_posture_denied_denies_canonical_first_with_non_canonical_second ... ok
+test transport::tests::sec_p079_posture_denied_rejects_ambiguous_multi_path_request ... ok
+test transport::tests::stderr_epipe_is_diagnostic_warning ... ok
+test transport::tests::streamed_transcript_accumulation_is_capped_with_marker ... ok
+test transport::tests::stringified_json_chainworks_output_is_extracted_from_final_text ... ok
+test xcode_broker::tests::cleanup_idle_active_leases_releases_backend_and_tracks_reaped_total ... ok
+test xcode_broker::tests::explicit_pid_snapshot_stays_valid_when_workspace_identity_is_unavailable ... ok
+test xcode_broker::tests::headless_auth_closing_and_unknown_leases_have_identical_denials ... ok
+test xcode_broker::tests::headless_auth_verifies_lease_before_disclosing_disabled_state ... ok
+test xcode_broker::tests::headless_pool_cleanup_ignores_legacy_ide_pid_snapshots ... ok
+test xcode_broker::tests::headless_pool_rebind_preserves_endpoint_and_token_for_exact_generation ... ok
+test xcode_broker::tests::headless_pool_rebind_rejects_changed_binding_or_generation_without_mutation ... ok
+test xcode_broker::tests::headless_pool_rebind_requires_one_to_one_runtime_scope ... ok
+test xcode_broker::tests::headless_pool_requires_committed_ticket_before_exposing_lease ... ok
+test xcode_broker::tests::headless_pool_warmup_only_revalidates_committed_binding ... ok
+test xcode_broker::tests::observation_persistence_failure_degrades_broker_health ... ok
+test xcode_broker::tests::process_backend_close_reaps_backend_process_group ... ok
+test xcode_broker::tests::process_backend_pid_lookup_does_not_wait_for_hung_backend_request ... ok
+test xcode_broker::tests::stale_active_leases_degrade_broker_health_with_helper_metrics ... ok
+test xcode_broker::tests::target_snapshot_drift_rejects_dead_or_wrong_uid_candidates ... ok
+test xcode_broker::tests::workspace_match_snapshot_requires_matching_workspace_identity ... ok
+test xcode_headless_host::tests::duplicate_nested_permission_flag_is_unknown_not_last_value_wins ... ok
+test xcode_headless_host::tests::malformed_same_install_candidate_cannot_be_silently_discarded ... ok
+test xcode_headless_host::tests::malformed_status_entries_never_become_project_evidence ... ok
+test xcode_headless_host::tests::metadata_bounds_output_timeout_and_reaps_process_group ... ok
+test xcode_headless_host::tests::metadata_descendant_held_pipes_still_time_out_and_are_killed ... ok
+test xcode_headless_host::tests::metadata_drains_both_streams_and_pins_environment ... ok
+test xcode_headless_host::tests::metadata_drains_pipe_capacity_and_combines_stream_budgets ... ok
+test xcode_headless_host::tests::metadata_normal_exit_does_not_signal_reaped_process_group ... ok
+test xcode_headless_host::tests::observed_bundle_version_is_not_mcp_server_version ... ok
+test xcode_headless_host::tests::observed_status_uses_nested_flags_and_paths_not_workspace_ids ... ok
+test xcode_headless_host::tests::same_pid_with_reused_start_or_new_boot_is_not_same_generation ... ok
+test xcode_headless_host::tests::service_requires_exact_uid_install_and_unambiguous_native_identity ... ok
+test xcode_headless_host::tests::startup_default_inspector_is_read_only_and_opt_in_is_explicit ... ok
+test xcode_headless_host::tests::startup_plan_is_one_shot_and_never_restarts_a_warm_service ... ok
+test xcode_headless_host::tests::startup_readiness_bounds_a_stalled_status_probe ... ok
+test xcode_headless_host::tests::startup_readiness_has_one_deadline_for_pending_status ... ok
+test xcode_headless_host::tests::startup_readiness_rejects_installation_and_generation_drift ... ok
+test xcode_headless_host::tests::startup_readiness_rejects_unsafe_or_malformed_status ... ok
+test xcode_headless_host::tests::startup_readiness_waits_for_safe_status_after_pid_appears ... ok
+test xcode_headless_host::tests::startup_requires_explicit_enabled_safe_and_absent_status ... ok
+test xcode_headless_host::tests::status_unknown_unsafe_stopped_and_duplicate_paths_fail_closed ... ok
+test xcode_headless_runtime::tests::frozen_capabilities_require_explicit_values_not_profile_labels ... ok
+test xcode_headless_runtime::tests::frozen_policy_changes_binding_digest_even_for_same_profile_name ... ok
+test xcode_headless_runtime::tests::subscription_after_prompt_end_cannot_admit_a_gate ... ok
+test xcode_headless_transport::tests::backend_errors_are_static_and_never_include_raw_payloads ... ok
+test xcode_headless_transport::tests::cancellation_mid_response_poisoned_stream_never_sends_another_call ... ok
+test xcode_headless_transport::tests::expired_deadline_rejects_spawn_and_sends_no_request ... ok
+test xcode_headless_transport::tests::framing_bounds_unterminated_lines_and_rejects_eof ... ok
+test xcode_headless_transport::tests::handshake_checks_pinned_tools_before_one_explicit_open_and_read ... ok
+test xcode_headless_transport::tests::only_known_bounded_notifications_are_accepted_without_result ... ok
+test xcode_headless_transport::tests::open_can_wait_beyond_sixty_seconds_within_its_inherited_deadline ... ok
+test xcode_headless_transport::tests::process_response_is_correlated_and_an_error_permanently_stops_transport ... ok
+test xcode_headless_transport::tests::response_requires_unique_keys_exact_id_and_exclusive_result ... ok
+test xcode_shim::tests::allows_known_xcrun_modes ... ok
+test xcode_shim::tests::authorizes_bound_provider_process_during_active_prompt ... ok
+test xcode_shim::tests::authorizes_descendant_shim_process_during_active_prompt ... ok
+test xcode_shim::tests::dispatch_executes_allowed_xcrun_passthrough ... ok
+test xcode_shim::tests::dispatch_executes_host_plan_and_persists_runtime_events ... ok
+test xcode_shim::tests::dispatch_rejects_bad_token_before_host_process ... ok
+test xcode_shim::tests::host_executor_plan_enforces_cwd_env_and_simulator_uuid_rewrite ... ok
+test xcode_shim::tests::host_executor_plan_rejects_cwd_outside_workspace ... ok
+test xcode_shim::tests::host_executor_plan_rejects_non_host_executor_policy ... ok
+test xcode_shim::tests::host_executor_plan_reports_ambiguous_simulator_destinations ... ok
+test xcode_shim::tests::host_executor_plan_rewrites_guarded_xcrun_invocations_to_host_tool ... ok
+test xcode_shim::tests::host_executor_process_captures_output_status_and_event ... ok
+test xcode_shim::tests::host_executor_process_reports_spawn_failure ... ok
+test xcode_shim::tests::host_executor_process_reports_timeout ... ok
+test xcode_shim::tests::live_process_inspection_populates_runtime_fingerprints ... ok
+test xcode_shim::tests::rejects_dispatch_outside_active_prompt_window ... ok
+test xcode_shim::tests::rejects_forged_or_reused_process_identity ... ok
+test xcode_shim::tests::rejects_mcpbridge_as_broker_only ... ok
+test xcode_shim::tests::rejects_same_uid_replay_from_different_process ... ok
+test xcode_shim::tests::rejects_stale_and_mismatched_shim_tokens ... ok
+test xcode_shim::tests::rejects_unknown_xcrun_flags ... ok
+test xcode_shim::tests::rejects_xcrun_find_for_guarded_tools ... ok
+test xcode_shim::tests::routes_xcodebuild_and_simctl_to_host_executor ... ok
+test xcode_shim::tests::socket_dispatch_can_derive_peer_process_from_unix_credentials ... ok
+test xcode_shim::tests::socket_dispatch_rejects_server_derived_peer_mismatch ... ok
+test xcode_shim::tests::socket_dispatch_response_redacts_token_bearing_surfaces ... ok
+test xcode_shim::tests::socket_dispatch_uses_server_derived_peer_process ... ok
+test xcode_shim::tests::socket_dispatch_with_grant_resolver_overrides_client_active_prompt ... ok
+test xcode_shim::tests::socket_dispatch_with_grant_resolver_rejects_unknown_token ... ok
+test xcode_target::tests::local_probe_parser_collects_live_xcode_processes_without_newest_selection ... ok
+test xcode_target::tests::lsof_workspace_parser_prefers_declared_workspace_roots ... ok
+test xcode_target::tests::resolver_fails_closed_on_gui_uid_or_host_env_mismatch ... ok
+test xcode_target::tests::resolver_fails_closed_when_workspace_is_missing_or_ambiguous ... ok
+test xcode_target::tests::resolver_matches_workspace_without_newest_pid_heuristic ... ok
+test xcode_target::tests::resolver_prefers_explicit_live_pid ... ok
+test xcode_target::tests::resolver_uses_single_live_unidentified_xcode_as_controlled_fallback ... ok
+test xcode_target::tests::xcode_document_paths_parser_prefers_declared_workspace_roots ... ok
+
+test result: ok. 256 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.30s
+
+     Running tests/execution_root_runtime.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/execution_root_runtime-96ff1ace40289c83)
+
+running 2 tests
+test readonly_worktree_agrees_across_process_session_reuse_and_resurrection_without_shims ... ok
+test readonly_worktree_shims_require_fresh_sessions_and_revoke_grants ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.12s
+
+     Running tests/input_pressure.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/input_pressure-c2f9adf73786d79c)
+
+running 15 tests
+test p049_cap_applies_to_direct_start_and_reused_session ... ok
+test p049_exact_boundary_is_admitted_without_truncation ... ok
+test p049_inline_budget_is_aggregate_and_never_truncates_utf8 ... ok
+test p049_manifest_cannot_read_other_run_or_external_path ... ok
+test p049_oversized_utf8_prompt_is_rejected_before_adapter_lookup ... ok
+test p049_real_acp_fixture_reads_every_snapshot_byte_from_session_cwd ... ok
+test p049_rendered_manifest_cannot_replace_a_bound_input ... ok
+test p049_replaced_prompt_keeps_durable_input_binding ... ok
+test p049_resurrection_attach_rejects_oversized_request_before_adapter_lookup ... ok
+test p049_same_size_tamper_and_writable_snapshot_fail_closed ... ok
+test p049_snapshot_survives_source_change_but_missing_snapshot_fails_closed ... ok
+test p049_snapshot_symlink_and_directory_escape_fail_closed ... ok
+test p049_tampered_snapshot_is_rejected_before_adapter_lookup ... ok
+test p049_worktree_strategy_matches_real_session_cwd ... ok
+test p049_writable_snapshot_directory_and_nonregular_source_fail_closed ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+
+     Running tests/integration.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-b1582595b2217cfc)
+
+running 78 tests
+test adapter_execute_closes_session_after_prompt_transport_error ... ok
+test adapter_execute_detects_provider_parent_exit_during_initialize_with_stdout_held_open ... ok
+test adapter_execute_detects_provider_parent_exit_with_stdout_held_open ... ok
+test adapter_launch_and_session_specs_are_prepared_separately ... ok
+test brokered_xcode_capability_cache_avoids_repeated_probe ... ok
+test brokered_xcode_probe_accepts_http_but_requires_lease_conversion ... ok
+test brokered_xcode_probe_fails_closed_when_provider_lacks_http_mcp ... ok
+test codex_closed_effort_table_serializes_exactly_one_wire_lane ... ok
+test codex_policy_effort_bypasses_provider_option_alias_resolution ... ok
+test codex_policy_effort_rejection_is_best_effort_and_prompt_still_runs ... ok
+test codex_prompt_error_uses_session_store_credits_signal_as_provider_quota ... ok
+test codex_task_complete_session_store_recovers_missing_acp_terminal_response ... ok
+test http_mcp_servers_session_new_serialization_tests ... ok
+test launch_resource_guard_rolls_back_uncommitted_paths ... ok
+test launch_resources_are_cleaned_when_spawn_fails ... ok
+test mcp_servers_session_new_serialization_tests ... ok
+test p053_manual_reference_workspace_pre_initialize_latency ... ignored, manual P053 reference-workspace latency spot-check; set CHAINWORKS_P053_REFERENCE_WORKSPACE_ROOT
+test p079_posture_tests::canonical_path_in_title_only_denied ... ok
+test p079_posture_tests::create_file_to_non_canonical_path_denied ... ok
+test p079_posture_tests::custom_create_file_tool_denied ... ok
+test p079_posture_tests::empty_canonical_paths_denies_all ... ok
+test p079_posture_tests::extract_decision_fields_empty_path_when_no_structured_field ... ok
+test p079_posture_tests::extract_decision_fields_returns_structured_values ... ok
+test p079_posture_tests::network_tool_with_canonical_path_in_title_denied ... ok
+test p079_posture_tests::shell_tool_with_canonical_path_in_input_denied ... ok
+test p079_posture_tests::spoofed_write_substring_tool_denied ... ok
+test p079_posture_tests::str_replace_editor_non_write_command_denied ... ok
+test p079_posture_tests::str_replace_editor_write_command_canonical_path_allowed ... ok
+test p079_posture_tests::write_file_to_canonical_path_allowed ... ok
+test p079_posture_tests::write_file_to_non_canonical_path_denied ... ok
+test p084_like_stringified_terminal_output_materializes_required_outputs ... ok
+test runtime_manager_attaches_brokered_xcode_http_lease_before_session_new ... ok
+test runtime_manager_close_all_sessions_releases_brokered_xcode_leases_before_blocked_close ... ok
+test runtime_manager_releases_brokered_xcode_lease_when_kept_session_fails ... ok
+test runtime_manager_reports_prompt_progress_before_terminal_response ... ok
+test runtime_manager_warms_brokered_xcode_lease_before_session_new ... ok
+test test_claude_adapter_does_not_report_unchanged_expected_output_path ... ok
+test test_claude_adapter_excludes_initialize_created_file_from_prompt_artifacts ... ok
+test test_claude_adapter_executes_subprocess_and_returns_artifacts ... ok
+test test_claude_adapter_extracts_chainworks_output_envelopes_without_filesystem_artifacts ... ok
+test test_claude_adapter_extracts_chainworks_output_from_terminal_result_output_field ... ok
+test test_claude_adapter_extracts_json_object_chainworks_output_envelope ... ok
+test test_claude_adapter_keeps_legacy_broad_discovery_disabled_by_default ... ok
+test test_claude_adapter_legacy_broad_discovery_ignores_preexisting_files_on_first_prompt ... ok
+test test_claude_adapter_prefers_typed_expected_outputs_for_baseline_capture ... ok
+test test_claude_adapter_receives_chainworks_meta_root_env ... ok
+test test_claude_adapter_reports_expected_output_paths_when_overwriting_existing_file ... ok
+test test_claude_adapter_returns_failed_on_session_error ... ok
+test test_claude_adapter_surfaces_usage_snapshot_from_stream_updates ... ok
+test test_gemini_adapter_executes_subprocess_and_returns_artifacts ... ok
+test test_runtime_manager_closes_inflight_one_shot_session_by_generation_id ... ok
+test test_runtime_manager_healthcheck_rejects_exited_live_session ... ok
+test test_runtime_manager_reuses_live_session_handle ... ok
+test transport_fails_when_required_config_option_is_rejected ... ok
+test transport_resolves_required_model_alias_from_session_config_options ... ok
+test transport_sends_set_mode_after_session_new_when_configured ... ok
+test unsupported_brokered_xcode_provider_fails_before_probe_spawn ... ok
+test versioned_output_ignores_provider_session_store_after_eof_and_empty_end_turn ... ok
+test xcode_mcp_bridge_pool_attaches_capacity_checks_and_releases_leases ... ok
+test xcode_mcp_bridge_pool_closes_drifted_pid_and_targets_refreshed_snapshot ... ok
+test xcode_mcp_bridge_pool_enforces_per_lease_tool_policy ... ok
+test xcode_mcp_bridge_pool_expires_reserved_first_connect_leases ... ok
+test xcode_mcp_bridge_pool_process_backend_drops_crashed_session_before_retry ... ok
+test xcode_mcp_bridge_pool_process_backend_forwards_notifications_without_backend_ids ... ok
+test xcode_mcp_bridge_pool_process_backend_shares_initialized_backend_per_xcode_pid ... ok
+test xcode_mcp_bridge_pool_process_backend_spawns_with_target_env_and_rewrites_ids ... ok
+test xcode_mcp_bridge_pool_records_backend_request_observations ... ok
+test xcode_mcp_bridge_pool_records_slow_initialize_lock_without_human_action_claim ... ok
+test xcode_mcp_bridge_pool_records_slow_tools_list_without_human_action_claim ... ok
+test xcode_mcp_bridge_pool_rejects_when_disabled ... ok
+test xcode_mcp_bridge_pool_resolves_target_snapshot_before_reserving_lease ... ok
+test xcode_mcp_bridge_pool_serializes_initialize_per_xcode_pid ... ok
+test xcode_mcp_bridge_pool_times_out_backend_request_after_action_required_budget ... ok
+test xcode_mcp_bridge_pool_times_out_queued_capacity ... ok
+test xcode_mcp_bridge_pool_waits_for_queued_capacity ... ok
+test xcode_mcp_bridge_pool_warmup_refreshes_first_connect_deadline ... ok
+test xcode_mcp_bridge_pool_warmup_runs_full_handshake_before_provider_receives_endpoint ... ok
+test xcode_mcp_broker_default_timeouts_allow_startup_without_provider_race ... ok
+
+test result: ok. 77 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 54.21s
+
+     Running tests/proposal_066_toolchain_mapper.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_066_toolchain_mapper-9a74b10dd29837cb)
+
+running 27 tests
+test p066_go_env_goenv_is_always_off ... ok
+test p066_go_env_vars_all_under_root ... ok
+test p066_go_env_vars_gocache_gomodcache_gopath_tmpdir_correct_subdirs ... ok
+test p066_go_env_vars_include_all_required_keys ... ok
+test p066_go_mapping_produces_correct_env_vars ... ok
+test p066_go_session_cleanup_fields_are_correct_in_diagnostics ... ok
+test p066_go_session_root_cleanup_on_drop ... ok
+test p066_go_session_root_layout_matches_session_scope_contract ... ok
+test p066_setup_failure_and_queue_timeout_have_distinct_failure_kinds ... ok
+test p066_setup_failure_not_triggered_by_queue_timeout ... ok
+test p066_toolchain_mapper_accepts_toolchain_home_with_trailing_separator ... ok
+test p066_toolchain_mapper_diag_family_result_shape ... ok
+test p066_toolchain_mapper_dot_scope_key_rejected ... ok
+test p066_toolchain_mapper_dotdot_scope_key_rejected ... ok
+test p066_toolchain_mapper_empty_scope_key_rejected ... ok
+test p066_toolchain_mapper_go_prepares_correct_directories ... ok
+test p066_toolchain_mapper_rejects_symlinked_provider_path_escape ... ok
+test p066_toolchain_mapper_sets_owner_only_permissions_on_root_and_subdirectories ... ok
+test p066_toolchain_mapper_setup_duration_recorded ... ok
+test p066_toolchain_mapper_slash_in_scope_key_rejected ... ok
+test p066_toolchain_mapper_xcode_prepares_correct_directories ... ok
+test p066_validate_path_segment_rejects_traversal ... ok
+test p066_validate_path_segment_roundtrip_valid ... ok
+test p066_xcode_host_executor_plan_derives_tmpdir_from_mapping_root ... ok
+test p066_xcode_host_executor_plan_injects_derived_data_path ... ok
+test p066_xcode_host_executor_plan_injects_source_packages_path ... ok
+test p066_xcode_host_executor_plan_without_mapping_root_no_deriveddata_injection ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/xcode_coordinator.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/xcode_coordinator-41dd456b621f71a1)
+
+running 27 tests
+test authority_readback_rejects_replaced_files_even_when_bytes_and_modes_match ... ok
+test authority_symlinks_and_hardlinked_files_are_rejected ... ok
+test authority_tampering_after_open_is_detected_by_live_readback ... ok
+test bootstrap_persists_restrictive_authority_and_pins_database_identity ... ok
+test database_alias_resolves_to_the_same_identity_but_path_replacement_does_not ... ok
+test downgraded_nested_reader_cannot_regain_mutation_authority ... ok
+test explicit_revocation_and_foreign_owner_cannot_authorize_dispatch ... ok
+test failed_legacy_transition_proof_cannot_publish_authority ... ok
+test fixture_child_authority_probe ... ok
+test hardlinked_project_alias_cannot_bypass_an_outstanding_permit ... ok
+test hold_lookup_is_bounded_by_owner_deadline ... ok
+test independent_projects_do_not_share_a_global_mutation_lock ... ok
+test insecure_authority_nodes_are_rejected_without_repairing_them ... ok
+test journal_hold_and_failed_hold_read_block_both_acquisition_and_existing_permits ... ok
+test kernel_lock_excludes_another_coordinator_and_is_never_unlinked ... ok
+test legacy_transition_check_runs_only_for_bootstrap_and_under_the_kernel_lock ... ok
+test lock_is_exclusive_across_processes ... 
+running 1 test
+test fixture_child_authority_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.00s
+
+ok
+test missing_lock_or_abandoned_bootstrap_requires_explicit_operator_recovery ... ok
+test missing_or_corrupt_record_never_silently_bootstraps_again ... ok
+test nested_permits_cannot_upgrade_or_outlive_owner_and_keep_exclusion_until_dropped ... ok
+test nested_request_never_renews_deadline_and_expired_waiter_is_removed ... ok
+test ordinary_missing_authority_open_does_not_poison_later_explicit_bootstrap ... ok
+test path_replacement_and_inode_aliases_cannot_bypass_an_outstanding_permit ... ok
+test queued_writer_cannot_be_overtaken_and_queue_cancellation_frees_capacity ... ok
+test readers_share_but_writer_excludes_readers_across_shared_arc_clients ... ok
+test revocation_cancels_pending_hold_lookup_without_waiting_for_storage ... ok
+test symlinked_authority_parent_is_rejected_before_creating_a_lock ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.83s
+
+     Running tests/xcode_headless_gate.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/xcode_headless_gate-b97d23498ffef170)
+
+running 8 tests
+test cancelling_dispatch_driver_stops_descendants_and_reaps_leader ... ok
+test canonical_script_routes_before_bootstrap_and_preserves_exact_argv ... ok
+test changed_root_arguments_and_replaced_inode_fail_closed ... ok
+test detached_stdio_descendants_prevent_settlement_and_are_cleaned ... ok
+test gate_schema_is_closed_and_argument_identity_is_exact ... ok
+test gate_timeout_is_distinct_and_output_is_bounded ... ok
+test pinned_gate_runs_exact_script_args_and_clears_recursive_authority ... ok
+test script_drift_and_raw_tools_never_dispatch ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.18s
+
+     Running tests/xcode_headless_host.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/xcode_headless_host-3950cd79bed6dccb)
+
+running 8 tests
+test discovery_has_a_bounded_directory_budget ... ok
+test explicit_project_pins_canonical_root_and_identity ... ok
+test immediate_discovery_requires_one_bundle_and_never_descends ... ok
+test malformed_missing_pid_and_escape_selectors_are_rejected ... ok
+test relative_legacy_workspace_selector_uses_effective_root_without_checkout_fallback ... ok
+test replaced_root_and_replaced_project_invalidate_existing_guard ... ok
+test symlinked_package_parent_or_metadata_cannot_escape_root ... ok
+test worktree_remaps_exact_legacy_repository_path_without_checkout_fallback ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests/xcode_project_trust.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/xcode_project_trust-41032f4f7e0d7c5c)
+
+running 11 tests
+test corrupt_policy_or_unknown_fields_fail_closed ... ok
+test explicit_grant_is_durable_exact_and_revocation_invalidates_its_digest ... ok
+test grant_rejects_foreign_uid_and_never_repairs_insecure_store_permissions ... ok
+test lookup_never_bootstraps_or_implicitly_grants_project_trust ... ok
+test missing_or_hardlinked_trust_lock_is_not_repaired ... ok
+test missing_revoke_and_symlinked_parent_never_create_a_trust_store ... ok
+test project_replacement_does_not_inherit_existing_trust ... ok
+test same_project_under_another_execution_root_is_not_trusted ... ok
+test stable_kernel_lock_serializes_grant_revoke_and_lookup ... ok
+test trust_records_are_private_and_bind_operator_policy_root_and_project ... ok
+test trust_symlinks_hardlinks_and_permissive_modes_are_rejected ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+
+     Running unittests examples/xcode_headless_i1.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/examples/xcode_headless_i1-f9a814de7762826d)
+
+running 37 tests
+test harness::cli::tests::i1_approval_binds_bytes_source_fixtures_and_stable_host ... ok
+test harness::cli::tests::i1_cli_does_not_accept_arbitrary_tool_calls ... ok
+test harness::cli::tests::i1_prepare_is_local_and_record_path_cannot_be_redirected ... ok
+test harness::cli::tests::review_first_prepare_creates_missing_evidence_hierarchy ... ok
+test harness::controller::tests::i1_cancelled_open_leaves_durable_uncertainty_without_replay ... ok
+test harness::controller::tests::i1_failures_stop_dispatch_and_preserve_uncertainty ... ok
+test harness::controller::tests::i1_generation_change_before_each_dispatch_never_reopens ... ok
+test harness::controller::tests::i1_missing_mapping_and_public_redaction ... ok
+test harness::controller::tests::i1_no_default_supported_verdict ... ok
+test harness::controller::tests::i1_two_opens_and_explicit_reads_survive_reconnect_without_reopen ... ok
+test harness::controller::tests::review_mapping_deviation_is_durable_without_foreign_paths ... ok
+test harness::controller::tests::review_real_storage_sync_faults_preserve_intent_and_stop_bytes ... ok
+test harness::evidence::tests::i1_intent_cannot_be_reissued_or_resumed ... ok
+test harness::evidence::tests::i1_terminal_evidence_is_exclusive_and_private ... ok
+test harness::host::tests::i1_host_rejects_unavailable_or_changed_facts ... ok
+test harness::host::tests::i1_service_requires_independent_exact_identity ... ok
+test harness::host::tests::i1_status_rejects_missing_or_malformed_flags_without_flat_fallback ... ok
+test harness::host::tests::i1_status_uses_observed_nested_permission_flags ... ok
+test harness::project::tests::i1_exact_immediate_project_and_ambiguity ... ok
+test harness::project::tests::i1_fixture_has_a_macos_target_and_protects_all_seed_files ... ok
+test harness::project::tests::i1_fixture_pair_has_distinct_markers_and_cannot_overwrite ... ok
+test harness::project::tests::i1_legacy_root_and_missing_roots ... ok
+test harness::project::tests::i1_selection_rejects_linked_package_and_parent ... ok
+test harness::project::tests::i1_shared_read_only_uses_worktree ... ok
+test harness::protocol::tests::i1_owned_fake_process_bounds_and_reaping ... ok
+test harness::protocol::tests::i1_private_transcript_keeps_complete_requests_and_tool_error_responses ... ok
+test harness::protocol::tests::i1_transport_rejects_bad_envelopes ... ok
+test harness::protocol::tests::i1_transport_rejects_oversized_line ... ok
+test harness::protocol::tests::i1_two_real_pipes_discover_and_read_without_reopen ... ok
+test harness::protocol::tests::review_lost_malformed_and_cancelled_owned_processes_keep_uncertainty ... ok
+test harness::protocol::tests::review_partial_pipe_write_retains_intent_and_reaps_child ... ok
+test harness::protocol::tests::review_pending_invalidation_prevents_write_and_survives_final_response ... ok
+test harness::tools::tests::i1_optional_path_does_not_fabricate_mapping ... ok
+test harness::tools::tests::i1_read_metadata_and_marker_are_exact ... ok
+test harness::tools::tests::i1_result_encodings_and_contradictions ... ok
+test harness::tools::tests::i1_schema_version_and_exact_arguments ... ok
+test harness::tools::tests::review_rejected_result_retains_bounded_shape_and_hash_only ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.86s
+
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/auth-3c7ee53266671eb5)
+
+running 118 tests
+test boundary::tests::accepts_deprecated_after_phase_in_range ... ok
+test boundary::tests::all_required_rows_present_in_embedded_fixture ... ok
+test boundary::tests::allows_deny_side_effects_with_audit_log_row ... ok
+test boundary::tests::embedded_fixture_is_valid ... ok
+test boundary::tests::enforce_mode_wildcard_denies_unmatched_namespace ... ok
+test boundary::tests::enforce_mode_wildcard_matches_namespace_prefixed_tools ... ok
+test boundary::tests::from_embedded_with_mode_respects_mode ... ok
+test boundary::tests::legacy_compat_mode_returns_passthrough_for_all_callers ... ok
+test boundary::tests::observer_allowed_for_explicit_read_only_actions ... ok
+test boundary::tests::observer_denied_for_graphql_mutation ... ok
+test boundary::tests::observer_denied_for_mutating_mcp_actions ... ok
+test boundary::tests::observer_graphql_query_requires_explicit_read_only_opt_in ... ok
+test boundary::tests::policy_mode_as_str_covers_all_variants ... ok
+test boundary::tests::policy_mode_from_env_value_parses_known_values ... ok
+test boundary::tests::rejects_action_with_whitespace ... ok
+test boundary::tests::rejects_deny_side_effect_with_unknown_nested_field ... ok
+test boundary::tests::rejects_deny_side_effects_with_approval_settlement ... ok
+test boundary::tests::rejects_deny_side_effects_with_command_journal_write ... ok
+test boundary::tests::rejects_deny_side_effects_with_unknown_effect_type ... ok
+test boundary::tests::rejects_deprecated_after_phase_out_of_range ... ok
+test boundary::tests::rejects_duplicate_row_ids ... ok
+test boundary::tests::rejects_invalid_row_id_grammar ... ok
+test boundary::tests::rejects_missing_required_row ... ok
+test boundary::tests::rejects_read_model_delta_with_unknown_field ... ok
+test boundary::tests::rejects_required_row_combined_transports ... ok
+test boundary::tests::rejects_unknown_client_visibility ... ok
+test boundary::tests::rejects_unknown_deny_reason_code ... ok
+test boundary::tests::rejects_unknown_enum_casing ... ok
+test boundary::tests::rejects_unknown_field_in_allow_spec ... ok
+test boundary::tests::rejects_unknown_field_in_redaction_spec ... ok
+test boundary::tests::rejects_unknown_field_in_row ... ok
+test boundary::tests::rejects_unknown_schema_version ... ok
+test boundary::tests::rejects_unknown_top_level_field ... ok
+test boundary::tests::rejects_unknown_transport_enum ... ok
+test boundary::tests::rejects_wildcard_action_without_flag ... ok
+test boundary::tests::safe_mode_denies_mutations_regardless_of_caller ... ok
+test boundary::tests::safe_mode_denies_state_changing_mcp_tools_call_but_allows_diagnostics ... ok
+test boundary::tests::shadow_mode_wraps_allow_decision ... ok
+test boundary::tests::shadow_mode_wraps_deny_decision ... ok
+test tests::agent_cannot_approve ... ok
+test tests::agent_has_no_steward_tools ... ok
+test tests::bootstrap_emits_schema_version_3 ... ok
+test tests::bootstrap_token_is_base64url_and_256_bit ... ok
+test tests::caller_class_derives_agent_operator_from_agent_principal ... ok
+test tests::caller_class_derives_observer_from_observer_principal ... ok
+test tests::caller_class_derives_ui_operator_from_operator_principal ... ok
+test tests::caller_class_display_matches_as_str ... ok
+test tests::caller_class_resolve_for_token_derives_correctly ... ok
+test tests::derive_caller_class_for_mcp_maps_operator_to_agent_operator ... ok
+test tests::derive_caller_class_for_mcp_respects_override ... ok
+test tests::derive_caller_class_respects_override ... ok
+test tests::extract_bearer_token_works ... ok
+test tests::find_principal_by_id_returns_principal ... ok
+test tests::high_001_default_operator_empty_tools_zeros_resources ... ok
+test tests::high_001_graphql_only_principal_has_no_mcp_tools ... ok
+test tests::high_001_surface_policies_no_mcp_stanza_zeros_resources ... ok
+test tests::high_001_test_fixture_has_no_mcp_tools ... ok
+test tests::high_002_bootstrap_log_does_not_contain_token ... ok
+test tests::is_mutation_allowed_by_surface_policy_checks ... ok
+test tests::is_query_allowed_by_surface_policy_checks ... ok
+test tests::legacy_default_operator_file_is_normalized_to_p072_ui_policy ... ok
+test tests::live_principal_source_revalidates_revoked_disabled_and_rescoped_credentials ... ok
+test tests::observer_has_all_read_resources ... ok
+test tests::observer_has_read_only_steward_tools ... ok
+test tests::observer_read_only ... ok
+test tests::operator_has_all_tools ... ok
+test tests::operator_has_steward_tools ... ok
+test tests::p078_effects_tools_are_operator_only ... ok
+test tests::p080_run_scope_empty_scope_rejects_all ... ok
+test tests::p080_run_scope_operator_always_allowed ... ok
+test tests::p080_run_scope_round_trips_through_principal_table ... ok
+test tests::p080_run_scope_scoped_principal_allows_authorized_run ... ok
+test tests::p080_run_scope_scoped_principal_rejects_no_run_id ... ok
+test tests::p080_run_scope_scoped_principal_rejects_unauthorized_run ... ok
+test tests::p080_run_scope_unscoped_restricted_principal_rejects ... ok
+test tests::p081_principals_file_rejects_hard_links_and_non_private_parent_dir ... ok
+test tests::p083_bootstrap_uses_approval_only_and_full_set_still_loads ... FAILED
+test tests::p086_agents_can_reach_continue_work_handler_for_lead_auto_validation ... ok
+test tests::p089_temp_artifacts_inventory_preview_surface_policy ... ok
+test tests::principal_carries_typed_capability_sets ... ok
+test tests::reports_get_operator_only ... ok
+test tests::resolve_bearer_applies_v2_mcp_surface_policy ... ok
+test tests::resolve_bearer_works ... ok
+test tests::sec001_surface_policies_with_mcp_tools_controls_tool_capabilities ... ok
+test tests::sec001_surface_policies_without_mcp_zeros_tool_capabilities ... ok
+test tests::sec004_observer_cannot_access_mcp_storage_diagnostics ... ok
+test tests::sec_h001_caller_class_expired_token_returns_none ... ok
+test tests::sec_h001_disabled_token_returns_unknown ... ok
+test tests::sec_h001_expired_token_returns_unknown ... ok
+test tests::sec_h001_not_yet_valid_token_returns_unknown ... ok
+test tests::sec_h001_valid_future_expiry_resolves ... ok
+test tests::sec_high_001_empty_tool_list_operator_gets_no_resource_access ... ok
+test tests::sec_high_001_narrow_tool_operator_gets_no_resource_access ... ok
+test tests::sec_p080_001_read_only_operator_has_no_resource_capabilities ... ok
+test tests::sec_p080_001_read_only_operator_resource_isolation_from_operator ... ok
+test tests::sec_p080_read_only_operator_tool_capabilities ... ok
+test tests::steward_analysis_resource_policy ... ok
+test tests::test_fixture_uses_approval_only_graphql_policy ... ok
+test tests::typed_filters_and_resource_match_share_principal_sets ... ok
+test tests::v2_accepts_workflow_loop_budget_extend_mcp_tool_name ... ok
+test tests::v2_rejects_default_operator_with_non_approval_mutations ... ok
+test tests::v2_rejects_duplicate_ids ... ok
+test tests::v2_rejects_duplicate_tokens ... ok
+test tests::v2_rejects_ui_operator_with_mcp_tools ... ok
+test tests::v2_rejects_ui_operator_with_wrong_mutations ... ok
+test tests::v2_rejects_unknown_mcp_tool_name ... ok
+test tests::v2_rejects_unknown_mutation_name ... ok
+test tests::v2_validates_unified_ui_operator_table ... ok
+test tests::v3_principal_table_derives_caller_class_not_stored ... ok
+test tests::v3_principal_table_rejects_unknown_schema_version ... ok
+test tests::v3_principal_with_explicit_surface_policies_loads_as_agent_operator ... ok
+test tests::v3_principal_without_surface_policies_is_rejected ... ok
+test xcode_operator_tests::full_operator_has_distinct_xcode_administration_capabilities ... ok
+test xcode_operator_tests::loaded_v3_explicit_global_xcode_admin_can_authorize_bootstrap ... ok
+test xcode_operator_tests::loaded_v3_run_scoped_operator_cannot_mutate_global_project_trust ... ok
+test xcode_operator_tests::non_operator_cannot_gain_xcode_administration_from_capability_bits ... ok
+test xcode_operator_tests::restricted_operator_requires_specific_capability_and_explicit_matching_run ... ok
+test xcode_operator_tests::run_scope_alone_does_not_implicitly_grant_operator_admin_capabilities ... ok
+
+failures:
+
+---- tests::p083_bootstrap_uses_approval_only_and_full_set_still_loads stdout ----
+
+thread 'tests::p083_bootstrap_uses_approval_only_and_full_set_still_loads' (122149932) panicked at crates/auth/src/lib.rs:2952:68:
+called `Result::unwrap()` on an `Err` value: TableLoadFailed("unknown mutation 'providerSessionShutdown' in surface_policies for principal 'default-operator'")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::p083_bootstrap_uses_approval_only_and_full_set_still_loads
+
+test result: FAILED. 117 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+error: test failed, to rerun pass `-p auth --lib`

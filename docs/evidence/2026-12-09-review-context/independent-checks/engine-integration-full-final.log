@@ -1,0 +1,329 @@
+Managed binary: /Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-dad0cdf7ce9f5c8e
+RUST_MIN_STACK=8388608; RUST_TEST_THREADS=1; args=['--test-threads=1', '--nocapture']
+
+running 219 tests
+test auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invoke ... 
+thread 'projection-rebuild-all-for-run' (131384439) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+ok
+test blocked_implementation_assessment_routes_back_to_refinement ... ok
+test delivery_preflight_failure_blocks_before_run_creation ... ok
+test delivery_preflight_success_persists_run_owned_result ... ok
+test governed_catalog_snapshot_retrofit_updates_blocked_run_escalation_policy_only ... ok
+test host_interruption_cleanup_hold_survives_old_active_prompt_close ... ok
+test host_interruption_cleanup_hold_survives_old_active_prompt_close_at_limit ... ok
+test host_interruption_cleanup_hold_survives_old_worker_error_finalizer ... ok
+test host_interruption_close_before_settlement_preserves_cleanup_hold ... ok
+test host_interruption_close_before_settlement_preserves_cleanup_hold_at_limit ... ok
+test host_interruption_close_before_settlement_preserves_retry ... ok
+test host_interruption_close_before_settlement_preserves_retry_at_limit ... ok
+test host_interruption_close_before_settlement_survives_diagnostic_failure ... ok
+test host_interruption_completed_result_before_settlement_preserves_cleanup_hold ... ok
+test host_interruption_completed_result_before_settlement_preserves_retry ... ok
+test host_interruption_completed_retry_survives_old_active_prompt_close ... ok
+test host_interruption_import_transaction_rejects_completed_result ... ok
+test host_interruption_interrupted_cleanup_recovers_via_startup_repair ... ok
+test host_interruption_interrupted_cleanup_recovers_via_startup_replay ... ok
+test host_interruption_pending_retry_survives_old_active_prompt_close ... ok
+test host_interruption_retry_survives_old_active_prompt_close_at_retry_limit ... ok
+test host_interruption_retry_survives_old_worker_error_finalizer ... ok
+test host_interruption_running_retry_survives_old_active_prompt_close ... ok
+test implementation_loop_budget_exhaustion_still_allows_complete_exit ... ok
+test implementation_review_needs_code_fixes_blocks_manual_release_even_when_self_assessment_has_no_code_tasks ... ok
+test implementation_status_transitions_use_active_contract_summary ... ok
+test invoke_agent_repairs_missing_required_output_in_same_live_session ... ok
+test malformed_implementation_self_assessment_import_persists_invalid_active_summary ... ok
+test mcp_resolution_persistence_tests ... ok
+test p017_confirmation_lifecycle_and_expiry ... ok
+test p017_conflict_status_terminal_or_operator_classification ... ok
+test p017_lead_resolver_ambiguous_match_fails_closed ... ok
+test p017_mediation_cancel_run_cascade ... ok
+test p017_mediation_execution_fields_equivalence ... ok
+test p017_mediation_record_lifecycle ... ok
+test p017_phase_b_checked_in_lead_resolver_resolves_bundled_workflows ... ok
+test p017_settlement_service_expire_path ... ok
+test p049_input_context_diagnostic_write_failure_is_reported_without_retry ... ok
+test p049_input_context_oversized_raw_prompt_stays_terminal_after_advance ... ok
+test p049_input_context_receipt_failure_stays_terminal_after_advance ... ok
+test p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_final_prompt_before_launch ... ok
+test p049_input_context_runtime_contract_pushes_final_prompt_over_cap ... ok
+test p049_targeted_retry_rehydrates_historical_oversized_prompt ... ok
+test p049_targeted_retry_rehydrates_when_current_backlog_pushes_prompt_over_cap ... ok
+test p049_targeted_retry_rehydration_rejects_unrecoverable_authority_without_enqueue ... ok
+test p049_targeted_retry_rejects_dynamic_aggregation_without_payload_marker ... ok
+test p049_targeted_retry_rejects_final_backlog_addition_before_enqueue ... ok
+test p049_targeted_retry_rejects_mandatory_context_exhausting_runtime_reserve ... ok
+test p060_legacy_and_shadow_modes_dispatch_fixed_quartet_on_dynamic_workflow ... ok
+test p082_cancel_run_with_unresolved_side_effect_stays_cancelling_until_reconciled ... ok
+test p082_non_host_cancel_at_provider_result_gate_preserves_late_output_quarantine ... ok
+test p082_r04_startup_repair_invalidates_duplicate_active_session_owner ... 
+thread 'projection-rebuild-all-for-run' (131409964) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test p082_r11_begin_settlement_persists_readback_without_running_agent_execution ... ok
+test p082_r14_begin_settlement_persists_startup_repair_summary ... ok
+test p082_r17_cancelled_late_output_import_path_quarantines_without_active_mutation ... ok
+test p082_release_side_effect_retry_block_metric_uses_durable_status_label ... ok
+test p082_retry_agent_execution_side_effect_rejection_increments_mutation_rejected_metric ... ok
+test p082_retry_agent_execution_stale_rejection_writes_valid_r08_readback ... ok
+test p082_retry_stage_rejects_stage_execution_uuid_agent_execution_id_before_mutation ... ok
+test p082_retry_stage_rejects_stage_execution_uuid_stage_id_before_mutation ... ok
+test p082_successful_import_then_complete_accepts_closed_claim_and_enqueues_advance ... ok
+test p091_completed_targeted_retry_advances_the_workflow ... ok
+test p091_post_invoke_completion_failure_settle_exact_retry_target_end_to_end ... ok
+test p091_runtime_advance_matrix_returns_typed_target_authority_outcomes ... ok
+test p091_startup_orphan_repair_enforce_settles_retry_with_recovered_authority ... 
+thread 'projection-rebuild-all-for-run' (131422631) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test p091_startup_orphan_repair_preserves_legitimate_waits ... 
+thread 'projection-rebuild-all-for-run' (131422976) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+
+thread 'projection-rebuild-all-for-run' (131422972) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+
+thread 'projection-rebuild-all-for-run' (131422974) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+
+thread 'projection-rebuild-all-for-run' (131422978) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+
+thread 'projection-rebuild-all-for-run' (131422980) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+
+thread 'projection-rebuild-all-for-run' (131422982) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test p091_startup_orphan_repair_terminalizes_stale_active_authority ... 
+thread 'projection-rebuild-all-for-run' (131423101) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test p091_startup_recovery_requeues_abandoned_targeted_advance_by_authority ... 
+thread 'projection-rebuild-all-for-run' (131423425) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test p091_targeted_advance_uses_explicit_stage_execution_under_sibling_pressure ... ok
+test p092_live_helper_disabled_records_excluded_counter ... ok
+test p092_live_helper_emits_source_provenance_reason_for_source_only_repair ... ok
+test p092_live_helper_emits_valid_recovery_reason_for_clean_stranded_retry ... ok
+test p092_live_helper_honors_configured_batch_limit ... ok
+test p092_live_helper_promotes_existing_diagnostic_row_idempotently ... ok
+test p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeue ... 
+thread 'projection-rebuild-all-for-run' (131425503) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test p092_startup_enforce_completes_stranded_retry_and_enqueues_targeted_advance ... 
+thread 'projection-rebuild-all-for-run' (131425620) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test p117_dynamic_review_rejects_an_earlier_attempts_output ... ok
+test p117_dynamic_review_routes_and_aggregates_without_artifact_files ... ok
+test preclaimed_startup_requeue_keeps_terminal_valid_targeted_outputs ... ok
+test process_next_item_recovers_running_invoke_after_terminal_valid_retry_agent ... ok
+test proposal_017_conflict_instruction_requires_new_retry_stage ... ok
+test proposal_017_conflict_instruction_validation_rejects_before_state_mutation ... ok
+test proposal_017_operator_can_select_loop_budget_candidate_transition ... ok
+test proposal_017_operator_cannot_select_plain_not_matched_transition ... ok
+test proposal_017_operator_conflict_resolution_instruction_creates_retry_binding ... ok
+test proposal_017_startup_repair_cancels_stale_advance_for_conflict_cursor ... 
+thread 'projection-rebuild-all-for-run' (131427051) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test proposal_017_startup_repair_requeues_abandoned_advance_without_blocking_cursor ... 
+thread 'projection-rebuild-all-for-run' (131427123) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test proposal_017_startup_repair_requeues_abandoned_steward_analysis ... ok
+test proposal_017_startup_repair_respects_conflict_cursor_resume_policy ... 
+thread 'projection-rebuild-all-for-run' (131427163) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test proposal_017_startup_repair_respects_terminal_failure_cursor ... 
+thread 'projection-rebuild-all-for-run' (131427496) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test proposal_017_startup_repair_resumes_selected_transition_cursor ... 
+thread 'projection-rebuild-all-for-run' (131427588) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_policy ... ok
+test proposal_057_invoke_agent_imports_declared_contract_output_into_active_index ... ok
+test proposal_087_projection_cache_rebuilds_after_restart ... 
+thread 'projection-rebuild-all-for-run' (131429930) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test proposal_088_code_writer_stale_implementation_active_enters_receipt_path_not_auto_requeue ... ok
+test proposal_088_startup_repair_recovers_receipt_artifact_without_db_row ... 
+thread 'projection-rebuild-all-for-run' (131431776) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test proposal_090_startup_repair_publishes_recovered_committed_active_pointer ... 
+thread 'projection-rebuild-all-for-run' (131432057) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test proposal_094_path_templates_do_not_double_nest_run_meta_root ... ok
+test quota_ledger_auto_resume_defers_fallback_before_explicit_claude_reset ... ok
+test quota_ledger_auto_resume_reconciles_historical_daily_reset_before_retrying ... ok
+test quota_ledger_elapsed_auto_resume_does_not_roll_clock_reset_into_next_day ... ok
+test quota_ledger_elapsed_auto_resume_schedules_stage_retry_once ... ok
+test quota_ledger_elapsed_auto_resume_selects_current_stage_despite_newer_historical_ledger ... ok
+test quota_ledger_elapsed_auto_resume_skips_settled_cancelled_run ... ok
+test quota_ledger_elapsed_auto_resume_skips_when_run_has_active_work ... ok
+test release_workflow_without_delivery_configuration_blocks_before_run_creation ... ok
+test retry_run_rejects_settled_cancelled_run_even_when_status_regressed ... ok
+test retry_stage_rejects_cancelled_run_even_when_stage_is_blocked ... ok
+test retry_stage_targeted_rejects_settled_cancelled_run_even_when_status_regressed ... ok
+test review_context_start_run_checks_closed_admission_before_creating_run_or_workspace ... ok
+test startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_authority ... 
+thread 'projection-rebuild-all-for-run' (131437760) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test startup_repair_enqueues_blocked_stage_catchup_when_terminal_work_is_stranded ... 
+thread 'projection-rebuild-all-for-run' (131437784) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+
+thread 'projection-rebuild-all-for-run' (131437782) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test startup_repair_kickstarts_empty_running_stage_without_blocking ... 
+thread 'projection-rebuild-all-for-run' (131437860) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+
+thread 'projection-rebuild-all-for-run' (131437858) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test startup_repair_kickstarts_terminal_running_stage_without_blocking ... 
+thread 'projection-rebuild-all-for-run' (131437886) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+
+thread 'projection-rebuild-all-for-run' (131437884) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test startup_repair_restores_cancelled_run_terminal_invariant ... ok
+test steward_drift_tests_startup_repair_clears_stuck_running_stage_and_marks_drift ... 
+thread 'projection-rebuild-all-for-run' (131442007) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test steward_executor_tests_work_item_runs_active_catalog_agents_through_acp ... ok
+test steward_metrics_tests_use_domain_decisions_and_frozen_stage_families ... ok
+test steward_pipeline_tests_detects_degradation_and_persists_recommendation ... ok
+test steward_pipeline_tests_persists_analysis_and_deterministic_artifacts ... ok
+test steward_pipeline_tests_persists_failed_analysis_when_deterministic_slice_errors ... ok
+test steward_pipeline_tests_runs_optional_catalog_lanes_after_inputs_exist ... ok
+test steward_trigger_tests_completed_run_consumes_config_change_pending_first ... ok
+test steward_trigger_tests_manual_command_enqueues_shared_work_item ... ok
+test steward_trigger_tests_post_run_hook_honors_interval ... ok
+test targeted_blocked_review_synthesis_reuses_retry_stage ... ok
+test terminal_targeted_advance_recovery_terminalizes_authority_and_clears_failure ... 
+thread 'projection-rebuild-all-for-run' (131449534) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test test_active_prompt_close_at_limit_does_not_trust_host_retry_marker ... ok
+test test_advance_run_consumes_pending_compute_retry_stage ... ok
+test test_advance_run_kickstarts_running_compute_retry_without_invokes ... ok
+test test_advance_run_rebuilds_projection_after_blocking_run ... ok
+test test_approve_manual_gate_with_post_approval_tasks_sets_running ... ok
+test test_approve_simple_manual_gate_settles_completed ... ok
+test test_approve_stage_resolves_approval_and_advances_stage ... ok
+test test_artifact_field_reads_per_run_meta_root ... ok
+test test_cancel_run_eventually_finalizes_to_cancelled ... 
+thread 'projection-rebuild-all-for-run' (131450943) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test test_cancel_run_finalize_closes_live_session_via_runtime_manager ... 
+thread 'projection-rebuild-all-for-run' (131451034) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test test_cancel_run_marks_active_continuations_cancelling ... ok
+test test_cancel_run_phase1_cancels_agent_executions_and_running_work_items ... ok
+test test_code_writer_prompt_scopes_seemingly_complete_to_code_owned_work ... ok
+test test_daemon_vs_swift_report_behavioral_parity ... ok
+test test_end_state_failed_retry_after_completed_attempt_keeps_run_completed ... ok
+test test_end_state_self_transition_completes_run_without_reentering ... ok
+test test_end_state_with_tasks_does_not_short_circuit ... ok
+test test_execution_request_carries_chainworks_meta_root ... ok
+test test_exists_checks_per_run_meta_root ... ok
+test test_invoke_agent_active_prompt_close_auto_requeues_with_fresh_attempt ... ok
+test test_invoke_agent_end_to_end_with_fixture_binary ... ok
+test test_invoke_agent_imports_implementation_self_assessment_summary ... ok
+test test_invoke_agent_missing_live_handle_falls_back_to_fresh_generation ... ok
+test test_invoke_agent_persists_budget_snapshot_and_next_policy_uses_it ... ok
+test test_invoke_agent_persists_declared_machine_artifact_under_normalized_name ... ok
+test test_invoke_agent_persists_runtime_cost_and_next_policy_invalidates_on_cost_budget ... ok
+test test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifact ... ok
+test test_invoke_agent_rehydrates_from_checkpointed_generation_and_persists_checkpoint_artifact ... ok
+test test_invoke_agent_reuses_live_session_generation_end_to_end ... ok
+test test_invoke_agent_startup_error_marks_agent_execution_failed ... ok
+test test_invoke_agent_uses_stage_execution_id_as_owner_execution_lineage ... ok
+test test_junie_post_preflight_capacity_requeues_without_failing_stage ... ok
+test test_mcp_runs_get_exposes_chainworks_meta_root ... ok
+test test_mcp_runs_list_projection_exposes_chainworks_meta_root ... ok
+test test_n_phase_does_not_advance_after_failed_agent_execution ... ok
+test test_n_phase_fan_in_ignores_historical_failed_attempt_after_valid_claimed_retry ... ok
+test test_n_phase_sequence_ordering ... ok
+test test_new_run_gets_isolated_meta_root ... ok
+test test_normalize_artifacts_ignores_stale_flat_artifact_root_for_post_p050_runs ... ok
+test test_normalize_artifacts_preserves_flat_root_fallback_for_null_legacy_runs ... ok
+test test_normalize_artifacts_uses_run_scoped_source_dir_for_post_p050_runs ... ok
+test test_normalize_path_for_worktree_skips_meta_root_paths ... ok
+test test_normalize_path_for_worktree_still_normalizes_source_paths ... ok
+test test_override_legacy_discovery_policy_rolls_back_journal_on_duplicate_failure ... ok
+test test_post_approval_retry_requires_fresh_approval ... ok
+test test_post_approval_tasks_enqueued_after_approval ... ok
+test test_prompt_input_paths_point_to_per_run_meta_root ... ok
+test test_proposal_017_code_writer_start_missing_handoff_blocks_before_invoke ... ok
+test test_proposal_017_code_writer_start_snapshots_proposal_current_before_invoke ... ok
+test test_proposal_017_invalid_proposal_current_surfaces_fail_and_blocked_projection ... ok
+test test_reject_manual_gate_can_transition_on_rejected_approval ... ok
+test test_reject_stage_resolves_approval_and_blocks_stage ... ok
+test test_reset_session_marks_generation_reset_and_next_policy_is_fresh_after_reset ... ok
+test test_resolve_approval_readback_and_replay_without_full_rebuild ... ok
+test test_resolve_approval_rejection_matches_reject_stage_semantics ... ok
+test test_resolve_approval_rejects_manual_release_to_implementation_refinement ... ok
+test test_resolve_approval_rejects_mismatched_command_provenance ... ok
+test test_resolve_approval_rolls_back_with_its_operator_readback ... ok
+test test_resolve_path_template_does_not_consult_process_env_for_runs ... ok
+test test_resolve_path_template_null_meta_root_uses_template_default ... ok
+test test_resolve_path_template_uses_run_meta_root ... ok
+test test_retry_stage_allows_completed_current_stage_when_run_is_blocked ... ok
+test test_retry_stage_creates_missing_run_meta_root_before_new_attempt ... ok
+test test_retry_stage_creates_new_attempt_and_skips_old ... ok
+test test_retry_stage_legacy_discovery_override_validation_failure_leaves_no_journal ... ok
+test test_retry_stage_on_blocked_implementation_review_targets_explicit_failed_agent ... ok
+test test_retry_stage_on_blocked_review_stage_retries_only_failed_reviewer ... ok
+test test_retry_stage_rejects_active_latest_attempt ... ok
+test test_retry_stage_supersedes_workflow_conflict_cursor ... ok
+test test_retry_stage_targets_latest_matching_attempt ... ok
+test test_retry_stage_with_agent_execution_id_schedules_single_invoke_attempt ... ok
+test test_retry_stage_with_dead_target_generation_keeps_targeted_retry ... ok
+test test_run_serde_includes_chainworks_meta_root ... ok
+test test_runs_start_does_not_accept_chainworks_meta_root_override ... ok
+test test_self_loop_transition_creates_next_iteration_before_reentering ... ok
+test test_simple_manual_gate_no_regression ... ok
+test test_stale_workspace_artifacts_not_visible_to_new_run ... ok
+test test_start_run_persists_delivery_configuration_json ... ok
+test test_startup_repair_recommendation_includes_execution_session_provenance ... 
+thread 'projection-rebuild-all-for-run' (131459174) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test test_startup_repair_skips_clean_runs ... 
+thread 'projection-rebuild-all-for-run' (131459242) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+ok
+test test_state_11_to_state_12_happy_path ... ok
+test test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_backend ... ok
+test test_targeted_retry_falls_back_from_claude_quota_proposal_reviewer_backend ... ok
+test test_targeted_retry_falls_back_from_claude_security_checker_backend ... ok
+test test_targeted_retry_falls_back_from_codex_timeout_proposal_reviewer_backend ... ok
+test test_targeted_retry_falls_back_from_codex_timeout_proposal_writer_backend ... ok
+test test_targeted_retry_falls_back_from_gemini_docs_guardian_backend ... ok
+test test_targeted_retry_falls_back_from_gemini_proposal_reviewer_backend ... ok
+test test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet ... ok
+test test_targeted_retry_uses_current_catalog_binding_when_agent_profile_changed ... ok
+test workflow_conflict_resolution_extends_loop_budget_atomically ... ok
+test xcode_broker_fail_closed_observation_is_persisted_from_acp_sink ... ok
+
+test result: ok. 219 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 247.41s
+

@@ -13,6 +13,8 @@
 //! - Codex:  `mode = "full-access"`, no `_meta` block
 //! - Antigravity: exact model and thought-level options after session/new
 
+mod usage;
+
 use anyhow::{bail, Context, Result};
 use domain::agent::AgentStatus;
 use domain::discovery::{
@@ -1642,7 +1644,7 @@ fn legacy_broad_file_modified_after_prompt_start(
         .is_ok_and(|modified| modified >= prompt_started_at)
 }
 
-fn pre_prompt_expected_output_context(
+pub(crate) fn pre_prompt_expected_output_context(
     req: &ExecutionRequest,
     session_id: &str,
     prompt_id: u64,
@@ -1666,7 +1668,7 @@ fn pre_prompt_expected_output_context(
     }
 }
 
-fn capture_pre_prompt_expected_outputs(
+pub(crate) fn capture_pre_prompt_expected_outputs(
     filesystem: &dyn DiscoveryFilesystem,
     req: &ExecutionRequest,
     context: &PrePromptExpectedOutputContext,
@@ -1733,58 +1735,6 @@ fn extract_agent_message_chunk(parsed: &Value) -> Option<String> {
         .or_else(|| update.pointer("/message/content"))
         .and_then(extract_text_from_value)
         .filter(|text| !strip_ansi(text).trim().is_empty())
-}
-
-fn extract_int_from_value(value: &Value, keys: &[&str]) -> Option<i64> {
-    match value {
-        Value::Array(items) => items
-            .iter()
-            .find_map(|item| extract_int_from_value(item, keys)),
-        Value::Object(map) => {
-            for key in keys {
-                if let Some(found) = map.get(*key).and_then(extract_scalar_i64) {
-                    return Some(found);
-                }
-            }
-            map.values()
-                .find_map(|nested| extract_int_from_value(nested, keys))
-        }
-        _ => None,
-    }
-}
-
-fn extract_scalar_i64(value: &Value) -> Option<i64> {
-    match value {
-        Value::Number(n) => n.as_i64(),
-        Value::String(s) => s.parse::<i64>().ok(),
-        _ => None,
-    }
-}
-
-fn extract_usage_snapshot(parsed: &Value) -> Option<UsageSnapshot> {
-    let snapshot = UsageSnapshot {
-        cost_cents: extract_int_from_value(parsed, &["cost_cents", "costCents"]),
-        input_tokens: extract_int_from_value(
-            parsed,
-            &["input_tokens", "inputTokens", "token_count"],
-        ),
-        cached_input_tokens: extract_int_from_value(
-            parsed,
-            &["cached_input_tokens", "cachedInputTokens"],
-        ),
-        output_tokens: extract_int_from_value(parsed, &["output_tokens", "outputTokens"]),
-        model_context_window: extract_int_from_value(
-            parsed,
-            &["model_context_window", "modelContextWindow"],
-        ),
-    };
-
-    (snapshot.cost_cents.is_some()
-        || snapshot.input_tokens.is_some()
-        || snapshot.cached_input_tokens.is_some()
-        || snapshot.output_tokens.is_some()
-        || snapshot.model_context_window.is_some())
-    .then_some(snapshot)
 }
 
 fn residual_xcode_path_warnings_from_update(parsed: &Value) -> Vec<XcodeShimWarningEvent> {
@@ -1868,9 +1818,9 @@ fn escape_json_pointer_segment(segment: &str) -> String {
 fn merge_usage_snapshot(existing: &mut Option<UsageSnapshot>, incoming: UsageSnapshot) {
     let current = existing.get_or_insert_with(UsageSnapshot::default);
     current.cost_cents = incoming.cost_cents.or(current.cost_cents);
-    current.input_tokens = incoming.input_tokens.or(current.input_tokens);
-    current.cached_input_tokens = incoming.cached_input_tokens.or(current.cached_input_tokens);
-    current.output_tokens = incoming.output_tokens.or(current.output_tokens);
+    current.input_tokens = incoming.input_tokens.max(current.input_tokens);
+    current.cached_input_tokens = incoming.cached_input_tokens.max(current.cached_input_tokens);
+    current.output_tokens = incoming.output_tokens.max(current.output_tokens);
     current.model_context_window = incoming
         .model_context_window
         .or(current.model_context_window);
@@ -5396,10 +5346,18 @@ impl AcpTransportSession {
             req.legacy_broad_discovery_policy.allows_broad_discovery();
         let broad_baseline = self.baseline_files.clone();
         let prompt_started_at = SystemTime::now();
-        let mut claude_local_activity =
-            ClaudeLocalActivityMonitor::for_request(req, &self.session_id);
-        let mut codex_local_activity =
-            CodexLocalActivityMonitor::for_request(req, &self.session_id);
+        // A provider session-store file can become an alternative response source
+        // during a timeout. Record-backed invocations consume the ACP stream and
+        // the durable Forge submission only, including after an interruption.
+        let provider_store_enabled = !req.uses_workflow_records()
+            && !crate::session::restricted_evidence_request(req);
+        let mut claude_local_activity = provider_store_enabled
+            .then(|| ClaudeLocalActivityMonitor::for_request(req, &self.session_id))
+            .flatten();
+        let mut codex_local_activity = provider_store_enabled
+            .then(|| CodexLocalActivityMonitor::for_request(req, &self.session_id))
+            .flatten();
+        crate::prompt_observation::sending();
         if let Err(error) = send_ndjson(
             &mut self.stdin,
             &serde_json::json!({
@@ -5408,7 +5366,7 @@ impl AcpTransportSession {
                 "method": "session/prompt",
                 "params": {
                     "sessionId": self.session_id,
-                    "prompt": [{"type": "text", "text": req.prompt}]
+                    "prompt": crate::input_context::prompt_blocks(req)
                 }
             }),
         )
@@ -5424,6 +5382,7 @@ impl AcpTransportSession {
             return Err(error);
         }
         runtime_receipt.note_prompt_sent(&prompt_id);
+        crate::prompt_observation::sent(crate::prompt_observation::SendEvidence::Flushed).await;
         record_prompt_progress_detail_for_session(
             req,
             &progress_sink,
@@ -5446,7 +5405,9 @@ impl AcpTransportSession {
         let mut completion_streamed_text = String::new();
         let mut completion_streamed_text_truncated = false;
         let mut completion_capture = CompletionTextCapture::default();
+        let mut record_terminal_outputs = None;
         let mut latest_usage_snapshot = None;
+        let mut prompt_usage = usage::PromptUsage::default();
         let mut xcode_shim_warning_events = Vec::new();
         let mut seen_xcode_warning_keys = HashSet::new();
         let mut failure_phase: Option<String> = None;
@@ -6012,6 +5973,16 @@ impl AcpTransportSession {
                 Err(_) => continue,
             };
             last_acp_activity = Instant::now();
+            let msg_id = parsed.get("id").and_then(normalize_jsonrpc_id);
+            if let Some(snapshot) = prompt_usage.observe(
+                &parsed, &self.session_id, &self.provider, &prompt_id, msg_id.as_deref(),
+            )? {
+                merge_usage_snapshot(&mut latest_usage_snapshot, snapshot);
+                if let Some(usage) = &latest_usage_snapshot {
+                    crate::prompt_observation::received_usage(usage).await?;
+                }
+            }
+
             let receipt_message_summary = summarize_runtime_receipt_message(&parsed);
             runtime_receipt.note_incoming_message(receipt_message_summary.clone());
             runtime_receipt.note_post_grant_event(
@@ -6036,12 +6007,6 @@ impl AcpTransportSession {
                 .await;
                 last_prompt_progress_reported = Some(Instant::now());
             }
-            if let Some(snapshot) = extract_usage_snapshot(&parsed) {
-                merge_usage_snapshot(&mut latest_usage_snapshot, snapshot);
-            }
-
-            let msg_id = parsed.get("id").and_then(normalize_jsonrpc_id);
-
             if let Some(method) = parsed["method"].as_str() {
                 match method {
                     "_claude/sdkMessage" => {
@@ -6536,6 +6501,11 @@ impl AcpTransportSession {
                         ));
                     }
                     if let Some(chunk) = extract_text_chunk(&parsed) {
+                        // The diagnostic capture below retains at most 1 MiB. Parse a
+                        // larger record response from the bounded wire message itself.
+                        if !provider_store_enabled && chunk.len() > COMPLETION_CAPTURE_RAW_BYTE_LIMIT {
+                            record_terminal_outputs = Some(extract_output_envelopes(&chunk, &req.expected_outputs));
+                        }
                         completion_capture.set_terminal_final_response(&chunk);
                         record_prompt_progress_detail_for_session(
                             req,
@@ -6703,11 +6673,11 @@ impl AcpTransportSession {
             non_empty_transcript(completion_streamed_text.clone()).as_deref(),
             completion_streamed_text_truncated,
         );
-        let mut discovered_artifacts = completion_selection
-            .text
-            .as_deref()
-            .map(|text| extract_output_envelopes(text, &req.expected_outputs))
-            .unwrap_or_default();
+        let mut discovered_artifacts = record_terminal_outputs.unwrap_or_else(|| {
+            completion_selection.text.as_deref()
+                .filter(|_| provider_store_enabled || !completion_selection.metadata.extraction_input_truncated)
+                .map(|text| extract_output_envelopes(text, &req.expected_outputs)).unwrap_or_default()
+        });
         for path in &new_files {
             let path_obj = Path::new(path);
             let name = path_obj

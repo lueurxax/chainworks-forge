@@ -1,0 +1,20 @@
+{
+  "approve": {
+    "95": 17.642,
+    "99": 21.049
+  },
+  "retry": {
+    "95": 18.709,
+    "99": 19.558
+  },
+  "count": 40,
+  "accepted_when_stopped": [
+    63725.636,
+    20
+  ],
+  "initial_peak": 9579032,
+  "observed_peak_before_stop": 9579032,
+  "at_release": 9418352,
+  "pending_at_release": 1,
+  "stage": "partial diagnostic only; independent effects.reconcile filesystem access required a new candidate"
+}

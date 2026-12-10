@@ -1,0 +1,94 @@
+{
+  "review_pass_id": "proposal-073-r5-aggregate-review",
+  "source_proposal_artifact": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/0e6e657a-a11a-4fef-aee5-e4452c697ca3/proposals/current/proposal.md",
+  "items": [
+    {
+      "id": "SLB-01",
+      "source_issue": "ARCH-073-R5-01",
+      "reviewer_role": "architect",
+      "title": "Name the principal-profile enforcement owner explicitly",
+      "description": "Add one architecture sentence naming the enforcement owner and data flow: auth parses and preserves profile, GraphQL request context carries principal id plus profile, and proposal-072-action-routing proves mutation denial from that centralized policy rather than from per-resolver convention.",
+      "estimated_score_lift": 0.3,
+      "affected_reviewer": "architect",
+      "priority": "high",
+      "category": "architecture_clarity"
+    },
+    {
+      "id": "SLB-02",
+      "source_issue": "ARCH-073-R5-02",
+      "reviewer_role": "architect",
+      "title": "Define budget snapshot refresh semantics for mixed-freshness metrics",
+      "description": "State whether snapshot writes are full recomputation or contractually defined per-metric merges, and require per-metric freshness preservation in the durable DTO or writer behavior.",
+      "estimated_score_lift": 0.2,
+      "affected_reviewer": "architect",
+      "priority": "high",
+      "category": "architecture_clarity"
+    },
+    {
+      "id": "SLB-03",
+      "source_issue": "PO-073-R5-NB-01",
+      "reviewer_role": "product_owner",
+      "title": "Publish a per-phase implementation checklist as a companion artifact",
+      "description": "Extract each phase's entry conditions, scope items, exit conditions, and gate assertions into a single-page checklist per phase to reduce implementation onboarding friction.",
+      "estimated_score_lift": 0.3,
+      "affected_reviewer": "product_owner",
+      "priority": "medium",
+      "category": "implementation_guidance"
+    },
+    {
+      "id": "SLB-04",
+      "source_issue": "UX-073-R5-01",
+      "reviewer_role": "ux",
+      "title": "Add aggregated blocked-action list per run to reduce copy-paste friction",
+      "description": "Specify a single-surface command list within the existing run-detail surface that aggregates all pending blocked actions for a run, allowing operators to copy multiple commands in one pass.",
+      "estimated_score_lift": 0.2,
+      "affected_reviewer": "ux",
+      "priority": "medium",
+      "category": "ux_friction"
+    },
+    {
+      "id": "SLB-05",
+      "source_issue": "UX-073-R5-03",
+      "reviewer_role": "ux",
+      "title": "Make acknowledgment banner dismissal-gated for late-arriving operators",
+      "description": "Change the acknowledgment banner from session-gated to dismissal-gated, or add a 'What changed?' affordance in BlockedActionPanel for operators who missed the banner.",
+      "estimated_score_lift": 0.1,
+      "affected_reviewer": "ux",
+      "priority": "medium",
+      "category": "ux_onboarding"
+    },
+    {
+      "id": "SLB-06",
+      "source_issue": "UX-073-R5-06",
+      "reviewer_role": "ux",
+      "title": "Upgrade metric deep-link from optional to required when root-cause metric is deterministic",
+      "description": "When the BlockedActionPanel knows which stability metric triggered the block, the deep link to the affected Diagnostics tile should be required, not optional.",
+      "estimated_score_lift": 0.1,
+      "affected_reviewer": "ux",
+      "priority": "low",
+      "category": "ux_discoverability"
+    },
+    {
+      "id": "SLB-07",
+      "source_issue": "UI non-blocking",
+      "reviewer_role": "ui_designer",
+      "title": "Specify advisory-missing visual treatment for diagnostics grid tiles",
+      "description": "Define visual treatment for metrics in advisory-missing state: secondary foreground style and dashed border to distinguish from active measurements without indicating failure.",
+      "estimated_score_lift": 0.1,
+      "affected_reviewer": "ui_designer",
+      "priority": "low",
+      "category": "visual_design"
+    },
+    {
+      "id": "SLB-08",
+      "source_issue": "PO-073-R5-NB-02",
+      "reviewer_role": "product_owner",
+      "title": "Verify operator MCP/CLI readiness before Phase 1 quarantine",
+      "description": "Before quarantine takes effect, confirm every active operator has a working MCP client or CLI setup and has acknowledged the write-path guide.",
+      "estimated_score_lift": 0.2,
+      "affected_reviewer": "product_owner",
+      "priority": "medium",
+      "category": "operational_readiness"
+    }
+  ]
+}

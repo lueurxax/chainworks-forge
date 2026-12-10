@@ -1,0 +1,219 @@
+{
+  "advisory_item_count": 21,
+  "blocking_item_count": 0,
+  "items": [
+    {
+      "evidence": "The proposal correctly defines generation discard and memory-only state, but implementation can still drift if multiple async callbacks mutate summary, rows, stale markers, selection, disabled state, and errors independently.",
+      "id": "apple-arch-r7-nb-001",
+      "priority": "P3",
+      "severity": "advisory",
+      "source_reviewer_id": "apple_architect",
+      "suggested_change": "No proposal blocker. During implementation, commit each accepted refresh result through one @MainActor reducer or equivalent single mutation point so generation checks, stale retention, selected-row preservation, and focus target updates remain atomic from SwiftUI's perspective.",
+      "title": "Swift implementation should centralize DTO-to-view-state commits",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "The proposal forbids SwiftData/UserDefaults/state-restoration row rehydration. The implementation should also prove that reopened windows present capability/readback or first-load placeholder state deterministically instead of briefly flashing stale in-memory content from a retained scene object.",
+      "id": "apple-arch-r7-nb-002",
+      "priority": "P3",
+      "severity": "advisory",
+      "source_reviewer_id": "apple_architect",
+      "suggested_change": "No proposal blocker. Add Swift or remote UI evidence that app relaunch/window restoration starts from capability-backed disabled/available/first-load state and does not show prior rows before a fresh backend response.",
+      "title": "Scene restoration tests should assert placeholders, not just absence of persisted rows",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "The proposal correctly limits AppKit use to pasteboard/menu/accessibility integration and forbids file-manager affordances. Keeping pasteboard and command routing behind small injectable adapters will make the redaction and forbidden-affordance assertions easier to enforce.",
+      "id": "apple-arch-r7-nb-003",
+      "priority": "P3",
+      "severity": "advisory",
+      "source_reviewer_id": "apple_architect",
+      "suggested_change": "No proposal blocker. Implement copy/menu integration through a narrow pasteboard and command adapter used by all entry points, with tests proving no raw path or whole-row payload can bypass copyRedactedTempArtifactRow.",
+      "title": "AppKit bridge surface should remain narrowly injectable for tests",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "external_api_contracts.error_envelope_contract.graphql_top_level_errors lists invalid_root_override_before_scan, while the canonical error vocabulary and GraphQL enum expose INVALID_ROOT_OVERRIDE / invalid_root_override. Implementation should use the canonical invalid_root_override temp_artifact_error_code everywhere and reserve before-scan behavior as envelope placement, not a distinct code.",
+      "id": "api-contract-r7-nb-001",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "api_contract_reviewer",
+      "suggested_change": "external_api_contracts.error_envelope_contract.graphql_top_level_errors lists invalid_root_override_before_scan, while the canonical error vocabulary and GraphQL enum expose INVALID_ROOT_OVERRIDE / invalid_root_override. Implementation should use the canonical invalid_root_override temp_artifact_error_code everywhere and reserve before-scan behavior as envelope placement, not a distinct code.",
+      "title": "GraphQL top-level invalid root override code has one inconsistent spelling",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "The proposal says v1 clients accept additive v1 fields and unknown enum values, and Swift DTOs preserve unknown(rawValue:). That is plausible for custom DTO decoding, but GraphQL enums can break generated clients when new enum values are added. The focused gate should include a fixture proving the packaged Swift GraphQL path decodes unknown enum values for every backend enum, or the contract should restrict v1 enum additions to values with existing UNKNOWN fallbacks.",
+      "id": "api-contract-r7-nb-002",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "api_contract_reviewer",
+      "suggested_change": "The proposal says v1 clients accept additive v1 fields and unknown enum values, and Swift DTOs preserve unknown(rawValue:). That is plausible for custom DTO decoding, but GraphQL enums can break generated clients when new enum values are added. The focused gate should include a fixture proving the packaged Swift GraphQL path decodes unknown enum values for every backend enum, or the contract should restrict v1 enum additions to values with existing UNKNOWN fallbacks.",
+      "title": "Versioning claim for unknown GraphQL enum values needs implementation proof",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "The byte-count format is well specified as an unsigned decimal string and Swift rejects Int-only payloads, but the GraphQL scalar contract should state that serialized values are JSON strings and that numeric GraphQL literals/JSON numbers are rejected rather than coerced. This prevents accidental large-number precision loss in clients and fixtures.",
+      "id": "api-contract-r7-nb-003",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "api_contract_reviewer",
+      "suggested_change": "The byte-count format is well specified as an unsigned decimal string and Swift rejects Int-only payloads, but the GraphQL scalar contract should state that serialized values are JSON strings and that numeric GraphQL literals/JSON numbers are rejected rather than coerced. This prevents accidental large-number precision loss in clients and fixtures.",
+      "title": "ByteCountString scalar should pin GraphQL wire coercion explicitly",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "The SDL declares scalar JSON but no field currently uses it. This is harmless, but removing it or documenting the reserved use would keep the v1 schema surface tighter.",
+      "id": "api-contract-r7-nb-004",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "api_contract_reviewer",
+      "suggested_change": "The SDL declares scalar JSON but no field currently uses it. This is harmless, but removing it or documenting the reserved use would keep the v1 schema surface tighter.",
+      "title": "Declared GraphQL JSON scalar is unused",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "architecture.backpressure.context_key = run_id; per_context_concurrent_scan_limit_default = 1; swift_concurrency.single_refresh_task scopes one task per view model instance, but macOS supports multiple windows/scenes per run.",
+      "id": "macos-r10-nb-001",
+      "priority": "P3",
+      "severity": "low",
+      "source_reviewer_id": "proposal_reviewer_macos",
+      "suggested_change": "Acknowledge the multi-window case: either document that concurrent same-run windows intentionally share the per-context permit and rely on the resource_exhausted warning-banner + keep-stale UI path (already specified), or note that distinct windows on the same run reuse/coalesce the in-flight generation. Also clarify menu Cancel/Refresh act only on the key window's focused surface. The graceful resource_exhausted handling already exists, so this is documentation/expectation-setting rather than a behavior change.",
+      "title": "Multi-window same-run refresh can surface RESOURCE_EXHAUSTED across windows",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "ux_ui_notes.copy_contract.command_routing guarantees routing through copyRedactedTempArtifactRow and macos_accessibility_contract references 'focused macOS menu commands', but neither states how Edit > Copy / Command-C are captured; column_model/selected_row_inspector render path_display and path_hash that operators may expect to select, and SwiftUI Table provides a built-in .copyable path.",
+      "id": "macos-r10-nb-002",
+      "priority": "P3",
+      "severity": "low",
+      "source_reviewer_id": "proposal_reviewer_macos",
+      "suggested_change": "State the SwiftUI mechanism (Commands + @FocusedValue/focusedSceneValue for the focus-scoped Refresh/Cancel/Copy commands; render row/inspector path values as non-selectable and/or override Edit-menu Copy via CommandGroup(replacing: .pasteboard) so the surface's redacted copy takes precedence when focused with a row selected; explicitly disable Table's default .copyable/Transferable). Assert in the copy-routing test that no selectable-text or Table-default path can write a raw value to the pasteboard, and that the menu items enable/disable purely from focus state.",
+      "title": "Pin the Copy interception / focused-command mechanism relative to selectable text and Table's default copyable",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "macos_accessibility_contract posts announcements for complete/partial/timeout/cancelled/error/disabled; swift_concurrency.generation_guard gates row/summary/selection/error mutation but does not explicitly extend to announcements.",
+      "id": "macos-r10-nb-003",
+      "priority": "P3",
+      "severity": "low",
+      "source_reviewer_id": "proposal_reviewer_macos",
+      "suggested_change": "Require that terminal-transition accessibility announcements are emitted only for the current generation (at most one per generation), so a late completion from a superseded generation cannot announce a stale terminal state to VoiceOver. Add this to stale_retention_and_focus_proof or the remote accessibility assertions.",
+      "title": "Gate terminal-state accessibility announcements by refresh generation",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "copy_contract.pasteboard_payload defines the redacted string but not the write semantics; without clearContents() and a single declared type, a prior or secondary representation could persist and weaken the redaction guarantee the remote read-back asserts.",
+      "id": "macos-r10-nb-004",
+      "priority": "P3",
+      "severity": "low",
+      "source_reviewer_id": "proposal_reviewer_macos",
+      "suggested_change": "Require NSPasteboard.general.clearContents() before each write and exactly one declared NSPasteboard.PasteboardType.string representation (no rich/Transferable secondary representations); have the remote read-back assert the pasteboard exposes only the string type with the redacted payload.",
+      "title": "Specify NSPasteboard ownership/hygiene for the single copy action",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "copy_contract.command_routing routes the right-click context Copy through copyRedactedTempArtifactRow against the selected row, but does not state that right-clicking an unselected row first targets it.",
+      "id": "macos-r10-nb-005",
+      "priority": "P3",
+      "severity": "low",
+      "source_reviewer_id": "proposal_reviewer_macos",
+      "suggested_change": "Specify that a right-click on a row selects/targets it before the context Copy resolves rowID, and add a remote assertion that the context-Copy payload matches the right-clicked row's path_display + path_hash.",
+      "title": "Make right-click context Copy follow the select-on-right-click convention",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "macos_accessibility_contract requires legibility 'at increased text sizes' and keyboard reachability of Cancel/Refresh/Copy; macOS lacks iOS-style Dynamic Type and tab traversal of non-text controls depends on Full Keyboard Access (off by default).",
+      "id": "macos-r10-nb-006",
+      "priority": "P3",
+      "severity": "low",
+      "source_reviewer_id": "proposal_reviewer_macos",
+      "suggested_change": "State which macOS mechanism the remote smoke exercises for text scaling (app-level font scaling vs. the limited system large-text setting) and confirm Full Keyboard Access is enabled on the remote host when asserting tab/keyboard reachability, so the accessibility proof reflects real macOS behavior rather than a misleading premise.",
+      "title": "Pin the macOS text-scaling and Full-Keyboard-Access mechanisms exercised by remote accessibility smoke",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "status_token_style defines six states (neutral, active, warning, error, disabled, operator_review) and a text+icon rule, but nothing maps the six lifecycleClassification values (ACTIVE_OR_RECENT, TERMINAL_CANDIDATE, ORPHAN_CANDIDATE, LEGACY_UNMANAGED, UNKNOWN, SCAN_ERROR) or the status_token column onto those styles. Two implementers will pick different colors/icons for ORPHAN_CANDIDATE vs TERMINAL_CANDIDATE.",
+      "id": "ui-r10-nb-001",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "ui_designer",
+      "suggested_change": "No mapping from lifecycle/dry-run/status enums onto the six status-token visual styles",
+      "title": "No mapping from lifecycle/dry-run/status enums onto the six status-token visual styles",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "The seven TempArtifactDryRunRecommendation enum values include very long identifiers (e.g. WOULD_MIGRATE_LEGACY_MANIFEST_AFTER_FUTURE_MIGRATION_ENABLED). copy_contract says they are 'non-actionable labels, not buttons,' but unlike disabled_reason_copy and code_message_severity there is no human-readable string per enum, so column rendering and truncation are undefined.",
+      "id": "ui-r10-nb-002",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "ui_designer",
+      "suggested_change": "dry_run_recommendation column has no display-label map",
+      "title": "dry_run_recommendation column has no display-label map",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "summary_grouping defines four groups (primary, classification, dry_run_and_health, metadata_status) as field lists with no guidance on rendering (stat chips, header bar, counter row), arrangement, or that 'primary' (total_artifact_trees, estimated_bytes) should read as the dominant figures.",
+      "id": "ui-r10-nb-003",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "ui_designer",
+      "suggested_change": "summary_grouping lists fields but not visual treatment or relative prominence",
+      "title": "summary_grouping lists fields but not visual treatment or relative prominence",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "column_model.narrow_width_behavior specifies which columns collapse to the inspector when narrow, but no width threshold defines 'narrow,' and there is no row-height/density spec or default per-column width for the six default columns.",
+      "id": "ui-r10-nb-004",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "ui_designer",
+      "suggested_change": "Table density, default column widths, and the 'narrow' breakpoint are undefined",
+      "title": "Table density, default column widths, and the 'narrow' breakpoint are undefined",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "selected_row_inspector_fields lists 15 fields and a reusable DiagnosticsTableWithInspector component is named, but the layout (master-detail split vs bottom drawer vs popover), inspector width, and whether it is always-visible or appears on selection are not defined. 'Reusing existing Run Report diagnostics chrome' is asserted without naming the existing pattern to match.",
+      "id": "ui-r10-nb-005",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "ui_designer",
+      "suggested_change": "DiagnosticsTableWithInspector layout pattern and inspector trigger/persistence unspecified",
+      "title": "DiagnosticsTableWithInspector layout pattern and inspector trigger/persistence unspecified",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "first_load_no_prior_result, complete_empty, and disabled all present a copy-distinct placeholder, and loading_over_stale_result marks rows stale 'with generated_at.' Accessibility correctly requires more-than-color cues, but the actual visual treatment (placeholder icon per state, stale dimming vs badge, stale timestamp placement, banner vs inline progress) is left to the implementer.",
+      "id": "ui-r10-nb-006",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "ui_designer",
+      "suggested_change": "Stale, empty, first-load, and disabled placeholders differentiated by copy but not by defined visual treatment",
+      "title": "Stale, empty, first-load, and disabled placeholders differentiated by copy but not by defined visual treatment",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "error_hierarchy precedence and code_message_severity (info/warning/error) are logically complete, but the banner stack's visual rendering (per-severity styling/icon, spacing, max banners shown before grouping/collapse, dismissibility, progress vs banner co-location) is unspecified.",
+      "id": "ui-r10-nb-007",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "ui_designer",
+      "suggested_change": "Banner-stack visual rendering not specified",
+      "title": "Banner-stack visual rendering not specified",
+      "type": "advisory_follow_up"
+    },
+    {
+      "evidence": "The proposal correctly forbids automatic retries after a scan permit is acquired and allows only capped pre-dispatch transport retry. The remaining implementation risk is ambiguous transport failure: a client or middleware must not retry a request after it may have reached the daemon or acquired admission, because that could duplicate expensive scans or distort cancellation metrics.",
+      "id": "reliability-r7-nb-001",
+      "priority": "P2",
+      "severity": "non_blocking",
+      "source_reviewer_id": "reliability_reviewer",
+      "suggested_change": "In implementation, disable generic HTTP POST/tool retries for ambiguous post-send failures, or gate retry on a provable pre-send/pre-admission condition. Pin max attempts and max elapsed time for the allowed pre-dispatch retry path, and add a negative test showing a disconnect after admission is not automatically retried.",
+      "title": "Pre-dispatch retry boundary should be made mechanically unambiguous during implementation",
+      "type": "advisory_follow_up"
+    }
+  ],
+  "proposal_revision_id": "p089-temp-inventory-r10-2026-06-25",
+  "review_pass_id": "proposal-review-aggregate-1517fe8b-state_4-2026-06-25-r10",
+  "source_proposal_artifact": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/1517fe8b-15f7-4d51-b108-5552cfe37c0f/proposals/current/proposal.md"
+}

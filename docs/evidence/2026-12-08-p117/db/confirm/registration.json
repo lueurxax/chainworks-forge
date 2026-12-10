@@ -1,0 +1,52 @@
+{
+  "status": "registered before immutable series",
+  "registered_utc": "2026-12-08T10:42:33.428539+00:00",
+  "reason": "Repeat the full series after discovering auxiliary transport source revisions during the first series. Keep both result sets, use this series for fixed-version claims.",
+  "order": [
+    [
+      1,
+      "FA"
+    ],
+    [
+      10,
+      "AF"
+    ],
+    [
+      1,
+      "AF"
+    ],
+    [
+      10,
+      "FA"
+    ],
+    [
+      1,
+      "FA"
+    ],
+    [
+      10,
+      "AF"
+    ]
+  ],
+  "runs_per_profile_arm": 3,
+  "distinct_approvals_and_retries_per_window": [
+    20,
+    20
+  ],
+  "percentiles": "nearest rank separately per window; maximum matching file percentile over all three repetitions",
+  "command_send_interval_ms": 120,
+  "history_offers_per_run": 100,
+  "history_interval_ms": 100,
+  "long_reader_release_ms": 4000,
+  "source_sha256": {
+    "db/measure.py": "44fc8afa3171e7dbe5ef7b28d0296ee083539622d6f04a38040e7b167f2e8fd1",
+    "db/forge_fixture.py": "81059a458f23b187380036fb3eeb9b9db1233fb8c5970ca2f59ba67bc4e0926e",
+    "db/fixture_agent.py": "c1507083fbe4936ad347171e5a7c3d8d38c2e100a2fa6e649e69836b92175adc",
+    "replay/transport.py": "e553a3af634fbe55a66ccf79b6d5aeb3a3d93abbbf105c29850f81a3d94ce402",
+    "replay/validation.py": "e61aed1db68a7f867eda4b365070548584a7c3ea9104d71dfc1cd6b35e2b2cf5"
+  },
+  "performance_overlap": "wait for root signal after Qwen; other test jobs paused",
+  "output": "db/confirm/db-block-1.json through db-block-6.json",
+  "bundle_sha256": "58c73e46f07bd5aca7018e804e9a718bdcd878380dbeb3126b6b69a58d98b792",
+  "command": "python3 -B docs/evidence/2026-12-08-p117/db/measure.py --transport-bundle docs/evidence/2026-12-08-p117/db/confirm/transport-snapshot.zip --out docs/evidence/2026-12-08-p117/db/confirm"
+}

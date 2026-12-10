@@ -126,6 +126,9 @@ async fn rollout_contract_readback_json(
     pool: &SqlitePool,
     run_id: domain::ids::RunId,
 ) -> anyhow::Result<serde_json::Value> {
+    if let Some(readback) = engine::p114_rollout::readback(pool, run_id, "mcp").await? {
+        return Ok(readback);
+    }
     Ok(
         rollout_contract_checks::find_terminal_rollout_contract_check_for_run(pool, run_id.inner())
             .await?
@@ -138,6 +141,11 @@ async fn rollout_contract_readback_lanes_json(
     pool: &SqlitePool,
     run_id: domain::ids::RunId,
 ) -> anyhow::Result<(serde_json::Value, serde_json::Value)> {
+    if let Some(mcp) = engine::p114_rollout::readback(pool, run_id, "mcp").await? {
+        let report = engine::p114_rollout::readback(pool, run_id, "run_report").await?
+            .unwrap_or(serde_json::Value::Null);
+        return Ok((mcp, report));
+    }
     Ok(
         match rollout_contract_checks::find_terminal_rollout_contract_check_for_run(
             pool,
@@ -735,15 +743,22 @@ impl McpServer {
                         }
                     })
                     .map(|t| {
-                        let mut value = serde_json::json!({
+                        let output_schema = if tools::run_continuations::is_tool(&t.name) {
+                            Some(t.output_schema.expect("P039 output schema"))
+                        } else {
+                            t.output_schema.filter(|_| {
+                                has_workflow_output_receipt(tools::canonical_tool_name(&t.name))
+                            })
+                        };
+                        let mut spec = serde_json::json!({
                             "name": t.name,
                             "description": t.description,
                             "inputSchema": t.input_schema
                         });
-                        if tools::run_continuations::is_tool(&t.name) {
-                            value["outputSchema"] = t.output_schema.expect("P039 output schema");
+                        if let Some(schema) = output_schema {
+                            spec["outputSchema"] = schema;
                         }
-                        value
+                        spec
                     })
                     .collect();
 
@@ -944,6 +959,22 @@ impl McpServer {
                 }
 
                 let tool_params = params["arguments"].clone();
+                // Quarantine preserves authorized history, but must stop every
+                // other entry point before validation, idempotency writes,
+                // filesystem preparation or native gate subprocesses.
+                if !quarantine_history_tool(canonical_tool_name) {
+                    match db::repos::review_source_access::store_quarantined(&self.pool).await {
+                        Ok(false) => {}
+                        Ok(true) => return JsonRpcResponse::error_with_data(
+                            id, -32000,
+                            db::repos::review_source_access::UNCONFINED_PROVIDER_SOURCE_CONFLICT,
+                            serde_json::json!({"code":db::repos::review_source_access::UNCONFINED_PROVIDER_SOURCE_CONFLICT,"read_only":true}),
+                        ),
+                        Err(_) => return JsonRpcResponse::error(
+                            id, -32000, "review_context_storage_state_unavailable".into(),
+                        ),
+                    }
+                }
                 if canonical_tool_name == "automation.auto_retry.latest" {
                     let requested_versions = tool_params
                         .get("client_supported_versions")
@@ -1018,41 +1049,49 @@ impl McpServer {
                 // SEC-P083-LOW-002: P083 command tools bypass this precheck because they use
                 // request_id (CallerRequestId UUIDv4) via command_idempotency_contract_v1, not
                 // idempotency_key (P081 UUIDv7). They are still subject to audit-budget checks.
-                let (idempotency_claimed_key, idempotency_claimed_hash) =
-                    if is_state_changing_call(canonical_tool_name, &tool_params)
+                let (idempotency_claimed_key, idempotency_claimed_hash) = if is_state_changing_call(canonical_tool_name, &tool_params)
                         && !is_p083_command_idempotency_tool(canonical_tool_name)
+                        // The immutable private draft is itself the atomic P117
+                        // idempotency record, including after a lost response.
+                        && !matches!(canonical_tool_name, "workflow_outputs.submit" | "workflow_outputs.amend_draft.v1")
+                        // P113 source-policy replacement owns its expected-version CAS replay fence.
+                        && canonical_tool_name != "review_source_access.configure.v1"
+                        && !canonical_tool_name.starts_with("review_storage.")
+                        // P114 owns revision CAS and cost receipt identity.
+                        && canonical_tool_name != tools::p114_rollout::NAME
+                        && !matches!(canonical_tool_name,"review_context.admission.attest.v1"|"review_context.admission.enable.v1"|"review_context.admission.disable.v1")
+                {
+                    match mcp_idempotency_precheck(
+                        &self.pool,
+                        id.clone(),
+                        canonical_tool_name,
+                        &tool_params,
+                        &principal,
+                        policy_allowed_row_id.as_deref(),
+                    )
+                    .await
                     {
-                        match mcp_idempotency_precheck(
-                            &self.pool,
-                            id.clone(),
-                            canonical_tool_name,
-                            &tool_params,
-                            &principal,
-                            policy_allowed_row_id.as_deref(),
-                        )
-                        .await
-                        {
-                            IdempotencyOutcome::Proceed { key, hash } => (Some(key), Some(hash)),
-                            IdempotencyOutcome::Cached(resp) => return resp,
-                            IdempotencyOutcome::Denied(resp) => return resp,
-                        }
-                    } else if is_read_only_call(canonical_tool_name, &tool_params) {
-                        // Reject any idempotency key (snake_case or camelCase) on read-only tools.
-                        if extract_idempotency_key(&tool_params).is_some() {
-                            return JsonRpcResponse::error_with_data(
-                                id,
-                                -32602,
-                                "idempotency_key not accepted for read-only tools",
-                                serde_json::json!({
-                                    "code": "IDEMPOTENCY_KEY_NOT_ACCEPTED",
-                                    "tool_name": canonical_tool_name,
-                                }),
-                            );
-                        }
-                        (None, None)
-                    } else {
-                        (None, None)
-                    };
+                        IdempotencyOutcome::Proceed { key, hash } => (Some(key), Some(hash)),
+                        IdempotencyOutcome::Cached(resp) => return resp,
+                        IdempotencyOutcome::Denied(resp) => return resp,
+                    }
+                } else if is_read_only_call(canonical_tool_name, &tool_params) {
+                    // Reject any idempotency key (snake_case or camelCase) on read-only tools.
+                    if extract_idempotency_key(&tool_params).is_some() {
+                        return JsonRpcResponse::error_with_data(
+                            id,
+                            -32602,
+                            "idempotency_key not accepted for read-only tools",
+                            serde_json::json!({
+                                "code": "IDEMPOTENCY_KEY_NOT_ACCEPTED",
+                                "tool_name": canonical_tool_name,
+                            }),
+                        );
+                    }
+                    (None, None)
+                } else {
+                    (None, None)
+                };
 
                 // P081 Phase 3: scope idempotency key and boundary row_id as task-locals so
                 // mcp_caller() inside dispatch_tool stamps them into CallerContext, which
@@ -1094,21 +1133,48 @@ impl McpServer {
                                 return err_resp;
                             }
                         }
-                        JsonRpcResponse::success(
-                            id,
-                            serde_json::json!({
-                                "content": [{
-                                    "type": "text",
-                                    "text": serde_json::to_string(&result).unwrap_or_default()
-                                }]
-                            }),
-                        )
+                        let mut payload = serde_json::json!({
+                            "content": [{
+                                "type": "text",
+                                "text": serde_json::to_string(&result).unwrap_or_default()
+                            }]
+                        });
+                        if has_workflow_output_receipt(canonical_tool_name) {
+                            payload["structuredContent"] = result;
+                        }
+                        JsonRpcResponse::success(id, payload)
                     }
                     Err(e) => {
                         // SEC-P081-002: Log full error chain server-side; expose only INTERNAL
                         // plus the ambient request_id for correlation.
                         let rid = crate::request_context::current_request_id();
                         let error_text = e.to_string();
+                        if let Some(hold) = e.downcast_ref::<tools::stages::GitPushRetryHold>() {
+                            let code = domain::commands::P083LifecycleDenialCode::SideEffectNotReconcilable.as_str();
+                            return JsonRpcResponse::error_with_data(id, -32009, code,
+                                serde_json::json!({"code":code,"reason":domain::side_effect::MCP_ERROR_REQUIRES_RECONCILIATION,
+                                 "effect_id":hold.0,"retry_forbidden":true,"recommended_mcp_tool":"effects.reconcile","request_id":rid}));
+                        }
+                        if e.is::<engine::release::git_recovery::GitReconciliationRequired>() {
+                            return JsonRpcResponse::error_with_data(id,-32009,"GIT_PUSH_RECONCILIATION_REQUIRED",
+                                serde_json::json!({"code":"GIT_PUSH_RECONCILIATION_REQUIRED","request_id":rid,"recommended_mcp_tool":"effects.clear_after_manual_verification"}));
+                        }
+                        if canonical_tool_name == tools::p114_rollout::NAME {
+                            if let Some(response) = tools::p114_rollout::error_response(id.clone(), &e) {
+                                return response;
+                            }
+                        }
+                        if canonical_tool_name.starts_with("review_storage.") || canonical_tool_name == "review_history.search.v1" {
+                            return tools::review_storage::error_response(id.clone(), &e);
+                        }
+                        if let Some(response) = tools::review_context::error_response(id.clone(), &e) {
+                            return response;
+                        }
+                        if let Some(response) =
+                            tools::workflow_outputs::error_response(id.clone(), &e, false)
+                        {
+                            return response;
+                        }
                         if let Some(response) = provider_quota_retry_after_response(
                             id.clone(),
                             canonical_tool_name,
@@ -1417,7 +1483,25 @@ impl McpServer {
         auth::filter_tools(principal, &ids)
             .into_iter()
             .filter(|id| tools::p064_operator_tool_enabled(&tools::mcp_tool_for(*id).name))
-            .map(tools::mcp_tool_for)
+            .filter(|id| {
+                (!matches!(id, CapabilityToolId::ReviewStorageManage | CapabilityToolId::P114RolloutManage)
+                    || (principal.class == auth::PrincipalClass::Operator && principal.run_scope.is_none()))
+                    && (*id != CapabilityToolId::ReviewContextAdmissionConfigure
+                    || (principal.class == auth::PrincipalClass::Operator
+                        && principal.run_scope.is_none()
+                        && auth::derive_caller_class_for_mcp(principal) == auth::CallerClass::AgentOperator))
+            })
+            .flat_map(|id| {
+                if id == CapabilityToolId::ReviewStorageManage {
+                    tools::review_storage::tool_specs().into_iter()
+                        .filter(|spec| spec.name.starts_with("review_storage.") && spec.name != "review_storage.get.v1").collect::<Vec<_>>()
+                } else if id == CapabilityToolId::ReviewContextAdmissionConfigure {
+                    tools::review_context::tool_specs().into_iter()
+                        .filter(|spec| spec.name.starts_with("review_context.admission.")).collect::<Vec<_>>()
+                } else {
+                    vec![tools::mcp_tool_for(id)]
+                }
+            })
             .filter(|tool| {
                 !tools::run_continuations::is_tool(&tool.name)
                     || tools::run_continuations::authorize(
@@ -1428,6 +1512,11 @@ impl McpServer {
                     .is_ok()
             })
             .map(tools::codex_compatible_tool)
+            .chain(
+                (principal.class == auth::PrincipalClass::Operator
+                    && principal.tool_capabilities.contains(&CapabilityToolId::WorkflowOutputsSubmit))
+                    .then(|| tools::codex_compatible_tool(tools::workflow_outputs::amend_spec())),
+            )
             .chain(
                 principal
                     .tool_capabilities
@@ -1461,6 +1550,16 @@ impl McpServer {
             Err(e) => {
                 // SEC-P081-003: Log full error chain server-side; return bounded envelope
                 // with request_id correlation only — no raw error text to clients.
+                if let Some(response) =
+                    tools::workflow_outputs::error_response(id.clone(), &e, true)
+                {
+                    return response;
+                }
+                if uri.starts_with("idea://") || uri.starts_with("report://") {
+                    if let Some(response) = tools::review_context::error_response(id.clone(), &e) {
+                        return response;
+                    }
+                }
                 let rid = crate::request_context::current_request_id();
                 tracing::error!(
                     error = %e,
@@ -1549,7 +1648,7 @@ impl McpServer {
                 .parse::<uuid::Uuid>()
                 .map_err(|_| anyhow::anyhow!("Invalid idea id: {idea_id_str}"))?
                 .into();
-            return match db::repos::ideas::find_by_id(&self.pool, idea_id).await? {
+            return match graphql_server::review_context::visible_idea(&self.pool, idea_id, principal).await? {
                 Some(idea) => Ok(serde_json::json!({
                     "id": idea.id.to_string(),
                     "title": idea.title,
@@ -1557,7 +1656,7 @@ impl McpServer {
                     "status": idea.status.to_string(),
                     "created_at": idea.created_at.to_rfc3339(),
                 })),
-                None => anyhow::bail!("Idea not found: {idea_id_str}"),
+                None => Err(db::repos::review_source_access::AccessError::NotFound.into()),
             };
         }
 
@@ -1567,7 +1666,12 @@ impl McpServer {
                 .map_err(|_| anyhow::anyhow!("Invalid artifact id: {artifact_id_str}"))?
                 .into();
             return match db::repos::artifacts::find_by_id(&self.pool, artifact_id).await? {
-                Some(art) => Ok(serde_json::json!({
+                Some(art) => {
+                    let authorization = graphql_server::review_context::authorize_artifact(
+                        &self.pool, art.run_id, &art.id.to_string(), &art.name,
+                        &art.file_path, art.checksum_sha256.as_deref(), principal,
+                    ).await?;
+                    let value = serde_json::json!({
                     "id": art.id.to_string(),
                     "run_id": art.run_id.to_string(),
                     "stage_id": art.stage_id,
@@ -1577,19 +1681,25 @@ impl McpServer {
                     "provider": art.provider,
                     "report_kind": art.report_kind,
                     "created_at": art.created_at.to_rfc3339(),
-                })),
-                None => anyhow::bail!("Artifact not found: {artifact_id_str}"),
+                    });
+                    graphql_server::review_context::admit_artifact(&self.pool, &authorization).await?;
+                    Ok(value)
+                },
+                None => Err(db::repos::review_source_access::AccessError::NotFound.into()),
             };
         }
 
         if let Some(run_id) = uri.strip_prefix("report://") {
             let run_proj = projections::find_run_projection(&self.pool, run_id)
                 .await?
-                .ok_or_else(|| anyhow::anyhow!("Run not found: {run_id}"))?;
+                .ok_or(db::repos::review_source_access::AccessError::NotFound)?;
             let run_id_parsed: domain::ids::RunId = run_id
                 .parse::<uuid::Uuid>()
                 .map_err(|_| anyhow::anyhow!("Invalid run id: {run_id}"))?
                 .into();
+            let review_context = graphql_server::review_context::authorized_readback(
+                &self.pool, run_id_parsed, principal,
+            ).await?;
             let stage_rows = projections::list_stages_projection(&self.pool, run_id).await?;
             let artifact_rows_raw =
                 projections::list_artifacts_projection(&self.pool, run_id).await?;
@@ -1617,6 +1727,10 @@ impl McpServer {
                 .await;
             let mut artifact_payloads = Vec::with_capacity(run_artifacts.len());
             for artifact in &run_artifacts {
+                let authorization = graphql_server::review_context::authorize_artifact(
+                    &self.pool, run_id_parsed, &artifact.id.to_string(), &artifact.name,
+                    &artifact.file_path, artifact.checksum_sha256.as_deref(), principal,
+                ).await?;
                 artifact_payloads.push(
                     tools::reports::artifact_report_json_with_temp_artifact_inventory(
                         &self.pool,
@@ -1627,6 +1741,7 @@ impl McpServer {
                     )
                     .await?,
                 );
+                graphql_server::review_context::admit_artifact(&self.pool, &authorization).await?;
             }
             let closeout_readiness_summary =
                 tools::reports::closeout_readiness_summary_json(&self.pool, run_id_parsed).await?;
@@ -1652,6 +1767,8 @@ impl McpServer {
 
             return Ok(serde_json::json!({
                 "run_id": run_id,
+                "review_context": review_context,
+                "review_storage": graphql_server::review_context::storage_readback(&self.pool,run_id_parsed,principal).await?,
                 "status": run_proj.status,
                 "total_stages": run_proj.total_stages,
                 "completed_stages": run_proj.completed_stages,
@@ -1710,7 +1827,7 @@ impl McpServer {
         }
 
         if uri == "chainworks://ideas" {
-            let items = db::repos::ideas::list(&self.pool, false).await?;
+            let items = graphql_server::review_context::visible_ideas(&self.pool, None, false, principal).await?;
             return Ok(serde_json::to_value(
                 items
                     .iter()
@@ -1732,10 +1849,15 @@ impl McpServer {
         }
 
         if let Some(run_id) = uri.strip_prefix("chainworks://runs/") {
-            if let Some(rid) = run_id.strip_suffix("/stages") {
+            if let Some((rid, suffix)) = run_id.split_once("/workflow-outputs/") {
+                return tools::workflow_outputs::read(&self.pool, rid, suffix, principal).await;
+            } else if let Some(rid) = run_id.strip_suffix("/stages") {
                 let rows = projections::list_stages_projection(&self.pool, rid).await?;
-                return Ok(serde_json::to_value(rows)?);
+                let mut value=serde_json::to_value(rows)?;
+                if let Some(rows)=value.as_array_mut() {for row in rows {graphql_server::review_context::protect_stage_json(&self.pool,rid.parse()?,principal,row).await?;}}
+                return Ok(value);
             } else if let Some(rid) = run_id.strip_suffix("/artifacts") {
+                self.authorize_artifact_index(rid.parse()?, principal).await?;
                 let rows = projections::list_artifacts_projection(&self.pool, rid).await?;
                 let redacted: Vec<serde_json::Value> = rows
                     .iter()
@@ -1759,6 +1881,22 @@ impl McpServer {
         anyhow::bail!("Unknown resource URI: {}", uri)
     }
 
+    async fn authorize_artifact_index(
+        &self, run_id: domain::ids::RunId, principal: &auth::Principal,
+    ) -> anyhow::Result<()> {
+        auth::review_context::require_run(principal, run_id)
+            .map_err(|_| db::repos::review_source_access::AccessError::NotFound)?;
+        graphql_server::review_context::can_project_run_diagnostics(&self.pool,run_id,principal).await?;
+        for artifact in db::repos::artifacts::list_by_run(&self.pool, run_id).await? {
+            let receipt = graphql_server::review_context::authorize_artifact(
+                &self.pool, run_id, &artifact.id.to_string(), &artifact.name,
+                &artifact.file_path, artifact.checksum_sha256.as_deref(), principal,
+            ).await?;
+            graphql_server::review_context::admit_artifact(&self.pool, &receipt).await?;
+        }
+        Ok(())
+    }
+
     async fn read_canonical_run_resource(
         &self,
         run_id: &str,
@@ -1772,6 +1910,7 @@ impl McpServer {
             .await?
             .ok_or_else(|| anyhow::anyhow!("Run not found: {run_id}"))?;
         let is_operator = matches!(principal.class, auth::PrincipalClass::Operator);
+        if is_operator { self.authorize_artifact_index(run_id_parsed, principal).await?; }
         let mut value = serde_json::to_value(run)?;
         // SEC HIGH-001: strip operator-only snapshot fields before any caller-visible return.
         tools::runs::redact_run_snapshot_fields(&mut value, is_operator);
@@ -1860,6 +1999,7 @@ impl McpServer {
                         serde_json::Value::Array(exec_values),
                     );
                 }
+                graphql_server::review_context::protect_stage_json(&self.pool,run_id_parsed,principal,&mut stage_value).await?;
                 stage_values.push(stage_value);
             }
             obj.insert("stages".into(), serde_json::Value::Array(stage_values));
@@ -1873,6 +2013,7 @@ impl McpServer {
             };
             obj.insert("escalation_readback".into(), escalation_readback);
         }
+        graphql_server::review_context::protect_run_json(&self.pool, run_id_parsed, principal, &mut value).await?;
         Ok(value)
     }
 
@@ -1954,7 +2095,7 @@ impl McpServer {
 
         if tool_name.starts_with("ideas.") {
             tools::ideas::execute(tool_name, params, pool, cmd, principal).await
-        } else if tool_name.starts_with("runs.") {
+        } else if tool_name.starts_with("runs.") || tool_name == "side_effects.force_reconcile" {
             tools::runs::execute_with_readback_config(
                 tool_name,
                 params,
@@ -1982,6 +2123,16 @@ impl McpServer {
                 self.continuation_readback_config(),
             )
             .await
+        } else if tool_name == tools::p114_rollout::NAME {
+            tools::p114_rollout::execute(pool, params, principal).await
+        } else if tool_name.starts_with("review_storage.") || tool_name == "review_history.search.v1" {
+            Box::pin(tools::review_storage::execute(tool_name, pool, params, principal)).await
+        } else if matches!(tool_name, "review_evidence.read.v1" | "review_context.get.v1" | "review_source_access.configure.v1" | "review_context.admission.get.v1" | "review_context.admission.attest.v1" | "review_context.admission.enable.v1" | "review_context.admission.disable.v1") {
+            Box::pin(tools::review_context::execute(tool_name, pool, params, principal)).await
+        } else if tool_name == "workflow_outputs.submit" {
+            tools::workflow_outputs::submit(&self.pool, params, principal).await
+        } else if tool_name == "workflow_outputs.amend_draft.v1" {
+            tools::workflow_outputs::amend(&self.pool, params, principal).await
         } else if tool_name.starts_with("artifacts.") {
             tools::artifacts::execute(tool_name, params, pool, cmd, principal).await
         } else if tool_name.starts_with("steward.") {
@@ -2382,6 +2533,17 @@ fn is_state_changing_tool(tool_name: &str) -> bool {
             | "workflow_conflicts.resolve"
             | "workflow_loop_budget.extend"
             | "artifacts.override_contract"
+            | "workflow_outputs.submit"
+            | "workflow_outputs.amend_draft.v1"
+            | "review_source_access.configure.v1"
+            | "review_storage.route.v1"
+            | "review_storage.transfer.v1"
+            | "review_storage.backup.v1"
+            | "review_storage.admission.attest.v1"
+            | "review_storage.admission.disable.v1"
+            | "review_context.admission.attest.v1"
+            | "review_context.admission.enable.v1"
+            | "review_context.admission.disable.v1"
             | "steward.run_analysis"
             | "effects.mark_conflict"
             | "effects.mark_unrecoverable"
@@ -2415,10 +2577,20 @@ fn is_p083_command_idempotency_tool(tool_name: &str) -> bool {
     )
 }
 
+fn has_workflow_output_receipt(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "workflow_outputs.submit" | "workflow_outputs.amend_draft.v1"
+    )
+}
+
 /// Returns true if this call is state-changing given the supplied parameters.
 /// Wraps `is_state_changing_tool` and adds param-aware classification for tools
 /// that have both a read-only (dry-run) and a mutating (live) execution mode.
 fn is_state_changing_call(tool_name: &str, params: &serde_json::Value) -> bool {
+    if tools::canonical_tool_name(tool_name) == tools::p114_rollout::NAME {
+        return params["action"] != "get";
+    }
     if is_state_changing_tool(tool_name) {
         return true;
     }
@@ -2456,6 +2628,12 @@ fn is_read_only_tool(tool_name: &str) -> bool {
             | "ideas.list"
             | "approvals.list"
             | "reports.get"
+            | "review_evidence.read.v1"
+            | "review_context.get.v1"
+            | "review_history.search.v1"
+            | "review_storage.get.v1"
+            | "review_storage.admission.get.v1"
+            | "review_context.admission.get.v1"
             | "steward.list_analyses"
             | "steward.get_analysis"
             | "runtime.health"
@@ -2476,10 +2654,28 @@ fn is_read_only_tool(tool_name: &str) -> bool {
     )
 }
 
+/// A bounded historical read surface, independent of mutating tools' dry-run
+/// flags. New tools require explicit review before becoming quarantine reads.
+fn quarantine_history_tool(tool_name: &str) -> bool {
+    matches!(tool_name,
+        "runs.list" | "runs.get" | "ideas.list" | "approvals.list" | "reports.get"
+        | "review_evidence.read.v1" | "review_context.get.v1" | "review_history.search.v1"
+        | "review_storage.get.v1" | "review_storage.admission.get.v1"
+        | "review_context.admission.get.v1" | "steward.list_analyses" | "steward.get_analysis"
+        | "runtime.health" | "boundary.runtime.get" | "storage.health" | "storage.write_pressure"
+        | "storage.evidence_spool_summary" | "effects.list" | "effects.inspect"
+        | "agents.continuation_status" | "agents.continuation_candidates"
+        | "temp_artifacts.inventory.preview" | "p080.diagnostics.get.v1"
+    )
+}
+
 /// Returns true if this call is read-only given the supplied parameters.
 /// Extends `is_read_only_tool` with param-aware classification for tools that
 /// operate in both read-only (dry-run) and mutating (live) modes.
 fn is_read_only_call(tool_name: &str, params: &serde_json::Value) -> bool {
+    if tools::canonical_tool_name(tool_name) == tools::p114_rollout::NAME {
+        return params["action"] == "get";
+    }
     if is_read_only_tool(tool_name) {
         return true;
     }
@@ -2600,6 +2796,14 @@ enum IdempotencyOutcome {
     Denied(JsonRpcResponse),
 }
 
+fn committed_unack_payload(journal: &str) -> serde_json::Value {
+    serde_json::json!({
+        "_idempotency":"committed_unack_recovery",
+        "journal_id":journal,
+        "note":"command committed; original result unavailable; retry for fresh state",
+    })
+}
+
 /// Committed-unack recovery: when a pending sentinel record has aged past the in-flight
 /// timeout, query the command_journal to check whether the command actually committed.
 /// If found, synthesize a recovery response and update the idempotency record so future
@@ -2614,12 +2818,7 @@ async fn mcp_idempotency_committed_unack_recovery(
     match db::repos::command_journal::find_committed_by_idempotency_key(pool, idempotency_key).await
     {
         Ok(Some(journal_id)) => {
-            let recovery_json = serde_json::json!({
-                "_idempotency": "committed_unack_recovery",
-                "journal_id": journal_id,
-                "note": "command committed; original result unavailable; retry for fresh state",
-            })
-            .to_string();
+            let recovery_json = committed_unack_payload(&journal_id).to_string();
             let _ = db::repos::mcp_command_idempotency::update_result(
                 pool,
                 idempotency_key,
@@ -2755,6 +2954,44 @@ async fn mcp_idempotency_precheck(
                 db::metrics::increment_counter("mcp_command_idempotency_replay_total");
                 let result: serde_json::Value =
                     serde_json::from_str(&record.result_json).unwrap_or(serde_json::Value::Null);
+                // Replays bypass command handlers. Only the canonical journal-only
+                // recovery receipt contains no Idea-derived bytes to authorize.
+                let recovery = record.command_journal_id.as_deref().is_some_and(|journal| {
+                    result == committed_unack_payload(journal)
+                });
+                if !recovery && matches!(canonical_tool_name, "ideas.create" | "runs.start") {
+                    let seed = if canonical_tool_name == "ideas.create" {
+                        result.pointer("/idea/id")
+                    } else {
+                        tool_params.get("idea_id") // bound by the matched canonical request hash
+                    };
+                    let idea = seed.and_then(|v| v.as_str()).and_then(|id| id.parse().ok());
+                    let visible = match idea {
+                        Some(id) => matches!(graphql_server::review_context::visible_idea(pool,id,principal).await,Ok(Some(_))),
+                        None => false,
+                    };
+                    let run_allowed = match (canonical_tool_name,result.get("id")) {
+                        ("runs.start",Some(run)) => match run.as_str().and_then(|r| r.parse().ok()) {
+                            Some(run) => graphql_server::review_context::can_project_idea_seed(pool,run,principal).await.is_ok(),
+                            None => false,
+                        },
+                        _ => true,
+                    };
+                    if !visible || !run_allowed {
+                        return IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
+                            id, -32002, "not_found",
+                            serde_json::json!({"code":"not_found","request_id":crate::request_context::current_request_id()}),
+                        ));
+                    }
+                }
+                if !recovery && canonical_tool_name == "effects.clear_after_manual_verification"
+                    && tools::effects::admit_cached_clear(pool, tool_params, &result, principal).await.is_err()
+                {
+                    return IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
+                        id, -32002, "not_found",
+                        serde_json::json!({"code":"not_found","request_id":crate::request_context::current_request_id()}),
+                    ));
+                }
                 IdempotencyOutcome::Cached(JsonRpcResponse::success(
                     id,
                     serde_json::json!({
@@ -2837,6 +3074,13 @@ async fn mcp_idempotency_commit(
     {
         Ok(true) => None,
         Ok(false) => {
+            if canonical_tool_name == "effects.clear_after_manual_verification"
+                && db::repos::mcp_command_idempotency::find_by_key(pool,key).await.ok().flatten().is_some_and(|saved|
+                    saved.tool_name == canonical_tool_name && saved.command_journal_id.as_deref() == Some(journal_id)
+                    && saved.result_json == result_json)
+            {
+                return None;
+            }
             // P081 security review H-003 fix: Ok(false) means no pending record was
             // found after a successful command dispatch. This is an invariant violation
             // (the pending record must exist because mcp_idempotency_precheck inserted
@@ -2976,6 +3220,7 @@ fn resources_list_policy_transport(caller_class: &str) -> &'static str {
 
 fn resource_template_uri(id: ResourceTemplateId) -> &'static str {
     match id {
+        ResourceTemplateId::ChainworksWorkflowOutput => tools::workflow_outputs::RESOURCE,
         ResourceTemplateId::RunEntity => "run://{run_id}",
         ResourceTemplateId::IdeaEntity => "idea://{idea_id}",
         ResourceTemplateId::ArtifactEntity => "artifact://{artifact_id}",
@@ -3024,6 +3269,11 @@ fn uri_matches_template(uri: &str, template: &str) -> bool {
 
 fn resource_template_value(id: ResourceTemplateId) -> serde_json::Value {
     match id {
+        ResourceTemplateId::ChainworksWorkflowOutput => serde_json::json!({
+            "uri": tools::workflow_outputs::RESOURCE, "name": "Versioned workflow output",
+            "description": "Accepted UTF-8 result and SHA-256 at a run snapshot. Use a generation number or latest.",
+            "mimeType": "application/json"
+        }),
         ResourceTemplateId::RunEntity => serde_json::json!({
             "uri": "run://{run_id}",
             "name": "Run",
@@ -3534,6 +3784,8 @@ mod tests {
         seed_validation_attempt, validation_failure_payload, validation_failure_record,
     };
     const VALIDATION_FAILURE_ID: &str = "44444444-4444-4444-4444-444444444444";
+    #[path = "p114_native_file.rs"]
+    mod p114_native_file;
     use super::*;
 
     use chrono::Utc;
@@ -3660,6 +3912,182 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p114_workflow_outputs_mcp_stages_privately_and_reads_verified_run_scoped_version(
+    ) -> anyhow::Result<()> {
+        use db::repos::workflow_outputs::{commit, CommitOutputs};
+        use domain::ids::{AgentExecutionId, StageExecutionId};
+        use serde_json::{json, Value};
+        use std::collections::BTreeMap;
+
+        let pool = test_pool().await;
+        let server = McpServer::new(
+            pool.clone(),
+            make_command_handler(pool.clone()),
+            auth::PrincipalTable::test_fixture(),
+        )
+        .with_boundary_policy(Arc::new(
+            auth::boundary::BoundaryPolicy::from_embedded_with_mode(
+                auth::boundary::PolicyMode::Enforce,
+            )
+            .unwrap(),
+        ));
+        let run = RunId::new();
+        let stage = StageExecutionId::new().to_string();
+        let agent = AgentExecutionId::new().to_string();
+        let idea = make_idea(IdeaId::new());
+        ideas::insert(&pool, &idea).await?;
+        let mut r = make_run(run, idea.id);
+        r.status = RunStatus::Running;
+        r.current_state = Some("test".to_owned());
+        runs::insert(&pool, &r).await?;
+        sqlx::query("INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at) VALUES (?,?,'test','test','running','now')")
+            .bind(&stage).bind(run.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO agent_executions (id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,'writer','test','running','now')")
+            .bind(&agent).bind(&stage).bind(&stage).execute(&pool).await?;
+        let payload = json!({
+            "stage_execution_id":stage,"agent_id":"writer","task_name":"emit","task_inputs":[],"task_outputs":["proposal"],
+            "workflow_output_generation":0,"workflow_output_execution":agent,"workflow_data_plane":"forge_api_v1",
+            "p058_claimed":{"agent_execution_id":agent}
+        });
+        sqlx::query("INSERT INTO work_items (id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES (?,'invoke_agent',?,'running',?,'test','now','now')")
+            .bind(&agent).bind(payload.to_string()).bind(run.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO artifact_source_generation_claims
+            (run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at)
+            VALUES (?1,?2,?2,?3,?3,'now','now')")
+            .bind(run.to_string()).bind(&stage).bind(&agent).execute(&pool).await?;
+        let req = |method: &str, params: Value| JsonRpcRequest {
+            id: Some(json!(1)),
+            jsonrpc: "2.0".to_owned(),
+            method: method.to_owned(),
+            params: Some(params),
+        };
+        let args = json!({"run_id":run, "stage_execution_id":stage,"agent_execution_id":agent,
+            "expected_generation":0,"idempotency_key":"execution-command","outputs":{"proposal":"actual body\n"}});
+        let call = |args: Value| {
+            req(
+                "tools/call",
+                json!({"name":"workflow_outputs_submit","arguments":args}),
+            )
+        };
+        let op = operator_principal();
+        let specs = server
+            .handle_request(req("tools/list", json!({})), &op)
+            .await
+            .result
+            .expect("tools/list result");
+        for name in ["workflow_outputs.submit", "workflow_outputs.amend_draft.v1"] {
+            let spec = specs["tools"].as_array().unwrap().iter().find(|spec| {
+                spec["name"].as_str().is_some_and(|alias| tools::canonical_tool_name(alias) == name)
+            }).unwrap_or_else(|| panic!("missing discovered tool {name}"));
+            assert_eq!(spec["outputSchema"]["properties"]["status"]["const"], "staged", "{name}");
+        }
+        let resource = || {
+            req(
+                "resources/read",
+                json!({"uri":format!("chainworks://runs/{run}/workflow-outputs/latest/proposal")}),
+            )
+        };
+        let template = |response: JsonRpcResponse| {
+            response.result.unwrap()["resourceTemplates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["uriTemplate"] == tools::workflow_outputs::RESOURCE)
+        };
+        assert!(template(
+            server
+                .handle_request(req("resources/templates/list", json!({})), &op)
+                .await
+        ));
+        assert!(server
+            .handle_request(call(args.clone()), &observer_principal())
+            .await
+            .error
+            .is_some());
+        let first = server.handle_request(call(args.clone()), &op).await;
+        assert!(first.error.is_none(), "{:?}", first.error);
+        let receipt = first.result.unwrap();
+        let text_receipt: Value = serde_json::from_str(receipt["content"][0]["text"].as_str().unwrap())?;
+        assert_eq!(receipt["structuredContent"], text_receipt);
+        assert_eq!(receipt["structuredContent"]["status"], "staged");
+        assert_eq!(
+            server.handle_request(call(args.clone()), &op).await.result,
+            Some(receipt)
+        );
+        assert_eq!(
+            server
+                .handle_request(resource(), &op)
+                .await
+                .error
+                .unwrap()
+                .data
+                .unwrap()["code"],
+            "WORKFLOW_OUTPUT_NOT_FOUND"
+        );
+        let mut changed = args.clone();
+        changed["outputs"]["proposal"] = json!("different");
+        assert_eq!(
+            server
+                .handle_request(call(changed), &op)
+                .await
+                .error
+                .unwrap()
+                .data
+                .unwrap()["code"],
+            "WORKFLOW_OUTPUT_IDEMPOTENCY_CONFLICT"
+        );
+        let values = BTreeMap::from([("proposal".to_owned(), "actual body\n".to_owned())]);
+        commit(
+            &pool,
+            &CommitOutputs {
+                run_id: run,
+                stage_execution_id: &stage,
+                agent_execution_id: Some(&agent),
+                expected_generation: 0,
+                idempotency_key: "execution-command",
+                inputs: &[],
+                outputs: &values,
+            },
+        )
+        .await?;
+        let content = server.handle_request(resource(), &op).await.result.unwrap();
+        let record: Value = serde_json::from_str(content["contents"][0]["text"].as_str().unwrap())?;
+        assert_eq!(record["content"], "actual body\n");
+        assert_eq!(
+            record["sha256"],
+            db::evidence_spool::sha256_hex(b"actual body\n")
+        );
+        assert_eq!(record["generation"], 1);
+        assert_eq!(record["agent_execution_id"], agent);
+        let mut restricted = op.clone();
+        restricted.run_scope = Some(vec![RunId::new().to_string()]);
+        assert_eq!(
+            server
+                .handle_request(resource(), &restricted)
+                .await
+                .error
+                .unwrap()
+                .code,
+            -32002
+        );
+        assert_eq!(
+            server
+                .handle_request(call(args), &restricted)
+                .await
+                .error
+                .unwrap()
+                .code,
+            -32004
+        );
+        assert!(server
+            .handle_request(resource(), &observer_principal())
+            .await
+            .result
+            .is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn run_resource_exposes_delivery_configuration_json() {
         let pool = test_pool().await;
         let idea_id = IdeaId::new();
@@ -3711,6 +4139,159 @@ mod tests {
             run["rollout_contract_readback"]["backend_decision"],
             serde_json::json!("hold")
         );
+    }
+
+    #[tokio::test]
+    async fn p114_held_start_projects_one_decision_to_four_northbound_lanes() -> anyhow::Result<()>
+    {
+        use domain::commands::{CallerContext, Command, StartRunCmd};
+        use engine::command_handler::CommandResult;
+
+        let pool = test_pool().await;
+        let temp = tempfile::tempdir()?;
+        let workflow = temp.path().join("workflow.yaml");
+        let catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/agents/agents.yaml");
+        std::fs::write(
+            &workflow,
+            r#"
+workflow:
+  id: p114-test
+  execution:
+    artifact_transport: versioned_api
+    proposal_repair: targeted_v1
+initial_state: state_7_implementation_started
+states:
+  state_7_implementation_started:
+    label: Implementation started
+    owner: lead_orchestrator
+    transitions:
+      - to: state_10_implementation_refined
+        when: "true"
+  state_10_implementation_refined:
+    label: Implementation refined
+    owner: code_writer
+    transitions:
+      - to: done
+        when: "true"
+  done:
+    label: Done
+    type: end
+    owner: lead_orchestrator
+"#,
+        )?;
+        let idea_id = IdeaId::new();
+        ideas::insert(&pool, &make_idea(idea_id)).await?;
+        let handler = make_command_handler(pool.clone());
+        let result = handler
+            .handle(
+                Command::StartRun(StartRunCmd {
+                    idea_id,
+                    workflow_id: "p114-test".into(),
+                    workflow_title: "P114 test".into(),
+                    workspace_root: temp.path().display().to_string(),
+                    artifact_root: temp.path().display().to_string(),
+                    workflow_yaml_path: workflow.display().to_string(),
+                    agent_catalog_yaml_path: catalog.display().to_string(),
+                    delivery_configuration_json: None,
+                    review_routing_json: None,
+                    rollout_contract_preflight_policy_json: None,
+                    closeout_readiness_mode: None,
+                }),
+                CallerContext::test_fixture(),
+            )
+            .await?;
+        let CommandResult::RunStarted { run_id } = result.result else {
+            anyhow::bail!("run must retain a readback ID");
+        };
+        let run = runs::find_by_id(&pool, run_id).await?.unwrap();
+        assert_eq!(run.status, RunStatus::Blocked);
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE run_id=?")
+            .bind(run_id.to_string())
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(queued, 0, "preflight hold must precede all dispatch");
+
+        let path = temp.path().join("delivery_receipt.json");
+        std::fs::write(&path, "{}")?;
+        artifacts::insert(
+            &pool,
+            &Artifact {
+                id: ArtifactId::new(),
+                run_id,
+                stage_id: "__run__".into(),
+                agent_id: "system_delivery".into(),
+                name: "delivery_receipt".into(),
+                contract_id: "delivery_receipt".into(),
+                format: ArtifactFormat::Json,
+                file_path: path.display().to_string(),
+                checksum_sha256: None,
+                size_bytes: Some(2),
+                provider: "system".into(),
+                model: None,
+                created_at: Utc::now(),
+                is_pinned: false,
+                report_kind: None,
+                report_version: None,
+                agent_execution_id: None,
+            },
+        )
+        .await?;
+
+        let principals = auth::PrincipalTable::test_fixture();
+        let server = McpServer::new(pool.clone(), handler.clone(), principals.clone());
+        let resource = server.read_resource(&format!("run://{run_id}")).await?;
+        let mcp = &resource["rollout_contract_readback"];
+        let reports = tools::reports::execute(
+            "reports.get",
+            serde_json::json!({"run_id":run_id}),
+            &pool,
+            &handler,
+            &operator_principal(),
+        )
+        .await?;
+        let reports = reports["reports"].as_array().unwrap();
+        let report_lane = |name: &str| -> &serde_json::Value {
+            &reports
+                .iter()
+                .find(|report| report["name"] == name)
+                .unwrap()["rollout_contract_readback"]
+        };
+        let run_report = report_lane("mcp_execution_truth");
+        let release = report_lane("delivery_receipt");
+
+        let events = event_bus::new_bus(8);
+        let reporter =
+            engine::lifecycle_reporter::LifecycleReporter::new(0, "test", events.clone());
+        let schema =
+            graphql_server::schema::build_schema(pool, handler, events, principals, reporter);
+        let response = schema
+            .execute(
+                async_graphql::Request::new(format!(
+                    r#"{{ run(id: "{run_id}") {{ rolloutContractReadbackJson }} }}"#
+                ))
+                .data(operator_principal()),
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let response = response.data.into_json()?;
+        let graphql = &response["run"]["rolloutContractReadbackJson"];
+        for (source, readback) in [
+            ("mcp", mcp),
+            ("run_report", run_report),
+            ("release_receipt", release),
+        ] {
+            assert_eq!(readback["source_lane"], source);
+            assert_eq!(readback["backend_decision"], "hold");
+            assert_eq!(readback["action_id"], mcp["action_id"]);
+            assert_eq!(readback["cutover_policy_revision"], 0);
+        }
+        assert_eq!(graphql["sourceLane"], "graphql");
+        assert_eq!(graphql["backendDecision"], "hold");
+        assert_eq!(graphql["actionId"], mcp["action_id"]);
+        assert_eq!(graphql["failureReasons"], mcp["failure_reasons"]);
+        assert_eq!(graphql["cutoverPolicyRevision"], 0);
+        Ok(())
     }
 
     #[tokio::test]

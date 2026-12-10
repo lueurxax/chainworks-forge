@@ -171,11 +171,14 @@ Tools are namespaced:
 | `ideas.*` | `ideas.create`, `ideas.list` |
 | `runs.*` | `runs.start`, `runs.list`, `runs.get`, `runs.cancel`, `runs.main_sync.request`, `runs.main_sync.retry`, `runs.main_sync.set_override`, `runs.main_sync.repair_state`, `runs.main_sync.record_recovery_decision`, `runs.knowledge_capsule.ignore`, `runs.settle_proposal_gate` |
 | `approvals.*` | `approvals.list`, `approvals.resolve` |
+| Versioned workflow outputs | `workflow_outputs.submit`, `workflow_outputs.amend_draft.v1` and MCP resource `chainworks://runs/{run_id}/workflow-outputs/{generation}/{name}` |
 | `stages.*` | `stages.retry` |
 | `effects.*` | `effects.list`, `effects.inspect`, `effects.reconcile`, `effects.mark_unrecoverable`, `effects.clear_after_manual_verification` |
 | `reports.*` | `reports.get` |
 | `p080.*` | `p080.diagnostics.get.v1`, `p080.reconcile.request.v1`, `p080.clear_permanent_hold.v1` |
 | `temp_artifacts.*` | `temp_artifacts.inventory.preview` (read-only advisory inventory; disabled by default — see [managed-temporary-artifact-inventory.md](managed-temporary-artifact-inventory.md)) |
+
+The opt-in [retained draft and targeted repair contract](retained-proposal-drafts-and-repair.md) owns private refinement history, amendment authority, provider-send reconciliation and atomic publication of the three-output bundle. Its `proposal-114|p114` proof aliases remain supported; rollout enrollment remains HOLD.
 
 **Implementation self-assessment detail extension:**
 `runs.get` and `runs.list` (detail view) include `implementation_self_assessment_summary` in the response payload.
@@ -718,7 +721,7 @@ migrated to a general owner model:
 
 ### Projection rebuild
 
-Projections are rebuilt after every mutation that changes run state. The rebuild is triggered by the background executor (`crates/engine/src/executor.rs`) and command handler (`crates/engine/src/command_handler.rs`) via `projections::rebuild_all_for_run()`.
+Resolving an approval commits the decision, command journal, work to advance the run, and the affected approval inbox, stage and run counters in one transaction. Repeating the request returns its durable journal identity. Background advancement and recovery may rebuild broader projections through `projections::rebuild_all_for_run()`. A full rebuild submits independent projections to the Class B writer together. The run-list enrichment follows those updates and the artifact-contract export. Command acknowledgement measures the decision transaction. Reaching the next workflow state also depends on this background work and the work queue.
 
 This keeps projections eventually consistent with canonical tables within a single work item cycle.
 

@@ -1,0 +1,14 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling generic-array v0.14.7
+   Compiling libc v0.2.191
+   Compiling cfg-if v1.0.5
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling cpufeatures v0.2.17
+   Compiling sha2 v0.10.9
+   Compiling p114-source-inspector v0.1.0 (/private/tmp/p114-r4-source-inspector)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 22.79s
+     Running `/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/p114-source-inspector /Users/user/.codex/worktrees/p114-final-proof/chainworks-forge '/Users/user/Documents/Chainworks Forge'`
+7a9ee4c6d4e64e0b13ae54b9272180adaab1d393e2b9a6aee7874ca6a76e3fdd /Users/user/.codex/worktrees/p114-final-proof/chainworks-forge
+7a9ee4c6d4e64e0b13ae54b9272180adaab1d393e2b9a6aee7874ca6a76e3fdd /Users/user/Documents/Chainworks Forge

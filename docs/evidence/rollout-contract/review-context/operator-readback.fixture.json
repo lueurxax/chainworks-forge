@@ -1,0 +1,220 @@
+{
+  "schema_version": "operator_readback_v1",
+  "fixture_kind": "design_expectation",
+  "fixture_purpose": "Normative review-context valid-contract readback. Values are expected test results, not an observed runtime receipt.",
+  "proposal_id": "proposal-113",
+  "status": "pass",
+  "backend_decision": "release",
+  "failure_reasons": [],
+  "waiver_state": "none",
+  "waiver_expires_at": null,
+  "enforcement_mode": "enforce",
+  "enforcement_mode_reason": null,
+  "hold_conditions": [],
+  "rollback_disposition": {
+    "schema_version": "rollback_disposition_v1",
+    "mode": "stop_new_admissions_preserve_frozen_runs",
+    "data_loss_risk": "none",
+    "steps": [
+      "Disable review-context admission for new runs and retain their prior default mode.",
+      "Keep accepted generations, source references, decisions and compatible readers for existing runs.",
+      "Hold an existing writer when its pinned package cannot be verified or authorized; persist the affected generation and reason before dispatch.",
+      "Resume an existing run through its frozen transport after validation and authorization succeed; do not convert it to another mode automatically."
+    ]
+  },
+  "source_lane": "run_report",
+  "enabled_state": "enabled",
+  "disabled_reason_code": null,
+  "action_id": "rollout_contract_check:p113-design-valid",
+  "operator_message": "Review-context preflight passed. Scheduling may continue.",
+  "projection_integrity": "valid",
+  "cutover_policy_revision": "p113-review-records-v1",
+  "diagnostic_redaction": "none",
+  "next_steps": [
+    "continue_implementation_scheduling"
+  ],
+  "review_pass_id": "fixture-pass-1",
+  "accepted_review_generation": 4,
+  "selection_manifest_generation": 3,
+  "selection_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "writer_input_manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "answered_item_count": 1,
+  "verified_item_count": 0,
+  "reopened_item_count": 0,
+  "review_package_status": "complete",
+  "review_package_reason_code": null,
+  "parity_lanes": {
+    "run_report": {
+      "schema_version": "operator_readback_v1",
+      "status": "pass",
+      "backend_decision": "release",
+      "failure_reasons": [],
+      "waiver_state": "none",
+      "waiver_expires_at": null,
+      "enforcement_mode": "enforce",
+      "enforcement_mode_reason": null,
+      "hold_conditions": [],
+      "rollback_disposition": {
+        "schema_version": "rollback_disposition_v1",
+        "mode": "stop_new_admissions_preserve_frozen_runs",
+        "data_loss_risk": "none",
+        "steps": [
+          "Disable review-context admission for new runs and retain their prior default mode.",
+          "Keep accepted generations, source references, decisions and compatible readers for existing runs.",
+          "Hold an existing writer when its pinned package cannot be verified or authorized; persist the affected generation and reason before dispatch.",
+          "Resume an existing run through its frozen transport after validation and authorization succeed; do not convert it to another mode automatically."
+        ]
+      },
+      "source_lane": "run_report",
+      "enabled_state": "enabled",
+      "disabled_reason_code": null,
+      "action_id": "rollout_contract_check:p113-design-valid",
+      "operator_message": "Review-context preflight passed. Scheduling may continue.",
+      "projection_integrity": "valid",
+      "cutover_policy_revision": "p113-review-records-v1",
+      "diagnostic_redaction": "none",
+      "next_steps": [
+        "continue_implementation_scheduling"
+      ],
+      "review_pass_id": "fixture-pass-1",
+      "accepted_review_generation": 4,
+      "selection_manifest_generation": 3,
+      "selection_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writer_input_manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "answered_item_count": 1,
+      "verified_item_count": 0,
+      "reopened_item_count": 0,
+      "review_package_status": "complete",
+      "review_package_reason_code": null
+    },
+    "mcp": {
+      "schema_version": "operator_readback_v1",
+      "status": "pass",
+      "backend_decision": "release",
+      "failure_reasons": [],
+      "waiver_state": "none",
+      "waiver_expires_at": null,
+      "enforcement_mode": "enforce",
+      "enforcement_mode_reason": null,
+      "hold_conditions": [],
+      "rollback_disposition": {
+        "schema_version": "rollback_disposition_v1",
+        "mode": "stop_new_admissions_preserve_frozen_runs",
+        "data_loss_risk": "none",
+        "steps": [
+          "Disable review-context admission for new runs and retain their prior default mode.",
+          "Keep accepted generations, source references, decisions and compatible readers for existing runs.",
+          "Hold an existing writer when its pinned package cannot be verified or authorized; persist the affected generation and reason before dispatch.",
+          "Resume an existing run through its frozen transport after validation and authorization succeed; do not convert it to another mode automatically."
+        ]
+      },
+      "source_lane": "mcp",
+      "enabled_state": "enabled",
+      "disabled_reason_code": null,
+      "action_id": "rollout_contract_check:p113-design-valid",
+      "operator_message": "Review-context preflight passed. Scheduling may continue.",
+      "projection_integrity": "valid",
+      "cutover_policy_revision": "p113-review-records-v1",
+      "diagnostic_redaction": "none",
+      "next_steps": [
+        "continue_implementation_scheduling"
+      ],
+      "review_pass_id": "fixture-pass-1",
+      "accepted_review_generation": 4,
+      "selection_manifest_generation": 3,
+      "selection_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writer_input_manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "answered_item_count": 1,
+      "verified_item_count": 0,
+      "reopened_item_count": 0,
+      "review_package_status": "complete",
+      "review_package_reason_code": null
+    },
+    "release_receipt": {
+      "schema_version": "operator_readback_v1",
+      "status": "pass",
+      "backend_decision": "release",
+      "failure_reasons": [],
+      "waiver_state": "none",
+      "waiver_expires_at": null,
+      "enforcement_mode": "enforce",
+      "enforcement_mode_reason": null,
+      "hold_conditions": [],
+      "rollback_disposition": {
+        "schema_version": "rollback_disposition_v1",
+        "mode": "stop_new_admissions_preserve_frozen_runs",
+        "data_loss_risk": "none",
+        "steps": [
+          "Disable review-context admission for new runs and retain their prior default mode.",
+          "Keep accepted generations, source references, decisions and compatible readers for existing runs.",
+          "Hold an existing writer when its pinned package cannot be verified or authorized; persist the affected generation and reason before dispatch.",
+          "Resume an existing run through its frozen transport after validation and authorization succeed; do not convert it to another mode automatically."
+        ]
+      },
+      "source_lane": "release_receipt",
+      "enabled_state": "enabled",
+      "disabled_reason_code": null,
+      "action_id": "rollout_contract_check:p113-design-valid",
+      "operator_message": "Review-context preflight passed. Scheduling may continue.",
+      "projection_integrity": "valid",
+      "cutover_policy_revision": "p113-review-records-v1",
+      "diagnostic_redaction": "none",
+      "next_steps": [
+        "continue_implementation_scheduling"
+      ],
+      "review_pass_id": "fixture-pass-1",
+      "accepted_review_generation": 4,
+      "selection_manifest_generation": 3,
+      "selection_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writer_input_manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "answered_item_count": 1,
+      "verified_item_count": 0,
+      "reopened_item_count": 0,
+      "review_package_status": "complete",
+      "review_package_reason_code": null
+    },
+    "graphql": {
+      "schemaVersion": "operator_readback_v1",
+      "status": "pass",
+      "backendDecision": "release",
+      "failureReasons": [],
+      "waiverState": "none",
+      "waiverExpiresAt": null,
+      "enforcementMode": "enforce",
+      "enforcementModeReason": null,
+      "holdConditions": [],
+      "rollbackDisposition": {
+        "schemaVersion": "rollback_disposition_v1",
+        "mode": "stop_new_admissions_preserve_frozen_runs",
+        "dataLossRisk": "none",
+        "steps": [
+          "Disable review-context admission for new runs and retain their prior default mode.",
+          "Keep accepted generations, source references, decisions and compatible readers for existing runs.",
+          "Hold an existing writer when its pinned package cannot be verified or authorized; persist the affected generation and reason before dispatch.",
+          "Resume an existing run through its frozen transport after validation and authorization succeed; do not convert it to another mode automatically."
+        ]
+      },
+      "sourceLane": "graphql",
+      "enabledState": "enabled",
+      "disabledReasonCode": null,
+      "actionId": "rollout_contract_check:p113-design-valid",
+      "operatorMessage": "Review-context preflight passed. Scheduling may continue.",
+      "projectionIntegrity": "valid",
+      "cutoverPolicyRevision": "p113-review-records-v1",
+      "diagnosticRedaction": "none",
+      "nextSteps": [
+        "continue_implementation_scheduling"
+      ],
+      "reviewPassId": "fixture-pass-1",
+      "acceptedReviewGeneration": 4,
+      "selectionManifestGeneration": 3,
+      "selectionManifestSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writerInputManifestSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "answeredItemCount": 1,
+      "verifiedItemCount": 0,
+      "reopenedItemCount": 0,
+      "reviewPackageStatus": "complete",
+      "reviewPackageReasonCode": null
+    }
+  }
+}

@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'executor::tests::proposal_053_settlement_boundary_records_idempotency_key' (122328546) panicked at crates/engine/src/executor.rs:30627:51:
+called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test executor::tests::proposal_053_settlement_boundary_records_idempotency_key ... FAILED
+
+failures:
+
+failures:
+    executor::tests::proposal_053_settlement_boundary_records_idempotency_key
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 646 filtered out; finished in 0.00s
+

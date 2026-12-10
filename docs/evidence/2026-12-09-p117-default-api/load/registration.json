@@ -1,0 +1,28 @@
+{
+  "utc": "2026-12-08T22:19:13.036520+00:00",
+  "settings": {
+    "archive_sha256": {
+      "forge-refinement-replay-2026-12-07.zip": "fac5b37b736a9c18b0e482d31ed4af7d6854a0949b0d928391d0c471fc5f5822",
+      "forge-acceptance-replay.zip": "304687fca5a750fe8e3359836c7411975f8840f85d02f1bb6ff49ec72e3be47a"
+    },
+    "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+    "source_manifest": {
+      "sha256": "6f7f45af35f4b6036742c4ead978a722007342589cd6d3aa1ccdfd01bdb9242f",
+      "files": 506,
+      "encoding": "sorted repository-relative UTF-8 POSIX path + NUL + lowercase ASCII SHA-256 + LF, for every .rs, .sql, Cargo.toml and Cargo.lock under control-plane including untracked files"
+    },
+    "workflow_sha256": "efebf2dff1eb8a2da27ce7b39067a4477a91fbe75a17ede094e14c2127c47a56",
+    "driver_sha256": "af845c9a3e1cebcb78f29b43f7e8945838229d19c2e766c04a48b5e4354da6f5",
+    "order": [
+      "AF",
+      "FA",
+      "AF"
+    ],
+    "runs": 10,
+    "agents": 20,
+    "commands_per_kind_per_window": 20,
+    "waves": 4,
+    "percentile": "nearest rank for each command in each window",
+    "wal": "main SQLite WAL sampled during the window, peak and increase over first sample"
+  }
+}

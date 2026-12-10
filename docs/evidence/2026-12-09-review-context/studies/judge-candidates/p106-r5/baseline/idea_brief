@@ -1,0 +1,23 @@
+# Idea Brief
+
+## Title
+
+P070 prerequisite: separate MCP and GraphQL server surfaces
+
+## Objective
+
+Define the smallest separately owned architectural prerequisite that removes the direct workspace dependency `mcp-server -> graphql-server`.
+
+## Scope constraints
+
+- Relocate only genuinely shared HTTP request-correlation support to an appropriate neutral boundary.
+- Preserve existing MCP and GraphQL behavior.
+- Do not introduce a waiver, baseline allowlist, or exception.
+- Treat this work as outside frozen P070 Phase0.
+- Produce fresh review evidence before P070 is reassessed.
+
+## Current lifecycle position
+
+The idea is normalized at `state_1_idea_received`. The next safe transition is proposal drafting at `state_2_proposal_drafted`, contingent on `exists('idea_brief')`.
+
+No implementation or release-readiness claim is made by this brief.

@@ -1,0 +1,20 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 51.27s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-4d72a9e700bde4c7)
+
+running 1 test
+test p070::review_context_p070_r4_accepted_next_review_in_both_transports ... FAILED
+
+failures:
+
+---- p070::review_context_p070_r4_accepted_next_review_in_both_transports stdout ----
+Error: P070 files decide=false run=02c0a7ca-3ded-4f2e-9f0b-aedab13e0a59 status=Running current=Some("state_1_idea_received") idle=100 now=2026-12-10 15:43:48.402813 UTC stages=[("state_1_idea_received", Running, 1)] queue=[(InvokeAgent, Some("state_1_idea_received"), Pending, 2026-12-10T15:44:46.461609Z, 0, None)]
+
+
+failures:
+    p070::review_context_p070_r4_accepted_next_review_in_both_transports
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 2.52s
+
+error: test failed, to rerun pass `-p engine --test review_context`

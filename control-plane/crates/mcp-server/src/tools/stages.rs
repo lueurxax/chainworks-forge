@@ -47,6 +47,15 @@ fn p083_lifecycle_success(request_id: &str) -> serde_json::Value {
     })
 }
 
+#[derive(Debug)]
+pub(crate) struct GitPushRetryHold(pub String);
+
+impl std::fmt::Display for GitPushRetryHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(domain::side_effect::MCP_ERROR_REQUIRES_RECONCILIATION)
+    }
+}
+
 pub fn tool_specs() -> Vec<McpTool> {
     vec![
         McpTool {
@@ -236,7 +245,22 @@ pub async fn execute(
                 operator_instruction,
                 request_id: Some(request_id.clone()),
             });
-            cmd_handler.handle(cmd, caller).await?;
+            if let Err(error) = cmd_handler.handle(cmd, caller).await {
+                let text = error.to_string();
+                if text.starts_with(domain::side_effect::MCP_ERROR_REQUIRES_RECONCILIATION)
+                    || text.contains("cannot be retried yet")
+                    || text.contains("cannot be targeted-retried yet")
+                {
+                    if let Some(effect) = sqlx::query_scalar::<_, String>(
+                        "SELECT e.id FROM side_effects e JOIN workflow_git_push_holds h
+                         ON e.run_id=h.run_id AND e.agent_execution_id=h.agent_execution_id
+                         WHERE e.run_id=? AND e.stage_execution_id=? AND e.effect_kind='git_push' LIMIT 1"
+                    ).bind(run_id.to_string()).bind(stage_execution_id.to_string()).fetch_optional(pool).await? {
+                        return Err(error.context(GitPushRetryHold(effect)));
+                    }
+                }
+                return Err(error);
+            }
             Ok(p083_lifecycle_success(&request_id))
         }
 

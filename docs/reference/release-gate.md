@@ -163,6 +163,14 @@ Supported durable side effects:
 
 `tag_create` and `artifact_publish` are schema-supported deferred kinds and are not wired to release execution paths yet.
 
+#### Recovering a versioned Git receipt after acceptance
+
+For versioned workflow outputs, one Git effect covers one resolved `origin` push destination, including a separately configured `pushurl`. Forge records the receiver fingerprint, target ref, commit, original task, input generation, commit-manifest effect and release approval before sending the push. Multiple push destinations leave that effect unstarted. If the daemon stops after Git accepts the ref, `effects.reconcile` returns the independent receiver check in `report_details.receiver_verification`. A `verified` result means the recorded receiver currently advertises the expected commit at that exact ref.
+
+After the original lease expires, an operator can call `effects.clear_after_manual_verification` with the effect ID, disposition ID, idempotency key and a `manual_verified` decision containing the same effect ID, full ref and commit. Forge verifies the receiver again, records the operator settlement, publishes the manifest and receipt together and schedules the original workflow continuation in one transaction. The recovered receipt dates the verification. Repeating the accepted request returns the saved receipt. Its `resource` identifies the immutable generation for `resources/read`.
+
+A moved ref, a changed receiver or an unverifiable original dispatch keeps the release on hold. Earlier intents that recorded only the mutable `origin` alias can require independent historical evidence beyond the persisted release record.
+
 ### Release agents bypass ACP
 
 `commit_and_push_to_github` and `build_archive_and_push_connect` are executor-owned release operations. They bypass ACP completely and run through native Rust release services.

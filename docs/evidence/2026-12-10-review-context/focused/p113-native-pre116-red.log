@@ -1,0 +1,46 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1709:21
+     |
+1709 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+warning: `mcp-server` (lib) generated 2 warnings
+warning: function `publish` is never used
+ --> crates/mcp-server/tests/../../engine/tests/support/versioned_release_pairs.rs:9:14
+  |
+9 | pub async fn publish(
+  |              ^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (test "proposal_078_effects_tools") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 46.47s
+     Running tests/proposal_078_effects_tools.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_078_effects_tools-4b5de916807de259)
+
+running 1 test
+
+thread 'pre116::native_git_recovery_pre116_original_inputs_survive_upgrade' (136517792) panicked at crates/mcp-server/tests/proposal_078_effects_tools/pre116.rs:205:13:
+healthy pre116 native history must remain readable: Some(JsonRpcError { code: -32002, message: "not_found", data: Some(Object {"code": String("not_found"), "request_id": Null}) })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test pre116::native_git_recovery_pre116_original_inputs_survive_upgrade ... FAILED
+
+failures:
+
+failures:
+    pre116::native_git_recovery_pre116_original_inputs_survive_upgrade
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.45s
+
+error: test failed, to rerun pass `-p mcp-server --test proposal_078_effects_tools`

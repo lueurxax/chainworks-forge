@@ -1,0 +1,21 @@
+{
+  "binary_sha256": "aca0da6c2df84958b56fae29ae56d61d33e16c8513163fbaa90ecd683e05e260",
+  "run_id": "8f02094a-ea9b-45ab-a3fe-81a0636980e6",
+  "source_raw_sha256": "705b498fb1bd1c2003ef69f0871a558173dc08430e17cc3b639ea781fde61734",
+  "private_fixture": "/private/tmp/p117-db-fs9__vhw",
+  "registered_protocol": {
+    "docs/evidence/2026-12-08-p117/receipt-recovery/protocol.md": "0efd7fa363b855b69b75613cd991327ab4a41a9150f07ff7178dee8d594d0d79",
+    "docs/evidence/2026-12-08-p117/receipt-recovery/archived_trials.py": "a8043bbee026f158fc3ffde9bccf5005966292f90d0ba37bd1d6a93a47a0c880",
+    "docs/evidence/2026-12-08-p117/receipt-recovery/receiver_trial.py": "b0d335347b8fab3cebdb1db06990867694c4bb2993004d105eaf733136d9d275",
+    "docs/evidence/2026-12-08-p117/receipt-recovery/timed_trials.py": "ca51f31a38bce74c1b19573eefb5f26982b24a81c1e4e24d76638e35db3a22f9",
+    "docs/evidence/2026-12-08-p117/receipt-recovery/compare.py": "5279b68f21fbf574c219d6d8beff92d682cd55c1c27c7bcedf04b4c3c364addb",
+    "docs/evidence/2026-12-08-p117/receipt-recovery/freeze.py": "ef1f7a9b50d01560e869d9c6e240c3ae6bf9cec344f6d357e293982b495f5b14"
+  },
+  "passed_native_fresh_recovery": true,
+  "force_mcp_reply": {
+    "error": "{'code': -32603, 'message': 'INTERNAL', 'data': {'code': 'INTERNAL', 'request_id': '413c4163-cf6f-4d0f-911d-7bb20f8ee300'}}"
+  },
+  "force_journal_count": 0,
+  "native_log": "2026-12-08T19:04:02.642159Z ERROR http_request{request_id=413c4163-cf6f-4d0f-911d-7bb20f8ee300 method=POST path=/mcp}: mcp_server::server: mcp_tools_call: internal dispatch error error=Unknown tool namespace: side_effects.force_reconcile request_id=Some(\"413c4163-cf6f-4d0f-911d-7bb20f8ee300\") tool=side_effects.force_reconcile",
+  "excluded_from_formal_load": "Force denial occurred at MCP dispatch before entering the native command. Require receiver-specific denial and one failed native journal."
+}

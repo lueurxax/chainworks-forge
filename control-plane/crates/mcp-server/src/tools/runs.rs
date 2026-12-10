@@ -780,6 +780,11 @@ async fn execute_inner(
                     &agent_catalog_yaml_path,
                 )?;
 
+            // Run creation copies the seed project and routing preferences and
+            // can dispatch a provider. Require the caller's original Idea access.
+            graphql_server::review_context::visible_idea(pool, idea_id, principal)
+                .await?.ok_or(db::repos::review_source_access::AccessError::NotFound)?;
+
             // Propagate idempotency_key as request_id so the command journal records it
             // for cross-surface correlation and replay detection.
             let caller = mcp_caller(&principal, "runs.start").with_request_id(idempotency_key);
@@ -811,6 +816,7 @@ async fn execute_inner(
                 }
                 _ => return Err(anyhow::anyhow!("Unexpected result")),
             };
+            graphql_server::review_context::can_project_idea_seed(pool,run_id,principal).await?;
             let run = runs::find_by_id(pool, run_id)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("Run not found"))?;
@@ -821,7 +827,7 @@ async fn execute_inner(
                     serde_json::Value::String(commanded.journal_id),
                 );
             }
-            attach_implementation_self_assessment_summary(pool, value, true).await
+            attach_implementation_self_assessment_summary(pool, value, true, principal).await
         }
 
         "runs.get" => {
@@ -887,7 +893,7 @@ async fn execute_inner(
                         }
                     }
                     let value =
-                        attach_implementation_self_assessment_summary(pool, value, is_operator)
+                        attach_implementation_self_assessment_summary(pool, value, is_operator, principal)
                             .await?;
                     // P077 BLK-004: attach closeout_readiness_summary parity on runs.get.
                     let value = attach_closeout_readiness_summary(pool, value).await?;
@@ -927,7 +933,9 @@ async fn execute_inner(
                     }
                     // P058 Phase 1: attach escalation_readback parity on runs.get.
                     // Full chain detail only for Operator; summary-only for Agent/Observer.
-                    attach_escalation_readback(pool, value, principal).await
+                    let mut value=attach_escalation_readback(pool, value, principal).await?;
+                    graphql_server::review_context::protect_run_json(pool,run_id,principal,&mut value).await?;
+                    Ok(value)
                 }
                 None => Ok(serde_json::Value::Null),
             }
@@ -942,7 +950,9 @@ async fn execute_inner(
                 let mut value = serde_json::to_value(item)?;
                 redact_run_projection_paths(&mut value, is_operator);
                 let value =
-                    attach_implementation_self_assessment_summary(pool, value, is_operator).await?;
+                    attach_implementation_self_assessment_summary(pool, value, is_operator, principal).await?;
+                let mut value=value;
+                if let Some(id)=value.get("id").or_else(||value.get("run_id")).and_then(serde_json::Value::as_str) {let run_id:RunId=id.parse()?;graphql_server::review_context::protect_run_json(pool,run_id,principal,&mut value).await?;}
                 values.push(value);
             }
             db::metrics::record_hot_read_latency("runs.list", started.elapsed());
@@ -1850,6 +1860,7 @@ async fn attach_implementation_self_assessment_summary(
     pool: &SqlitePool,
     mut value: serde_json::Value,
     is_operator: bool,
+    principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
     let run_id = value
         .get("id")
@@ -1875,12 +1886,15 @@ async fn attach_implementation_self_assessment_summary(
     // Only fetch and attach these for Operator principals.
     let rollout_contract_readback = if is_operator {
         match run_id {
-            Some(run_id) => rollout_contract_checks::find_terminal_rollout_contract_check_for_run(
-                pool,
-                run_id.inner(),
-            )
-            .await?
-            .map(|check| check.operator_readback_json_for_lane("mcp")),
+            Some(run_id) => match engine::p114_rollout::readback(pool, run_id, "mcp").await? {
+                Some(readback) => Some(readback),
+                None => rollout_contract_checks::find_terminal_rollout_contract_check_for_run(
+                    pool,
+                    run_id.inner(),
+                )
+                .await?
+                .map(|check| check.operator_readback_json_for_lane("mcp")),
+            },
             None => None,
         }
     } else {
@@ -1922,7 +1936,7 @@ async fn attach_implementation_self_assessment_summary(
     };
     let side_effect_readback = if is_operator {
         match run_id {
-            Some(run_id) => Some(build_side_effect_readback(pool, run_id).await?),
+            Some(run_id) => build_side_effect_readback(pool, run_id, principal).await?,
             None => None,
         }
     } else {
@@ -1968,8 +1982,11 @@ async fn attach_implementation_self_assessment_summary(
     Ok(value)
 }
 
-async fn build_side_effect_readback(pool: &SqlitePool, run_id: RunId) -> Result<serde_json::Value> {
+async fn build_side_effect_readback(pool: &SqlitePool, run_id: RunId, principal: &auth::Principal) -> Result<Option<serde_json::Value>> {
     let unresolved = side_effects::list_unresolved_for_run(pool, &run_id.to_string()).await?;
+    if !unresolved.is_empty() && !graphql_server::review_context::side_effects::visible(pool, run_id, principal).await? {
+        return Ok(None);
+    }
     let items: Vec<serde_json::Value> = unresolved
         .iter()
         .map(|effect| {
@@ -2010,14 +2027,14 @@ async fn build_side_effect_readback(pool: &SqlitePool, run_id: RunId) -> Result<
         })
         .collect();
 
-    Ok(serde_json::json!({
+    Ok(Some(serde_json::json!({
         "schema_version": "p078_side_effect_readback_v1",
         "run_id": run_id.to_string(),
         "unresolved_count": items.len(),
         "blocked": !items.is_empty(),
         "readback_source": "side_effects_ledger",
         "effects": items
-    }))
+    })))
 }
 
 fn parse_json_or_string(raw: &str) -> serde_json::Value {

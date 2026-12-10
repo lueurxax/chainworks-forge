@@ -1,0 +1,16 @@
+{
+  "proposal_revision_id": "p070-phase0-r5-refined",
+  "source_review_pass_id": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+  "changes": [
+    "Added domain-separated workspace_revision phase-state encodings with canonical sentinels for every early-terminal class (P070-API-R4-001).",
+    "Defined exact declaration identity, logical-edge identity, violation cardinality, representative selection, subject grammar, and duplicate-declaration fixtures (P070-API-R4-002).",
+    "Removed unsupported runtime-preflight claim; bound external hold to proposal/workflow state; described P084 fixture as schema/parity evidence only (P070-API-R4-003).",
+    "Added P070_FIXTURE_TIMEOUT and P070_OUTPUT_DELIVERY_FAILURE as distinct infrastructure reasons with retry guidance (P070-OBSROLL-R4-001).",
+    "Renamed adoption metric to p070_invocation_outcome_total and stated Phase 0 does not measure adoption (P070-OBSROLL-R4-002).",
+    "Retained external hold for live mcp-server to graphql-server dependency (P070-OBSROLL-R4-003).",
+    "Defined PREPARING/DELIVERY/COMMITTED terminal state machine with atomic cancellation sampling and deferred signals (P070-REL-R4-001).",
+    "Placed rustup and Cargo under same monotonic supervisor with bounded quiescence and P070_SUBPROCESS_QUIESCENCE_FAILURE (P070-REL-R4-002).",
+    "Reserved P070_OUTPUT_CONTRACT_FAILURE for checker defects; added P070_OUTPUT_DELIVERY_FAILURE for transport failures; ignored SIGPIPE; required fresh captures (P070-REL-R4-003)."
+  ],
+  "notes": "All nine R4 blockers are addressed except P070-OBSROLL-R4-003 which remains an external prerequisite hold. The proposal is ready for re-review but implementation freeze remains held until the external prerequisite is cleared."
+}

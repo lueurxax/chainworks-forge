@@ -1,0 +1,16 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+error: unexpected closing delimiter: `}`
+     --> crates/engine/tests/integration.rs:15468:1
+      |
+14968 | async fn test_invoke_agent_persists_budget_snapshot_and_next_policy_uses_it() {
+      |                                                                               - the nearest open delimiter
+...
+15465 | }ld_reuse_live_session);
+      |                       - missing open `(` for this delimiter
+...
+15468 | }
+      | ^ unexpected closing delimiter
+
+error: could not compile `engine` (test "integration") due to 1 previous error

@@ -1,0 +1,7 @@
+{
+  "trigger": "The clock interval for the original P106-R5 file arm exceeded 4,400 seconds. macOS power records show repeated system sleep. Both original trials remain in the main dataset.",
+  "case": "p106-r5",
+  "order": ["file", "api"],
+  "controls": "One fresh run per transport, reversed order from the original pair. Use the same frozen inputs, options, budget, editor and rejection rules as protocol.json. Supply a temporary idle-sleep assertion for the client process, honouring explicit user sleep.",
+  "timing": "Report active monotonic time and the full clock interval in both pairs, regardless of acceptance. No timed DB profiles concurrent. This supplementary pair tests timing sensitivity only."
+}

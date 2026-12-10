@@ -1,0 +1,43 @@
+{
+  "status": "publication authorized with deferred migration and test-port defects",
+  "base": "34285a6c2ce4c3216f2adc886a27f1341613f706",
+  "workflow": {
+    "passed": 12,
+    "failed": 0
+  },
+  "db": {
+    "passed": 1,
+    "failed": 25,
+    "cause": "duplicate migration versions102/103"
+  },
+  "rollout": "HOLD",
+  "workspace_compile": {
+    "command": "CHAINWORKS_AUTO_CACHE_CLEANUP=0 CHAINWORKS_CARGO_SCCACHE=0 RUSTC_WRAPPER= scripts/cargo-managed check --workspace --locked --offline",
+    "exit_code": 0,
+    "profile": "dev",
+    "scope": "all workspace crates; no tests",
+    "log": "check-workspace.log",
+    "source": "Final code after integration and whitespace cleanup"
+  },
+  "static_checks": {
+    "shell_syntax": "PASS",
+    "rollout_contract_lint": "PASS",
+    "synthetic_fixture_parity": "PASS",
+    "archived_original_hashes": "7/7 match",
+    "unresolved_conflicts": 0
+  },
+  "runtime_scope": "Full canonical behavioral gate was not rerun past the reproduced migration failure; previous170-pass receipt retains its original source pins",
+  "deferred_test_scenario_changes": 42,
+  "log_sha256": {
+    "check-workspace.log": "92c32b7aa5610eef07e6e2174936ed8db668ef036cd611bcaf7ce474035056fd",
+    "db-p114.log": "c78f97d208ba39dd366092d303fcd94a0bee0dfe7cf56eba956f5b3fb538b0b1",
+    "workflow-p114.log": "a548a9691c91d345c26fd52dee4ba36aa205f22ff6172cf1e621a6c97b1a2db4"
+  },
+  "sensitive_asset_review": {
+    "runtime_credential_files": 0,
+    "oversize_files": 0,
+    "known_prefix_hits": "only pre-existing synthetic redaction fixtures",
+    "method": "staged filename/size/prefix scan and archive member scan; gitleaks unavailable"
+  },
+  "code_whitespace_check": "PASS"
+}

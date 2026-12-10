@@ -13,22 +13,24 @@ crate::enum_text::impl_text_codec! {
         Codex => "codex",
         Auggie => "auggie",
         Junie => "junie",
+        OllamaText => "ollama_text",
     }
     as_str(self);
 }
 
 impl ProviderFamily {
-    pub const ALL: [ProviderFamily; 5] = [
+    pub const ALL: [ProviderFamily; 6] = [
         ProviderFamily::Claude,
         ProviderFamily::Codex,
         ProviderFamily::Auggie,
         ProviderFamily::Junie,
         ProviderFamily::Antigravity,
+        ProviderFamily::OllamaText,
     ];
 
     /// Which recognized provider families may be selected by newly admitted runs.
     pub fn is_admitted_for_new_runs(self) -> bool {
-        matches!(self, Self::Claude | Self::Antigravity | Self::Codex)
+        matches!(self, Self::Claude | Self::Antigravity | Self::Codex | Self::OllamaText)
     }
 
     pub fn resolve(alias: impl AsRef<str>) -> Result<Self, UnknownProviderFamily> {
@@ -42,6 +44,7 @@ impl ProviderFamily {
             }
             "auggie" | "auggie_acp" => Ok(ProviderFamily::Auggie),
             "junie" | "junie_acp" => Ok(ProviderFamily::Junie),
+            "ollama_text" => Ok(ProviderFamily::OllamaText),
             "antigravity" | "antigravity_acp" | "antigravity_cli_acp" => {
                 Ok(ProviderFamily::Antigravity)
             }
@@ -96,6 +99,7 @@ impl InvokeAgentCapacityConfig {
             (ProviderFamily::Claude, 8),
             (ProviderFamily::Codex, 10),
             (ProviderFamily::Antigravity, 4),
+            (ProviderFamily::OllamaText, 1),
         ])
     }
 
@@ -121,6 +125,13 @@ fn normalize_provider_alias(alias: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ollama_text_is_an_explicit_single_slot_provider_family() {
+        let family = super::ProviderFamily::resolve("ollama_text")
+            .expect("bounded text provider requires a first-class scheduler family");
+        assert_eq!(family.as_str(), "ollama_text");
+        assert_eq!(super::InvokeAgentCapacityConfig::default().provider_cap(family), 1);
+    }
     use super::{InvokeAgentCapacityConfig, ProviderFamily};
 
     #[test]

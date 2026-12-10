@@ -1,0 +1,58 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+warning: use of deprecated struct `libc::mach_header_64`: Use the `mach2` crate instead
+  --> crates/db/src/repos/review_context_admission/build.rs:67:27
+   |
+67 |             .cast::<libc::mach_header_64>()
+   |                           ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated function `libc::_dyld_get_image_header`: Use the `mach2` crate instead
+  --> crates/db/src/repos/review_context_admission/build.rs:66:15
+   |
+66 |         libc::_dyld_get_image_header(0)
+   |               ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: use of deprecated struct `libc::mach_header_64`: Use the `mach2` crate instead
+  --> crates/db/src/repos/review_context_admission/build.rs:57:34
+   |
+57 |             header: *const libc::mach_header_64,
+   |                                  ^^^^^^^^^^^^^^
+
+warning: use of deprecated field `libc::mach_header_64::filetype`: Use the `mach2` crate instead
+  --> crates/db/src/repos/review_context_admission/build.rs:72:9
+   |
+72 |         header.filetype == 2 && header.magic == 0xfeedfacf,
+   |         ^^^^^^^^^^^^^^^
+
+warning: use of deprecated field `libc::mach_header_64::magic`: Use the `mach2` crate instead
+  --> crates/db/src/repos/review_context_admission/build.rs:72:33
+   |
+72 |         header.filetype == 2 && header.magic == 0xfeedfacf,
+   |                                 ^^^^^^^^^^^^
+
+warning: use of deprecated field `libc::mach_header_64::sizeofcmds`: Use the `mach2` crate instead
+  --> crates/db/src/repos/review_context_admission/build.rs:78:13
+   |
+78 |             header.sizeofcmds as usize,
+   |             ^^^^^^^^^^^^^^^^^
+
+warning: use of deprecated field `libc::mach_header_64::ncmds`: Use the `mach2` crate instead
+  --> crates/db/src/repos/review_context_admission/build.rs:81:17
+   |
+81 |     for _ in 0..header.ncmds {
+   |                 ^^^^^^^^^^^^
+
+warning: `db` (lib) generated 7 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 31.60s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-15c78116b0f7bc60)
+
+running 1 test
+files writer retries: 2 actual calls, 74 input/20 output/22 cached; two delivery samples, p95 3022032 µs
+test rejected_and_retried_writer_calls_retain_actual_usage_after_restart has been running for over 60 seconds
+versioned_api writer retries: 2 actual calls, 74 input/20 output/22 cached; two delivery samples, p95 3067710 µs
+test rejected_and_retried_writer_calls_retain_actual_usage_after_restart ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 65.83s
+

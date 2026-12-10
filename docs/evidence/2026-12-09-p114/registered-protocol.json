@@ -1,0 +1,399 @@
+{
+  "schema_version": 1,
+  "model": "qwen3.8:27b-dflash2-nvfp4",
+  "model_digest": "101561134c0159bc01bccaa939fdea35c8e885bb16ad6654d3255fa0dd481c41",
+  "endpoint": "http://127.0.0.1:11434/api/chat",
+  "options": {
+    "temperature": 0,
+    "num_ctx": 65536,
+    "num_predict": 32768
+  },
+  "think": false,
+  "historical_prefix_options": {
+    "temperature": 0,
+    "num_ctx": 65536,
+    "num_predict": 6144,
+    "seed": 713
+  },
+  "response_budget_policy": "Fresh full-regeneration, format-amendment and substantive writer arms all use the same 32768-token ceiling; archived prefix/comparator timings retain their original 6144-token ceiling and are labeled historical. Grading uses a separately registered 16384-token ceiling. Complete artifacts are never shortened to fit a smaller control budget. Received input plus generation counts must remain below the registered context safety margin.",
+  "complete_response_sizes": [
+    {
+      "case": "p070-r14",
+      "compact_three_output_utf8_bytes": 53219,
+      "token_count": "Not inferred from bytes; actual prompt_eval_count/eval_count are retained in every received response."
+    },
+    {
+      "case": "p070-r4",
+      "compact_three_output_utf8_bytes": 62273,
+      "token_count": "Not inferred from bytes; actual prompt_eval_count/eval_count are retained in every received response."
+    },
+    {
+      "case": "p106-r5",
+      "compact_three_output_utf8_bytes": 56224,
+      "token_count": "Not inferred from bytes; actual prompt_eval_count/eval_count are retained in every received response."
+    },
+    {
+      "case": "p106-r4",
+      "compact_three_output_utf8_bytes": 41010,
+      "token_count": "Not inferred from bytes; actual prompt_eval_count/eval_count are retained in every received response."
+    },
+    {
+      "case": "heldout-lost_external_wait_owner",
+      "compact_three_output_utf8_bytes": 62870,
+      "token_count": "Not inferred from bytes; actual prompt_eval_count/eval_count are retained in every received response."
+    },
+    {
+      "case": "heldout-lost_grouped_source_links",
+      "compact_three_output_utf8_bytes": 41166,
+      "token_count": "Not inferred from bytes; actual prompt_eval_count/eval_count are retained in every received response."
+    }
+  ],
+  "max_author_calls_per_arm": 2,
+  "tools": [],
+  "primary": [
+    "p070-r14",
+    "p070-r4",
+    "p106-r5"
+  ],
+  "supplement": "p106-r4",
+  "scope": "Prospectively registered auxiliary format repairs and heldout structural defects, substantive source-pinned counterexample retries on clean original bases, and independently verified historical comparator candidates. Separate from native daemon recovery/publication proof.",
+  "timing": "Charge the archived shared first-stage generation to each arm; add fresh packet reads, all real inference, rejections, Rust helper validation and final reads. No unscored warm-up; model loading is included. Report monotonic and wall time.",
+  "quality": "Same unchanged original source-derived blind rubric across all candidates. Format validity and passed bounded counterexamples do not alone close findings. Substantive changes require the native source-pinned semantic Bundle grant; unknown findings remain on independent review. Historical comparators retain historical timing and receive fresh all3-output blind assessments.",
+  "heldout": "Two new defect types and separate seeds registered before inference; no selection by trial result.",
+  "sources": {
+    "/private/tmp/forge-refinement-M7pekyfo/prepared/stage-specs.json": "91be6ec91db62f8c26017fcd2f8e96186c40974f57e467bbef719c6a488c83a6",
+    "/private/tmp/forge-refinement-M7pekyfo/corpus/independent-preblind-rubric.json": "aa2dd4eda41b6fe1f46f74890b815609e57ba9b90687bb5f49bb8d0bf0e3f132",
+    "/private/tmp/forge-refinement-M7pekyfo/grading/rubric.json": "fb8e8b3b7a22d4463259e270165444fcf4efbb916e2c50e6b27ef5384fa2ad5e"
+  },
+  "historical_comparison_sha256": "355556489841ce87862161a15f4edaaa21071d1dda9f8fdebd461f087cdf983c",
+  "expected_live_arms": 16,
+  "expected_blind_packets": 31,
+  "cases": [
+    {
+      "case": "p070-r14",
+      "source_case": "p070-r14",
+      "group": "primary",
+      "defect_type": "missing_required_top_level_field",
+      "slot": [
+        "proposal_feedback_coverage",
+        "notes"
+      ],
+      "seed": 713,
+      "cohort": "format",
+      "common_prefix_charged_s": 329.11334374989383,
+      "common_prefix_model_calls": 3,
+      "run_id": "5130f641-768f-45e9-8562-015367637657",
+      "order": [
+        "full_regeneration",
+        "amendment"
+      ],
+      "seed_sha256": "733adebc5033612f509a4d4d12b1558d2124d6336d19930fd830a43a54c31a2c",
+      "three_input_hashes": {
+        "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+        "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+        "proposal_feedback_coverage": "ddc5e1943245a7e8d5cdf6d43455c289321cda1be5f7f377e12ed124742d6c83"
+      }
+    },
+    {
+      "case": "p070-r4",
+      "source_case": "p070-r4",
+      "group": "primary",
+      "defect_type": "missing_required_top_level_field",
+      "slot": [
+        "proposal_feedback_coverage",
+        "notes"
+      ],
+      "seed": 713,
+      "cohort": "format",
+      "common_prefix_charged_s": 226.97955316700973,
+      "common_prefix_model_calls": 4,
+      "run_id": "5130f641-768f-45e9-8562-015367637657",
+      "order": [
+        "amendment",
+        "full_regeneration"
+      ],
+      "seed_sha256": "f415c9b9862f1bcf5f2bb0207aae3b891a0b51b095a8e7ce71204d8d4da5e0e4",
+      "three_input_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage": "7986f221868e8db943f0cbe695f15d8508c58fd5e3ccd987d2a2c868fc51aed4"
+      }
+    },
+    {
+      "case": "p106-r5",
+      "source_case": "p106-r5",
+      "group": "primary",
+      "defect_type": "missing_required_top_level_field",
+      "slot": [
+        "proposal_feedback_coverage",
+        "notes"
+      ],
+      "seed": 713,
+      "cohort": "format",
+      "common_prefix_charged_s": 206.40108395786956,
+      "common_prefix_model_calls": 3,
+      "run_id": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "order": [
+        "full_regeneration",
+        "amendment"
+      ],
+      "seed_sha256": "d8dcf9229c44dade3a5d83c47e5a36f970584ed8d95b56890e8d45419d33983c",
+      "three_input_hashes": {
+        "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+        "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d",
+        "proposal_feedback_coverage": "087b1ee660ddeee5fcfbd54bdf57aae69c02dcfa8ba7a0461abaec04c9f44767"
+      }
+    },
+    {
+      "case": "p106-r4",
+      "source_case": "p106-r4",
+      "group": "supplement",
+      "defect_type": "missing_required_top_level_field",
+      "slot": [
+        "proposal_feedback_coverage",
+        "notes"
+      ],
+      "seed": 713,
+      "cohort": "format",
+      "common_prefix_charged_s": 223.11685087508522,
+      "common_prefix_model_calls": 3,
+      "run_id": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "order": [
+        "amendment",
+        "full_regeneration"
+      ],
+      "seed_sha256": "7c2469c8f19b395aeafaa21ac7e3e84fda5f8628ff6edfd1a5eb604bd67f7a7e",
+      "three_input_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "90c237402d802c31a16280172a61cf61d3de12661806ea56c5bdfd05d23a247c"
+      }
+    },
+    {
+      "case": "semantic-p070-r14",
+      "source_case": "p070-r14",
+      "group": "primary",
+      "defect_type": "source_pinned_semantic_counterexamples",
+      "slot": null,
+      "seed": 713,
+      "cohort": "substantive",
+      "common_prefix_charged_s": 329.11334374989383,
+      "common_prefix_model_calls": 3,
+      "run_id": "5130f641-768f-45e9-8562-015367637657",
+      "order": [
+        "substantive_targeted"
+      ],
+      "seed_sha256": "139f933caf8120178a1f41376cd367040779596e449ff2627440902b0ae293de",
+      "three_input_hashes": {
+        "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+        "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+        "proposal_feedback_coverage": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b"
+      }
+    },
+    {
+      "case": "semantic-p070-r4",
+      "source_case": "p070-r4",
+      "group": "primary",
+      "defect_type": "source_pinned_semantic_counterexamples",
+      "slot": null,
+      "seed": 713,
+      "cohort": "substantive",
+      "common_prefix_charged_s": 226.97955316700973,
+      "common_prefix_model_calls": 4,
+      "run_id": "5130f641-768f-45e9-8562-015367637657",
+      "order": [
+        "substantive_targeted"
+      ],
+      "seed_sha256": "dcb745f3a008fd2e4b6c0d1bb7c183ae088237afdc9eb8dd2a37d85af9ff4c7c",
+      "three_input_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872"
+      }
+    },
+    {
+      "case": "semantic-p106-r5",
+      "source_case": "p106-r5",
+      "group": "primary",
+      "defect_type": "source_pinned_semantic_counterexamples",
+      "slot": null,
+      "seed": 713,
+      "cohort": "substantive",
+      "common_prefix_charged_s": 206.40108395786956,
+      "common_prefix_model_calls": 3,
+      "run_id": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "order": [
+        "substantive_targeted"
+      ],
+      "seed_sha256": "00d934547118641364cff38e87c2c8f91675b4bf8dfb1a9002a878b0462c0be8",
+      "three_input_hashes": {
+        "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+        "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d",
+        "proposal_feedback_coverage": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c"
+      }
+    },
+    {
+      "case": "semantic-p106-r4",
+      "source_case": "p106-r4",
+      "group": "supplement",
+      "defect_type": "source_pinned_semantic_counterexamples",
+      "slot": null,
+      "seed": 713,
+      "cohort": "substantive",
+      "common_prefix_charged_s": 223.11685087508522,
+      "common_prefix_model_calls": 3,
+      "run_id": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "order": [
+        "substantive_targeted"
+      ],
+      "seed_sha256": "ffdfa26b87878ea82e4127e6ebd7cd150949916e7abcdfa9edd52f01ac5411da",
+      "three_input_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+      }
+    },
+    {
+      "case": "heldout-lost_external_wait_owner",
+      "source_case": "p070-r4",
+      "group": "heldout",
+      "defect_type": "lost_external_wait_owner",
+      "slot": [
+        "proposal_feedback_coverage",
+        "backlog_items_deferred",
+        0,
+        "owner_class"
+      ],
+      "seed": 2713,
+      "cohort": "format",
+      "common_prefix_charged_s": 226.97955316700973,
+      "common_prefix_model_calls": 4,
+      "run_id": "5130f641-768f-45e9-8562-015367637657",
+      "order": [
+        "full_regeneration",
+        "amendment"
+      ],
+      "seed_sha256": "ddc5e251d58a043a9e58bae576b54b801c397a3f585e9f34fe9bd89ba2708353",
+      "three_input_hashes": {
+        "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e"
+      }
+    },
+    {
+      "case": "heldout-lost_grouped_source_links",
+      "source_case": "p106-r4",
+      "group": "heldout",
+      "defect_type": "lost_grouped_source_links",
+      "slot": [
+        "proposal_feedback_coverage",
+        "backlog_items_addressed",
+        4,
+        "source_issue_ids"
+      ],
+      "seed": 2714,
+      "cohort": "format",
+      "common_prefix_charged_s": 223.11685087508522,
+      "common_prefix_model_calls": 3,
+      "run_id": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "order": [
+        "amendment",
+        "full_regeneration"
+      ],
+      "seed_sha256": "a8e1b5807608fec000fb4a268afaff6c1feed52d7dc740ea51cfe7d8a02b4135",
+      "three_input_hashes": {
+        "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+        "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+        "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c"
+      }
+    }
+  ],
+  "historical_cases": [
+    {
+      "case": "history-p070-r14",
+      "source_case": "p070-r14",
+      "group": "primary",
+      "defect_type": "source_pinned_semantic_counterexamples",
+      "slot": null,
+      "seed": 713,
+      "cohort": "historical",
+      "common_prefix_charged_s": 329.11334374989383,
+      "common_prefix_model_calls": 3,
+      "run_id": "5130f641-768f-45e9-8562-015367637657",
+      "order": [
+        "links_control",
+        "retained_without_semantic_retry",
+        "new_reviewer_ordinary_retry",
+        "same_reviewer_text_criterion"
+      ],
+      "seed_sha256": "079fbf185b15572153d2d13081542cd0151fbf71ccaaa1e54590f6d2d0c6e5c9"
+    },
+    {
+      "case": "history-p070-r4",
+      "source_case": "p070-r4",
+      "group": "primary",
+      "defect_type": "source_pinned_semantic_counterexamples",
+      "slot": null,
+      "seed": 713,
+      "cohort": "historical",
+      "common_prefix_charged_s": 226.97955316700973,
+      "common_prefix_model_calls": 4,
+      "run_id": "5130f641-768f-45e9-8562-015367637657",
+      "order": [
+        "links_control",
+        "retained_without_semantic_retry",
+        "new_reviewer_ordinary_retry",
+        "same_reviewer_text_criterion"
+      ],
+      "seed_sha256": "463a99ffdd7c725914cdd5eea4b8cd0148931062ff0eff0962a89041a79b0dfe"
+    },
+    {
+      "case": "history-p106-r5",
+      "source_case": "p106-r5",
+      "group": "primary",
+      "defect_type": "source_pinned_semantic_counterexamples",
+      "slot": null,
+      "seed": 713,
+      "cohort": "historical",
+      "common_prefix_charged_s": 206.40108395786956,
+      "common_prefix_model_calls": 3,
+      "run_id": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "order": [
+        "links_control",
+        "retained_without_semantic_retry",
+        "new_reviewer_ordinary_retry",
+        "same_reviewer_text_criterion"
+      ],
+      "seed_sha256": "87d58bce2bec05c5d46b21db5ec84743fc673454aa6544707bb789f31ce9af73"
+    },
+    {
+      "case": "history-p106-r4",
+      "source_case": "p106-r4",
+      "group": "supplement",
+      "defect_type": "source_pinned_semantic_counterexamples",
+      "slot": null,
+      "seed": 713,
+      "cohort": "historical",
+      "common_prefix_charged_s": 223.11685087508522,
+      "common_prefix_model_calls": 3,
+      "run_id": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "order": [
+        "retained_without_semantic_retry",
+        "new_reviewer_ordinary_retry",
+        "same_reviewer_text_criterion"
+      ],
+      "seed_sha256": "ce809514057433871333ff249f52763cde8b3f37cff4826607e7832387d72fd5"
+    }
+  ],
+  "blind_label_map_sha256": "e23ba9e2557c36a90fdd8489155a6963798350704a1a4a6408b7cc270e6ca34c",
+  "blind_evaluation": {
+    "model": "qwen3.8:27b-dflash2-nvfp4",
+    "seed": 913,
+    "temperature": 0,
+    "num_predict": 16384,
+    "tools": [],
+    "calls": "One independent request per random-labelled packet; at most one schema/evidence-format correction, first valid response retained. No selection by grade.",
+    "inputs": "Only original source inputs/reviews, original mandatory-ID rubric and all three candidate outputs. No arm map, mode, time, earlier grades or successful/failed trial labels.",
+    "outputs": "Exact original ID set graded full/partial/unresolved with matching pointer/quote evidence, cross-output consistency, external wait preservation and fidelity. Heldout structural validity is checked separately by the actual Rust helpers."
+  }
+}

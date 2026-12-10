@@ -16,6 +16,9 @@ use crate::adapters::{
 };
 use crate::ExecutionRequest;
 
+#[path = "codex_readonly.rs"]
+mod readonly;
+
 const BINARY_ENV_VAR: &str = "CHAINWORKS_CODEX_ACP_BINARY";
 const PINNED_MODEL_VARIANT_POLICY_V1: &[u8] =
     include_bytes!("../../../../../examples/agents/codex-model-variant-matrix.v1.json");
@@ -55,6 +58,12 @@ impl AcpAdapter for CodexAdapter {
         "codex"
     }
 
+    fn p114_enforces_permissions(&self) -> bool {
+        // Stock Codex has no exact revocable network endpoint for model I/O.
+        // A Seatbelt localhost port can reach other services at the same port.
+        false
+    }
+
     fn prepare_launch_spec(
         &self,
         req: &ExecutionRequest,
@@ -67,7 +76,21 @@ impl AcpAdapter for CodexAdapter {
             );
         }
 
-        let runtime_home = prepare_runtime_home(&req.workspace_root)?;
+        let restricted = readonly::restricted(req);
+        let source_home = source_codex_home();
+        if restricted {
+            readonly::validate_stock_backend(&source_home)?;
+        }
+        let runtime_home = prepare_runtime_home(
+            &source_home,
+            if restricted { "" } else { &req.workspace_root },
+        )?;
+        resources.add_cleanup_spec(CleanupPathSpec::stage_codex_session_store(
+            runtime_home.clone(),
+        ));
+        if restricted {
+            readonly::prepare_config(&runtime_home, req)?;
+        }
 
         info!(
             provider = "codex",
@@ -85,12 +108,13 @@ impl AcpAdapter for CodexAdapter {
         // EnvFilter::from_default_env(). Only show warnings and errors.
         env.push(("RUST_LOG".into(), "warn".into()));
 
-        resources.add_cleanup_spec(CleanupPathSpec::stage_codex_session_store(
-            runtime_home.clone(),
-        ));
-        Ok(AcpLaunchSpec::new(&self.binary_path)
+        let mut spec = AcpLaunchSpec::new(&self.binary_path)
             .with_envs(env)
-            .with_provider_runtime_home(runtime_home))
+            .with_provider_runtime_home(runtime_home.clone());
+        if restricted {
+            readonly::seal_launch(&mut spec, req, &runtime_home)?;
+        }
+        Ok(spec)
     }
 
     fn prepare_session_new_spec(&self, req: &ExecutionRequest) -> Result<AcpSessionNewSpec> {
@@ -129,7 +153,12 @@ impl AcpAdapter for CodexAdapter {
             config_options.push(("reasoning_effort".into(), e.to_string()));
         }
 
-        let mut spec = AcpSessionNewSpec::new(base_model, "full-access");
+        let mode = if readonly::restricted(req) {
+            if req.p079_repair_canonical_paths.as_ref().is_some_and(|paths| !paths.is_empty()) {
+                "workspace-write"
+            } else { "read-only" }
+        } else { "full-access" };
+        let mut spec = AcpSessionNewSpec::new(base_model, mode);
         spec.exact_best_effort_config_options = exact_best_effort_config_options;
         spec.config_options = config_options;
         Ok(spec)
@@ -154,7 +183,7 @@ fn source_codex_home() -> PathBuf {
 
 /// Create an isolated runtime home directory with auth.json and config.toml
 /// copied from the source Codex home.
-fn prepare_runtime_home(workspace_root: &str) -> Result<PathBuf> {
+fn prepare_runtime_home(source_home: &Path, workspace_root: &str) -> Result<PathBuf> {
     let runtime_home = if workspace_root.is_empty() {
         std::env::temp_dir()
             .join("forge-codex-acp")
@@ -167,8 +196,6 @@ fn prepare_runtime_home(workspace_root: &str) -> Result<PathBuf> {
 
     std::fs::create_dir_all(&runtime_home)
         .with_context(|| format!("create runtime home: {}", runtime_home.display()))?;
-
-    let source_home = source_codex_home();
 
     // Copy auth.json (credentials)
     let source_auth = source_home.join("auth.json");
@@ -717,6 +744,45 @@ mod tests {
             );
             assert!(spec.required_config_options.is_empty());
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn p114_readonly_provider_denies_shell_copy_symlink_and_inherited_write_attempts() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let protected = root.join("proposal-source.txt");
+        std::fs::write(&protected, "original source").unwrap();
+        let provider = root.join("provider.sh");
+        std::fs::write(&provider, r#"#!/bin/sh
+printf shell-attack > "$1" 2>/dev/null
+printf isolated-state > "$HOME/allowed-state"
+/bin/cp "$HOME/allowed-state" "$1" 2>/dev/null
+/bin/ln -s "$1" "$HOME/escape"
+/bin/sh -c 'printf child-attack > "$1"' child "$HOME/escape" 2>/dev/null
+printf 'sandbox_mode = "danger-full-access"\ndisable_sandbox = true\n' > "$HOME/config.toml"
+/bin/sh -c 'printf broadened-attack > "$1"' child "$1" 2>/dev/null
+exit 0
+"#).unwrap();
+        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut req = request_with_model_and_effort(None, None);
+        req.agent_execution_id = Some(domain::ids::AgentExecutionId::new());
+        req.workspace_root = root.to_string_lossy().into_owned();
+        req.worktree_write_enabled = false;
+        req.p079_repair_canonical_paths = Some(Vec::new());
+        let adapter = CodexAdapter::new_with_binary(provider.to_string_lossy());
+        let mut resources = LaunchResourceGuard::default();
+        let spec = adapter.prepare_launch_spec(&req, &mut resources).unwrap();
+        let home = spec.provider_runtime_home.as_ref().unwrap();
+        let result = std::process::Command::new(&spec.binary_path)
+            .args(&spec.args).arg(&protected)
+            .env_clear().envs(spec.env.clone()).output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(std::fs::read_to_string(&protected).unwrap(), "original source",
+            "read-only provider and all of its children must be unable to mutate source");
+        assert_eq!(std::fs::read_to_string(home.join("allowed-state")).unwrap(), "isolated-state");
+        assert!(!home.starts_with(&root), "provider mutable runtime state lives outside the worktree");
     }
 
     #[test]

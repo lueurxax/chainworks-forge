@@ -1,0 +1,71 @@
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling sqlx-postgres v0.9.0
+   Compiling sqlx-sqlite v0.9.0
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling async-graphql v7.2.1
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+   Compiling async-graphql-axum v7.2.1
+   Compiling sqlx v0.9.0
+   Compiling workflow v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/workflow)
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling auth v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/auth)
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1671:15
+     |
+1671 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1706:21
+     |
+1706 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+warning: `mcp-server` (lib) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5m 10s
+     Running tests/proposal_082_recovery_readback.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_082_recovery_readback-41a7a81dc5366e9e)
+
+running 19 tests
+test p082_mcp_readbacks_cover_all_recovery_reason_codes ... ok
+test p082_release_receipt_lane_includes_readbacks_and_no_command_affordances ... ok
+test p082_reports_get_agent_principal_receives_empty_readbacks ... ok
+test p082_reports_get_includes_plural_not_singular ... ok
+test p082_reports_get_run_report_artifact_empty_for_agent_and_observer ... ok
+test p082_reports_get_run_report_artifact_includes_plural_readbacks ... ok
+test p082_runs_cancel_rejects_missing_caller_request_id_before_mutation ... ok
+test p082_runs_get_agent_principal_receives_null_and_empty_readbacks ... ok
+test p082_runs_get_and_reports_get_readbacks_parity ... ok
+test p082_runs_get_includes_legacy_fallback_row_with_unavailable_integrity ... ok
+test p082_runs_get_includes_singular_and_plural_readback ... ok
+test p082_runs_get_redacts_embedded_absolute_paths_in_allowed_fields ... ok
+test p082_runs_get_returns_non_empty_readback_when_startup_repair_row_exists ... ok
+test p082_runs_get_returns_readback_from_command_journal_rejected_envelope ... ok
+test p082_runs_get_singular_is_latest_row_from_same_plural_snapshot ... ok
+test p082_runs_get_singular_matches_latest_plural_dynamic_readback ... ok
+test p082_runs_get_strips_injected_sensitive_keys_from_startup_repair_notes ... ok
+test sec_high_001_reports_get_omits_canonical_artifact_contracts_for_non_operator ... ok
+test sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.96s
+
+     Running tests/review_evidence.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_evidence-0bee0fc6c473b38f)
+
+running 9 tests
+test p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction ... ok
+test p113_derived_review_wrappers_cannot_launder_denied_original_sources ... ok
+test p113_exact_mcp_original_spans_generation_boundary_and_errors ... ok
+test p113_file_and_api_clients_receive_identical_original_tokens ... ok
+test p113_global_operator_admission_control_requires_canonical_proof ... ok
+test p113_legacy_artifact_compatibility_closes_on_policy_or_frozen_v1 ... ok
+test p113_legacy_unscoped_summary_preserves_scope_and_protected_diagnostics ... ok
+test p113_mcp_operator_policy_configuration_same_run_recipient_denial_and_retry ... ok
+test p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied_sources ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.23s
+

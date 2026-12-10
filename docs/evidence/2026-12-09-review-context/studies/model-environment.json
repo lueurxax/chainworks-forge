@@ -1,0 +1,48 @@
+{
+  "qwen3.8:27b-dflash2-nvfp4": {
+    "details": {
+      "parent_model": "",
+      "format": "safetensors",
+      "family": "qwen3_5",
+      "families": null,
+      "parameter_size": "29.7B",
+      "quantization_level": "nvfp4",
+      "runner": "mlx"
+    },
+    "capabilities": [
+      "completion",
+      "vision",
+      "tools",
+      "thinking"
+    ],
+    "model_info": {
+      "general.architecture": "qwen3_5",
+      "general.parameter_count": 29705486464,
+      "qwen3_5.context_length": 262144,
+      "qwen3_5.embedding_length": 5120
+    },
+    "digest": "101561134c0159bc01bccaa939fdea35c8e885bb16ad6654d3255fa0dd481c41"
+  },
+  "bge-m3:latest": {
+    "details": {
+      "parent_model": "",
+      "format": "gguf",
+      "family": "bert",
+      "families": [
+        "bert"
+      ],
+      "parameter_size": "566.70M",
+      "quantization_level": "F16"
+    },
+    "capabilities": [
+      "embedding"
+    ],
+    "model_info": {
+      "bert.context_length": 8192,
+      "bert.embedding_length": 1024,
+      "general.architecture": "bert",
+      "general.parameter_count": 566703104
+    },
+    "digest": "7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab"
+  }
+}

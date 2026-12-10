@@ -1,0 +1,35 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1671:15
+     |
+1671 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1706:21
+     |
+1706 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+warning: `mcp-server` (lib) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 52.88s
+     Running tests/review_evidence.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_evidence-0bee0fc6c473b38f)
+
+running 9 tests
+test p113_derived_review_wrappers_cannot_launder_denied_original_sources ... ok
+test p113_file_and_api_clients_receive_identical_original_tokens ... ok
+test p113_exact_mcp_original_spans_generation_boundary_and_errors ... ok
+test p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction ... ok
+test p113_legacy_unscoped_summary_preserves_scope_and_protected_diagnostics ... ok
+test p113_global_operator_admission_control_requires_canonical_proof ... ok
+test p113_legacy_artifact_compatibility_closes_on_policy_or_frozen_v1 ... ok
+test p113_mcp_operator_policy_configuration_same_run_recipient_denial_and_retry ... ok
+test p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied_sources ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.33s
+

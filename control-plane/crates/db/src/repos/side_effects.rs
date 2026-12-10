@@ -148,9 +148,16 @@ pub async fn insert(pool: &SqlitePool, effect: &SideEffect) -> Result<()> {
 // ── Find ──────────────────────────────────────────────────────────────────────
 
 pub async fn find_by_id(pool: &SqlitePool, id: &SideEffectId) -> Result<Option<SideEffect>> {
+    find_by_id_conn(&mut *pool.acquire().await?, id).await
+}
+
+pub async fn find_by_id_conn(
+    conn: &mut sqlx::SqliteConnection,
+    id: &SideEffectId,
+) -> Result<Option<SideEffect>> {
     let row = sqlx::query(select_side_effects!("WHERE id = ?1"))
         .bind(id.as_ref())
-        .fetch_optional(pool)
+        .fetch_optional(conn)
         .await
         .context("find side_effect by id")?;
 
@@ -273,22 +280,66 @@ pub async fn list_unresolved_by_run_and_target_key(
 
 /// List up to `limit` unresolved effects across all runs (for GraphQL projection).
 pub async fn list_unresolved(pool: &SqlitePool, limit: u32) -> Result<Vec<SideEffect>> {
-    let limit = limit.min(100).max(1) as i64;
-    let rows = sqlx::query(select_side_effects!(
-        r#"WHERE status IN (
-               'prepared','executing','externally_observed',
-               'needs_reconciliation','conflict','unrecoverable'
-             )
-           ORDER BY created_at ASC
-           LIMIT ?1"#
-    ))
-    .bind(limit)
-    .fetch_all(pool)
-    .await
-    .context("list unresolved side_effects")?;
+    list_unresolved_page(pool, None, limit, None).await
+}
 
+fn unresolved_page_sql(scoped: bool, later: bool) -> &'static str {
+    // The ordered partial indexes also bound the work on a fresh DB before ANALYZE.
+    macro_rules! page {
+        ($index:literal, $bounds:literal) => {
+            concat!(
+                r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
+                  effect_kind, target_key,
+                  idempotency_key, idempotency_key_version,
+                  request_fingerprint, request_fingerprint_version,
+                  status, owner_instance_id,
+                  lease_acquired_at, lease_renewed_at, lease_expires_at,
+                  deadline_at, external_write_started_at, external_write_attempted,
+                  attempt_budget_remaining, expected_evidence_json,
+                  observed_evidence_summary_json, evidence_root,
+                  last_error_kind, last_error, settlement_txn_id,
+                  created_at, updated_at
+           FROM side_effects INDEXED BY "#, $index,
+                " WHERE status IN ('prepared','executing','externally_observed','needs_reconciliation','conflict','unrecoverable')",
+                $bounds, " ORDER BY created_at, id LIMIT ?1"
+            )
+        };
+    }
+    // Binding the ID separately lets SQLite seek on both tuple components even
+    // when thousands of effects share the cursor timestamp.
+    match (scoped, later) {
+        (false, false) => page!("idx_side_effects_unresolved_page", ""),
+        (false, true) => page!("idx_side_effects_unresolved_page",
+            " AND (created_at,id)>((SELECT created_at FROM side_effects WHERE id=?2),?2)"),
+        (true, false) => page!("idx_side_effects_unresolved_run_page", " AND run_id=?2"),
+        (true, true) => page!("idx_side_effects_unresolved_run_page",
+            " AND run_id=?2 AND (created_at,id)>((SELECT created_at FROM side_effects WHERE id=?3),?3)"),
+    }
+}
+
+/// Public projections may need more candidates after filtering by the reader's
+/// authorized sources. Use the durable row key to advance even across equal timestamps.
+pub async fn list_unresolved_page(
+    pool: &SqlitePool,
+    run: Option<&str>,
+    limit: u32,
+    after: Option<&SideEffectId>,
+) -> Result<Vec<SideEffect>> {
+    let mut query = sqlx::query(unresolved_page_sql(run.is_some(), after.is_some()))
+        .bind(i64::from(limit.clamp(1, 100)));
+    if let Some(run) = run {
+        query = query.bind(run);
+    }
+    if let Some(after) = after {
+        query = query.bind(after.as_ref());
+    }
+    let rows = query.fetch_all(pool).await.context("list unresolved side_effects")?;
     rows.into_iter().map(parse_side_effect).collect()
 }
+
+#[cfg(test)]
+#[path = "side_effect_page_tests.rs"]
+mod side_effect_page_tests;
 
 // ── CAS: executor start ───────────────────────────────────────────────────────
 
@@ -1001,8 +1052,8 @@ pub async fn list_attempts(
 /// Mark the effect as having started an external write.
 /// Requires: status='executing', matching owner_instance_id, external_write_attempted=0,
 /// and no existing settlement. Returns Ok(false) on CAS miss (caller must abort).
-pub async fn mark_external_write_started(
-    pool: &SqlitePool,
+pub async fn mark_external_write_started<'e>(
+    executor: impl sqlx::Executor<'e, Database = Sqlite>,
     effect_id: &SideEffectId,
     owner_instance_id: &str,
     started_at: DateTime<Utc>,
@@ -1023,7 +1074,7 @@ pub async fn mark_external_write_started(
     .bind(started_at.to_rfc3339())
     .bind(effect_id.as_ref())
     .bind(owner_instance_id)
-    .execute(pool)
+    .execute(executor)
     .await
     .context("mark_external_write_started")?
     .rows_affected();

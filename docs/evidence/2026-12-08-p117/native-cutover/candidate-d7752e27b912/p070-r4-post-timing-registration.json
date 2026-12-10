@@ -1,0 +1,31 @@
+{
+  "utc": "2026-12-08T15:34:15.395736+00:00",
+  "ordering": "Run only after six 10-run windows, both 1-run windows and the unmodified legacy no-writer control have completed.",
+  "driver_sha256": "db273781af9afb9d53550e14439b6458df7ea53efe9418684c569c65ea9b5aab",
+  "historical_run_id": "5130f641-768f-45e9-8562-015367637657",
+  "historical_review_pass_id": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+  "prior_prefix": "inputs/previous/trials/p070-r4/repair",
+  "prior_outputs": {
+    "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+    "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+    "proposal_feedback_coverage": "90cd1eea52b83f711ab1965e3b1688852b10b0c1acab95be7393d11e7e7bf4b6"
+  },
+  "corrected_prefix": "trials/p070-r4/fast",
+  "corrected_outputs": {
+    "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+    "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+    "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872"
+  },
+  "expected_backlog_ids": [
+    "P070-API-R4-001",
+    "P070-API-R4-002",
+    "P070-API-R4-003",
+    "P070-OBSROLL-R4-001",
+    "P070-OBSROLL-R4-002",
+    "P070-OBSROLL-R4-003",
+    "P070-REL-R4-001",
+    "P070-REL-R4-002",
+    "P070-REL-R4-003"
+  ],
+  "mutated_field_only": "proposal_feedback_coverage first attempt uses intentionally invalid JSON object; subsequent invocation receives exact bytes from fast. No change to native daemon or timed load."
+}

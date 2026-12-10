@@ -1,0 +1,81 @@
+{
+  "image": "postgres:17.10-alpine",
+  "image_id": "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193",
+  "server": "17.10",
+  "source_archives": {
+    "forge-refinement-replay-2026-12-07.zip": "fac5b37b736a9c18b0e482d31ed4af7d6854a0949b0d928391d0c471fc5f5822",
+    "forge-presentation-replay.zip": "c328b9ed15fbc2e9065533e4625352e67714dd55b5d0e33f29066aed2b5e8f0b",
+    "forge-acceptance-replay.zip": "304687fca5a750fe8e3359836c7411975f8840f85d02f1bb6ff49ec72e3be47a"
+  },
+  "backup_a_seconds": 0.06342612486332655,
+  "a_to_b_commit_seconds": 0.10616033291444182,
+  "restore_and_verify_a_seconds": 0.1947245409246534,
+  "archive_replay_and_verify_b_seconds": 0.11802783305756748,
+  "postgres_generated_wal_bytes": 141336,
+  "a_backup_bytes": {
+    "pg_dump_fc": 10610,
+    "scope_objects_zip": 74241,
+    "authority_sqlite": 12288
+  },
+  "live_database_bytes": 8009395,
+  "live_object_bytes": 474290,
+  "restored_a": {
+    "verified": [
+      "614e1f3b5eeb2af02c55d3018711fc24039a9168ed3dae13cd0d5aa32b28db0e",
+      "96d2d42ca995baedf2ac3768c3f0143b6c7c7947671ee5bc728e74feae083c61",
+      "d6c9a79d39329affe210bcc9b5808317975c29a67abe10dd8f919771f1cf4f39",
+      "0ab182e6c1f70b7346d35d50577a9fb730f703c80964b50f7f6b347e6c60221e"
+    ],
+    "unavailable": [],
+    "verified_findings": 36
+  },
+  "without_later_archive": {
+    "verified": [
+      "614e1f3b5eeb2af02c55d3018711fc24039a9168ed3dae13cd0d5aa32b28db0e",
+      "96d2d42ca995baedf2ac3768c3f0143b6c7c7947671ee5bc728e74feae083c61",
+      "d6c9a79d39329affe210bcc9b5808317975c29a67abe10dd8f919771f1cf4f39",
+      "0ab182e6c1f70b7346d35d50577a9fb730f703c80964b50f7f6b347e6c60221e"
+    ],
+    "unavailable": [
+      {
+        "scope": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/p106-r4",
+        "version": 2,
+        "expected_sha256": "948309ffd497acb293ec592d7156eeb9b216e3ae13c38d2acc24544eee75cbc5",
+        "reason": "missing_generation"
+      },
+      {
+        "scope": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/p106-r5",
+        "version": 2,
+        "expected_sha256": "f25f9d54f766a7bc925723ce3a23a67bea4182e73cc40158346540a3c2460cd0",
+        "reason": "missing_generation"
+      },
+      {
+        "scope": "5130f641-768f-45e9-8562-015367637657/p070-r14",
+        "version": 2,
+        "expected_sha256": "ed61befa70068b09280ec4501d163854eabdfd2e96caec5bd621c29eeb394f30",
+        "reason": "missing_generation"
+      },
+      {
+        "scope": "5130f641-768f-45e9-8562-015367637657/p070-r4",
+        "version": 2,
+        "expected_sha256": "4fb98cbaa4657817cd8c4d73cb7aff230059a0d95ed59755fa20eda6c120d2bd",
+        "reason": "missing_generation"
+      }
+    ],
+    "verified_findings": 36
+  },
+  "with_later_archive": {
+    "verified": [
+      "614e1f3b5eeb2af02c55d3018711fc24039a9168ed3dae13cd0d5aa32b28db0e",
+      "948309ffd497acb293ec592d7156eeb9b216e3ae13c38d2acc24544eee75cbc5",
+      "96d2d42ca995baedf2ac3768c3f0143b6c7c7947671ee5bc728e74feae083c61",
+      "f25f9d54f766a7bc925723ce3a23a67bea4182e73cc40158346540a3c2460cd0",
+      "d6c9a79d39329affe210bcc9b5808317975c29a67abe10dd8f919771f1cf4f39",
+      "ed61befa70068b09280ec4501d163854eabdfd2e96caec5bd621c29eeb394f30",
+      "0ab182e6c1f70b7346d35d50577a9fb730f703c80964b50f7f6b347e6c60221e",
+      "4fb98cbaa4657817cd8c4d73cb7aff230059a0d95ed59755fa20eda6c120d2bd"
+    ],
+    "unavailable": [],
+    "verified_findings": 72
+  }
+}

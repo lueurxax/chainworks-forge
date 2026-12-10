@@ -1,0 +1,1936 @@
+{
+  "categories": [
+    "auth",
+    "dos_resource_limits",
+    "filesystem_subprocess_boundary",
+    "parser_boundary",
+    "public_ingress",
+    "secrets_redaction_privacy",
+    "unsafe_crypto_dependency"
+  ],
+  "files": [
+    "control-plane/crates/acp/src/input_context.rs",
+    "control-plane/crates/acp/src/manager.rs",
+    "control-plane/crates/acp/src/prompt_observation.rs",
+    "control-plane/crates/acp/src/session.rs",
+    "control-plane/crates/acp/src/transport.rs",
+    "control-plane/crates/acp/src/transport/usage.rs",
+    "control-plane/crates/auth/src/review_context.rs",
+    "control-plane/crates/daemon/src/history_serve.rs",
+    "control-plane/crates/daemon/src/main.rs",
+    "control-plane/crates/daemon/src/review_storage.rs",
+    "control-plane/crates/daemon/tests/review_context_quarantine.rs",
+    "control-plane/crates/db/migrations/110_review_context.sql",
+    "control-plane/crates/db/migrations/111_review_source_access.sql",
+    "control-plane/crates/db/migrations/113_review_context_admission.sql",
+    "control-plane/crates/db/migrations/115_review_context_gate_attestations.sql",
+    "control-plane/crates/db/migrations/121_review_context_snapshot_pages.sql",
+    "control-plane/crates/db/migrations/122_review_snapshot_integrity_and_audit.sql",
+    "control-plane/crates/db/migrations/130_unresolved_side_effect_pages.sql",
+    "control-plane/crates/db/migrations/131_native_release_effect_basis.sql",
+    "control-plane/crates/db/src/pool.rs",
+    "control-plane/crates/db/src/repos/ideas.rs",
+    "control-plane/crates/db/src/repos/mod.rs",
+    "control-plane/crates/db/src/repos/native_release_evidence.rs",
+    "control-plane/crates/db/src/repos/native_release_sources.rs",
+    "control-plane/crates/db/src/repos/native_release_sources/tests.rs",
+    "control-plane/crates/db/src/repos/review_context.rs",
+    "control-plane/crates/db/src/repos/review_context/capture.rs",
+    "control-plane/crates/db/src/repos/review_context/decisions.rs",
+    "control-plane/crates/db/src/repos/review_context/delivery.rs",
+    "control-plane/crates/db/src/repos/review_context/measurements.rs",
+    "control-plane/crates/db/src/repos/review_context/readback.rs",
+    "control-plane/crates/db/src/repos/review_context/snapshot.rs",
+    "control-plane/crates/db/src/repos/review_context/snapshot/legacy.rs",
+    "control-plane/crates/db/src/repos/review_context/validation.rs",
+    "control-plane/crates/db/src/repos/review_context_admission.rs",
+    "control-plane/crates/db/src/repos/review_context_admission/build.rs",
+    "control-plane/crates/db/src/repos/review_context_admission/gate.rs",
+    "control-plane/crates/db/src/repos/review_context_admission/parity.rs",
+    "control-plane/crates/db/src/repos/review_context_admission/proof.rs",
+    "control-plane/crates/db/src/repos/review_source_access.rs",
+    "control-plane/crates/db/src/repos/review_source_access/ideas.rs",
+    "control-plane/crates/db/src/repos/review_source_access/ideas/diagnostics.rs",
+    "control-plane/crates/db/src/repos/review_source_access/mission.rs",
+    "control-plane/crates/db/src/repos/review_source_access/producing_execution_admissions.sql",
+    "control-plane/crates/db/src/repos/review_source_access/producing_execution_frontier.sql",
+    "control-plane/crates/db/src/repos/review_source_access/quarantine.rs",
+    "control-plane/crates/db/src/repos/review_source_access/system_delivery.rs",
+    "control-plane/crates/db/src/repos/review_source_access/workspace.rs",
+    "control-plane/crates/db/src/repos/side_effects.rs",
+    "control-plane/crates/db/src/review_context_fingerprint.rs",
+    "control-plane/crates/db/tests/review_context.rs",
+    "control-plane/crates/db/tests/review_context_deployment.rs",
+    "control-plane/crates/db/tests/review_source_access.rs",
+    "control-plane/crates/db/tests/review_source_access/idea_paging.rs",
+    "control-plane/crates/db/tests/support/review_context_gate.rs",
+    "control-plane/crates/db/tests/workflow_outputs.rs",
+    "control-plane/crates/db/write-operation-registry.toml",
+    "control-plane/crates/domain/src/review_context.rs",
+    "control-plane/crates/domain/src/review_evidence.rs",
+    "control-plane/crates/domain/src/snapshot_integrity.rs",
+    "control-plane/crates/domain/tests/review_context.rs",
+    "control-plane/crates/engine/src/command_handler.rs",
+    "control-plane/crates/engine/src/executor.rs",
+    "control-plane/crates/engine/src/executor/record_release.rs",
+    "control-plane/crates/engine/src/executor/review_context_measurements.rs",
+    "control-plane/crates/engine/src/executor/review_context_receipt.rs",
+    "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs",
+    "control-plane/crates/engine/src/executor/review_context_usage_crash_tests.rs",
+    "control-plane/crates/engine/src/orchestrator/tests/review_context.rs",
+    "control-plane/crates/engine/src/orchestrator/tests/review_context_archives.rs",
+    "control-plane/crates/engine/src/release/connect.rs",
+    "control-plane/crates/engine/src/release/git_recovery.rs",
+    "control-plane/crates/engine/src/release/mod.rs",
+    "control-plane/crates/engine/src/release/receipt.rs",
+    "control-plane/crates/engine/src/release/record_evidence.rs",
+    "control-plane/crates/engine/src/review_context_activation.rs",
+    "control-plane/crates/engine/src/review_context_activation/tests.rs",
+    "control-plane/crates/engine/src/review_context_handoff.rs",
+    "control-plane/crates/engine/src/review_context_handoff/inventory.rs",
+    "control-plane/crates/engine/src/review_context_settlement.rs",
+    "control-plane/crates/engine/src/review_context_settlement/workspace_tests.rs",
+    "control-plane/crates/engine/src/review_context_shadow.rs",
+    "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json",
+    "control-plane/crates/engine/tests/fixtures/review-context-archives.json",
+    "control-plane/crates/engine/tests/review_context.rs",
+    "control-plane/crates/engine/tests/review_context/p070.rs",
+    "control-plane/crates/engine/tests/review_context/shared_token.rs",
+    "control-plane/crates/engine/tests/review_context/staged_aggregate.rs",
+    "control-plane/crates/engine/tests/support/versioned_release_pairs.rs",
+    "control-plane/crates/graphql-server/src/review_context.rs",
+    "control-plane/crates/graphql-server/src/review_context/diagnostics.rs",
+    "control-plane/crates/graphql-server/src/review_context/side_effects.rs",
+    "control-plane/crates/graphql-server/src/schema.rs",
+    "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs",
+    "control-plane/crates/mcp-server/src/server.rs",
+    "control-plane/crates/mcp-server/src/tools/agents.rs",
+    "control-plane/crates/mcp-server/src/tools/effects.rs",
+    "control-plane/crates/mcp-server/src/tools/effects/receipt_access.rs",
+    "control-plane/crates/mcp-server/src/tools/ideas.rs",
+    "control-plane/crates/mcp-server/src/tools/reports.rs",
+    "control-plane/crates/mcp-server/src/tools/review_context.rs",
+    "control-plane/crates/mcp-server/src/tools/review_context/file_fragment.rs",
+    "control-plane/crates/mcp-server/src/tools/runs.rs",
+    "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs",
+    "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/attach_receipt.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/idea_seed.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/legacy_artifact_seed.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/mission_seed.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/side_effects.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs",
+    "control-plane/crates/workflow/src/compiler.rs",
+    "control-plane/crates/workflow/src/definition.rs",
+    "control-plane/crates/workflow/src/plan.rs",
+    "control-plane/crates/workflow/src/snapshot_integrity.rs",
+    "control-plane/crates/workflow/tests/review_context.rs",
+    "control-plane/crates/workflow/tests/snapshot_integrity.rs",
+    "docs/evidence/rollout-contract/p113/README.md",
+    "docs/evidence/rollout-contract/p113/failure-cases.fixture.json",
+    "docs/evidence/rollout-contract/p113/operator-readback.fixture.json",
+    "docs/proposals/113/rollout-contract.json",
+    "docs/reference/review-context.md",
+    "scripts/review-context-gate.sh",
+    "scripts/test-gate.sh",
+    "scripts/tests/review-context-deployment.sh"
+  ],
+  "matches": [
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/acp/src/input_context.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/acp/src/input_context.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/acp/src/input_context.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/acp/src/input_context.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/acp/src/input_context.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/acp/src/manager.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/acp/src/manager.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/acp/src/manager.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/acp/src/manager.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/acp/src/manager.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/acp/src/manager.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/acp/src/prompt_observation.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/acp/src/session.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/acp/src/session.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/acp/src/session.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/acp/src/session.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/acp/src/session.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/acp/src/transport.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/acp/src/transport.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/acp/src/transport.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/acp/src/transport.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/acp/src/transport.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/acp/src/transport.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/acp/src/transport.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/acp/src/transport/usage.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/acp/src/transport/usage.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/acp/src/transport/usage.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/acp/src/transport/usage.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/acp/src/transport/usage.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/auth/src/review_context.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/daemon/src/history_serve.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/daemon/src/history_serve.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/daemon/src/history_serve.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/daemon/src/history_serve.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/daemon/src/main.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/daemon/src/main.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/daemon/src/main.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/daemon/src/main.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/daemon/src/main.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/daemon/src/main.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/daemon/src/main.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/daemon/src/review_storage.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/daemon/src/review_storage.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/daemon/src/review_storage.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/daemon/src/review_storage.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/daemon/src/review_storage.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/daemon/src/review_storage.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/daemon/tests/review_context_quarantine.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/daemon/tests/review_context_quarantine.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/daemon/tests/review_context_quarantine.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/daemon/tests/review_context_quarantine.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/daemon/tests/review_context_quarantine.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/daemon/tests/review_context_quarantine.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/migrations/111_review_source_access.sql"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/migrations/122_review_snapshot_integrity_and_audit.sql"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/migrations/122_review_snapshot_integrity_and_audit.sql"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/pool.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/src/pool.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/src/repos/ideas.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/ideas.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/src/repos/ideas.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/src/repos/mod.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/mod.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/src/repos/native_release_evidence.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/native_release_evidence.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/native_release_sources.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/src/repos/native_release_sources.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/db/src/repos/review_context.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/src/repos/review_context.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context/capture.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/db/src/repos/review_context/capture.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/src/repos/review_context/capture.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context/decisions.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/src/repos/review_context/decisions.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context/delivery.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/src/repos/review_context/delivery.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/src/repos/review_context/measurements.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context/measurements.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/src/repos/review_context/measurements.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context/readback.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/db/src/repos/review_context/readback.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/src/repos/review_context/snapshot.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context/snapshot.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context/snapshot/legacy.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context/validation.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context_admission.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/db/src/repos/review_context_admission.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context_admission.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context_admission/build.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context_admission/build.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/db/src/repos/review_context_admission/build.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/db/src/repos/review_context_admission/gate.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context_admission/gate.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/db/src/repos/review_context_admission/gate.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context_admission/parity.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_context_admission/proof.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/src/repos/review_source_access.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_source_access.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/db/src/repos/review_source_access.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/src/repos/review_source_access.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/src/repos/review_source_access.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/db/src/repos/review_source_access.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas/diagnostics.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas/diagnostics.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas/diagnostics.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/src/repos/review_source_access/mission.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_source_access/mission.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/src/repos/review_source_access/mission.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/src/repos/review_source_access/producing_execution_admissions.sql"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/src/repos/review_source_access/quarantine.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_source_access/quarantine.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_source_access/system_delivery.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/src/repos/review_source_access/workspace.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/review_source_access/workspace.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/src/repos/review_source_access/workspace.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/db/src/repos/side_effects.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/src/repos/side_effects.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/db/src/repos/side_effects.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/src/repos/side_effects.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/src/repos/side_effects.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/src/review_context_fingerprint.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/db/src/review_context_fingerprint.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/tests/review_context.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/db/tests/review_context.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/tests/review_context.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/tests/review_context.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/db/tests/review_context_deployment.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/tests/review_context_deployment.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/tests/review_source_access.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/tests/review_source_access.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/db/tests/review_source_access.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/tests/review_source_access.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/tests/review_source_access.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/tests/review_source_access/idea_paging.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/tests/review_source_access/idea_paging.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/db/tests/review_source_access/idea_paging.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/tests/review_source_access/idea_paging.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/tests/support/review_context_gate.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/tests/workflow_outputs.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/tests/workflow_outputs.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/tests/workflow_outputs.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/tests/workflow_outputs.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/db/write-operation-registry.toml"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/db/write-operation-registry.toml"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/db/write-operation-registry.toml"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/db/write-operation-registry.toml"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/db/write-operation-registry.toml"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/db/write-operation-registry.toml"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/domain/src/review_context.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/domain/src/review_context.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/domain/src/review_evidence.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/domain/src/review_evidence.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/domain/src/review_evidence.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/domain/src/review_evidence.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/domain/tests/review_context.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/src/command_handler.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/engine/src/command_handler.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/command_handler.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/command_handler.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/command_handler.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/command_handler.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/engine/src/command_handler.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/src/executor.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/engine/src/executor.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/executor.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/executor.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/executor.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/executor.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/engine/src/executor.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/executor/record_release.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/executor/record_release.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/executor/record_release.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/executor/record_release.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/src/executor/review_context_measurements.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/executor/review_context_measurements.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/executor/review_context_measurements.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/executor/review_context_measurements.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/src/executor/review_context_usage_crash_tests.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/executor/review_context_usage_crash_tests.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/executor/review_context_usage_crash_tests.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/executor/review_context_usage_crash_tests.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context_archives.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context_archives.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/release/connect.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/release/connect.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/src/release/git_recovery.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/release/git_recovery.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/release/git_recovery.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/release/git_recovery.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/release/receipt.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/release/receipt.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/release/record_evidence.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/release/record_evidence.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/engine/src/review_context_activation.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/review_context_activation.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/review_context_activation.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/review_context_activation.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/engine/src/review_context_activation.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/review_context_activation/tests.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/review_context_activation/tests.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/review_context_activation/tests.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/engine/src/review_context_activation/tests.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/src/review_context_handoff.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/review_context_handoff.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/review_context_handoff.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/review_context_handoff.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/review_context_handoff/inventory.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/src/review_context_settlement.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/review_context_settlement.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/review_context_settlement.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/review_context_settlement.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/review_context_settlement.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/src/review_context_settlement/workspace_tests.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/review_context_settlement/workspace_tests.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/review_context_settlement/workspace_tests.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/review_context_settlement/workspace_tests.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/src/review_context_shadow.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/src/review_context_shadow.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/src/review_context_shadow.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/src/review_context_shadow.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/src/review_context_shadow.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/engine/tests/review_context.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/tests/review_context.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/tests/review_context.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/tests/review_context.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/tests/review_context.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/tests/review_context/p070.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/tests/review_context/p070.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/engine/tests/review_context/p070.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/tests/review_context/p070.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/engine/tests/review_context/shared_token.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/tests/review_context/shared_token.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/tests/review_context/shared_token.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/tests/review_context/shared_token.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/tests/review_context/staged_aggregate.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/engine/tests/review_context/staged_aggregate.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/tests/review_context/staged_aggregate.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/engine/tests/support/versioned_release_pairs.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/engine/tests/support/versioned_release_pairs.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/graphql-server/src/review_context.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/graphql-server/src/review_context.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/graphql-server/src/review_context.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/graphql-server/src/review_context.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/graphql-server/src/review_context.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/graphql-server/src/review_context/diagnostics.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/graphql-server/src/review_context/diagnostics.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/graphql-server/src/review_context/diagnostics.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/graphql-server/src/review_context/diagnostics.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/graphql-server/src/review_context/diagnostics.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/graphql-server/src/review_context/side_effects.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/graphql-server/src/review_context/side_effects.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/graphql-server/src/review_context/side_effects.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/graphql-server/src/schema.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/graphql-server/src/schema.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/graphql-server/src/schema.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/graphql-server/src/schema.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/graphql-server/src/schema.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/graphql-server/src/schema.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/graphql-server/src/schema.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/src/server.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/src/server.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/src/server.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/src/server.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/src/server.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/src/server.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/mcp-server/src/server.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/src/tools/effects.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/src/tools/effects.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/effects.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/src/tools/effects.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/effects.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/src/tools/effects.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/src/tools/effects/receipt_access.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/src/tools/effects/receipt_access.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/effects/receipt_access.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/src/tools/ideas.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/src/tools/ideas.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/ideas.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/ideas.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/src/tools/review_context.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/src/tools/review_context.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/review_context.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/src/tools/review_context.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/review_context.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/src/tools/review_context.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/src/tools/review_context/file_fragment.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/src/tools/review_context/file_fragment.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/review_context/file_fragment.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/attach_receipt.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/attach_receipt.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/attach_receipt.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/attach_receipt.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/attach_receipt.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/idea_seed.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/idea_seed.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/idea_seed.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/idea_seed.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/idea_seed.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/legacy_artifact_seed.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/legacy_artifact_seed.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/legacy_artifact_seed.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/legacy_artifact_seed.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/mission_seed.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/mission_seed.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/mission_seed.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/mission_seed.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/mission_seed.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/side_effects.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/side_effects.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/side_effects.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/side_effects.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/side_effects.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/workflow/src/compiler.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/workflow/src/compiler.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/workflow/src/compiler.rs"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "control-plane/crates/workflow/src/compiler.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/workflow/src/compiler.rs"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "control-plane/crates/workflow/src/compiler.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/workflow/src/compiler.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/workflow/src/definition.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/workflow/src/definition.rs"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "control-plane/crates/workflow/src/definition.rs"
+    },
+    {
+      "category": "auth",
+      "file": "control-plane/crates/workflow/src/plan.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "control-plane/crates/workflow/src/plan.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/workflow/src/plan.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/workflow/src/plan.rs"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "control-plane/crates/workflow/tests/review_context.rs"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "control-plane/crates/workflow/tests/review_context.rs"
+    },
+    {
+      "category": "public_ingress",
+      "file": "docs/evidence/rollout-contract/p113/README.md"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "docs/evidence/rollout-contract/p113/README.md"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "docs/evidence/rollout-contract/p113/README.md"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "docs/evidence/rollout-contract/p113/README.md"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "docs/evidence/rollout-contract/p113/failure-cases.fixture.json"
+    },
+    {
+      "category": "auth",
+      "file": "docs/evidence/rollout-contract/p113/operator-readback.fixture.json"
+    },
+    {
+      "category": "public_ingress",
+      "file": "docs/evidence/rollout-contract/p113/operator-readback.fixture.json"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "docs/evidence/rollout-contract/p113/operator-readback.fixture.json"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "docs/evidence/rollout-contract/p113/operator-readback.fixture.json"
+    },
+    {
+      "category": "auth",
+      "file": "docs/proposals/113/rollout-contract.json"
+    },
+    {
+      "category": "public_ingress",
+      "file": "docs/proposals/113/rollout-contract.json"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "docs/proposals/113/rollout-contract.json"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "docs/proposals/113/rollout-contract.json"
+    },
+    {
+      "category": "auth",
+      "file": "docs/reference/review-context.md"
+    },
+    {
+      "category": "public_ingress",
+      "file": "docs/reference/review-context.md"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "docs/reference/review-context.md"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "docs/reference/review-context.md"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "docs/reference/review-context.md"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "docs/reference/review-context.md"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "docs/reference/review-context.md"
+    },
+    {
+      "category": "public_ingress",
+      "file": "scripts/review-context-gate.sh"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "scripts/review-context-gate.sh"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "scripts/review-context-gate.sh"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "scripts/review-context-gate.sh"
+    },
+    {
+      "category": "auth",
+      "file": "scripts/test-gate.sh"
+    },
+    {
+      "category": "public_ingress",
+      "file": "scripts/test-gate.sh"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "scripts/test-gate.sh"
+    },
+    {
+      "category": "secrets_redaction_privacy",
+      "file": "scripts/test-gate.sh"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "scripts/test-gate.sh"
+    },
+    {
+      "category": "dos_resource_limits",
+      "file": "scripts/test-gate.sh"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "scripts/test-gate.sh"
+    },
+    {
+      "category": "parser_boundary",
+      "file": "scripts/tests/review-context-deployment.sh"
+    },
+    {
+      "category": "filesystem_subprocess_boundary",
+      "file": "scripts/tests/review-context-deployment.sh"
+    },
+    {
+      "category": "unsafe_crypto_dependency",
+      "file": "scripts/tests/review-context-deployment.sh"
+    }
+  ],
+  "required_action": "Require an independent security pass before Ready/Ready with Risks.",
+  "triggered": true
+}

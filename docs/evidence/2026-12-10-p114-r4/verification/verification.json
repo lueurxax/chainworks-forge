@@ -1,0 +1,24 @@
+{
+  "completed_at_utc": "2026-12-10T15:58:24.435947+00:00",
+  "head": "3993a954a89efd725868b79cc08999b01711721b",
+  "source_manifest_sha256": "5f56b3a2f6c896d22cf31b1fcc38353409eea8eaea6049bf5a528141e33f3f90",
+  "source_files": 1045,
+  "compiled_source_sha256": "e4d0e6c82a76fdb39a8ae2792cd3b0987f2f0c2aa0d50cf230797768816d9171",
+  "canonical": {
+    "passed": 170,
+    "failed": 0,
+    "ignored": 6
+  },
+  "full_workspace": {
+    "targets": 132,
+    "passed": 4331,
+    "failed": 1,
+    "ignored": 53,
+    "failed_target": "mcp-server/proposal_078_effects_tools:paired_manifest::native_git_recovery_unpublished_archive_records_original_inputs"
+  },
+  "resolved_target_rerun": {
+    "passed": 22,
+    "failed": 0
+  },
+  "rollout": "HOLD"
+}

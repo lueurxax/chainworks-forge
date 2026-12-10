@@ -1,0 +1,43 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 35.82s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/engine-f08a766d981ce5ea)
+
+running 32 tests
+test executor::review_context_receipt_tests::review_context_native_receipt_builder_freezes_shared_readback ... ok
+test executor::review_context_receipt_tests::review_context_native_file_receipt_preserves_snapshot_and_original_source_authorization ... ok
+test executor::review_context_receipt_tests::review_context_native_receipt_projection_uses_frozen_catalog_path_on_prepare_and_replay ... ok
+test executor::review_context_receipt_tests::review_context_native_receipt_partial_projection_failure_replays_accepted_bytes ... ok
+test orchestrator::tests::review_context::review_context_enqueue_frontier_survives_claim_and_unrelated_publications ... ok
+test orchestrator::tests::review_context::review_context_missing_run_state_holds_before_any_enqueue ... ok
+test orchestrator::tests::review_context::review_context_normative_missing_branch_input_holds_with_passing_scores ... ok
+test orchestrator::tests::review_context::review_context_lost_cursor_blocks_both_frozen_transports ... ok
+test orchestrator::tests::review_context::review_context_omitted_merged_source_and_old_manifest_are_rejected ... ok
+test orchestrator::tests::review_context::review_context_ordinary_enqueue_pins_all_seven_inputs_and_no_stale_split ... ok
+test orchestrator::tests::review_context::review_context_qualified_source_links_accept_exact_identity_and_reject_old_generation ... ok
+test orchestrator::tests::review_context::review_context_normative_source_loss_and_reconstruction_use_pinned_manifest ... ok
+test orchestrator::tests::review_context::review_context_same_name_change_after_enqueue_stops_resume ... ok
+test orchestrator::tests::review_context::review_context_retained_source_unrecoverable_holds_and_never_replaces_corruption ... ok
+test orchestrator::tests::review_context::review_context_split_enqueue_and_restart_preserve_candidate_reason ... ok
+test review_context_activation::tests::review_context_activation_fingerprint_covers_sources_and_excludes_generated_caches ... ok
+test review_context_activation::tests::review_context_activation_accepts_only_process_success_and_bound_native_receipt ... ok
+test review_context_activation::tests::review_context_activation_timeout_is_bounded_and_runtime_hash_tampering_fails ... ok
+test review_context_activation::tests::validate_runtime_reports_from_environment ... ok
+test review_context_handoff::historical_tests::review_context_historical_adapter_preserves_roles_and_rejects_unknown_origins_atomically ... ok
+test review_context_handoff::tests::review_context_issue_inventory_keeps_bounded_exact_selectors_and_literal_string_ids ... ok
+test review_context_handoff::tests::review_context_reviewer_assignment_preserves_origin_qualified_items_and_exact_sources ... ok
+test orchestrator::tests::review_context::review_context_split_same_attempt_substitution_holds_both_transports ... ok
+test review_context_settlement::tests::review_context_foreign_engine_handoff_is_rejected ... ok
+test review_context_settlement::tests::review_context_qualified_sources_cannot_collapse_or_cross_items ... ok
+test review_context_activation::tests::review_context_activation_rejects_nonzero_missing_malformed_and_changed_revision ... ok
+test review_context_settlement::tests::review_context_first_accepted_backlog_readback_precedes_rereview ... ok
+test review_context_settlement::tests::review_context_release_checks_copied_source_after_revocation ... ok
+test review_context_shadow::tests::review_context_runtime_shadow_denial_and_missing_scope_hold_existing_frozen_run ... ok
+test rollout_contract_preflight::tests::review_context_approved_sidecar_passes_real_enforce_preflight ... ok
+test review_context_shadow::tests::review_context_runtime_shadow_pass_and_failure_are_real_observations ... ok
+test orchestrator::tests::review_context_archives::review_context_four_original_archives_keep_all_seven_inputs_and_source_edges ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 622 filtered out; finished in 44.51s
+

@@ -1,0 +1,26 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+warning: hiding a lifetime that's elided elsewhere is confusing
+    --> crates/db/src/writer.rs:2819:17
+     |
+2819 |         fn code(&self) -> Option<std::borrow::Cow<str>> {
+     |                 ^^^^^            ^^^^^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+     |                 |
+     |                 the lifetime is elided here
+     |
+     = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+     = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+     |
+2819 |         fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+     |                                                   +++
+
+warning: `db` (lib test) generated 1 warning (run `cargo fix --lib -p db --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 02s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/db-69b61f9d35c6c3d6)
+
+running 1 test
+test repos::work_items::tests::p091_targeted_advance_with_existing_invoke_completes_instead_of_requeue ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 451 filtered out; finished in 0.66s
+

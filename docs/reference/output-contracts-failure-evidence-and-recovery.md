@@ -49,7 +49,19 @@ The Rust control plane now implements the structured-output substrate for this s
 
 The detailed owner chain for that substrate lives in [structured-output-envelope-and-contract-validation.md](structured-output-envelope-and-contract-validation.md). This document treats that substrate as implemented baseline, then defines how failure evidence, retry truth, and narrow recovery consume it.
 
-### Required outputs flow through one materialization path
+### Versioned workflow outputs
+
+The workflow definition selects `workflow.execution.artifact_transport`. Forge freezes this setting when creating a run. The shipped `full-mvp-live` preset selects `versioned_api` and uses native records from the first output, including `idea_brief`. The `proposal_to_release` preset selects `files`. Snapshots created before the setting existed keep the file transport on resume.
+
+The executor binds each invocation to a run, a stage attempt and an input generation. An ACP provider receives declared inputs as `forge_workflow_input` blocks with a logical name, producing generation, SHA-256 and UTF-8 content. It can return its outputs in the ACP `CHAINWORKS_OUTPUT` envelope. A client with the operator submission capability and matching run scope can stage the same values through `workflow_outputs.submit`. The bound invocation supplies `run_id`, `stage_execution_id`, `agent_execution_id` and `expected_generation`. The caller supplies an idempotency key and an `outputs` object mapping names to exact UTF-8 strings.
+
+A staging receipt identifies a private draft. The executor checks the current claim, declared contracts and input versions before accepting the whole output set in the transaction that settles the invocation. Competing edits to the same output conflict. Independent publications from a shared input generation can both succeed. Read accepted bytes and their provenance with MCP `resources/read` at `chainworks://runs/{run_id}/workflow-outputs/{generation}/{name}`. A numeric generation fixes the snapshot across reads. The `latest` selector follows new acceptances. The input and artifact indexes carry references. SQLite stores bodies up to 2 KiB inline and references larger bodies in the daemon's private, content-addressed store.
+
+After an interruption, a read-only invocation can recover its complete staged response on the same queued work item and input generation. Forge revalidates the draft and records the source execution. An operator retry can use rejected values as a draft for correction. The approval inbox exposes the presented proposal version. Each request captures both that version and the run generation at the time of presentation, so a new approval can endorse the same proposal twice. Implementation handoff retrieves the bytes pinned by the granted request. In record mode, Claude sends its diagnostic events over ACP and Forge reads provider output from the bound transport or staged submission.
+
+For a versioned run, `effects.reconcile` returns its report over MCP. The response identifies a verified release receipt by SHA-256, producing execution and, for a published receipt, an exact generation and resource URI. An interrupted external write with no recorded receipt returns the ledger state and a null receipt. Recovery blocks automatic redispatch while the external outcome awaits reconciliation.
+
+### File-based materialization
 
 Agent-authored required outputs should enter the system through the final `CHAINWORKS_OUTPUT` object returned by the provider session. Prompt generation must provide contract-complete skeletons for each declared output; repair prompts must use the same contract-complete skeletons for failed outputs.
 

@@ -1,0 +1,137 @@
+[
+  {
+    "path": "focused/p113-native-origin-semantic-final.log",
+    "bytes": 5084,
+    "sha256": "b7c091f1a0321e89fb2007183692e1d872c023db6905c505aa7ed5e06b053654"
+  },
+  {
+    "path": "focused/p113-native-partner-vm.log",
+    "bytes": 1736,
+    "sha256": "7eed8fe19088c92e78ac9981281e83409d98c83b928f8f7ab53e9a61eacf1fd2"
+  },
+  {
+    "path": "focused/p113-atomic-diag-final-mcp.log",
+    "bytes": 3012,
+    "sha256": "6873c83a20de0aea3b7635d5e7d8b30b9aecf36d7cac371bfa1dd6c63e81ff5a"
+  },
+  {
+    "path": "focused/p113-atomic-diag-final-gql.log",
+    "bytes": 638,
+    "sha256": "b03ef079a072f38c984a3ae2951c720c5e8f86d370a5e18d87c11ae565b51bbe"
+  },
+  {
+    "path": "focused/p113-optional-worktree-green.log",
+    "bytes": 1454,
+    "sha256": "c83a4ad187e05f778e0b8d0ff3d6ea15139bd8c454fc33514adf11bc6b6afcc8"
+  },
+  {
+    "path": "focused/p113-complete-artifact-green.log",
+    "bytes": 1622,
+    "sha256": "207afe406797e326ac1a2225aafaedd26536f8d1bed8e32021dd56ce4a11c7b1"
+  },
+  {
+    "path": "focused/p113-study-audit-20261210-final.log",
+    "bytes": 310,
+    "sha256": "d189813206c9fbc70a7201acf88eecad41e2d7fe6efc2b3131f9f8b112d7a96a"
+  },
+  {
+    "path": "focused/p113-fixes-rel-archive-final.log",
+    "bytes": 1191,
+    "sha256": "50ecd5976ec36f7d16b770abf34715509e5679af20958be3808a7b6f115b05da"
+  },
+  {
+    "path": "focused/p113-root-focused-green.log",
+    "bytes": 5043,
+    "sha256": "8611651f4df5bcf627c83e2c5ef8348c800bb8cdbee859b2ef32d1d8de9a5b0c"
+  },
+  {
+    "path": "focused/p113-perf-transport-retry-final.log",
+    "bytes": 2822,
+    "sha256": "827ad4f4adf17a37ea3826a71031fe7da8a6065e85aeb4528e84c1cf55613e56"
+  },
+  {
+    "path": "focused/p113-perf-p086-green.log",
+    "bytes": 2269,
+    "sha256": "e38217ef3edebe297f42012a2c4a1a2351d35e1886f7b5a490611fd5db91a669"
+  },
+  {
+    "path": "focused/p113-perf-crash-green3.log",
+    "bytes": 1855,
+    "sha256": "e2893d4fd3623b1b4b22c57265fcd0b25ea550c3bc03e8e91fda7571ebf28d5b"
+  },
+  {
+    "path": "focused/p113-perf-transport-db-final.log",
+    "bytes": 2461,
+    "sha256": "320886b4c0044c4eb3c7474af97286332e50aa2ad22af0e89af1799f9df103d2"
+  },
+  {
+    "path": "focused/p113-perf-hold.log",
+    "bytes": 491,
+    "sha256": "ce87b46e2a75b18825e3e608e4f5cd0e87a70b1162a37ae00e52c20f2f571717"
+  },
+  {
+    "path": "focused/p113-ops-matching-source.log",
+    "bytes": 1348,
+    "sha256": "8870cd065dfb2121f91c9370d9bb7c25a55f518ff4b2c0280fea1338c941b7ca"
+  },
+  {
+    "path": "focused/p113-sec1-final-green.log",
+    "bytes": 607,
+    "sha256": "d4900b900db503d55500e1425ae4715f9804444d9c2ac585cc19c1354b94b4ab"
+  },
+  {
+    "path": "focused/p113-quarantine-daemon-combined.log",
+    "bytes": 1923,
+    "sha256": "3c9ddb4d5ba765594902c1ac30c639668587d7e8adaa56780365d5cafd7a554c"
+  },
+  {
+    "path": "focused/p113-api-upgrade-public-final.log",
+    "bytes": 1444,
+    "sha256": "ad9c0e77c255a6319b9dd45587f9c23c84b07ac0359f2d7287232566f61cd9b7"
+  },
+  {
+    "path": "focused/p113-quarantine-pg-proof.log",
+    "bytes": 632,
+    "sha256": "c28d158afffebb0ede8f010023be0993bb28584760277ce68ddf45ebd5d8052c"
+  },
+  {
+    "path": "focused/p113-idea-perf-final.log",
+    "bytes": 1531,
+    "sha256": "73b88d3ff39e4e53a2f94f93684f16cf098a14fafc01451080ba0bda0875979a"
+  },
+  {
+    "path": "focused/p113-side-effect-page-green.log",
+    "bytes": 2888,
+    "sha256": "4e76e6468cb6d77a3e6e0e44915ffd6d4609985238592a2a964fff97cd9ac100"
+  },
+  {
+    "path": "focused/p113-source-selector-red.log",
+    "bytes": 1466,
+    "sha256": "9d76875ed14492c24f94d3f50aa392c08f29b53517b69877e83c2100b1f5b861"
+  },
+  {
+    "path": "focused/p113-source-selector-green.log",
+    "bytes": 628,
+    "sha256": "25b53cb59f370bb5608f86e3039ec63c32c457d7b45c8b9b92c7178818fe6c6c"
+  },
+  {
+    "path": "focused/p113-native-pre116-red.log",
+    "bytes": 2348,
+    "sha256": "00fc1b38dc59987bc27de8973fd152dc5f1d14994f4e5ef815f124a4310492ba"
+  },
+  {
+    "path": "focused/p113-native-pre116-bounded-final.log",
+    "bytes": 3364,
+    "sha256": "08f20bf48a72c2fd6955cf72b109fab2311b0e9a503e76a7859bc417fb65f540"
+  },
+  {
+    "path": "focused/p113-p070-drain-scheduled-red.log",
+    "bytes": 1164,
+    "sha256": "b465b5f06163c6501613e9fa7aab3eae23120de15675f3775bdbc029c20fe32a"
+  },
+  {
+    "path": "focused/p113-p070-drain-final-green.log",
+    "bytes": 1703,
+    "sha256": "e90553ecec0de85afb1e72bfa26c4326aadbcbf9d19ac3587bdce3b285d9a16e"
+  }
+]

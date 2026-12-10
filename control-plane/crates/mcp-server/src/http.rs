@@ -52,6 +52,7 @@ async fn handle_mcp_post(
     request_id: Option<Extension<graphql_server::request_id::RequestId>>,
     body: String,
 ) -> Response {
+    let native_received_at_ms = chrono::Utc::now().timestamp_millis();
     let inbound_request_id = request_id.map(|Extension(r)| r.0);
 
     let trimmed = body.trim();
@@ -199,6 +200,10 @@ async fn handle_mcp_post(
     // `rid_for_errors` keeps a copy of the id around so we can stamp
     // the final JSON-RPC response with it AFTER the scope finishes
     // (scope_request_id consumes the Option by move).
+    if let Some(execution) = review_storage_submission_execution(&request) {
+        tracing::info!(agent_execution_id=%execution,native_received_at_ms,
+            "review_storage_native_arrival");
+    }
     let rid_for_errors = inbound_request_id.clone();
     let response = request_context::scope_request_id(
         inbound_request_id,
@@ -568,6 +573,22 @@ pub(crate) fn find_duplicate_json_object_key(s: &str) -> Option<String> {
     scanner.scan_value()
 }
 
+/// Match the native public submit tool and its advertised compatibility alias.
+fn review_storage_submission_execution(
+    request: &crate::protocol::JsonRpcRequest,
+) -> Option<uuid::Uuid> {
+    if request.method != "tools/call" {
+        return None;
+    }
+    let params = request.params.as_ref()?;
+    if crate::tools::canonical_tool_name(params.get("name")?.as_str()?)
+        != crate::tools::workflow_outputs::submit_spec().name
+    {
+        return None;
+    }
+    uuid::Uuid::parse_str(params.pointer("/arguments/agent_execution_id")?.as_str()?).ok()
+}
+
 fn json_response(
     status: StatusCode,
     body: &crate::protocol::JsonRpcResponse,
@@ -597,6 +618,20 @@ mod tests {
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
     use tower::ServiceExt;
+
+    #[test]
+    fn review_storage_native_arrival_matches_the_registered_submit_tool() {
+        let execution=uuid::Uuid::new_v4();
+        let registered=crate::tools::workflow_outputs::submit_spec().name;
+        for name in [registered.as_str(), "workflow_outputs_submit"] {
+            let request=crate::protocol::JsonRpcRequest{jsonrpc:"2.0".into(),id:Some(serde_json::json!(1)),
+                method:"tools/call".into(),params:Some(serde_json::json!({"name":name,"arguments":{"agent_execution_id":execution}}))};
+            assert_eq!(review_storage_submission_execution(&request),Some(execution),"arrival missing for {name}");
+        }
+        let other=crate::protocol::JsonRpcRequest{jsonrpc:"2.0".into(),id:Some(serde_json::json!(1)),
+            method:"tools/call".into(),params:Some(serde_json::json!({"name":"runs.get","arguments":{"agent_execution_id":execution}}))};
+        assert_eq!(review_storage_submission_execution(&other),None);
+    }
 
     #[tokio::test]
     async fn test_mcp_http_rejects_missing_authorization_header() {

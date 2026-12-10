@@ -1,0 +1,60 @@
+{
+  "p070-r14": {
+    "run_id": "03178117-3182-4626-9a84-e1cf564582f8",
+    "xcode_admission_at_startups": [
+      "authority_busy",
+      "authority_busy"
+    ],
+    "work_items_by_status_after_observation": {
+      "completed": 67,
+      "failed": 4
+    },
+    "initial_gate_decisions": [
+      "granted"
+    ]
+  },
+  "p070-r4": {
+    "run_id": "e4fe19bb-900d-4e00-af7d-2648113b735f",
+    "xcode_admission_at_startups": [
+      "authority_busy",
+      "authority_busy"
+    ],
+    "work_items_by_status_after_observation": {
+      "completed": 67,
+      "failed": 4
+    },
+    "initial_gate_decisions": [
+      "granted"
+    ]
+  },
+  "p106-r5": {
+    "run_id": "386b588a-9a3b-46d2-b11c-8c3c59abc687",
+    "xcode_admission_at_startups": [
+      "authority_busy",
+      "authority_busy"
+    ],
+    "work_items_by_status_after_observation": {
+      "completed": 59,
+      "failed": 1,
+      "pending": 1,
+      "running": 1
+    },
+    "initial_gate_decisions": [
+      "granted"
+    ]
+  },
+  "p106-r4": {
+    "run_id": "9c496fd4-c9f5-4429-bc0b-c6b1edcb87a2",
+    "xcode_admission_at_startups": [
+      "authority_busy",
+      "authority_busy"
+    ],
+    "work_items_by_status_after_observation": {
+      "completed": 35,
+      "failed": 2
+    },
+    "initial_gate_decisions": [
+      "granted"
+    ]
+  }
+}

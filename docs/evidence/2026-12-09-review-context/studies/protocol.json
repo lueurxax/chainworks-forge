@@ -1,0 +1,28 @@
+{
+  "schema_version": "review_context_local_studies_v1",
+  "prepared_at_utc": "2026-12-09T08:25:05Z",
+  "model": "qwen3.8:27b-dflash2-nvfp4",
+  "embedder": "bge-m3:latest",
+  "seed": 20261209,
+  "context_tokens": 65536,
+  "output_limit": 6144,
+  "max_turns": 4,
+  "paired_scope": "standalone local Ollama editor probe; both arms retain all seven input bodies; file blocks versus ACP-style JSON record blocks",
+  "quality_scope": "per-ID author receipt coverage and patch applicability only; independent correction verification not measured",
+  "archived_harness_sha256": {
+    "archived_editor.py": "0bb4fca88e701d79983d09a34566492b9bf687586feeb790d0538d972118b354",
+    "archived_retrieval.py": "a6bf45c423aeee127c9b5d332536775eeb31425982783259d453441d376a4fa7"
+  },
+  "runtime_package_snapshot_sha256": "19713099b292d53bbf763199da52e0f4545013f5c653da51b3ed0dc86e999b3a",
+  "runtime_package_snapshot_created_at_utc": "2026-12-09T08:27:21Z",
+  "host": {
+    "hardware_model": "Mac17,8",
+    "cpu": "Apple M5 Pro",
+    "memory_bytes": 51539607552,
+    "macos": "27.2.1",
+    "build": "26B131"
+  },
+  "measurement_driver_sha256": "086e3de3914abd05211518c0a87639a8a3878fd44928e52e034479cd8dfbf091",
+  "python_version": "3.14.10 (main, Oct 25 2026, 17:12:00) [Clang 21.0.0 (clang-2100.3.34.2)]",
+  "sqlite_version": "3.54.1"
+}

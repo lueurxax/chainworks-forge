@@ -1,0 +1,597 @@
+Chainworks gate reports: /Users/user/Library/Application Support/Chainworks Forge/test-reports/gate-j886m6m7
+==> Proposal 114: declaration schema and synthetic readback parity (not live acceptance)
+P114 synthetic declaration/readback parity passed; runtime and live trial proof are separate.
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.24
+   Compiling libc v0.2.189
+   Compiling serde_core v1.0.229
+   Compiling cfg-if v1.0.4
+   Compiling version_check v0.9.5
+   Compiling typenum v1.20.1
+   Compiling serde v1.0.229
+   Compiling getrandom v0.4.3
+   Compiling autocfg v1.5.1
+   Compiling zmij v1.0.23
+   Compiling itoa v1.0.18
+   Compiling serde_json v1.0.151
+   Compiling once_cell v1.21.4
+   Compiling core-foundation-sys v0.8.7
+   Compiling thiserror v2.0.20
+   Compiling memchr v2.8.3
+   Compiling parking_lot_core v0.9.12
+   Compiling hashbrown v0.17.1
+   Compiling scopeguard v1.2.0
+   Compiling iana-time-zone v0.1.65
+   Compiling generic-array v0.14.9
+   Compiling pin-project-lite v0.2.17
+   Compiling rustix v1.1.4
+   Compiling num-traits v0.2.19
+   Compiling equivalent v1.0.2
+   Compiling ryu-js v1.0.3
+   Compiling smallvec v1.16.0
+   Compiling anyhow v1.0.104
+   Compiling indexmap v2.14.2
+   Compiling lock_api v0.4.14
+   Compiling tracing-core v0.1.36
+   Compiling unsafe-libyaml v0.2.11
+   Compiling ryu v1.0.23
+   Compiling bitflags v2.13.1
+   Compiling fastrand v2.5.0
+   Compiling bytes v1.12.1
+   Compiling errno v0.3.14
+   Compiling cpufeatures v0.2.17
+   Compiling mio v1.2.3
+   Compiling socket2 v0.6.5
+   Compiling crypto-common v0.1.6
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling signal-hook-registry v1.4.8
+   Compiling parking_lot v0.12.5
+   Compiling syn v3.0.5
+   Compiling syn v2.0.119
+   Compiling sha2 v0.10.9
+   Compiling tempfile v3.27.0
+   Compiling uuid v1.26.0
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.20
+   Compiling tokio-macros v2.7.2
+   Compiling tracing-attributes v0.1.31
+   Compiling tokio v1.53.1
+   Compiling tracing v0.1.44
+   Compiling chrono v0.4.45
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling workflow v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/workflow)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 06s
+     Running tests/p114_refinement_binding.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/p114_refinement_binding-c676943cdd08c247)
+
+running 6 tests
+test authored_variable_cannot_enable_targeted_repair ... ok
+test targeted_stock_refinement_loses_direct_write_access_without_changing_initial_draft ... ok
+test legacy_snapshot_has_no_marker_and_keeps_writable_refinement_binding ... ok
+test targeted_refinement_requires_explicit_versioned_api_transport ... ok
+test targeted_binding_resumes_from_unchanged_source_snapshots_and_hashes ... ok
+test unknown_and_malformed_repair_modes_are_rejected ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling typenum v1.20.1
+   Compiling find-msvc-tools v0.1.12
+   Compiling shlex v2.0.1
+   Compiling stable_deref_trait v1.2.1
+   Compiling futures-core v0.3.34
+   Compiling memchr v2.8.3
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling icu_properties_data v2.3.0
+   Compiling num-traits v0.2.19
+   Compiling utf8_iter v1.0.4
+   Compiling icu_normalizer_data v2.3.0
+   Compiling syn v3.0.5
+   Compiling syn v2.0.119
+   Compiling getrandom v0.4.3
+   Compiling rand_core v0.10.1
+   Compiling futures-task v0.3.34
+   Compiling slab v0.4.12
+   Compiling cc v1.4.5
+   Compiling futures-io v0.3.34
+   Compiling zeroize v1.9.0
+   Compiling getrandom v0.2.17
+   Compiling crossbeam-utils v0.8.23
+   Compiling untrusted v0.9.0
+   Compiling vcpkg v0.2.15
+   Compiling percent-encoding v2.3.2
+   Compiling cmov v0.5.4
+   Compiling rustls-pki-types v1.14.1
+   Compiling foldhash v0.2.0
+   Compiling pkg-config v0.3.34
+   Compiling allocator-api2 v0.2.21
+   Compiling rustls v0.23.40
+   Compiling ctutils v0.4.2
+   Compiling form_urlencoded v1.2.2
+   Compiling parking v2.2.1
+   Compiling log v0.4.34
+   Compiling generic-array v0.14.9
+   Compiling hybrid-array v0.4.14
+   Compiling hashbrown v0.16.1
+   Compiling crc-catalog v2.5.0
+   Compiling subtle v2.6.1
+   Compiling futures-sink v0.3.34
+   Compiling crc v3.4.0
+   Compiling webpki-roots v1.0.12
+   Compiling event-listener v5.4.2
+   Compiling tinyvec_macros v0.1.1
+   Compiling serde_json v1.0.151
+   Compiling thiserror v2.0.20
+   Compiling tinyvec v1.13.2
+   Compiling futures-util v0.3.34
+   Compiling chacha20 v0.10.2
+   Compiling tokio v1.53.1
+   Compiling spin v0.9.9
+   Compiling cpufeatures v0.3.1
+   Compiling uuid v1.26.0
+   Compiling unicode-bidi v0.3.18
+   Compiling unicode-properties v0.1.4
+   Compiling base64 v0.22.1
+   Compiling crossbeam-queue v0.3.14
+   Compiling unicode-normalization v0.1.25
+   Compiling futures-channel v0.3.34
+   Compiling byteorder v1.5.0
+   Compiling whoami v2.1.3
+   Compiling crypto-common v0.1.6
+   Compiling block-buffer v0.10.4
+   Compiling block-buffer v0.12.1
+   Compiling crypto-common v0.2.2
+   Compiling digest v0.10.7
+   Compiling hashlink v0.11.1
+   Compiling dotenvy v0.15.7
+   Compiling hex v0.4.3
+   Compiling flume v0.12.0
+   Compiling rand v0.10.2
+   Compiling sha2 v0.10.9
+   Compiling atoi v2.0.0
+   Compiling chrono v0.4.45
+   Compiling stringprep v0.1.5
+   Compiling bitflags v2.13.1
+   Compiling ring v0.17.14
+   Compiling libsqlite3-sys v0.37.0
+   Compiling heck v0.5.0
+   Compiling winnow v1.0.4
+   Compiling toml_writer v1.1.2+spec-1.1.0
+   Compiling tempfile v3.27.0
+   Compiling toml_parser v1.1.3+spec-1.1.0
+   Compiling digest v0.11.3
+   Compiling hmac v0.13.0
+   Compiling sha2 v0.11.0
+   Compiling md-5 v0.11.0
+   Compiling hkdf v0.13.0
+   Compiling serde_spanned v1.1.1
+   Compiling toml_datetime v1.1.1+spec-1.1.0
+   Compiling toml v1.1.5+spec-1.1.0
+   Compiling futures-executor v0.3.34
+   Compiling synstructure v0.13.2
+   Compiling serde_derive v1.0.229
+   Compiling zerovec-derive v0.11.6
+   Compiling displaydoc v0.2.7
+   Compiling thiserror-impl v2.0.20
+   Compiling tokio-macros v2.7.2
+   Compiling zerofrom-derive v0.1.7
+   Compiling yoke-derive v0.8.2
+   Compiling tracing-attributes v0.1.31
+   Compiling zerofrom v0.1.8
+   Compiling tokio-stream v0.1.19
+   Compiling tracing v0.1.44
+   Compiling rustls-webpki v0.103.13
+   Compiling yoke v0.8.3
+   Compiling zerovec v0.11.8
+   Compiling zerotrie v0.2.5
+   Compiling smallvec v1.16.0
+   Compiling either v1.18.0
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling parking_lot_core v0.9.12
+   Compiling parking_lot v0.12.5
+   Compiling futures-intrusive v0.5.0
+   Compiling tinystr v0.8.4
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.3.0
+   Compiling icu_locale_core v2.3.0
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling icu_provider v2.3.1
+   Compiling icu_properties v2.3.0
+   Compiling icu_normalizer v2.3.0
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling sqlx-core v0.9.0
+   Compiling tokio-util v0.7.19
+   Compiling sqlx-sqlite v0.9.0
+   Compiling sqlx-postgres v0.9.0
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+   Compiling sqlx v0.9.0
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 50.75s
+     Running tests/p114_workflow_drafts.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/p114_workflow_drafts-10850e39f86d1aa6)
+
+running 23 tests
+test json_patch_preserves_explicit_null_values_from_wire ... ok
+test provider_send_fence_survives_restart_and_reports_redacted_attempts ... ok
+test settlement_rechecks_private_tip_inside_writer_transaction ... ok
+test recovered_dispatch_applies_durable_response_under_current_claim_without_resend ... ok
+test rejected_response_diagnostics_survive_restart_and_require_current_exact_parent ... ok
+test sequential_array_ops_and_escaped_pointer_fields_preserve_other_outputs ... ok
+test original_submission_import_survives_repinning_the_same_work_item ... ok
+test logical_item_is_resolved_again_after_array_shift_and_protected_fields_stay_unchanged ... ok
+test retry_prompt_does_not_read_old_bytes_when_an_absent_input_is_added ... ok
+test recovery_source_requires_current_claim_for_the_exact_work_item_and_inputs ... ok
+test json_test_compares_numbers_mathematically_without_large_integer_rounding ... ok
+test markdown_requires_one_exact_range_and_budget_is_reserved_at_grant_issue ... ok
+test second_restart_keeps_original_source_child_and_reserved_budget ... ok
+test invalid_second_operation_and_scope_escape_do_not_move_tip ... ok
+test adding_an_absent_required_input_cannot_reuse_old_manifest ... ok
+test competing_amendments_cas_and_replay_after_execution_completion ... ok
+test engine_retry_links_original_source_and_current_settling_execution ... ok
+test exact_source_identity_and_input_hashes_are_required_for_private_readback ... ok
+test ambiguous_markdown_and_failed_test_operation_leave_private_tip_unchanged ... ok
+test stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_bytes ... ok
+test two_immutable_edits_replay_after_restart_and_private_publication_boundary ... ok
+test transport_failure_keeps_original_send_unresolved_after_restart ... ok
+test unknown_original_dispatch_holds_new_execution_until_its_outcome_is_reconciled ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 35.86s
+
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+warning: hiding a lifetime that's elided elsewhere is confusing
+    --> crates/db/src/writer.rs:2819:17
+     |
+2819 |         fn code(&self) -> Option<std::borrow::Cow<str>> {
+     |                 ^^^^^            ^^^^^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+     |                 |
+     |                 the lifetime is elided here
+     |
+     = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+     = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+     |
+2819 |         fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+     |                                                   +++
+
+warning: `db` (lib test) generated 1 warning (run `cargo fix --lib -p db --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 31.62s
+     Running unittests src/lib.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/db-69b61f9d35c6c3d6)
+
+running 1 test
+test repos::workflow_outputs::patch::p114_bundle_tests::coherent_three_output_patch_is_atomic_and_rejects_an_ungranted_last_operation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 451 filtered out; finished in 0.00s
+
+   Compiling syn v3.0.5
+   Compiling subtle v2.6.1
+   Compiling tokio-stream v0.1.19
+   Compiling option-ext v0.2.0
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling md-5 v0.10.6
+   Compiling dirs-sys v0.5.0
+   Compiling rustls v0.23.40
+   Compiling dirs v6.0.0
+   Compiling serde_derive v1.0.229
+   Compiling zerovec-derive v0.11.6
+   Compiling displaydoc v0.2.7
+   Compiling thiserror-impl v2.0.20
+   Compiling tokio-macros v2.7.2
+   Compiling async-trait v0.1.92
+   Compiling zerotrie v0.2.5
+   Compiling zerovec v0.11.8
+   Compiling thiserror v2.0.20
+   Compiling tinystr v0.8.4
+   Compiling potential_utf v0.1.6
+   Compiling serde v1.0.229
+   Compiling icu_collections v2.3.0
+   Compiling icu_locale_core v2.3.0
+   Compiling smallvec v1.16.0
+   Compiling either v1.18.0
+   Compiling chrono v0.4.45
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling parking_lot_core v0.9.12
+   Compiling icu_provider v2.3.1
+   Compiling parking_lot v0.12.5
+   Compiling futures-intrusive v0.5.0
+   Compiling tokio v1.53.1
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling icu_normalizer v2.3.0
+   Compiling icu_properties v2.3.0
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling sqlx-core v0.9.0
+   Compiling tokio-util v0.7.19
+   Compiling sqlx-sqlite v0.9.0
+   Compiling sqlx-postgres v0.9.0
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+   Compiling auth v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/auth)
+   Compiling workflow v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/workflow)
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+   Compiling sqlx v0.9.0
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 27s
+     Running unittests src/lib.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/engine-f08a766d981ce5ea)
+
+running 13 tests
+test proposal_refinement::tests::proposal_refinement_accepts_a_schema_complete_empty_backlog ... ok
+test proposal_refinement::tests::proposal_refinement_external_hold_cannot_be_author_addressed_or_disputed ... ok
+test proposal_refinement::tests::proposal_refinement_counts_duplicate_ids_within_and_across_categories ... ok
+test proposal_refinement::tests::proposal_refinement_rejects_missing_or_malformed_categories_and_ids ... ok
+test proposal_refinement::tests::proposal_refinement_rejects_foreign_ids_and_a_stale_review_pass ... ok
+test proposal_refinement::tests::proposal_refinement_rejects_malformed_rich_source_links_without_original_links ... ok
+test proposal_refinement::tests::proposal_refinement_legacy_id_references_preserve_grouped_frozen_backlog_links ... ok
+test proposal_refinement::tests::proposal_refinement_rejects_invalid_backlog_identity_and_ambiguous_ids ... ok
+test proposal_refinement::tests::proposal_refinement_rejects_schema_valid_eight_of_nine_and_accepts_repaired_coverage ... ok
+test proposal_refinement::tests::proposal_refinement_rich_external_wait_preserves_owner_condition_and_evidence ... ok
+test proposal_refinement::tests::proposal_refinement_sanitizes_injection_and_sensitive_assignments ... ok
+test proposal_refinement::tests::proposal_refinement_bounds_oversized_utf8_and_preserves_original_digest ... ok
+test proposal_refinement::tests::proposal_refinement_bounds_marker_expansion_after_redaction ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 641 filtered out; finished in 0.05s
+
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 09s
+     Running unittests src/lib.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/engine-f08a766d981ce5ea)
+
+running 11 tests
+test proposal_draft_repair::tests::proposal_draft_repair_declines_stale_bytes_missing_contract_and_initial_drafting ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_prompt_rejects_unbounded_or_unsafe_authority ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_grants_only_the_actual_missing_json_field ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_successive_grants_bind_each_exact_parent_and_keep_limit_two ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_declines_unsafe_field_names_and_unstructured_diagnostics ... ok
+test proposal_draft_repair::tests::amendment_envelope_malformed_json_has_no_guessed_field_address_or_raw_payload ... ok
+test proposal_draft_repair::tests::amendment_envelope_reports_invalid_uuid_at_exact_path_with_trusted_expected_identity ... ok
+test proposal_draft_repair::tests::amendment_envelope_distinguishes_missing_nonstring_and_foreign_authority ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_prompt_contains_the_full_owned_request_identity ... ok
+test proposal_draft_repair::tests::amendment_envelope_diagnostics_are_bounded_and_prompt_sanitization_keeps_template_authority ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_prompt_redacts_and_bounds_diagnostics_without_raw_values ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 0.03s
+
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 44.87s
+     Running unittests src/lib.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/engine-f08a766d981ce5ea)
+
+running 9 tests
+test proposal_semantic_checks::tests::semantic_checker_never_extends_to_changed_source_or_unknown_ids ... ok
+test proposal_semantic_checks::tests::semantic_failure_is_applied_without_fabricating_missing_format_fields ... ok
+test proposal_semantic_checks::tests::semantic_regression_refuses_changed_acceptance_scenarios ... ok
+test proposal_semantic_checks::tests::semantic_evidence_digest_changes_when_delegated_validator_changes ... ok
+test proposal_semantic_checks::tests::semantic_prompt_keeps_exact_authority_and_redacts_reflected_diagnostics ... ok
+test proposal_semantic_checks::tests::semantic_check_accepts_true_removed_field_claim_and_rejects_false_field_claim ... ok
+test proposal_semantic_checks::tests::semantic_regression_checks_stderr_claims_in_both_receipts ... ok
+test proposal_semantic_checks::tests::semantic_grant_is_atomic_bundle_and_refuses_changed_parent_hashes ... ok
+test proposal_semantic_checks::tests::semantic_checks_distinguish_archived_base_status_fix_and_zero_write_fix ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 645 filtered out; finished in 0.10s
+
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 35.33s
+     Running unittests src/lib.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/engine-f08a766d981ce5ea)
+
+running 1 test
+test review_context_settlement::tests::review_context_release_checks_copied_source_after_revocation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 653 filtered out; finished in 0.87s
+
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 35.44s
+     Running tests/p114_file_bundle.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/p114_file_bundle-88bd1cb5e907f826)
+
+running 7 tests
+test prepared_private_bytes_and_a_forged_pointer_are_not_acceptance ... ok
+test interrupted_export_resumes_without_a_second_sqlite_acceptance ... ok
+test outputs_from_mixed_accepted_generations_cannot_be_exported_as_one_bundle ... ok
+test accepted_absence_holds_export_while_unrelated_generations_do_not ... ok
+test reader_pins_all_three_old_outputs_across_acceptance_and_pointer_switch ... ok
+test tampered_output_and_manifest_producer_fail_closed ... ok
+test symlinked_output_pointer_and_export_path_are_denied ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.00s
+
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 34.54s
+     Running tests/p114_file_control_crash.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/p114_file_control_crash-cf07a26baca6104f)
+
+running 6 tests
+test p114_file_control_crash_child ... ignored, owned subprocess helper; requires CHAINWORKS_P114_FILE_CONTROL_CHILD_ROOT
+test native_file_transport_remains_unavailable_for_targeted_repair ... ok
+test sigkill_mid_second_private_output_keeps_accepted_manifest_index_and_api ... ok
+test sigkill_after_all_private_outputs_before_commit_rolls_back_acceptance_and_index ... ok
+test sigkill_after_commit_holds_new_readers_until_idempotent_export_recovery ... ok
+test sigkill_after_pointer_keeps_pinned_consumer_adapters_coherent_on_restart ... ok
+
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.03s
+
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.53s
+     Running tests/p114_executor.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/p114_executor-23aee6020cdbfa9a)
+
+running 18 tests
+test p114_executor_crash_child ... ignored, owned subprocess helper; requires CHAINWORKS_P114_CRASH_DIRECTORY
+test sigkill_of_executor_test_process_preserves_root_and_avoids_second_author_call ... ok
+test unsupported_production_codex_fails_with_permission_diagnostic_before_dispatch ... ok
+test actual_refinement_accepts_one_provider_call_and_registers_a_checked_durable_root ... ok
+test restart_after_real_writer_staging_accepts_original_root_without_second_provider_call ... ok
+test old_writable_snapshot_is_held_for_write_reconciliation_after_interruption ... ok
+test initial_draft_keeps_two_outputs_and_ordinary_writer_permissions ... ok
+test normal_executor_repairs_one_missing_field_without_regenerating_three_outputs ... ok
+test semantic_stderr_repair_updates_three_outputs_and_preserves_passing_status_check ... ok
+test active_stock_escalation_policy_still_requires_provider_reconciliation ... ok
+test restart_holds_unknown_prior_send_without_refunding_budget_or_sending_again ... ok
+test changed_readset_at_same_generation_never_delivers_prior_private_draft_bytes ... ok
+test restart_consumes_recorded_patch_response_without_another_provider_send ... ok
+test malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnostics ... ok
+test changed_review_pass_never_delivers_prior_private_draft_bytes_to_retry ... ok
+test double_restart_keeps_original_root_child_and_budget_after_intermediate_submission ... ok
+test semantic_false_status_claim_remains_held_after_bounded_author_amendments ... ok
+test schema_valid_eight_of_nine_fails_while_corrected_nine_of_nine_is_accepted ... ok
+
+test result: ok. 17 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 16.87s
+
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.59s
+     Running tests/p114_acceptance_replay.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/p114_acceptance_replay-a459030d2f22929d)
+
+running 3 tests
+test p114_acceptance_external_replay ... ok
+test p114_acceptance_replay_uses_real_grant_and_rejects_changed_authority ... ok
+test p114_acceptance_replay_preserves_atomic_semantic_child_and_checks_all_outputs ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
+   Compiling serde_core v1.0.229
+   Compiling num-traits v0.2.19
+   Compiling slab v0.4.12
+   Compiling futures-macro v0.3.34
+   Compiling strsim v0.11.1
+   Compiling ident_case v1.0.1
+   Compiling httparse v1.10.1
+   Compiling ucd-trie v0.1.7
+   Compiling futures-channel v0.3.34
+   Compiling getrandom v0.3.4
+   Compiling zerocopy v0.8.56
+   Compiling fnv v1.0.7
+   Compiling rustix v1.1.4
+   Compiling winnow v1.0.4
+   Compiling tower-service v0.3.3
+   Compiling toml_datetime v1.1.1+spec-1.1.0
+   Compiling pest v2.9.1
+   Compiling futures-util v0.3.34
+   Compiling darling_core v0.20.11
+   Compiling darling_core v0.23.0
+   Compiling mime v0.3.17
+   Compiling strum_macros v0.27.2
+   Compiling sha1 v0.10.7
+   Compiling aho-corasick v1.1.5
+   Compiling async-io v2.6.0
+   Compiling multer v3.1.0
+   Compiling chrono v0.4.45
+   Compiling atoi v2.0.0
+   Compiling rand_core v0.9.5
+   Compiling toml_parser v1.1.3+spec-1.1.0
+   Compiling data-encoding v2.11.1
+   Compiling pest_meta v2.9.1
+   Compiling regex-syntax v0.8.11
+   Compiling num-modular v0.6.5
+   Compiling atomic-waker v1.1.2
+   Compiling sync_wrapper v1.0.2
+   Compiling httpdate v1.0.3
+   Compiling tower-layer v0.3.3
+   Compiling concurrent-queue v2.5.0
+   Compiling num-order v1.2.0
+   Compiling encoding_rs v0.8.35
+   Compiling pest_generator v2.9.1
+   Compiling futures-lite v2.6.1
+   Compiling ascii_utils v0.9.3
+   Compiling Inflector v0.11.4
+   Compiling fast_chemail v0.9.6
+   Compiling serde v1.0.229
+   Compiling indexmap v2.14.2
+   Compiling serde_json v1.0.151
+   Compiling asynk-strim v0.1.5
+   Compiling static_assertions_next v1.1.2
+   Compiling strum v0.27.2
+   Compiling matchit v0.8.4
+   Compiling uuid v1.26.0
+   Compiling bytes v1.12.1
+   Compiling smallvec v1.16.0
+   Compiling either v1.18.0
+   Compiling darling_macro v0.20.11
+   Compiling futures-executor v0.3.34
+   Compiling darling_macro v0.23.0
+   Compiling toml_edit v0.25.13+spec-1.1.0
+   Compiling icu_normalizer v2.3.0
+   Compiling parking_lot_core v0.9.12
+   Compiling regex-automata v0.4.18
+   Compiling pest_derive v2.9.1
+   Compiling serde_spanned v1.1.1
+   Compiling darling v0.20.11
+   Compiling darling v0.23.0
+   Compiling parking_lot v0.12.5
+   Compiling tokio v1.53.1
+   Compiling idna_adapter v1.2.2
+   Compiling futures-intrusive v0.5.0
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling idna v1.1.0
+   Compiling async-graphql-value v7.2.1
+   Compiling proc-macro-crate v3.5.0
+   Compiling serde_urlencoded v0.7.1
+   Compiling http v1.5.0
+   Compiling url v2.5.8
+   Compiling derive_builder_core v0.20.2
+   Compiling async-graphql-parser v7.2.1
+   Compiling polling v3.11.0
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling ppv-lite86 v0.2.21
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling toml v1.1.5+spec-1.1.0
+   Compiling rand_chacha v0.9.0
+   Compiling tempfile v3.27.0
+   Compiling rand v0.9.5
+   Compiling regex v1.13.1
+   Compiling serde_path_to_error v0.1.20
+   Compiling http-body v1.1.0
+   Compiling derive_builder_macro v0.20.2
+   Compiling http-body-util v0.1.5
+   Compiling derive_builder v0.20.2
+   Compiling axum-core v0.5.6
+   Compiling tungstenite v0.29.0
+   Compiling handlebars v6.4.4
+   Compiling async-graphql-derive v7.2.1
+   Compiling tokio-stream v0.1.19
+   Compiling sqlx-core v0.9.0
+   Compiling tokio-util v0.7.19
+   Compiling hyper v1.11.1
+   Compiling tokio-tungstenite v0.29.0
+   Compiling tower v0.5.3
+   Compiling hyper-util v0.1.20
+   Compiling axum v0.8.9
+   Compiling sqlx-sqlite v0.9.0
+   Compiling sqlx-postgres v0.9.0
+   Compiling async-graphql v7.2.1
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+   Compiling sqlx v0.9.0
+   Compiling async-graphql-axum v7.2.1
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+   Compiling auth v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/auth)
+   Compiling workflow v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/workflow)
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1671:15
+     |
+1671 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 31s
+     Running unittests src/lib.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-5hzx4ax7/cargo-target/debug/deps/mcp_server-1c61b3ac50c51628)
+
+running 3 tests
+test tools::tests::p114_amendment_routes_with_the_submission_capability ... ok
+test tools::workflow_outputs::p114_tests::p114_amendment_rejects_missing_capability_before_private_lookup ... ok
+test tools::workflow_outputs::p114_tests::p114_amendment_rejects_wrong_run_before_private_lookup ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 386 filtered out; finished in 0.00s
+
+==> Proposal 114 behavioral gate passed; paired and heldout live acceptance remain separate

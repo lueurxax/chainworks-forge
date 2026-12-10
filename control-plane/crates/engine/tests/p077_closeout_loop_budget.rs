@@ -12,6 +12,7 @@ use workflow::plan::{
 
 fn test_plan(loop_max: Option<u64>) -> RunPlan {
     let task = CompiledTask {
+        conditional_inputs: Vec::new(),
         task_name: "review".into(),
         agent: ResolvedAgent {
             agent_id: "reviewer".into(),
@@ -71,6 +72,9 @@ fn test_plan(loop_max: Option<u64>) -> RunPlan {
     );
 
     RunPlan {
+        review_context_contract_version: None,
+        review_obligation_schema_version: None,
+        versioned_outputs: false,
         initial_state: "state_10_implementation_refined".into(),
         states,
         variables: HashMap::new(),

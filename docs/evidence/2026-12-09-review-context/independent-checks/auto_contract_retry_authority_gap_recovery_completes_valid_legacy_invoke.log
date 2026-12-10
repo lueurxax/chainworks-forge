@@ -1,0 +1,20 @@
+
+running 1 test
+
+thread 'auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invoke' (122364042) panicked at crates/engine/tests/integration.rs:3533:5:
+assertion `left == right` failed
+  left: Pending
+ right: Completed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'projection-rebuild-all-for-run' (122364128) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+test auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invoke ... FAILED
+
+failures:
+
+failures:
+    auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invoke
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 217 filtered out; finished in 1.60s
+

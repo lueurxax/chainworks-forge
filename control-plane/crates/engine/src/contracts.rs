@@ -45,7 +45,7 @@ pub struct CapturedOutput {
     pub companion_bytes: Option<Vec<u8>>,
 }
 
-const DEFAULT_EXPECTED_OUTPUT_MAX_BYTES: u64 = 10 * 1024 * 1024;
+pub const DEFAULT_EXPECTED_OUTPUT_MAX_BYTES: u64 = 10 * 1024 * 1024;
 const DEFAULT_AGGREGATE_ACCEPTANCE_CAP_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

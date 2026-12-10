@@ -1,0 +1,104 @@
+{
+  "items": [
+    {
+      "id": "MACOS-P089-R16-NB-001",
+      "recommendation": "Evaluate a bottom detail pane, split view, or popover if SwiftUI Table row expansion undermines virtualization or selection stability.",
+      "severity": "non_blocking",
+      "source_reviewer_id": "macos_specialist",
+      "summary": "Narrow-width inspector implementation should avoid inline table-row expansion jitter."
+    },
+    {
+      "id": "APPLE-ARCH-P089-R16-NB-001",
+      "recommendation": "Add source or unit assertions that generation IDs, stale snapshot, selected row identity, refresh task handle, and focused copy state live in TempArtifactInventoryViewModel or injected collaborators.",
+      "severity": "non_blocking",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_apple_architect",
+      "summary": "Scene-scoped view model ownership should be enforced at the SwiftUI boundary."
+    },
+    {
+      "id": "REL-P089-R16-NB-001",
+      "recommendation": "Pin per-context permit count, global permit count, queue bound, and acquire timeout; prove burst rejection and permit release.",
+      "severity": "non_blocking",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_reliability",
+      "summary": "Admission limits need explicit implementation constants or configuration."
+    },
+    {
+      "id": "REL-P089-R16-NB-002",
+      "recommendation": "Define discovered-root, visited-entry, size-estimation, aggregate partial-error, and phase watchdog caps with pathological-tree fixtures.",
+      "severity": "non_blocking",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_reliability",
+      "summary": "Traversal and size-estimation hard caps need concrete implementation values."
+    },
+    {
+      "id": "REL-P089-R16-NB-003",
+      "recommendation": "Prove one admitted scan yields at most one terminal status and exactly one permit release across cancel, timeout, close, shutdown, and force-reclaim races.",
+      "severity": "non_blocking",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_reliability",
+      "summary": "Cancellation-heavy races need exactly-once terminal settlement evidence."
+    },
+    {
+      "id": "API-P089-R16-ADV-001",
+      "recommendation": "Cover includeDryRun=false, disabled mode, partial timeout, cancellation, and resource_exhausted payloads for GraphQL, MCP, run report, and release receipt.",
+      "severity": "advisory",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_api_contract",
+      "summary": "Make field nullability and parity matrices executable across all readback lanes."
+    },
+    {
+      "id": "UI-P089-R16-ADV-001",
+      "recommendation": "Verify contrast when stale state appears over selected row highlights and ensure color is never the only distinction.",
+      "severity": "advisory",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_ui",
+      "summary": "Stale badge and warning icon contrast should be checked in Light and Dark modes."
+    },
+    {
+      "id": "UI-P089-R16-ADV-002",
+      "recommendation": "Define practical min/default widths for lifecycle_classification and dry_run_recommendation to avoid clipping.",
+      "severity": "advisory",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_ui",
+      "summary": "Table column widths and resizing constraints should protect long diagnostic values."
+    },
+    {
+      "id": "MACOS-P089-R16-ADV-001",
+      "recommendation": "Prove right-click temporary targeting without replacing keyboard selection, especially if using .contextMenu(forSelectionType:).",
+      "severity": "advisory",
+      "source_reviewer_id": "macos_specialist",
+      "summary": "SwiftUI contextMenu selection behavior may need custom handling."
+    },
+    {
+      "id": "MACOS-P089-R16-ADV-002",
+      "recommendation": "Consider respecting platform table density preferences if it does not weaken the smoke contract.",
+      "severity": "advisory",
+      "source_reviewer_id": "macos_specialist",
+      "summary": "Table row density should account for user expectations where practical."
+    },
+    {
+      "id": "API-P089-R16-ADV-002",
+      "recommendation": "Add a generated-client compatibility check that maps future values through UNKNOWN or an equivalent fallback.",
+      "severity": "advisory",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_api_contract",
+      "summary": "GraphQL enum additions should not break generated Swift clients."
+    },
+    {
+      "id": "API-P089-R16-ADV-003",
+      "recommendation": "Prove unauthorized requests return boundary errors rather than scan payloads.",
+      "severity": "advisory",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_api_contract",
+      "summary": "testRootOverride must remain unavailable from production operator paths."
+    },
+    {
+      "id": "API-P089-R16-ADV-004",
+      "recommendation": "Fixture invalid input as GraphQL transport errors and unreadable-root/deadline cases as successful payloads with error status.",
+      "severity": "advisory",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_api_contract",
+      "summary": "Transport errors and successful scan-local failures should remain distinct."
+    },
+    {
+      "id": "UI-P089-R16-ADV-003",
+      "recommendation": "Check that 112 px cells plus 1 px dividers and group padding remain readable at wide and medium widths.",
+      "severity": "advisory",
+      "source_reviewer_id": "dynamic_review_proposal_reviewer_ui",
+      "summary": "Summary counter group padding should preserve visual separation."
+    }
+  ],
+  "review_pass_id": "proposal-review-aggregate-52b88ede-88ed-4bdd-b3ab-4e4395b6d4d3-2026-06-27",
+  "source_proposal_artifact": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/2c74aef7-739c-4ac6-baa0-f67ca36cc7ef/proposals/current/proposal.md"
+}

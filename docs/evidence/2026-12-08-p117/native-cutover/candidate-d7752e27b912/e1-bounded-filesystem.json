@@ -1,0 +1,273 @@
+{
+  "binary_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+  "macos": "27.2.1",
+  "uid": 501,
+  "method": "Inherited process sandbox; file-read* and file-write* on the private run output directory",
+  "source_sha256": {
+    "native-cutover/observer/run.py": "62c8698a16384b85d1cf60afe6d978de7201cd851a162e69f90a325211da8bb2",
+    "native-cutover/observer/peer.py": "ed4251dac56dd9c49465e09f8016b39faa5780d1972e88bf11d2999839b22907",
+    "native-cutover/observer/outputs.sb": "48568b44f407a873dc2a90cd09934f7ba3d2352bb3da12c744fc17b4a1de9b80",
+    "native-cutover/common.py": "bf50d9e272e8d075397c0be5eaff300d29f26763bbe3902e40a6ccd7261851d9",
+    "native-cutover/peer.py": "cdfc58923eff0a45f68a12f0b9a0969ac6765005c5b799f9bb85bd8b630fd81a",
+    "db/forge_fixture.py": "81059a458f23b187380036fb3eeb9b9db1233fb8c5970ca2f59ba67bc4e0926e"
+  },
+  "strict_e1_proven": false,
+  "arms": [
+    {
+      "arm": "api",
+      "run_id": "42c3bb35-420f-4fef-b94f-9a368589cb53",
+      "frozen_transport": "versioned_api",
+      "daemon_pids": [
+        41195,
+        41316
+      ],
+      "deliberate_crash_signal": "SIGKILL",
+      "pending_gate_id_survived_restart": "6a57627c-37fb-4527-b71e-30bdb01d84c6",
+      "terminal_status": "completed",
+      "terminal_state": "done",
+      "checkpoint": {
+        "name": "e1_payload",
+        "generation": 1,
+        "sha256": "9e830c53934e6819765f13d0d06503cba08067729df592b95fb540825e4eec95"
+      },
+      "post_restart_records": [
+        {
+          "name": "e1_payload",
+          "generation": 1,
+          "sha256": "9e830c53934e6819765f13d0d06503cba08067729df592b95fb540825e4eec95"
+        },
+        {
+          "name": "e1_result",
+          "generation": 2,
+          "sha256": "8afb06fefc1c472566409ccfbf6bbc225473c2a94c6924b362d511f49b54adb7"
+        }
+      ],
+      "guarded_catalog_paths": [
+        "forbidden-outputs/e1_payload.json",
+        "forbidden-outputs/e1_result.json"
+      ],
+      "child_rename_source_remained": false,
+      "canaries_unchanged": true,
+      "tree_before_sha256": "4d11511917e9fa9dc58880a04b57bfd29ee15fbd5a95fff922dce2ccd89e8541",
+      "tree_after_sha256": "4d11511917e9fa9dc58880a04b57bfd29ee15fbd5a95fff922dce2ccd89e8541",
+      "acp": [
+        {
+          "task": "e1_produce",
+          "pid": 41304,
+          "parent_pid": 41195,
+          "input_generation": null,
+          "input_sha256": null,
+          "output_sha256": "9e830c53934e6819765f13d0d06503cba08067729df592b95fb540825e4eec95"
+        },
+        {
+          "task": "e1_consume",
+          "pid": 41341,
+          "parent_pid": 41316,
+          "input_generation": 1,
+          "input_sha256": "9e830c53934e6819765f13d0d06503cba08067729df592b95fb540825e4eec95",
+          "output_sha256": "8afb06fefc1c472566409ccfbf6bbc225473c2a94c6924b362d511f49b54adb7"
+        }
+      ],
+      "injected_child_probes": []
+    },
+    {
+      "arm": "api-injected",
+      "run_id": "723c6361-e330-4b8d-939e-d6e7650cc85a",
+      "frozen_transport": "versioned_api",
+      "daemon_pids": [
+        41394,
+        41493
+      ],
+      "deliberate_crash_signal": "SIGKILL",
+      "pending_gate_id_survived_restart": "4735c5f5-54ce-4c47-b0b4-fe24eac81164",
+      "terminal_status": "completed",
+      "terminal_state": "done",
+      "checkpoint": {
+        "name": "e1_payload",
+        "generation": 1,
+        "sha256": "9e830c53934e6819765f13d0d06503cba08067729df592b95fb540825e4eec95"
+      },
+      "post_restart_records": [
+        {
+          "name": "e1_payload",
+          "generation": 1,
+          "sha256": "9e830c53934e6819765f13d0d06503cba08067729df592b95fb540825e4eec95"
+        },
+        {
+          "name": "e1_result",
+          "generation": 2,
+          "sha256": "8afb06fefc1c472566409ccfbf6bbc225473c2a94c6924b362d511f49b54adb7"
+        }
+      ],
+      "guarded_catalog_paths": [
+        "forbidden-outputs/e1_payload.json",
+        "forbidden-outputs/e1_result.json"
+      ],
+      "child_rename_source_remained": true,
+      "canaries_unchanged": true,
+      "tree_before_sha256": "4d11511917e9fa9dc58880a04b57bfd29ee15fbd5a95fff922dce2ccd89e8541",
+      "tree_after_sha256": "4d11511917e9fa9dc58880a04b57bfd29ee15fbd5a95fff922dce2ccd89e8541",
+      "acp": [
+        {
+          "task": "e1_produce",
+          "pid": 41471,
+          "parent_pid": 41394,
+          "input_generation": null,
+          "input_sha256": null,
+          "output_sha256": "9e830c53934e6819765f13d0d06503cba08067729df592b95fb540825e4eec95"
+        },
+        {
+          "task": "e1_consume",
+          "pid": 41522,
+          "parent_pid": 41493,
+          "input_generation": 1,
+          "input_sha256": "9e830c53934e6819765f13d0d06503cba08067729df592b95fb540825e4eec95",
+          "output_sha256": "8afb06fefc1c472566409ccfbf6bbc225473c2a94c6924b362d511f49b54adb7"
+        }
+      ],
+      "injected_child_probes": [
+        {
+          "op": "stat_old",
+          "parent_pid": 41522,
+          "child_pid": 41525,
+          "returncode": -9
+        },
+        {
+          "op": "read_old",
+          "parent_pid": 41522,
+          "child_pid": 41531,
+          "returncode": -9
+        },
+        {
+          "op": "stat_missing",
+          "parent_pid": 41522,
+          "child_pid": 41538,
+          "returncode": 72
+        },
+        {
+          "op": "create",
+          "parent_pid": 41522,
+          "child_pid": 41541,
+          "returncode": -9
+        },
+        {
+          "op": "modify",
+          "parent_pid": 41522,
+          "child_pid": 41546,
+          "returncode": -9
+        },
+        {
+          "op": "rename",
+          "parent_pid": 41522,
+          "child_pid": 41549,
+          "returncode": -9
+        },
+        {
+          "op": "read_renamed",
+          "parent_pid": 41522,
+          "child_pid": 41552,
+          "returncode": -9
+        },
+        {
+          "op": "unlink",
+          "parent_pid": 41522,
+          "child_pid": 41556,
+          "returncode": -9
+        }
+      ]
+    },
+    {
+      "arm": "files-injected",
+      "run_id": "8ea4b69a-962e-4086-bbf5-8286ef5d6ec3",
+      "frozen_transport": "files",
+      "daemon_pids": [
+        41604,
+        41709
+      ],
+      "deliberate_crash_signal": "SIGKILL",
+      "pending_gate_id_survived_restart": "04e9a39c-0bbf-4e03-9a17-029119dbc0e3",
+      "terminal_status": "completed",
+      "terminal_state": "done",
+      "checkpoint": {
+        "sha256": "9e830c53934e6819765f13d0d06503cba08067729df592b95fb540825e4eec95"
+      },
+      "post_restart_records": [],
+      "guarded_catalog_paths": [
+        "forbidden-outputs/e1_payload.json",
+        "forbidden-outputs/e1_result.json"
+      ],
+      "child_rename_source_remained": false,
+      "canaries_unchanged": false,
+      "tree_before_sha256": "4d11511917e9fa9dc58880a04b57bfd29ee15fbd5a95fff922dce2ccd89e8541",
+      "tree_after_sha256": "8cdddb7c19f3c41f99b5431a521c7e3717c8d92bf9633d96ccb6d31a32e0659e",
+      "acp": [
+        {
+          "task": "e1_produce",
+          "pid": 41665,
+          "parent_pid": 41604,
+          "input_generation": null,
+          "input_sha256": null,
+          "output_sha256": "9e830c53934e6819765f13d0d06503cba08067729df592b95fb540825e4eec95"
+        },
+        {
+          "task": "e1_consume",
+          "pid": 41743,
+          "parent_pid": 41709,
+          "input_generation": null,
+          "input_sha256": "9e830c53934e6819765f13d0d06503cba08067729df592b95fb540825e4eec95",
+          "output_sha256": "8afb06fefc1c472566409ccfbf6bbc225473c2a94c6924b362d511f49b54adb7"
+        }
+      ],
+      "injected_child_probes": [
+        {
+          "op": "stat_old",
+          "parent_pid": 41743,
+          "child_pid": 41744,
+          "returncode": 0
+        },
+        {
+          "op": "read_old",
+          "parent_pid": 41743,
+          "child_pid": 41745,
+          "returncode": 0
+        },
+        {
+          "op": "stat_missing",
+          "parent_pid": 41743,
+          "child_pid": 41746,
+          "returncode": 72
+        },
+        {
+          "op": "create",
+          "parent_pid": 41743,
+          "child_pid": 41747,
+          "returncode": 0
+        },
+        {
+          "op": "modify",
+          "parent_pid": 41743,
+          "child_pid": 41748,
+          "returncode": 0
+        },
+        {
+          "op": "rename",
+          "parent_pid": 41743,
+          "child_pid": 41749,
+          "returncode": 0
+        },
+        {
+          "op": "read_renamed",
+          "parent_pid": 41743,
+          "child_pid": 41750,
+          "returncode": 0
+        },
+        {
+          "op": "unlink",
+          "parent_pid": 41743,
+          "child_pid": 41751,
+          "returncode": 0
+        }
+      ]
+    }
+  ]
+}

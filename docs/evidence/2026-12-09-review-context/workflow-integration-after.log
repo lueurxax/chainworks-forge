@@ -1,0 +1,91 @@
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling typenum v1.20.1
+   Compiling getrandom v0.4.3
+   Compiling serde_json v1.0.151
+   Compiling memchr v2.8.3
+   Compiling num-traits v0.2.19
+   Compiling smallvec v1.16.0
+   Compiling syn v3.0.5
+   Compiling syn v2.0.119
+   Compiling parking_lot_core v0.9.12
+   Compiling parking_lot v0.12.5
+   Compiling tempfile v3.27.0
+   Compiling generic-array v0.14.9
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.6
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.20
+   Compiling tokio-macros v2.7.2
+   Compiling uuid v1.26.0
+   Compiling tracing-attributes v0.1.31
+   Compiling tokio v1.53.1
+   Compiling thiserror v2.0.20
+   Compiling tracing v0.1.44
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling chrono v0.4.45
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling workflow v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/workflow)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.95s
+     Running tests/integration.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-cc1365050a887748)
+
+running 53 tests
+test p051_catalog_lint_allows_proposal_non_consuming_xcrun_flags ... ok
+test p051_catalog_lint_rejects_unknown_xcrun_flags ... ok
+test p051_workflow_run_task_rejects_direct_mcpbridge_bypass ... ok
+test p051_workflow_state_raw_shell_commands_set_xcode_signals_for_owner ... ok
+test p051_workflow_run_task_sets_xcode_signals_for_invoked_agent ... ok
+test p051_agent_allowed_commands_set_xcode_signals_for_agent ... ok
+test p051_agent_adapter_raw_commands_reject_direct_mcpbridge_bypass ... ok
+test p051_dogfood_workflow_runs_parallel_gemini_xcode_lanes ... ok
+test p051_agent_adapter_raw_commands_set_xcode_signals_for_agent ... ok
+test p051_catalog_lint_rejects_structured_absolute_xcode_paths ... ok
+test p051_workflow_state_raw_shell_commands_reject_direct_mcpbridge_bypass ... ok
+test compile_from_snapshot_json_rejects_policy_snapshot_without_format_version ... ok
+test p051_catalog_lint_sets_xcode_signals_from_mcp_and_declared_commands ... ok
+test p060_dynamic_candidate_bindings_from_routing_metadata ... ok
+test compile_from_snapshot_json_preserves_frozen_plan_truth ... ok
+test p051_example_catalogs_explicitly_mark_xcode_required_tools_for_host_execution ... ok
+test p060_dynamic_parallel_definition_compiles ... ok
+test p060_catalog_registers_dynamic_router_and_expanded_reviewers ... ok
+test proposal_053_legacy_broad_discovery_policy_rejects_unknown_values ... ok
+test p060_full_mvp_dynamic_workflow_does_not_require_fixed_quartet_refinement_inputs ... ok
+test proposal_017_phase_c_executable_catalog_rejects_lead_without_resolution_contract ... ok
+test proposal_017_phase_c_executable_catalog_rejects_missing_system_lead ... ok
+test proposal_017_phase_c_executable_catalog_rejects_duplicate_system_leads ... ok
+test p060_plan_contains_dynamic_candidate_bindings ... ok
+test proposal_017_phase_c_executable_catalog_allows_exactly_one_system_lead ... ok
+test proposal_053_output_policies_reject_unknown_reuse_policy_values ... ok
+test p060_selected_outputs_from_compiles_on_then_task ... ok
+test proposal_053_legacy_broad_discovery_policy_defaults_disabled ... ok
+test proposal_053_legacy_broad_discovery_policy_compiles_workflow_opt_in ... ok
+test proposal_094_boundary_accepted_transitions_are_mutually_exclusive ... ok
+test proposal_061_catalog_unknown_provider_fails_validation ... ok
+test proposal_053_output_policies_compile_reuse_policy ... ok
+test test_contract_binding_uses_versioned_and_stem_fallbacks ... ok
+test proposal_061_catalog_provider_aliases_use_shared_provider_family_resolver ... ok
+test sec_high_002_missing_state_owner_fails_compile ... ok
+test proposal_053_output_policies_reject_unknown_output_keys ... ok
+test steward_metadata_contract_tests_freeze_workflow_metadata_and_parsed_snapshots ... ok
+test test_output_contract_is_authoritative_and_carries_human_format ... ok
+test test_parse_full_mvp_live_workflow ... ok
+test sec_high_002_missing_task_agent_fails_compile ... ok
+test test_multi_output_agent_output_contract_only_binds_matching_output ... ok
+test test_contract_binding_matches_normalized_and_raw_artifacts_exactly ... ok
+test steward_metadata_contract_tests_snapshot_hashes_are_canonical_over_yaml_ordering ... ok
+test test_parse_agent_catalog ... ok
+test test_compile_full_mvp_live_plan ... ok
+test compile_full_mvp_live_from_small_stack_caller ... ok
+test p060_canonical_workflow_uses_dynamic_reviewer_routing ... ok
+test proposal_094_full_mvp_compiles_boundary_flow_with_string_approval ... ok
+test test_compile_n_phase_ordering ... ok
+test implementation_agents_consume_control_plane_git_evidence_without_direct_git_tools ... ok
+test implementation_review_transitions_use_aggregate_review_summary_not_self_assessment ... ok
+test workflow_status_targets_use_canonical_contract_values ... ok
+test p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract ... ok
+
+test result: ok. 53 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+

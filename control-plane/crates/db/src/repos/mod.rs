@@ -24,6 +24,8 @@ pub mod lead_mediation_confirmations;
 pub mod legacy_discovery_overrides;
 pub mod maintenance;
 pub mod mcp_command_idempotency;
+pub mod native_release_evidence;
+pub mod native_release_sources;
 pub mod output_contract_repair;
 pub mod p077_rollout;
 pub mod p080;
@@ -35,6 +37,9 @@ pub mod provider_sessions;
 pub mod retry_operator_instructions;
 pub mod retry_payload_recovery_events;
 pub mod retry_stage_execution_authorities;
+pub mod review_context;
+pub mod review_context_admission;
+pub mod p114_rollout;
 pub mod rollout_contract_checks;
 pub mod routing_receipts;
 pub mod run_continuation_approvals;
@@ -56,6 +61,7 @@ pub mod toolchain_cache_housekeeping;
 pub mod validation;
 pub mod work_items;
 pub mod workflow_conflicts;
+pub mod workflow_outputs;
 pub mod xcode_effect_attempts;
 
 type WriteQuery<'q> = sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>;
@@ -67,3 +73,5 @@ where
 {
     T::from_row(&row).unwrap()
 }
+
+pub mod review_source_access;

@@ -1,0 +1,21 @@
+{
+  "source_archive": "/Users/user/Documents/Chainworks Forge/.chainworks/research/2026-12-09-p114-v5/proving-source.tar.gz",
+  "sha256": "c5a6789c6262034cc2025e37ef500d9c97394d69fe5e5059dd162f5d8af95b8c",
+  "size_bytes": 9836322,
+  "scope": "Frozen v5 proving source only: repository source, scripts, examples and text fixtures/docs; no .git/runtime state/auth configuration. Original raw study, pinned test executable and source fingerprint are retained alongside it.",
+  "final_source_delta": {
+    "archive": "/Users/user/Documents/Chainworks Forge/.chainworks/research/2026-12-09-p114-v5/final-source-delta.tar.gz",
+    "sha256": "c92054020e9d000aa2502d06b77a76391153e4258787bc631d9efaea91f11373",
+    "size_bytes": 257899,
+    "changed_files": [
+      "control-plane/crates/engine/tests/p114_executor.rs",
+      "control-plane/crates/engine/src/executor.rs",
+      "control-plane/crates/engine/src/proposal_draft_repair.rs",
+      "control-plane/crates/db/tests/p114_workflow_drafts.rs",
+      "control-plane/crates/db/src/repos/workflow_outputs/drafts.rs",
+      "control-plane/crates/db/src/repos/workflow_outputs/drafts/dispatch.rs"
+    ],
+    "reconstruction": "Extract proving-source.tar.gz, then final-source-delta.tar.gz over it. Final receipt fingerprints this source, separate from the original v5 inference receipt."
+  },
+  "raw_study_root": "/Users/user/Documents/Chainworks Forge/.chainworks/research/2026-12-09-p114-v5"
+}

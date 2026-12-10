@@ -1,0 +1,92 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling serde_core v1.0.229
+   Compiling num-traits v0.2.19
+   Compiling bytes v1.12.1
+   Compiling slab v0.4.12
+   Compiling indexmap v2.14.2
+   Compiling thiserror v2.0.20
+   Compiling futures-channel v0.3.34
+   Compiling rustix v1.1.4
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling futures-util v0.3.34
+   Compiling tokio v1.53.1
+   Compiling atoi v2.0.0
+   Compiling chrono v0.4.45
+   Compiling tempfile v3.27.0
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.151
+   Compiling uuid v1.26.0
+   Compiling serde_spanned v1.1.1
+   Compiling toml_datetime v1.1.1+spec-1.1.0
+   Compiling toml v1.1.5+spec-1.1.0
+   Compiling smallvec v1.16.0
+   Compiling either v1.18.0
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling parking_lot_core v0.9.12
+   Compiling icu_normalizer v2.3.0
+   Compiling futures-executor v0.3.34
+   Compiling parking_lot v0.12.5
+   Compiling futures-intrusive v0.5.0
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling url v2.5.8
+   Compiling tokio-stream v0.1.19
+   Compiling sqlx-core v0.9.0
+   Compiling tokio-util v0.7.19
+   Compiling sqlx-sqlite v0.9.0
+   Compiling sqlx-postgres v0.9.0
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+   Compiling sqlx v0.9.0
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling workflow v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/workflow)
+   Compiling auth v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/auth)
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12m 09s
+     Running tests/proposal_041_parity.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_041_parity-e310ff6b1a7545f5)
+
+running 21 tests
+test proposal_041_descendant_not_quiescent_blocks_ready_publication ... ok
+test proposal_041_alive_but_stalled_owner_escalates_to_manual_recovery ... ok
+test proposal_041_reclaim_matrix_case_a_live_owner_blocks_reclaim ... ok
+test proposal_041_reclaim_matrix_case_b_parks_on_missing_pgid_metadata ... ok
+test proposal_041_dirty_tree_proof_blocks_ready_publication ... ok
+test proposal_041_reclaim_matrix_case_d_proven_absent_allows_reclaim ... ok
+test proposal_041_cli_prefix_projection_matches_section_5_table ... ok
+test proposal_041_reclaim_matrix_case_c_parks_on_observable_descendants ... ok
+test proposal_041_stubborn_descendant_timeout_blocks_ready_publication ... ok
+test proposal_041_redacts_every_non_workspace_absolute_artifact_path ... ok
+test proposal_041_abandoned_sqlite_triple_removal ... ok
+test proposal_041_gate_script_implements_reclaim_matrix_cases ... ok
+test proposal_041_p031_manifest_marks_parity_evidence_ready ... ok
+test proposal_041_gate_script_enforces_process_group_deadline_and_boundary_contract ... ok
+test proposal_041_fixture_inventory_and_schema_contract ... ok
+test proposal_041_pre_cleanup_publication_revokes_stale_ready_evidence ... ok
+test proposal_041_runtime_publication_contract_is_valid ... ok
+test proposal_041_parity_control_directory_and_atomic_write_contract ... ok
+
+thread 'proposal_041_shadow_side_effect_policy_is_fail_closed' (130831628) panicked at crates/engine/tests/proposal_041_parity.rs:1609:5:
+P041 executor replay must process work
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test proposal_041_shadow_side_effect_policy_is_fail_closed ... FAILED
+
+thread 'proposal_041_offline_replay_emits_behavioral_diff_reports' (130831618) panicked at crates/engine/tests/proposal_041_parity.rs:1609:5:
+P041 executor replay must process work
+test proposal_041_offline_replay_emits_behavioral_diff_reports ... FAILED
+
+thread 'proposal_041_handoff_artifact_contract_is_ready' (130831617) panicked at crates/engine/tests/proposal_041_parity.rs:1609:5:
+P041 executor replay must process work
+test proposal_041_handoff_artifact_contract_is_ready ... FAILED
+
+failures:
+
+failures:
+    proposal_041_handoff_artifact_contract_is_ready
+    proposal_041_offline_replay_emits_behavioral_diff_reports
+    proposal_041_shadow_side_effect_policy_is_fail_closed
+
+test result: FAILED. 18 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.22s
+
+error: test failed, to rerun pass `-p engine --test proposal_041_parity`

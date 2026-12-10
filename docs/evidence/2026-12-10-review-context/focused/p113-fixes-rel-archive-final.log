@@ -1,0 +1,16 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4m 10s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-15c78116b0f7bc60)
+
+running 3 tests
+test p070::review_context_p070_r4_accepted_next_review_in_both_transports has been running for over 60 seconds
+test review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes has been running for over 60 seconds
+test review_context_file_normal_flow_round_trips_three_reviews_and_both_refine_routes has been running for over 60 seconds
+test review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes ... ok
+test review_context_file_normal_flow_round_trips_three_reviews_and_both_refine_routes ... ok
+test p070::review_context_p070_r4_accepted_next_review_in_both_transports ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 199.87s
+

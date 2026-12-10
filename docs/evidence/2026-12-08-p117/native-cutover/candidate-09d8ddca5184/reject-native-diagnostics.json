@@ -1,0 +1,144 @@
+[
+  {
+    "run_id": "6a0699a3-bdee-4664-b251-c47669aed29c",
+    "mode": "files",
+    "discovery_rows": [
+      {
+        "run_id": "6a0699a3-bdee-4664-b251-c47669aed29c",
+        "agent_execution_id": "c6105cce-c3f6-4dee-bd40-ff0046f5ae53",
+        "attempt_number": 1,
+        "failure_class": "output_contract_mismatch",
+        "failure_summary": "proposal_feedback_coverage: Missing required fields: proposal_revision_id, backlog_items_addressed, backlog_items_unresolved, backlog_items_deferred, backlog_items_disputed, sections_changed, factual_claims_added_or_corrected, notes",
+        "name": "proposal_current",
+        "status": "accepted",
+        "discovery_reason": "exact_path_changed"
+      },
+      {
+        "run_id": "6a0699a3-bdee-4664-b251-c47669aed29c",
+        "agent_execution_id": "c6105cce-c3f6-4dee-bd40-ff0046f5ae53",
+        "attempt_number": 1,
+        "failure_class": "output_contract_mismatch",
+        "failure_summary": "proposal_feedback_coverage: Missing required fields: proposal_revision_id, backlog_items_addressed, backlog_items_unresolved, backlog_items_deferred, backlog_items_disputed, sections_changed, factual_claims_added_or_corrected, notes",
+        "name": "proposal_feedback_coverage",
+        "status": "accepted",
+        "discovery_reason": "exact_path_changed"
+      },
+      {
+        "run_id": "6a0699a3-bdee-4664-b251-c47669aed29c",
+        "agent_execution_id": "c6105cce-c3f6-4dee-bd40-ff0046f5ae53",
+        "attempt_number": 1,
+        "failure_class": "output_contract_mismatch",
+        "failure_summary": "proposal_feedback_coverage: Missing required fields: proposal_revision_id, backlog_items_addressed, backlog_items_unresolved, backlog_items_deferred, backlog_items_disputed, sections_changed, factual_claims_added_or_corrected, notes",
+        "name": "proposal_revision_summary",
+        "status": "accepted",
+        "discovery_reason": "exact_path_changed"
+      },
+      {
+        "run_id": "6a0699a3-bdee-4664-b251-c47669aed29c",
+        "agent_execution_id": "8399abf6-c041-46fb-8acf-87b272c7de0d",
+        "attempt_number": 2,
+        "failure_class": "no_output_produced",
+        "failure_summary": "proposal_current: required output was not produced",
+        "name": "proposal_current",
+        "status": "missing",
+        "discovery_reason": "stale_expected_output"
+      },
+      {
+        "run_id": "6a0699a3-bdee-4664-b251-c47669aed29c",
+        "agent_execution_id": "8399abf6-c041-46fb-8acf-87b272c7de0d",
+        "attempt_number": 2,
+        "failure_class": "no_output_produced",
+        "failure_summary": "proposal_current: required output was not produced",
+        "name": "proposal_feedback_coverage",
+        "status": "accepted",
+        "discovery_reason": "exact_path_changed"
+      },
+      {
+        "run_id": "6a0699a3-bdee-4664-b251-c47669aed29c",
+        "agent_execution_id": "8399abf6-c041-46fb-8acf-87b272c7de0d",
+        "attempt_number": 2,
+        "failure_class": "no_output_produced",
+        "failure_summary": "proposal_current: required output was not produced",
+        "name": "proposal_revision_summary",
+        "status": "missing",
+        "discovery_reason": "stale_expected_output"
+      }
+    ]
+  },
+  {
+    "run_id": "e21acb61-9401-4d3c-bfad-f24b4e3aa1d0",
+    "mode": "api",
+    "discovery_rows": []
+  },
+  {
+    "run_id": "32a94521-eafd-4fb1-9f3a-abb891e2d910",
+    "mode": "files",
+    "discovery_rows": [
+      {
+        "run_id": "32a94521-eafd-4fb1-9f3a-abb891e2d910",
+        "agent_execution_id": "2f54d0f2-8697-4fdd-acc0-04b3e5cef469",
+        "attempt_number": 1,
+        "failure_class": "output_contract_mismatch",
+        "failure_summary": "proposal_feedback_coverage: Missing required fields: proposal_revision_id, backlog_items_addressed, backlog_items_unresolved, backlog_items_deferred, backlog_items_disputed, sections_changed, factual_claims_added_or_corrected, notes",
+        "name": "proposal_current",
+        "status": "accepted",
+        "discovery_reason": "exact_path_changed"
+      },
+      {
+        "run_id": "32a94521-eafd-4fb1-9f3a-abb891e2d910",
+        "agent_execution_id": "2f54d0f2-8697-4fdd-acc0-04b3e5cef469",
+        "attempt_number": 1,
+        "failure_class": "output_contract_mismatch",
+        "failure_summary": "proposal_feedback_coverage: Missing required fields: proposal_revision_id, backlog_items_addressed, backlog_items_unresolved, backlog_items_deferred, backlog_items_disputed, sections_changed, factual_claims_added_or_corrected, notes",
+        "name": "proposal_feedback_coverage",
+        "status": "accepted",
+        "discovery_reason": "exact_path_changed"
+      },
+      {
+        "run_id": "32a94521-eafd-4fb1-9f3a-abb891e2d910",
+        "agent_execution_id": "2f54d0f2-8697-4fdd-acc0-04b3e5cef469",
+        "attempt_number": 1,
+        "failure_class": "output_contract_mismatch",
+        "failure_summary": "proposal_feedback_coverage: Missing required fields: proposal_revision_id, backlog_items_addressed, backlog_items_unresolved, backlog_items_deferred, backlog_items_disputed, sections_changed, factual_claims_added_or_corrected, notes",
+        "name": "proposal_revision_summary",
+        "status": "accepted",
+        "discovery_reason": "exact_path_changed"
+      },
+      {
+        "run_id": "32a94521-eafd-4fb1-9f3a-abb891e2d910",
+        "agent_execution_id": "3ac4a652-8736-41df-8beb-e27363bb7e74",
+        "attempt_number": 2,
+        "failure_class": "no_output_produced",
+        "failure_summary": "proposal_current: required output was not produced",
+        "name": "proposal_current",
+        "status": "missing",
+        "discovery_reason": "stale_expected_output"
+      },
+      {
+        "run_id": "32a94521-eafd-4fb1-9f3a-abb891e2d910",
+        "agent_execution_id": "3ac4a652-8736-41df-8beb-e27363bb7e74",
+        "attempt_number": 2,
+        "failure_class": "no_output_produced",
+        "failure_summary": "proposal_current: required output was not produced",
+        "name": "proposal_feedback_coverage",
+        "status": "accepted",
+        "discovery_reason": "exact_path_changed"
+      },
+      {
+        "run_id": "32a94521-eafd-4fb1-9f3a-abb891e2d910",
+        "agent_execution_id": "3ac4a652-8736-41df-8beb-e27363bb7e74",
+        "attempt_number": 2,
+        "failure_class": "no_output_produced",
+        "failure_summary": "proposal_current: required output was not produced",
+        "name": "proposal_revision_summary",
+        "status": "missing",
+        "discovery_reason": "stale_expected_output"
+      }
+    ]
+  },
+  {
+    "run_id": "6d6bb652-ebc3-4946-ac63-2957d3c01040",
+    "mode": "api",
+    "discovery_rows": []
+  }
+]

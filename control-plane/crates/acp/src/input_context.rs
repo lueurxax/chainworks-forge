@@ -28,6 +28,140 @@ struct ArtifactSnapshot {
 pub struct InputManifest {
     run_id: RunId,
     artifacts: Vec<ArtifactSnapshot>,
+    /// Populated from the verified store at dispatch. Never reconstructed from provider text.
+    #[serde(skip)]
+    records: Option<Vec<WorkflowInput>>,
+    /// Engine-only binding for frozen file-output workflows with immutable inputs.
+    #[serde(skip)]
+    file_outputs: Option<FileOutputBinding>,
+    #[serde(skip)]
+    review_external_waits: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileOutputBinding {
+    paths: Vec<String>,
+    specifications: Vec<domain::discovery::ExpectedOutputSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorkflowInput {
+    pub name: String,
+    pub generation: i64,
+    pub sha256: String,
+    pub content: String,
+}
+
+impl InputManifest {
+    pub fn from_workflow_records(run_id: RunId, records: Vec<WorkflowInput>) -> Self {
+        Self {
+            run_id,
+            artifacts: Vec::new(),
+            records: Some(records),
+            file_outputs: None,
+            review_external_waits: None,
+        }
+    }
+
+    pub fn from_workflow_records_for_file_outputs(
+        run_id: RunId,
+        records: Vec<WorkflowInput>,
+        paths: &[String],
+        specifications: &[domain::discovery::ExpectedOutputSpec],
+    ) -> Self {
+        Self {
+            run_id,
+            artifacts: Vec::new(),
+            records: Some(records),
+            review_external_waits: None,
+            file_outputs: Some(FileOutputBinding {
+                paths: paths.to_vec(),
+                specifications: specifications.to_vec(),
+            }),
+        }
+    }
+
+    /// A retained repair returns an amendment envelope, while keeping the
+    /// original input and external-wait binding byte-for-byte intact.
+    pub fn clear_file_output_binding(&mut self) {
+        self.file_outputs = None;
+    }
+
+    /// Attach the writer's wait list to the immutable record binding. This is
+    /// separate from the record list, so the exact seven/eight input identities
+    /// and bytes are preserved on both transports and subsequent ACP turns.
+    pub fn bind_review_writer(&mut self, pass: &str) -> Result<()> {
+        use serde_json::{json, Value};
+        let backlog = self
+            .workflow_records()
+            .and_then(|records| records.iter().find(|r| r.name == "score_lift_backlog"))
+            .context("input_context_review_backlog_missing")?;
+        let body: Value = serde_json::from_str(&backlog.content)
+            .context("input_context_review_backlog_invalid")?;
+        ensure!(
+            body["review_pass_id"] == pass,
+            "input_context_review_backlog_pass_changed"
+        );
+        let mut waits = Vec::new();
+        for (index, item) in body["items"]
+            .as_array()
+            .context("input_context_review_items_missing")?
+            .iter()
+            .enumerate()
+        {
+            if !domain::review_context::ReviewObligation::is_external_wait(item) {
+                continue;
+            }
+            let mut wait = json!({"id":item["id"], "item_revision":item["item_revision"].as_i64().unwrap_or(1),
+                "source_review_pass_id":item["source_review_pass_id"].as_str().unwrap_or(pass),"pointer":format!("/items/{index}")});
+            // Older accepted rows may omit these values. Only copy what the
+            // pinned item actually states; its pointer exposes the exact record.
+            for field in ["owner_class", "owner", "resume_when"] {
+                if let Some(value) = item.get(field) {
+                    wait[field] = value.clone();
+                }
+            }
+            waits.push(wait);
+        }
+        self.review_external_waits = Some(
+            json!({"source":{"run_id":self.run_id,"name":backlog.name,
+            "producing_generation":backlog.generation,"source_sha256":backlog.sha256},"items":waits}),
+        );
+        Ok(())
+    }
+
+    pub fn review_external_waits(&self) -> Option<&serde_json::Value> {
+        self.review_external_waits.as_ref()
+    }
+
+    pub fn workflow_records(&self) -> Option<&[WorkflowInput]> {
+        self.records.as_deref()
+    }
+}
+
+pub(crate) fn prompt_blocks(req: &crate::ExecutionRequest) -> Vec<serde_json::Value> {
+    let mut blocks = vec![serde_json::json!({"type": "text", "text": &req.prompt})];
+    if let Some(records) = req
+        .input_manifest
+        .as_ref()
+        .and_then(InputManifest::workflow_records)
+    {
+        for record in records {
+            blocks.push(
+                serde_json::json!({"type": "text", "text": serde_json::json!({
+                "forge_workflow_input": record
+            }).to_string()}),
+            );
+        }
+    }
+    if let Some(waits) = req
+        .input_manifest
+        .as_ref()
+        .and_then(InputManifest::review_external_waits)
+    {
+        blocks.push(serde_json::json!({"type":"text","text":serde_json::json!({"forge_review_external_waits":waits}).to_string()}));
+    }
+    blocks
 }
 
 pub struct InputContextBuilder {
@@ -43,6 +177,9 @@ impl InputContextBuilder {
             manifest: InputManifest {
                 run_id,
                 artifacts: Vec::new(),
+                records: None,
+                file_outputs: None,
+                review_external_waits: None,
             },
             inline_remaining: inline_budget.min(MAX_INLINE_ARTIFACT_BYTES),
         }
@@ -234,6 +371,31 @@ fn validate_request_inner(req: &crate::ExecutionRequest) -> Result<()> {
         MAX_PROMPT_BYTES
     );
     let prompt_manifest = manifest_from_prompt(&req.prompt)?;
+    if let Some(manifest) = req.input_manifest.as_ref().filter(|m| m.records.is_some()) {
+        ensure!(
+            manifest.run_id == req.run_id
+                && manifest.artifacts.is_empty()
+                && prompt_manifest.is_none()
+                && manifest.file_outputs.as_ref().map_or_else(
+                    || req.expected_output_paths.is_empty() && req.expected_outputs.is_empty(),
+                    |binding| binding.paths == req.expected_output_paths
+                        && binding.specifications == req.expected_outputs,
+                )
+                && req.legacy_broad_discovery_policy
+                    == domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
+            "workflow_record_transport_binding_changed"
+        );
+        let records = manifest.workflow_records().unwrap_or_default();
+        ensure!(
+            records.len() <= 128
+                && records
+                    .iter()
+                    .all(|r| r.content.len() as u64 <= MAX_SOURCE_BYTES)
+                && records.iter().map(|r| r.content.len()).sum::<usize>() <= 64 * 1024 * 1024,
+            "workflow_record_inputs_too_large"
+        );
+        return Ok(());
+    }
     if let (Some(bound), Some(rendered)) = (&req.input_manifest, &prompt_manifest) {
         ensure!(bound == rendered, "input_context_manifest_binding_changed");
     }
@@ -445,4 +607,105 @@ fn open_snapshot(_: &File, _: &str) -> Result<File> {
 #[cfg(not(unix))]
 fn publish_snapshot(_: &File, _: &str, _: &[u8]) -> Result<()> {
     anyhow::bail!("input_context_snapshot_platform_unsupported")
+}
+
+#[cfg(test)]
+mod review_context_tests {
+    use super::*;
+
+    fn request() -> crate::ExecutionRequest {
+        serde_json::from_value(
+            serde_json::json!({"run_id":RunId::new(),"stage_id":"refine","agent_id":"writer",
+            "provider":"claude","workspace_root":"/tmp","prompt":"Return required file outputs"}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn review_context_writer_waits_are_a_separate_pinned_block_for_both_transports() {
+        let mut req = request();
+        let body = serde_json::json!({"review_pass_id":"pass","items":[
+            {"id":"editable","required":true,"owner_class":"proposal_writer","status":"open","status_basis":"selected finding"},
+            {"id":"upstream","item_revision":2,"source_review_pass_id":"origin","required":true,"owner_class":"upstream_team","status":"external_hold",
+                "status_basis":"gate failed","resume_when":"The upstream gate publishes a passing receipt"},
+            {"id":"owner-wait","required":false,"owner_class":"external_prerequisite_owner","status":"open",
+                "status_basis":"Upstream proof pending","resume_when":"The release signer publishes proof"}]});
+        let record = WorkflowInput {
+            name: "score_lift_backlog".into(),
+            generation: 7,
+            sha256: format!("{:x}", Sha256::digest(body.to_string().as_bytes())),
+            content: body.to_string(),
+        };
+        for mut manifest in [
+            InputManifest::from_workflow_records(req.run_id, vec![record.clone()]),
+            InputManifest::from_workflow_records_for_file_outputs(
+                req.run_id,
+                vec![record.clone()],
+                &[],
+                &[],
+            ),
+        ] {
+            req.input_manifest = Some(manifest.clone());
+            assert_eq!(
+                prompt_blocks(&req).len(),
+                2,
+                "other tasks retain the ordinary input"
+            );
+            manifest.bind_review_writer("pass").unwrap();
+            req.input_manifest = Some(manifest);
+            let blocks = prompt_blocks(&req);
+            assert_eq!(
+                blocks.len(),
+                3,
+                "writer needs an explicit external wait list alongside the original record"
+            );
+            let list: serde_json::Value =
+                serde_json::from_str(blocks[2]["text"].as_str().unwrap()).unwrap();
+            let list = &list["forge_review_external_waits"];
+            assert_eq!(list["source"]["source_sha256"], record.sha256);
+            assert_eq!(list["source"]["producing_generation"], 7);
+            assert_eq!(
+                list["items"],
+                serde_json::json!([{"id":"upstream","item_revision":2,"source_review_pass_id":"origin","owner_class":"upstream_team","resume_when":"The upstream gate publishes a passing receipt","pointer":"/items/1"},
+                    {"id":"owner-wait","item_revision":1,"source_review_pass_id":"pass","owner_class":"external_prerequisite_owner","resume_when":"The release signer publishes proof","pointer":"/items/2"}])
+            );
+        }
+    }
+
+    #[test]
+    fn review_context_file_output_binding_preserves_record_transport_invariants() {
+        let mut req = request();
+        req.expected_output_paths = vec!["/tmp/proposal.json".into()];
+        req.expected_outputs = vec![domain::discovery::ExpectedOutputSpec {
+            output_name: "proposal_current".into(),
+            output_role: domain::discovery::ExpectedOutputRole::Machine,
+            target_path: req.expected_output_paths[0].clone(),
+            companion_of: None,
+            display_label: "Proposal".into(),
+            contract_id: None,
+            required: true,
+            reuse_policy: domain::discovery::OutputReusePolicy::MustProduce,
+            max_bytes: 1024,
+            aggregate_acceptance_cap_bytes: 1024,
+            authorized_roots: vec![],
+            source_generation_owner: domain::discovery::SourceGenerationOwner::Agent,
+        }];
+        req.input_manifest = Some(InputManifest::from_workflow_records(req.run_id, vec![]));
+        assert!(validate_request(&req).is_err());
+        let binding = InputManifest::from_workflow_records_for_file_outputs(
+            req.run_id,
+            vec![],
+            &req.expected_output_paths,
+            &req.expected_outputs,
+        );
+        req.input_manifest = Some(binding.clone());
+        validate_request(&req).unwrap();
+        req.expected_output_paths.push("/tmp/unauthorized".into());
+        assert!(validate_request(&req).is_err());
+        req.expected_output_paths.pop();
+        req.expected_outputs[0].max_bytes += 1;
+        assert!(validate_request(&req).is_err());
+        let serialized = serde_json::to_string(&binding).unwrap();
+        assert!(!serialized.contains("file_outputs") && !serialized.contains("records"));
+    }
 }

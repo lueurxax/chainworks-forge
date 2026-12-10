@@ -1,0 +1,7 @@
+{
+  "targets": 132,
+  "passed": 4331,
+  "failed": 1,
+  "ignored": 53,
+  "failed_target": "mcp-server/proposal_078_effects_tools:paired_manifest::native_git_recovery_unpublished_archive_records_original_inputs"
+}

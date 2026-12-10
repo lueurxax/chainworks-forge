@@ -16,6 +16,11 @@ use crate::writer::begin_repository_transaction;
 
 use super::scheduler;
 
+mod accepted_output_completion;
+pub use accepted_output_completion::{
+    complete_accepted_workflow_output_attempt, AcceptedWorkflowOutputCompletionDeferred,
+};
+
 // Older persisted timestamps use mixed RFC3339 precision. A whole-second
 // cutoff keeps comparisons on the scheduler index with at most one second of
 // additional queue latency.
@@ -441,13 +446,15 @@ pub async fn requeue_running_preclaimed_invoke_for_stage_tx(
 	             AND json_valid(wi.payload_json)
 	             AND NOT (
                json_type(wi.payload_json, '$.targeted_retry') IS NOT NULL
-	             AND ae.status IN (?3, ?4)
+                AND ae.status IN (?5, ?6)
                AND facts.output_settlement IN (
                  'valid_outputs_from_completed_execution',
                  'valid_outputs_from_failed_execution'
                )
                AND COALESCE(facts.valid_required_outputs, 0) > 0
              )
+             AND NOT EXISTS (SELECT 1 FROM workflow_git_push_holds h
+                             WHERE h.run_id=wi.run_id AND h.agent_execution_id=ae.id)
            ORDER BY wi.scheduled_at ASC, wi.rowid ASC"#,
     )
     .bind(run_id.to_string())
@@ -1030,6 +1037,17 @@ pub async fn complete_targeted_advance_runs_with_existing_invokes_tx(
             quarantine_advance_work_item_tx(tx, &id, "advance_run_payload_run_id_mismatch").await?;
             continue;
         }
+        // An existing Invoke proves an entry dispatch already happened. Its
+        // post-invoke Advance must still settle the stage and advance the run.
+        if matches!(
+            payload.enqueue_reason,
+            Some(
+                domain::retry_authority::AdvanceRunEnqueueReason::PostInvokeCompletion
+                    | domain::retry_authority::AdvanceRunEnqueueReason::PostInvokeFailure
+            )
+        ) {
+            continue;
+        }
         let Some(target_stage_execution_id) = payload.target_stage_execution_id else {
             continue;
         };
@@ -1417,6 +1435,8 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
                )
                AND COALESCE(facts.valid_required_outputs, 0) > 0
              )
+             AND NOT EXISTS (SELECT 1 FROM workflow_git_push_holds h
+                             WHERE h.run_id=wi.run_id AND h.agent_execution_id=ae.id)
            ORDER BY wi.scheduled_at ASC, wi.rowid ASC"#,
     )
     .bind(WorkItemKind::InvokeAgent.to_string())
@@ -2097,6 +2117,8 @@ pub async fn requeue_stale_pre_session_invoke_agents_tx(
              AND wi.status = ?2
              AND ae.status = ?3
              AND ae.session_generation_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM workflow_git_push_holds h
+                             WHERE h.run_id=wi.run_id AND h.agent_execution_id=ae.id)
            ORDER BY wi.scheduled_at ASC, wi.rowid ASC"#,
     )
     .bind(WorkItemKind::InvokeAgent.to_string())
@@ -2257,6 +2279,8 @@ pub async fn requeue_stale_starting_invoke_agent_sessions_tx(
              AND sg.status = 'active'
              AND sg.provider_session_id IS NULL
              AND sg.last_activity_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM workflow_git_push_holds h
+                             WHERE h.run_id=wi.run_id AND h.agent_execution_id=ae.id)
            ORDER BY wi.scheduled_at ASC, wi.rowid ASC"#,
     )
     .bind(WorkItemKind::InvokeAgent.to_string())
@@ -2883,6 +2907,20 @@ pub async fn complete_attempt_with_capacity(
 ) -> Result<scheduler::RefreshQueueSummariesResult> {
     let tx_started = Instant::now();
     let mut tx = begin_repository_transaction(pool, "work_items.complete").await?;
+    let refresh = complete_attempt_tx(&mut tx, id, expected_agent_execution_id, capacity).await?;
+    tx.commit().await.context("commit complete work item")?;
+    log_write_transaction("work_items.complete", tx_started);
+    Ok(refresh)
+}
+
+/// Settle the invocation and enqueue its normal, attempt-bound AdvanceRun in
+/// the caller's receipt transaction. A crash cannot strand the next task.
+pub async fn complete_attempt_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    id: &str,
+    expected_agent_execution_id: Option<AgentExecutionId>,
+    capacity: &InvokeAgentCapacityConfig,
+) -> Result<scheduler::RefreshQueueSummariesResult> {
     let now = Utc::now().to_rfc3339();
     let status = WorkItemStatus::Completed.to_string();
     let mut refresh_scheduler = false;
@@ -2897,7 +2935,7 @@ pub async fn complete_attempt_with_capacity(
         let run_id: Option<String> = row.get("run_id");
         let previous_status: String = row.get("status");
         if !matches_work_item_attempt_tx(
-            &mut tx,
+            tx,
             &kind,
             &previous_status,
             row.get("payload_json"),
@@ -2905,24 +2943,16 @@ pub async fn complete_attempt_with_capacity(
         )
         .await?
         {
-            tx.commit()
-                .await
-                .context("commit stale-attempt complete no-op")?;
             return Ok(scheduler::RefreshQueueSummariesResult::default());
         }
         if !matches!(previous_status.as_str(), "pending" | "running") {
-            tx.commit()
-                .await
-                .context("commit terminal complete no-op")?;
-            log_write_transaction("work_items.complete.terminal_noop", tx_started);
             return Ok(scheduler::RefreshQueueSummariesResult::default());
         }
         let payload_json: String = row.get("payload_json");
         if kind == WorkItemKind::InvokeAgent.to_string()
             && previous_status == WorkItemStatus::Running.to_string()
         {
-            validate_running_invoke_completion_has_valid_outputs_tx(&mut tx, id, &payload_json)
-                .await?;
+            validate_running_invoke_completion_has_valid_outputs_tx(tx, id, &payload_json).await?;
         }
         sqlx::query(r#"UPDATE work_items SET status = ?1, completed_at = ?2 WHERE id = ?3 AND status IN (?4, ?5)"#)
             .bind(&status)
@@ -2992,7 +3022,7 @@ pub async fn complete_attempt_with_capacity(
                 let pending_status = WorkItemStatus::Pending.to_string();
                 let advance_id = format!("advance-after-invoke:{id}");
                 let (payload_json, target_stage_id) = build_post_invoke_advance_payload_tx(
-                    &mut tx,
+                    tx,
                     &run_id,
                     "invoke_agent_completed",
                     "completed_invoke_work_item_id",
@@ -3026,7 +3056,7 @@ pub async fn complete_attempt_with_capacity(
     }
     let refresh = if refresh_scheduler {
         scheduler::refresh_queue_summaries_for_notification_tx(
-            &mut tx,
+            tx,
             capacity,
             Utc::now(),
             "work_items.complete",
@@ -3036,8 +3066,6 @@ pub async fn complete_attempt_with_capacity(
     } else {
         scheduler::RefreshQueueSummariesResult::default()
     };
-    tx.commit().await.context("commit complete work item")?;
-    log_write_transaction("work_items.complete", tx_started);
     Ok(refresh)
 }
 

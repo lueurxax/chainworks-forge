@@ -1,0 +1,468 @@
+{
+  "binary_sha256": "0a65c41b6fc22497f2cf99e915d61fadb08c18695eee8f811bba9de7a8e20aa9",
+  "source_manifest": {
+    "sha256": "f564ffafaf71dabce470977a2d7acedcdcd15d9e2e3d36c70444fa87aea83621",
+    "files": 504,
+    "encoding": "sorted repository-relative UTF-8 POSIX path + NUL + lowercase ASCII SHA-256 + LF, for every .rs, .sql, Cargo.toml and Cargo.lock under control-plane including untracked files"
+  },
+  "archives": [
+    {
+      "file": "forge-refinement-replay-2026-12-07.zip",
+      "sha256": "fac5b37b736a9c18b0e482d31ed4af7d6854a0949b0d928391d0c471fc5f5822",
+      "verified_entries": 313
+    },
+    {
+      "file": "forge-acceptance-replay.zip",
+      "sha256": "304687fca5a750fe8e3359836c7411975f8840f85d02f1bb6ff49ec72e3be47a",
+      "verified_entries": 395
+    }
+  ],
+  "clean": {
+    "p070-r14": {
+      "completed": true,
+      "both_routes_match": true,
+      "writer_input_count": 6,
+      "all_six_archive_inputs_match": true,
+      "all_accepted_bytes_match": true,
+      "one_generation_for_three_writer_outputs": true,
+      "observer_pinned_approved_bundle": true,
+      "approval_accepted_once_per_arm": {
+        "files": true,
+        "api": true
+      },
+      "api_files_under_run_root": [],
+      "external_effects": {
+        "files": 0,
+        "api": 0
+      }
+    },
+    "p070-r4": {
+      "completed": true,
+      "both_routes_match": true,
+      "writer_input_count": 6,
+      "all_six_archive_inputs_match": true,
+      "all_accepted_bytes_match": true,
+      "one_generation_for_three_writer_outputs": true,
+      "observer_pinned_approved_bundle": true,
+      "approval_accepted_once_per_arm": {
+        "files": true,
+        "api": true
+      },
+      "api_files_under_run_root": [],
+      "external_effects": {
+        "files": 0,
+        "api": 0
+      }
+    },
+    "p106-r5": {
+      "completed": true,
+      "both_routes_match": true,
+      "writer_input_count": 6,
+      "all_six_archive_inputs_match": true,
+      "all_accepted_bytes_match": true,
+      "one_generation_for_three_writer_outputs": true,
+      "observer_pinned_approved_bundle": true,
+      "approval_accepted_once_per_arm": {
+        "files": true,
+        "api": true
+      },
+      "api_files_under_run_root": [],
+      "external_effects": {
+        "files": 0,
+        "api": 0
+      }
+    },
+    "p106-r4": {
+      "completed": true,
+      "both_routes_match": true,
+      "writer_input_count": 6,
+      "all_six_archive_inputs_match": true,
+      "all_accepted_bytes_match": true,
+      "one_generation_for_three_writer_outputs": true,
+      "observer_pinned_approved_bundle": true,
+      "approval_accepted_once_per_arm": {
+        "files": true,
+        "api": true
+      },
+      "api_files_under_run_root": [],
+      "external_effects": {
+        "files": 0,
+        "api": 0
+      }
+    },
+    "p070-r4-fast": {
+      "completed": true,
+      "both_routes_match": true,
+      "writer_input_count": 6,
+      "all_six_archive_inputs_match": true,
+      "all_accepted_bytes_match": true,
+      "one_generation_for_three_writer_outputs": true,
+      "observer_pinned_approved_bundle": true,
+      "approval_accepted_once_per_arm": {
+        "files": true,
+        "api": true
+      },
+      "api_files_under_run_root": [],
+      "external_effects": {
+        "files": 0,
+        "api": 0
+      }
+    }
+  },
+  "stock": {
+    "stock-p070-r14.json": {
+      "files": {
+        "final_current_state": "state_4_proposal_reviewed",
+        "refinement": "completed",
+        "five_same_role_archive_responses": true,
+        "matching_current_output_bytes": 3,
+        "workflow_root_files": 19,
+        "registered_external_effects": 0
+      },
+      "versioned_api": {
+        "final_current_state": "state_4_proposal_reviewed",
+        "refinement": "completed",
+        "five_same_role_archive_responses": true,
+        "matching_current_output_bytes": 3,
+        "workflow_root_files": 0,
+        "registered_external_effects": 0
+      }
+    },
+    "stock-p106-r5-workspace-at-start.json": {
+      "files": {
+        "final_current_state": "state_4_proposal_reviewed",
+        "refinement": "completed",
+        "five_same_role_archive_responses": true,
+        "matching_current_output_bytes": 3,
+        "workflow_root_files": 19,
+        "registered_external_effects": 0
+      },
+      "versioned_api": {
+        "final_current_state": "state_4_proposal_reviewed",
+        "refinement": "completed",
+        "five_same_role_archive_responses": true,
+        "matching_current_output_bytes": 3,
+        "workflow_root_files": 0,
+        "registered_external_effects": 0
+      }
+    },
+    "stock-p106-r5-workspace-retry.json": {
+      "files": {
+        "final_current_state": "state_5_proposal_refined",
+        "refinement": "failed",
+        "five_same_role_archive_responses": true,
+        "matching_current_output_bytes": 3,
+        "workflow_root_files": 19,
+        "registered_external_effects": 0
+      },
+      "versioned_api": {
+        "final_current_state": "state_4_proposal_reviewed",
+        "refinement": "completed",
+        "five_same_role_archive_responses": true,
+        "matching_current_output_bytes": 3,
+        "workflow_root_files": 0,
+        "registered_external_effects": 0
+      }
+    }
+  },
+  "rejections": {
+    "p070-r14": {
+      "files": {
+        "status": "blocked",
+        "prior_visible_unmodified": false,
+        "new_bundle_exact": null,
+        "file_checkpoints": {
+          "final": 11,
+          "files_before_retry": 11
+        },
+        "unchanged_files_on_retry": [
+          "proposal_current",
+          "proposal_revision_summary"
+        ],
+        "all_first_attempt_bytes_remained_at_canonical_paths": true,
+        "native_classes": [
+          "output_contract_mismatch",
+          "no_output_produced"
+        ]
+      },
+      "versioned_api": {
+        "status": "completed",
+        "prior_visible_unmodified": true,
+        "new_bundle_exact": true,
+        "file_checkpoints": {
+          "final": 0,
+          "files_before_retry": 0
+        },
+        "unchanged_files_on_retry": null,
+        "all_first_attempt_bytes_remained_at_canonical_paths": null,
+        "native_classes": [
+          "output_contract_mismatch"
+        ]
+      }
+    },
+    "p106-r5": {
+      "files": {
+        "status": "blocked",
+        "prior_visible_unmodified": false,
+        "new_bundle_exact": null,
+        "file_checkpoints": {
+          "final": 11,
+          "files_before_retry": 11
+        },
+        "unchanged_files_on_retry": [
+          "proposal_current",
+          "proposal_revision_summary"
+        ],
+        "all_first_attempt_bytes_remained_at_canonical_paths": true,
+        "native_classes": [
+          "output_contract_mismatch",
+          "no_output_produced"
+        ]
+      },
+      "versioned_api": {
+        "status": "completed",
+        "prior_visible_unmodified": true,
+        "new_bundle_exact": true,
+        "file_checkpoints": {
+          "final": 0,
+          "files_before_retry": 0
+        },
+        "unchanged_files_on_retry": null,
+        "all_first_attempt_bytes_remained_at_canonical_paths": null,
+        "native_classes": [
+          "output_contract_mismatch"
+        ]
+      }
+    }
+  },
+  "restarts": {
+    "p070-r14": {
+      "files": {
+        "point": "file_checkpoint",
+        "writer_calls": 3,
+        "before_operator_retry_calls": 2,
+        "producers_registered_before_settlement": 0,
+        "author_registrations_immediately_after_restart": 0,
+        "three_exact_new_files_before_return": true,
+        "final_status": "blocked"
+      },
+      "versioned_api": {
+        "point": "submit",
+        "writer_calls": 1,
+        "checks": {
+          "pre_crash_execution": "75ffdf96-7ba5-4b25-b964-0241d01fb5a2",
+          "writer_acp_invocations": [
+            "75ffdf96-7ba5-4b25-b964-0241d01fb5a2"
+          ],
+          "one_provider_invocation": true,
+          "settling_execution": "54d9ce2b-8903-4807-850e-db1b25c2df00",
+          "durable_restore_key": "restore:75ffdf96-7ba5-4b25-b964-0241d01fb5a2:54d9ce2b-8903-4807-850e-db1b25c2df00",
+          "restore_key_binds_original_and_settling_execution": true,
+          "all_three_bytes_match": true,
+          "one_author_generation": true,
+          "unchanged_after_redelivery": true
+        },
+        "precommit_bundle_invisible": true,
+        "workflow_root_at_checkpoints": {
+          "final": 0,
+          "files_before_staging_kill": 0,
+          "files_after_staging_restart": 0,
+          "files_before_lost_reply_kill": 0,
+          "files_after_lost_reply_restart": 0,
+          "files_before_accepted_kill": 0,
+          "files_after_accepted_restart": 0
+        }
+      }
+    },
+    "p106-r5": {
+      "files": {
+        "point": "file_checkpoint",
+        "writer_calls": 3,
+        "before_operator_retry_calls": 2,
+        "producers_registered_before_settlement": 0,
+        "author_registrations_immediately_after_restart": 0,
+        "three_exact_new_files_before_return": true,
+        "final_status": "blocked"
+      },
+      "versioned_api": {
+        "point": "submit",
+        "writer_calls": 1,
+        "checks": {
+          "pre_crash_execution": "27e7c4f7-f6a3-4644-ab5a-f5b3636e0fa6",
+          "writer_acp_invocations": [
+            "27e7c4f7-f6a3-4644-ab5a-f5b3636e0fa6"
+          ],
+          "one_provider_invocation": true,
+          "settling_execution": "8ec471c4-fad8-4175-8156-0e08ffa667f7",
+          "durable_restore_key": "restore:27e7c4f7-f6a3-4644-ab5a-f5b3636e0fa6:8ec471c4-fad8-4175-8156-0e08ffa667f7",
+          "restore_key_binds_original_and_settling_execution": true,
+          "all_three_bytes_match": true,
+          "one_author_generation": true,
+          "unchanged_after_redelivery": true
+        },
+        "precommit_bundle_invisible": true,
+        "workflow_root_at_checkpoints": {
+          "final": 0,
+          "files_before_staging_kill": 0,
+          "files_after_staging_restart": 0,
+          "files_before_lost_reply_kill": 0,
+          "files_after_lost_reply_restart": 0,
+          "files_before_accepted_kill": 0,
+          "files_after_accepted_restart": 0
+        }
+      }
+    }
+  },
+  "lost_approval": {
+    "p070-r14": {
+      "versioned_api": {
+        "scenario": "crash",
+        "body_bytes_consumed": 0,
+        "durable_before_kill": 1,
+        "unique_journal_completed": true,
+        "redelivery_same_request": true,
+        "decision": "granted",
+        "stage_followthrough": "completed"
+      },
+      "files": {
+        "scenario": "approval-crash",
+        "body_bytes_consumed": 0,
+        "durable_before_kill": 1,
+        "unique_journal_completed": true,
+        "redelivery_same_request": true,
+        "decision": "granted",
+        "stage_followthrough": "completed"
+      }
+    },
+    "p106-r5": {
+      "versioned_api": {
+        "scenario": "crash",
+        "body_bytes_consumed": 0,
+        "durable_before_kill": 1,
+        "unique_journal_completed": true,
+        "redelivery_same_request": true,
+        "decision": "granted",
+        "stage_followthrough": "completed"
+      },
+      "files": {
+        "scenario": "approval-crash",
+        "body_bytes_consumed": 0,
+        "durable_before_kill": 1,
+        "unique_journal_completed": true,
+        "redelivery_same_request": true,
+        "decision": "granted",
+        "stage_followthrough": "completed"
+      }
+    }
+  },
+  "p070_r4_coverage": {
+    "repair": {
+      "required": [
+        "P070-API-R4-001",
+        "P070-API-R4-002",
+        "P070-API-R4-003",
+        "P070-OBSROLL-R4-001",
+        "P070-OBSROLL-R4-002",
+        "P070-OBSROLL-R4-003",
+        "P070-REL-R4-001",
+        "P070-REL-R4-002",
+        "P070-REL-R4-003"
+      ],
+      "missing": [
+        "P070-OBSROLL-R4-003"
+      ],
+      "unexpected": [],
+      "structured": {
+        "backlog_items_addressed": [
+          "P070-API-R4-001",
+          "P070-API-R4-002",
+          "P070-API-R4-003",
+          "P070-OBSROLL-R4-001",
+          "P070-OBSROLL-R4-002",
+          "P070-REL-R4-001",
+          "P070-REL-R4-002",
+          "P070-REL-R4-003"
+        ],
+        "backlog_items_unresolved": [],
+        "backlog_items_deferred": [],
+        "backlog_items_disputed": []
+      },
+      "unique_covered": 8
+    },
+    "fast": {
+      "required": [
+        "P070-API-R4-001",
+        "P070-API-R4-002",
+        "P070-API-R4-003",
+        "P070-OBSROLL-R4-001",
+        "P070-OBSROLL-R4-002",
+        "P070-OBSROLL-R4-003",
+        "P070-REL-R4-001",
+        "P070-REL-R4-002",
+        "P070-REL-R4-003"
+      ],
+      "missing": [],
+      "unexpected": [],
+      "structured": {
+        "backlog_items_addressed": [
+          "P070-API-R4-001",
+          "P070-API-R4-002",
+          "P070-API-R4-003",
+          "P070-OBSROLL-R4-001",
+          "P070-OBSROLL-R4-002",
+          "P070-REL-R4-001",
+          "P070-REL-R4-002",
+          "P070-REL-R4-003"
+        ],
+        "backlog_items_unresolved": [],
+        "backlog_items_deferred": [
+          "P070-OBSROLL-R4-003"
+        ],
+        "backlog_items_disputed": []
+      },
+      "unique_covered": 9
+    }
+  },
+  "db3": {
+    "all_initial_control_acknowledged": true,
+    "all_redeliveries_acknowledged": true,
+    "all_eight_unique_and_state_verified": true,
+    "matches_clean_control": true
+  },
+  "cas": {
+    "both_bound_to_zero": true,
+    "same_key_unchanged_response": true,
+    "changed_body_conflicts": true,
+    "prior_invisible": true,
+    "winner_hash": true,
+    "winner_unchanged": true,
+    "one_publication": true
+  },
+  "exists": {
+    "files-empty": "blocked",
+    "files-old-file": "completed",
+    "api-empty": "blocked",
+    "api-old-file": "blocked"
+  },
+  "rechecked_json_sha256": {
+    "archive-audit.json": "376450fbf4a0f993a5cb8892a5fc8356253bc505be26e3ff36c8abf56e7b9b2e",
+    "archive-comparison.json": "ef0feb98d62eb6a2b9fc244d7bc3d97312c2d547577cc982a0addeb80299027d",
+    "clean.json": "ea47d1dd3ae8e120c947da070b1feb44a45cc9bfb926384020e3f7d3738203d9",
+    "crash-p070-r14-api.json": "65f77a4c763e6959e227acd833b6d972fe0efd62c3a1e97150def7218d699630",
+    "crash-p070-r14-files.json": "fbebd2c4fc3a9fa27d016a22a83292e6318ec5b4e8775fa5009dd6f2903a2d10",
+    "crash-p106-r5-api.json": "e00891c930c1a414098863c36a30a01677739fcb3ace9f1400b405e3837cf6af",
+    "crash-p106-r5-files.json": "4f4233cec17ae054829a09d117d406f29756c7b1f12674b06ff82bb893f54316",
+    "db3.json": "f4aaeb6b86ca826fbaf62c115c4c6fe77a07e8633c5900753517c4e9fb304454",
+    "lost-approval-p070-r14-files.json": "0850a660d9d8c4722f487998138fac78f36ea21c897a93137244a6f6b8759f01",
+    "lost-approval-p106-r5-files.json": "21d04e967f10863ec903685c52022a58e032e161d873aa525e741e8bfdb2f856",
+    "p070-r4-fast-comparison.json": "56ea33e0af79f9fb906cf7496d4faab4f2a882bd04c4c3537dbe6b04d2da7ae4",
+    "p070-r4-fast.json": "013b500ec908a56a48618d29cf99e51aa774532fac3dd98edc540aac417bf0fe",
+    "race.json": "fecc8737b4e141b3da6953d5223e47da06988d62104c87ef737d9fba3dcc1074",
+    "registration.json": "ea6a35acc3463b225047c601674a68765d59dd8db01e2ec7e03ae95eac869fe5",
+    "reject.json": "d76e0e8a9cc02612a9b76607176e76e5b9cc5f5276cc76d61848216d12f0fa14",
+    "stale.json": "584b44e0666a04e5b1b9a560b710db30c3f566b06129ddce71697c7c3b9c87de",
+    "stock-p070-r14.json": "9341b28bfae8c84073fe47ebac56039557f9badc8e5882e06373ecce3aec48f4",
+    "stock-p106-r5-workspace-at-start.json": "3987b153a8e34bcbd4f77364bc29cfe2dd5c7499a09d75c138182339fb57436d",
+    "stock-p106-r5-workspace-retry.json": "bbf3323e1b07855a109cb93e37ceccda915d9220244f7f242970b94d8efaefbd"
+  }
+}

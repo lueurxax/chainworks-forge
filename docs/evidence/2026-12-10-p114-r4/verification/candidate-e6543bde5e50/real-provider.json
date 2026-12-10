@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {
+      "author_calls": 1,
+      "bundle_publications": 1,
+      "file_control": false,
+      "generation": 2,
+      "model": "qwen3.8:27b-dflash2-nvfp4@sha256:101561134c0159bc01bccaa939fdea35c8e885bb16ad6654d3255fa0dd481c41",
+      "output_hashes": {
+        "proposal_current": "8bf361923a8f706fb50bf13d0495c6a222e1418f66ccaecc2a17c621ec7a50b4",
+        "proposal_feedback_coverage": "b07ad95e6183f789a801b237c2e32e650365e6377a7fa27d3cc2c88616664983",
+        "proposal_revision_summary": "909b62fc8bfc427753cb8a2f4e5dde5056a4b90fbb433cca94b93b12c56b1770"
+      },
+      "process_kind": "bounded_model_api",
+      "terminated_at": "2026-12-10T14:51:05.903974+00:00"
+    },
+    {
+      "author_calls": 1,
+      "bundle_publications": 1,
+      "file_control": true,
+      "generation": 2,
+      "model": "qwen3.8:27b-dflash2-nvfp4@sha256:101561134c0159bc01bccaa939fdea35c8e885bb16ad6654d3255fa0dd481c41",
+      "output_hashes": {
+        "proposal_current": "8bf361923a8f706fb50bf13d0495c6a222e1418f66ccaecc2a17c621ec7a50b4",
+        "proposal_feedback_coverage": "b07ad95e6183f789a801b237c2e32e650365e6377a7fa27d3cc2c88616664983",
+        "proposal_revision_summary": "909b62fc8bfc427753cb8a2f4e5dde5056a4b90fbb433cca94b93b12c56b1770"
+      },
+      "process_kind": "bounded_model_api",
+      "terminated_at": "2026-12-10T14:51:13.589673+00:00"
+    }
+  ]
+}

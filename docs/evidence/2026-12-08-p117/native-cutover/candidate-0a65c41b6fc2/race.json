@@ -1,0 +1,152 @@
+{
+  "binary_sha256": "0a65c41b6fc22497f2cf99e915d61fadb08c18695eee8f811bba9de7a8e20aa9",
+  "run_id": "312324b3-c871-46c3-9d97-4c174a56b69a",
+  "frozen_transport": {
+    "run_id": "312324b3-c871-46c3-9d97-4c174a56b69a",
+    "expected": "versioned_api",
+    "stored_value": "versioned_api",
+    "effective": "versioned_api",
+    "workflow_snapshot_hash": "1b5161a54c507efe8d8f992fe5d6fbaa45772eafc1cd496c0f418a8169b43728"
+  },
+  "drafts": [
+    {
+      "type": "submit",
+      "mono": 1227301.132918916,
+      "pid": 38140,
+      "label": "race",
+      "stage": "race",
+      "task": "beta",
+      "run_id": "312324b3-c871-46c3-9d97-4c174a56b69a",
+      "stage_execution_id": "6efad1b1-ba5e-46b0-a49e-6768f1ea5d08",
+      "agent_execution_id": "06c7d804-5cbd-40ce-8e2d-c4dc710c7da2",
+      "mode": "api",
+      "expected_generation": 0,
+      "stage_receipt": {
+        "agent_execution_id": "06c7d804-5cbd-40ce-8e2d-c4dc710c7da2",
+        "expected_generation": 0,
+        "idempotency_key": "fixture-06c7d804-5cbd-40ce-8e2d-c4dc710c7da2",
+        "run_id": "312324b3-c871-46c3-9d97-4c174a56b69a",
+        "schema_version": 1,
+        "stage_execution_id": "6efad1b1-ba5e-46b0-a49e-6768f1ea5d08",
+        "status": "staged"
+      },
+      "duplicate_equal": true,
+      "hashes": {
+        "witness": "90b742009f4c27df2ca6809601a6f9c2d364358ca38f53a9a6b925352f2e435c"
+      }
+    },
+    {
+      "type": "submit",
+      "mono": 1227301.134390625,
+      "pid": 38139,
+      "label": "race",
+      "stage": "race",
+      "task": "alpha",
+      "run_id": "312324b3-c871-46c3-9d97-4c174a56b69a",
+      "stage_execution_id": "6efad1b1-ba5e-46b0-a49e-6768f1ea5d08",
+      "agent_execution_id": "72e9d665-2a6e-439d-9899-c4df7a970b19",
+      "mode": "api",
+      "expected_generation": 0,
+      "stage_receipt": {
+        "agent_execution_id": "72e9d665-2a6e-439d-9899-c4df7a970b19",
+        "expected_generation": 0,
+        "idempotency_key": "fixture-72e9d665-2a6e-439d-9899-c4df7a970b19",
+        "run_id": "312324b3-c871-46c3-9d97-4c174a56b69a",
+        "schema_version": 1,
+        "stage_execution_id": "6efad1b1-ba5e-46b0-a49e-6768f1ea5d08",
+        "status": "staged"
+      },
+      "duplicate_equal": true,
+      "hashes": {
+        "witness": "7ca3483007781cb8bc0bf04daa0777da05ee13c881414bd79cbf77929b5a2696"
+      }
+    }
+  ],
+  "before_first_commit": {
+    "witness": {
+      "error": "{'code': -32002, 'message': 'WORKFLOW_OUTPUT_NOT_FOUND', 'data': {'code': 'WORKFLOW_OUTPUT_NOT_FOUND', 'request_id': 'e87001f4-da6c-4645-9124-03b728e70c65'}}"
+    }
+  },
+  "first_accepted": {
+    "generation": 1,
+    "name": "witness",
+    "sha256": "7ca3483007781cb8bc0bf04daa0777da05ee13c881414bd79cbf77929b5a2696",
+    "agent_execution_id": "72e9d665-2a6e-439d-9899-c4df7a970b19",
+    "stage_execution_id": "6efad1b1-ba5e-46b0-a49e-6768f1ea5d08",
+    "exact_bytes": true
+  },
+  "after_second_writer": {
+    "generation": 1,
+    "name": "witness",
+    "sha256": "7ca3483007781cb8bc0bf04daa0777da05ee13c881414bd79cbf77929b5a2696",
+    "agent_execution_id": "72e9d665-2a6e-439d-9899-c4df7a970b19",
+    "stage_execution_id": "6efad1b1-ba5e-46b0-a49e-6768f1ea5d08",
+    "exact_bytes": true
+  },
+  "redelivery_after_settlement": {
+    "beta": {
+      "result": {
+        "agent_execution_id": "06c7d804-5cbd-40ce-8e2d-c4dc710c7da2",
+        "expected_generation": 0,
+        "idempotency_key": "fixture-06c7d804-5cbd-40ce-8e2d-c4dc710c7da2",
+        "run_id": "312324b3-c871-46c3-9d97-4c174a56b69a",
+        "schema_version": 1,
+        "stage_execution_id": "6efad1b1-ba5e-46b0-a49e-6768f1ea5d08",
+        "status": "staged"
+      }
+    },
+    "alpha": {
+      "result": {
+        "agent_execution_id": "72e9d665-2a6e-439d-9899-c4df7a970b19",
+        "expected_generation": 0,
+        "idempotency_key": "fixture-72e9d665-2a6e-439d-9899-c4df7a970b19",
+        "run_id": "312324b3-c871-46c3-9d97-4c174a56b69a",
+        "schema_version": 1,
+        "stage_execution_id": "6efad1b1-ba5e-46b0-a49e-6768f1ea5d08",
+        "status": "staged"
+      }
+    }
+  },
+  "changed_body": [
+    {
+      "task": "beta",
+      "error": "{'code': -32009, 'message': 'WORKFLOW_OUTPUT_IDEMPOTENCY_CONFLICT', 'data': {'code': 'WORKFLOW_OUTPUT_IDEMPOTENCY_CONFLICT', 'request_id': 'dcaf3022-b1c6-4fd4-b5b0-69275247c57b'}}"
+    },
+    {
+      "task": "alpha",
+      "error": "{'code': -32009, 'message': 'WORKFLOW_OUTPUT_IDEMPOTENCY_CONFLICT', 'data': {'code': 'WORKFLOW_OUTPUT_IDEMPOTENCY_CONFLICT', 'request_id': '2b3242eb-b76a-43d4-8c35-1742dcf0e08c'}}"
+    }
+  ],
+  "agent_rows": [
+    {
+      "agent_id": "alpha",
+      "status": "completed"
+    },
+    {
+      "agent_id": "beta",
+      "status": "failed"
+    }
+  ],
+  "work": [
+    {
+      "kind": "invoke_agent",
+      "status": "running",
+      "last_error": null
+    },
+    {
+      "kind": "invoke_agent",
+      "status": "failed",
+      "last_error": "workflow output generation conflict"
+    }
+  ],
+  "run_status": "running",
+  "checks": {
+    "both_bound_to_zero": true,
+    "same_key_unchanged_response": true,
+    "changed_body_conflicts": true,
+    "prior_invisible": true,
+    "winner_hash": true,
+    "winner_unchanged": true,
+    "one_publication": true
+  }
+}

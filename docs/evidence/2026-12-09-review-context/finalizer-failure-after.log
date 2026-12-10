@@ -1,0 +1,11 @@
+    Blocking waiting for file lock on artifact directory
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4m 24s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/engine-f08a766d981ce5ea)
+
+running 3 tests
+test orchestrator::tests::agent_context_late_dynamic_finalizer_failure_rolls_back_the_entire_fanout ... ok
+test orchestrator::tests::agent_context_dynamic_finalizer_failure_enqueues_and_materializes_zero_work ... ok
+test orchestrator::tests::agent_context_p017_finalizer_failure_preserves_unresolved_conflict_and_zero_work ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 644 filtered out; finished in 6.90s
+

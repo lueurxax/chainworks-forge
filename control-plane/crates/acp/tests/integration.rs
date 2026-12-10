@@ -3681,6 +3681,66 @@ async fn test_claude_adapter_extracts_json_object_chainworks_output_envelope() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn versioned_output_ignores_provider_session_store_after_eof_and_empty_end_turn() {
+    use acp::adapters::{claude::ClaudeAgentAdapter, codex::CodexAdapter, AcpAdapter};
+    use acp::input_context::InputManifest;
+    use domain::agent::AgentStatus;
+
+    // Isolate the fixture-only Claude projects root in a child test process.
+    // Other concurrent integration tests must retain their own provider settings.
+    const CASE: &str = "versioned_output_ignores_provider_session_store_after_eof_and_empty_end_turn";
+    const CHILD: &str = "CHAINWORKS_TEST_P117_ISOLATED_SESSION_STORE";
+    let Some(projects) = std::env::var_os(CHILD) else {
+        let projects = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CASE, "--nocapture"])
+            .env(CHILD, projects.path())
+            .env("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT", projects.path())
+            .env("CHAINWORKS_SESSION_STORE_ROOT", projects.path().join("archive"))
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr));
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let mut request = brokered_xcode_request(&tmp, "claude");
+    request.mcp_servers.clear();
+    request.stage_id = "review".into();
+    request.agent_id = "reviewer".into();
+    request.prompt = "Return the current report.".into();
+    request.stage_execution_id = Some(domain::ids::StageExecutionId::new().to_string());
+    request.agent_execution_id = Some(domain::ids::AgentExecutionId::new());
+    let reply = serde_json::json!({
+        "CHAINWORKS_OUTPUT": {"report": "only in provider session store"},
+        "stage": request.stage_execution_id, "execution": request.agent_execution_id,
+    });
+    let line = serde_json::json!({"type": "assistant", "message": {
+        "stop_reason": "end_turn", "content": [{"type":"text","text":reply.to_string()}]
+    }});
+    std::fs::write(std::path::Path::new(&projects).join("fixture-session-noop.jsonl"),
+        format!("{line}\n")).unwrap();
+    let claude = ClaudeAgentAdapter::new_with_binary(fixture::create_noop_prompt_script(tmp.path()));
+    // Capture the same row through the legacy fallback to prove the fixture is readable.
+    let legacy = claude.execute(request.clone()).await.unwrap();
+    assert!(legacy.discovered_artifacts.iter().any(|a| a.name == "report"));
+    request.input_manifest = Some(InputManifest::from_workflow_records(request.run_id, Vec::new()));
+    let result = claude.execute(request.clone()).await.unwrap();
+    assert_eq!(result.status, AgentStatus::Completed);
+    assert!(result.discovered_artifacts.is_empty());
+    assert_eq!(result.completion_text_capture.capture_status, acp::AcpCompletionCaptureStatus::Absent);
+
+    // This existing provider writes a valid Codex task_complete envelope and
+    // closes stdout. A record-backed invocation must retain the transport failure.
+    request.provider = "codex".into();
+    request.model = Some("gpt-5.6".into());
+    let codex = CodexAdapter::new_with_binary(fixture::create_codex_task_complete_without_terminal_script(tmp.path()));
+    let error = codex.execute(request).await.unwrap_err();
+    assert!(error.downcast_ref::<acp::AcpExecutionError>().is_some(), "{error:#}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn codex_task_complete_session_store_recovers_missing_acp_terminal_response() {
     use acp::adapters::codex::CodexAdapter;
     use acp::adapters::AcpAdapter;

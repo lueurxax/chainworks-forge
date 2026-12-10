@@ -10,6 +10,11 @@ if [[ -n "${CHAINWORKS_XCODE_SHIM_SOCKET:-}" || -n "${CHAINWORKS_XCODE_SHIM_TOKE
   exec "$CHAINWORKS_XCODE_SHIM_DIR/chainworks-test-gate" "$@"
 fi
 
+if [[ "${1:-}" == coverage ]]; then
+  shift
+  exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/with-build-scratch" coverage "$@"
+fi
+
 DEFAULT_ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -n "${CHAINWORKS_TEST_GATE_ROOT_DIR:-}" ]]; then
   ROOT_DIR="$(cd "$CHAINWORKS_TEST_GATE_ROOT_DIR" && pwd)"
@@ -24,7 +29,7 @@ if [[ -f "$ROOT_DIR/scripts/cargo-cache-env.sh" ]]; then
   # shellcheck source=scripts/cargo-cache-env.sh
   source "$ROOT_DIR/scripts/cargo-cache-env.sh"
 fi
-if [[ -x "$ROOT_DIR/scripts/maybe-clean-build-caches.sh" ]]; then
+if [[ "${CHAINWORKS_GATE_ACTIVE:-0}" != 1 && -x "$ROOT_DIR/scripts/maybe-clean-build-caches.sh" ]]; then
   "$ROOT_DIR/scripts/maybe-clean-build-caches.sh"
 fi
 
@@ -110,7 +115,8 @@ case "$HOST_ARCH" in
     DESTINATION="platform=macOS"
     ;;
 esac
-TMP_BASE="${TMPDIR:-/tmp}/chainworks-test-gates"
+TMP_BASE="${CHAINWORKS_GATE_REPORT_DIR:-${TMPDIR:-/tmp}/chainworks-test-gates}"
+GATE_SCRATCH="${CHAINWORKS_GATE_SCRATCH:-$TMP_BASE}"
 TEST_PLANS_DIR="$ROOT_DIR/TestPlans"
 UNSIGNED_BUILD_ARGS=(
   CODE_SIGNING_ALLOWED=NO
@@ -1721,14 +1727,19 @@ run_build() {
   local gate_name="$1"
   local configuration="${2:-Debug}"
   local stamp derived_data
-  local -a signing_args=()
+  local -a signing_args=() product_args=()
   stamp="$(make_stamp)"
-  derived_data="$TMP_BASE/${gate_name}-${stamp}-DerivedData"
+  derived_data="$GATE_SCRATCH/${gate_name}-${stamp}-DerivedData"
   LAST_BUILD_DERIVED_DATA_PATH="$derived_data"
   mkdir -p "$TMP_BASE"
   while IFS= read -r -d '' arg; do
     signing_args+=("$arg")
   done < <(append_xcodebuild_signing_args "$gate_name" "0")
+  if [[ "$gate_name" == build && -n "${CHAINWORKS_BUILD_PRODUCTS_DIR:-}" ]]; then
+    [[ "$CHAINWORKS_BUILD_PRODUCTS_DIR" == /* ]] || die "CHAINWORKS_BUILD_PRODUCTS_DIR must be absolute"
+    mkdir -p "$CHAINWORKS_BUILD_PRODUCTS_DIR"
+    product_args+=("SYMROOT=$CHAINWORKS_BUILD_PRODUCTS_DIR" "DEBUG_INFORMATION_FORMAT=dwarf-with-dsym")
+  fi
   log "Build gate: $gate_name"
   xcodebuild \
     -project "$PROJECT_PATH" \
@@ -1736,7 +1747,9 @@ run_build() {
     -configuration "$configuration" \
     -destination "$DESTINATION" \
     -derivedDataPath "$derived_data" \
+    -resultBundlePath "$TMP_BASE/${gate_name}-${stamp}-build.xcresult" \
     ${signing_args[@]+"${signing_args[@]}"} \
+    ${product_args[@]+"${product_args[@]}"} \
     build
 }
 
@@ -1816,7 +1829,7 @@ run_test_plan() {
   local stamp derived_data result_bundle
   local -a signing_args=()
   stamp="$(make_stamp)"
-  derived_data="$TMP_BASE/${gate_name}-${stamp}-DerivedData"
+  derived_data="$GATE_SCRATCH/${gate_name}-${stamp}-DerivedData"
   result_bundle="$TMP_BASE/${gate_name}-${stamp}.xcresult"
   mkdir -p "$TMP_BASE"
   while IFS= read -r -d '' arg; do
@@ -1890,7 +1903,7 @@ if mismatched:
 prepare_test_source_snapshot() {
   local gate_name="$1"
   local stamp="$2"
-  local snapshot="$TMP_BASE/source-snapshot"
+  local snapshot="$GATE_SCRATCH/source-snapshot"
   local -a source_files=(
     "Chainworks Forge/Views/RunsHomeView.swift"
     "Chainworks Forge/Models/RunsWorkbenchPresentationModel.swift"
@@ -1920,7 +1933,7 @@ run_targeted_tests() {
   local stamp derived_data result_bundle log_path source_snapshot automation_log_path previous_automation_log_path
   local -a signing_args=()
   stamp="$(make_stamp)"
-  derived_data="$TMP_BASE/${gate_name}-${stamp}-DerivedData"
+  derived_data="$GATE_SCRATCH/${gate_name}-${stamp}-DerivedData"
   result_bundle="$TMP_BASE/${gate_name}-${stamp}.xcresult"
   log_path="$TMP_BASE/${gate_name}-${stamp}.log"
   mkdir -p "$TMP_BASE"
@@ -1972,7 +1985,8 @@ run_targeted_tests() {
     # This lane currently hangs on the approved host after it has already
     # printed a successful XCTest summary. Run it through a narrow watchdog
     # that only accepts success after the canonical pass markers.
-    python3 - "$gate_name" "$log_path" "${cmd[@]}" <<'PY'
+    local watchdog_status=0
+    python3 - "$gate_name" "$log_path" "${cmd[@]}" <<'PY' || watchdog_status=$?
 import os
 import select
 import signal
@@ -2032,6 +2046,12 @@ known_failure_markers = (
     "Early unexpected exit",
     "signal kill",
 )
+
+def abort_watchdog(signum, _frame):
+    raise SystemExit(128 + signum)
+
+for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(signum, abort_watchdog)
 
 with open(log_path, "w", encoding="utf-8") as log:
     proc = subprocess.Popen(
@@ -2109,6 +2129,20 @@ with open(log_path, "w", encoding="utf-8") as log:
                 raise SystemExit(124)
 
     finally:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(timeout=2)
+            except ProcessLookupError:
+                pass
+            except subprocess.TimeoutExpired:
+                pass
+        # A detached watchdog session can still have children after its leader exits.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
         try:
             proc.stdout.close()
         except Exception:
@@ -2117,8 +2151,14 @@ PY
     log "Watchdog log: $log_path"
     local derived_result
     derived_result="$(find "$derived_data/Logs/Test" -name '*.xcresult' -print 2>/dev/null | sort | tail -1 || true)"
-    if [[ -n "$derived_result" ]]; then
-      log "Result bundle: $derived_result"
+    if [[ -n "$derived_result" && ! -e "$result_bundle" ]]; then
+      mv "$derived_result" "$result_bundle"
+    fi
+    if [[ -d "$result_bundle" ]]; then
+      log "Result bundle: $result_bundle"
+    fi
+    if [[ "$watchdog_status" -ne 0 ]]; then
+      return "$watchdog_status"
     fi
   else
     "${cmd[@]}" | tee "$log_path"
@@ -2185,7 +2225,7 @@ run_full_suite() {
   local stamp derived_data result_bundle
   local -a signing_args=()
   stamp="$(make_stamp)"
-  derived_data="$TMP_BASE/full-${stamp}-DerivedData"
+  derived_data="$GATE_SCRATCH/full-${stamp}-DerivedData"
   result_bundle="$TMP_BASE/full-${stamp}.xcresult"
   mkdir -p "$TMP_BASE"
   while IFS= read -r -d '' arg; do
@@ -2212,6 +2252,8 @@ Usage: ./scripts/test-gate.sh <gate>
 
 Available gates:
   list            Show available gates
+  coverage REPORT_DIR -- COMMAND...
+                  Run a complete coverage job and keep its reports
   guardrails      Run cheap source-tree guardrails only
   build [Debug|Release]  Build the app only (default: Debug)
   fast            Guardrails + build + high-ROI unit/runtime tests
@@ -2308,6 +2350,9 @@ Available gates:
                   Proposal 086 Phase 1 operator-report gate: operator report field coverage
   proposal-087|p087  Proposal 087 read-path liveness and storage tiering gate
   agent-context-skills  Provider-free mission context, frozen Agent Skills, and source-inventory gate
+  review-context      Versioned review provenance, independent decisions, authorized evidence and handoff gate
+  review-storage      Native review-history storage, search, backup, transfer and paired-load gate
+  proposal-114|p114   Retained proposal drafts, bounded repair, recovery and bundle-publication gate
   codex-planned-variant-slice
                   Pinned Codex model/effort admission, ACP, readback, and SwiftUI label gate
   xcode-headless-shim  Offline canonical shim route, socket authority, and temp-process fixtures
@@ -2488,6 +2533,7 @@ case "$GATE" in
     guard_direct_run_insertion
     guard_xcode_cargo_cache_policy
     "$ROOT_DIR/scripts/tests/cache-lifecycle-test.sh"
+    "$ROOT_DIR/scripts/tests/build-scratch-test.sh"
     guard_plan_tag_sync
     guard_proposal_number_hygiene
     "$ROOT_DIR/scripts/check-boundary-coverage.sh"
@@ -4046,25 +4092,11 @@ PY
     # runs don't trample each other either.
     log "Proposal 042 Swift gate: DaemonLifecycleClient + DiagnosticsBundle + PackagedBinary"
     swift_gate_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-    swift_gate_derived_data="${TMP_BASE}/p042-swift-${swift_gate_stamp}-DerivedData"
+    swift_gate_derived_data="${GATE_SCRATCH}/p042-swift-${swift_gate_stamp}-DerivedData"
     swift_signing_args=()
     while IFS= read -r -d '' arg; do
       swift_signing_args+=("$arg")
     done < <(append_xcodebuild_signing_args "proposal-042-swift" "0")
-    # R13 disk-hygiene: each gate run stamps a fresh DerivedData dir
-    # (~2.4 GB per run). Prune prior p042-swift-* stamps before the
-    # new one is created so they don't silently accumulate — left
-    # unchecked they had grown to ~45 GB across prior gate runs. Keep
-    # the 2 most recent in case an in-flight build or the `xcresult`
-    # viewer still has a handle on one.
-    if [[ -d "$TMP_BASE" ]]; then
-      compgen -G "$TMP_BASE/p042-swift-*-DerivedData" >/dev/null && \
-      ls -dt "$TMP_BASE"/p042-swift-*-DerivedData 2>/dev/null \
-        | tail -n +3 \
-        | while read -r stale; do
-            rm -rf "$stale"
-          done
-    fi
     mkdir -p "$swift_gate_derived_data"
     log "  gate-owned DerivedData: $swift_gate_derived_data"
     (
@@ -4074,6 +4106,7 @@ PY
         -destination 'platform=macOS,arch=arm64' \
         -configuration Debug \
         -derivedDataPath "$swift_gate_derived_data" \
+        -resultBundlePath "$TMP_BASE/p042-swift-${swift_gate_stamp}.xcresult" \
         ${swift_signing_args[@]+"${swift_signing_args[@]}"} \
         -only-testing:"Chainworks ForgeTests/DaemonLifecycleClientTests" \
         -only-testing:"Chainworks ForgeTests/DiagnosticsBundleTests" \
@@ -4162,6 +4195,7 @@ PLIST
           -project "$PROJECT_PATH" \
           -scheme "$SCHEME_NAME" \
           -configuration Release \
+          -derivedDataPath "$GATE_SCRATCH/packaging-DerivedData" \
           -archivePath "$archive_path" 2>&1
         echo ""
         echo "=== exportArchive ==="
@@ -5082,6 +5116,44 @@ JSON
       run_codex_variant_cargo_test -p graphql-server --lib p036_run_stage_topology_ -- --nocapture
     )
     log "Codex planned variant slice gate passed"
+    ;;
+  proposal-114|p114)
+    export RUST_MIN_STACK=8388608
+    log "Proposal 114: declaration schema and synthetic readback parity (not live acceptance)"
+    python3 "$ROOT_DIR/scripts/validate-p114-fixtures.py" --self-test
+    (
+      cd "$ROOT_DIR/control-plane"
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p workflow --test p114_refinement_binding -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p db --test p114_workflow_drafts -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p db --test p114_rollout_upgrade -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p db --lib p114_bundle_tests -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p acp --lib p114_stock_backend -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p acp --lib adapters::ollama_text -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p acp --test p114_ollama_text -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p acp --lib p114_readonly_provider_denies_shell_copy_symlink_and_inherited_write_attempts -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p acp --test p114_manager_permissions -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --lib proposal_process::tests -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --lib p114_rollout -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --lib p114_native_source_tests -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --lib p114_cohort -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --lib proposal_refinement -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --lib proposal_draft_repair -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --lib proposal_semantic_checks -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --lib review_context_release_checks_copied_source_after_revocation -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --test p114_file_bundle -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --test p114_file_control_crash -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --test p114_executor -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --features p114-crash-proof --test p114_executor p114_native_owned_crash_cutpoints -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p engine --test p114_acceptance_replay -- --nocapture
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p mcp-server --lib p114 -- --nocapture
+    )
+    log "Proposal 114 behavioral gate passed; paired and heldout live acceptance remain separate"
+    ;;
+  review-storage)
+    bash "$ROOT_DIR/scripts/review-storage-gate.sh"
+    ;;
+  review-context)
+    bash "$ROOT_DIR/scripts/review-context-gate.sh"
     ;;
   agent-context-skills)
     log "Agent context and skills gate: provider-free frozen context, bundle, and enqueue proofs"

@@ -1,0 +1,51 @@
+{
+  "head": "3993a954a89efd725868b79cc08999b01711721b",
+  "readiness": "Implemented / Ready; R3; canonical177/0/2",
+  "entries": [
+    {
+      "original_path": "docs/proposals/113-versioned-review-findings-and-agent-context.md",
+      "bytes": 40801,
+      "sha256": "6b80f3a9bb9c6dd3d983249280db2b56aedc32fc9f9dc4ead7778fc0be6ec22a"
+    },
+    {
+      "original_path": "docs/proposals/113-versioned-review-findings-and-agent-context_IMPLEMENTATION_AUDIT_R1.md",
+      "bytes": 3991,
+      "sha256": "2537d5d8a39f34949ace0cbcb74c7855b4be0011c7e366a8de925e550c1e7ad5"
+    },
+    {
+      "original_path": "docs/proposals/113-versioned-review-findings-and-agent-context_IMPLEMENTATION_AUDIT_R2.md",
+      "bytes": 50155,
+      "sha256": "c48c34855c0ab9fe62443ee67a5a19756828d2abdd791812cb4e0e9cb00a0d11"
+    },
+    {
+      "original_path": "docs/proposals/113-versioned-review-findings-and-agent-context_IMPLEMENTATION_AUDIT_R3.md",
+      "bytes": 37508,
+      "sha256": "3d9cb5627ad21eec8b9c7479685fd324aaf436083a1f01d8e36477ea0ab5e2a7"
+    },
+    {
+      "original_path": "docs/proposals/113-versioned-review-findings-and-agent-context.review/evidence-pack-r1.md",
+      "bytes": 14182,
+      "sha256": "057d8d8243563d0f5108b384456faf2d553d22c95f55a9848b228b56c8b8bf0c"
+    },
+    {
+      "original_path": "docs/proposals/113-versioned-review-findings-and-agent-context.review/evidence-pack.md",
+      "bytes": 16162,
+      "sha256": "4a23c4abd12971ab92b67e64b9dd13957e774c888e85f585d4a2b46b642eaf5c"
+    },
+    {
+      "original_path": "docs/proposals/113-versioned-review-findings-and-agent-context.review/proposal-readiness-review-r1.md",
+      "bytes": 22040,
+      "sha256": "6da21709d2216b90b46174259bc8016438f154608f3bd647935bbbaa066cb491"
+    },
+    {
+      "original_path": "docs/proposals/113-versioned-review-findings-and-agent-context.review/proposal-readiness-review.md",
+      "bytes": 14697,
+      "sha256": "f600e0f8baddef16810326bd551fb283300bc78abc39faaddeb4d49c50e3511e"
+    },
+    {
+      "original_path": "docs/proposals/113/rollout-contract.json",
+      "bytes": 6236,
+      "sha256": "49ca23b3909cc45bb1de679f77fe5995f1d9d6097a2e8dc4c4dcf12501d9951d"
+    }
+  ]
+}

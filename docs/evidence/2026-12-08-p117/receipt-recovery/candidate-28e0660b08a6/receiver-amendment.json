@@ -1,0 +1,10 @@
+{
+  "utc": "2026-12-08T19:08:43.250474+00:00",
+  "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+  "early_probe": "receiver-invalid-force-payload.json",
+  "early_probe_result_sha256": "ca7f3354f3ba3949e8ccff73b31bafcac9e0ed2cb7189795083c522ea27c3a5b",
+  "old_probe_sha256": "0c62dd839395284eb301dc71d412853882c750d8dd11a01f06c0ccc12f02a116",
+  "new_probe_sha256": "358bcc0023caf6d4582fba53072031d5a10b485a5075db6e8cdfed9e3c450556",
+  "change": "The separate P083 force control now uses the documented three-field decision. The first call reused the differently shaped manual clear decision and was rejected before native dispatch. The corrected probe still requires the typed denial and failed native journal. All archived inputs, timing driver and thresholds are unchanged.",
+  "timed_windows_started": false
+}
