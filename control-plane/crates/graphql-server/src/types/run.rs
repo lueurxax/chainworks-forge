@@ -90,34 +90,34 @@ pub struct GqlRun {
     pub p083_rollout_contract_readback: Option<crate::types::p083::GqlP083RolloutContractReadback>,
 }
 
-impl From<Run> for GqlRun {
-    fn from(run: Run) -> Self {
-        GqlRun {
-            id: ID(run.id.to_string()),
-            idea_id: ID(run.idea_id.to_string()),
-            status: run.status.to_string(),
-            workflow_id: run.workflow_id,
-            workflow_title: run.workflow_title,
-            workspace_root: run.workspace_root,
-            artifact_root: run.artifact_root,
-            started_at: run.started_at.to_rfc3339(),
-            completed_at: run.completed_at.map(|t| t.to_rfc3339()),
-            cancellation_requested_at: run.cancellation_requested_at.map(|t| t.to_rfc3339()),
-            cancellation_settled_at: run.cancellation_settled_at.map(|t| t.to_rfc3339()),
-            cancellation_settlement_log: run.cancellation_settlement_log,
+impl GqlRun {
+    fn blank_base() -> Self {
+        Self {
+            id: ID(String::new()),
+            idea_id: ID(String::new()),
+            status: String::new(),
+            workflow_id: String::new(),
+            workflow_title: String::new(),
+            workspace_root: String::new(),
+            artifact_root: String::new(),
+            started_at: String::new(),
+            completed_at: None,
+            cancellation_requested_at: None,
+            cancellation_settled_at: None,
+            cancellation_settlement_log: None,
             cancellation_settlement_summary: None,
-            delivery_configuration_json: run.delivery_configuration_json,
-            review_routing_json: run.review_routing_json,
-            delivery_preflight_json: run.delivery_preflight_json,
-            workflow_family: run.workflow_family,
-            project_key: run.project_key,
-            risk_class: run.risk_class,
-            stack: run.stack,
-            workflow_snapshot_hash: run.workflow_snapshot_hash,
-            catalog_snapshot_hash: run.catalog_snapshot_hash,
-            drift_detected_at: run.drift_detected_at.map(|t| t.to_rfc3339()),
-            drift_details_json: run.drift_details_json,
-            chainworks_meta_root: run.chainworks_meta_root,
+            delivery_configuration_json: None,
+            review_routing_json: None,
+            delivery_preflight_json: None,
+            workflow_family: None,
+            project_key: None,
+            risk_class: None,
+            stack: None,
+            workflow_snapshot_hash: None,
+            catalog_snapshot_hash: None,
+            drift_detected_at: None,
+            drift_details_json: None,
+            chainworks_meta_root: None,
             total_stages: None,
             completed_stages: None,
             failed_stages: None,
@@ -146,6 +146,38 @@ impl From<Run> for GqlRun {
             implementation_closeout_readiness_summary: None,
             p094_boundary_readback_json: None,
             p083_rollout_contract_readback: None,
+        }
+    }
+}
+
+impl From<Run> for GqlRun {
+    fn from(run: Run) -> Self {
+        GqlRun {
+            id: ID(run.id.to_string()),
+            idea_id: ID(run.idea_id.to_string()),
+            status: run.status.to_string(),
+            workflow_id: run.workflow_id,
+            workflow_title: run.workflow_title,
+            workspace_root: run.workspace_root,
+            artifact_root: run.artifact_root,
+            started_at: run.started_at.to_rfc3339(),
+            completed_at: run.completed_at.map(|t| t.to_rfc3339()),
+            cancellation_requested_at: run.cancellation_requested_at.map(|t| t.to_rfc3339()),
+            cancellation_settled_at: run.cancellation_settled_at.map(|t| t.to_rfc3339()),
+            cancellation_settlement_log: run.cancellation_settlement_log,
+            delivery_configuration_json: run.delivery_configuration_json,
+            review_routing_json: run.review_routing_json,
+            delivery_preflight_json: run.delivery_preflight_json,
+            workflow_family: run.workflow_family,
+            project_key: run.project_key,
+            risk_class: run.risk_class,
+            stack: run.stack,
+            workflow_snapshot_hash: run.workflow_snapshot_hash,
+            catalog_snapshot_hash: run.catalog_snapshot_hash,
+            drift_detected_at: run.drift_detected_at.map(|t| t.to_rfc3339()),
+            drift_details_json: run.drift_details_json,
+            chainworks_meta_root: run.chainworks_meta_root,
+            ..Self::blank_base()
         }
     }
 }
@@ -244,19 +276,7 @@ impl From<RunProjectionRow> for GqlRun {
             completed_at: r.completed_at,
             cancellation_requested_at: r.cancellation_requested_at,
             cancellation_settled_at: r.cancellation_settled_at,
-            cancellation_settlement_log: None,
             cancellation_settlement_summary: r.cancellation_settlement_summary,
-            delivery_configuration_json: None,
-            review_routing_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            drift_detected_at: None,
-            drift_details_json: None,
             chainworks_meta_root: r.chainworks_meta_root,
             total_stages: Some(r.total_stages),
             completed_stages: Some(r.completed_stages),
@@ -266,26 +286,10 @@ impl From<RunProjectionRow> for GqlRun {
             projection_updated_at: r.projection_updated_at,
             projection_lag: r.projection_lag,
             freshness_state: freshness_from_projection_lag(r.projection_lag),
-            active_artifact_index_json: None,
-            run_state_projection_json: None,
-            operator_overrides_json: None,
-            workflow_conflict: None,
-            implementation_handoff_status_json: None,
-            legacy_discovery_overrides_json: None,
-            implementation_self_assessment_summary: None,
-            main_sync_readback_json: None,
-            knowledge_capsule_readback_json: None,
-            rollout_contract_readback_json: None,
-            side_effect_readback_json: None,
-            code_writer_completion_receipts: Vec::new(),
             implementation_completion,
-            retry_authority_json: None,
-            retry_authority_history_json: None,
-            p091_orphan_repair_readback_json: None,
             closeout_readiness_summary_json: closeout_readiness_summary_json.clone(),
             implementation_closeout_readiness_summary: closeout_readiness_summary_json,
-            p094_boundary_readback_json: None,
-            p083_rollout_contract_readback: None,
+            ..Self::blank_base()
         }
     }
 }
@@ -996,66 +1000,10 @@ async fn build_mediation_execution_attempts(
                 "retry_after": f.retry_after.map(|t| t.to_rfc3339()),
             }))
         });
-        // P017 R5 / API-003: tiered artifact attribution — see MCP
-        // mirror for the full rationale. Tier 1: direct transcript
-        // artifact. Tier 2: direct execution-attempt FK
-        // (`artifacts.agent_execution_id`) — cross-retry isolation.
-        // Tier 3: legacy `agent_id` correlation only as fallback for
-        // pre-R5 attempts with no direct linkage at all.
         let mut seen_artifact_ids: std::collections::HashSet<String> = Default::default();
         let mut artifact_refs: Vec<GqlMediationAttemptArtifact> = Vec::new();
-        let transcript_artifact = if let Some(ref tid) = execution.transcript_artifact_id {
-            if let Ok(parsed_id) = tid.parse::<domain::ids::ArtifactId>() {
-                let found = db::repos::artifacts::find_by_id(pool, parsed_id)
-                    .await
-                    .ok()
-                    .flatten();
-                if let Some(ref a) = found {
-                    seen_artifact_ids.insert(a.id.to_string());
-                    artifact_refs.push(GqlMediationAttemptArtifact {
-                        id: ID(a.id.to_string()),
-                        name: a.name.clone(),
-                        format: format!("{:?}", a.format).to_lowercase(),
-                        artifact_metadata_pointer: artifact_metadata_pointer_json(a),
-                        report_kind: a.report_kind.clone(),
-                        is_pinned: a.is_pinned,
-                    });
-                }
-                found
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        // Tier 2: direct execution-attempt FK linkage.
-        let direct_artifacts =
-            db::repos::artifacts::list_by_agent_execution(pool, &execution.id.to_string())
-                .await
-                .unwrap_or_default();
-        let attempt_has_direct_link = !direct_artifacts.is_empty();
-        for a in direct_artifacts.iter() {
-            if !seen_artifact_ids.insert(a.id.to_string()) {
-                continue;
-            }
-            artifact_refs.push(GqlMediationAttemptArtifact {
-                id: ID(a.id.to_string()),
-                name: a.name.clone(),
-                format: format!("{:?}", a.format).to_lowercase(),
-                artifact_metadata_pointer: artifact_metadata_pointer_json(a),
-                report_kind: a.report_kind.clone(),
-                is_pinned: a.is_pinned,
-            });
-        }
-        // Tier 3: legacy fallback (only when no direct linkage exists).
-        if !attempt_has_direct_link && transcript_artifact.is_none() {
-            for a in run_artifacts.iter() {
-                if !seen_artifact_ids.insert(a.id.to_string()) {
-                    continue;
-                }
-                if a.agent_id != execution.agent_id {
-                    continue;
-                }
+        let mut push_artifact = |a: &domain::artifact::Artifact| {
+            if seen_artifact_ids.insert(a.id.to_string()) {
                 artifact_refs.push(GqlMediationAttemptArtifact {
                     id: ID(a.id.to_string()),
                     name: a.name.clone(),
@@ -1064,6 +1012,37 @@ async fn build_mediation_execution_attempts(
                     report_kind: a.report_kind.clone(),
                     is_pinned: a.is_pinned,
                 });
+            }
+        };
+        let transcript_artifact = if let Some(parsed_id) = execution
+            .transcript_artifact_id
+            .as_deref()
+            .and_then(|tid| tid.parse::<domain::ids::ArtifactId>().ok())
+        {
+            let found = db::repos::artifacts::find_by_id(pool, parsed_id)
+                .await
+                .ok()
+                .flatten();
+            if let Some(ref a) = found {
+                push_artifact(a);
+            }
+            found
+        } else {
+            None
+        };
+        let direct_artifacts =
+            db::repos::artifacts::list_by_agent_execution(pool, &execution.id.to_string())
+                .await
+                .unwrap_or_default();
+        for a in &direct_artifacts {
+            push_artifact(a);
+        }
+        if direct_artifacts.is_empty() && transcript_artifact.is_none() {
+            for a in run_artifacts
+                .iter()
+                .filter(|a| a.agent_id == execution.agent_id)
+            {
+                push_artifact(a);
             }
         }
 
@@ -1223,58 +1202,34 @@ impl From<CandidateTransitionEvaluation> for GqlCandidateTransitionEvaluation {
     }
 }
 
-impl From<WorkflowConflictReason> for GqlWorkflowConflictReason {
-    fn from(reason: WorkflowConflictReason) -> Self {
-        match reason {
-            WorkflowConflictReason::InvalidNextStageHint => Self::InvalidNextStageHint,
-            WorkflowConflictReason::NoDeclarativeTransitionMatched => {
-                Self::NoDeclarativeTransitionMatched
-            }
-            WorkflowConflictReason::MultipleDeclarativeTransitionsMatchedWithoutTieBreak => {
-                Self::MultipleDeclarativeTransitionsMatchedWithoutTieBreak
-            }
-            WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition => {
-                Self::RequiredArtifactOrFieldMissingForTransition
-            }
-            WorkflowConflictReason::AggregateTransitionTruthConflicted => {
-                Self::AggregateTransitionTruthConflicted
-            }
-            WorkflowConflictReason::WorkflowConflictUnverifiable => {
-                Self::WorkflowConflictUnverifiable
-            }
-            WorkflowConflictReason::ImplementationHandoffUnavailable => {
-                Self::ImplementationHandoffUnavailable
+macro_rules! map_enum_variants {
+    ($src:ty => $dst:ty { $($var:ident),+ $(,)? }) => {
+        impl From<$src> for $dst {
+            fn from(v: $src) -> Self {
+                match v {
+                    $(<$src>::$var => <$dst>::$var,)+
+                }
             }
         }
-    }
+    };
 }
 
-impl From<WorkflowConflictStatus> for GqlWorkflowConflictStatus {
-    fn from(status: WorkflowConflictStatus) -> Self {
-        match status {
-            WorkflowConflictStatus::Unresolved => Self::Unresolved,
-            WorkflowConflictStatus::LeadMediationPending => Self::LeadMediationPending,
-            WorkflowConflictStatus::OperatorConfirmationRequired => {
-                Self::OperatorConfirmationRequired
-            }
-            WorkflowConflictStatus::Resolved => Self::Resolved,
-            WorkflowConflictStatus::Superseded => Self::Superseded,
-            WorkflowConflictStatus::TerminalUnverifiable => Self::TerminalUnverifiable,
-        }
-    }
-}
+map_enum_variants!(WorkflowConflictReason => GqlWorkflowConflictReason {
+    InvalidNextStageHint, NoDeclarativeTransitionMatched,
+    MultipleDeclarativeTransitionsMatchedWithoutTieBreak,
+    RequiredArtifactOrFieldMissingForTransition,
+    AggregateTransitionTruthConflicted, WorkflowConflictUnverifiable,
+    ImplementationHandoffUnavailable,
+});
 
-impl From<CandidateTransitionResult> for GqlCandidateTransitionResult {
-    fn from(result: CandidateTransitionResult) -> Self {
-        match result {
-            CandidateTransitionResult::Matched => Self::Matched,
-            CandidateTransitionResult::NotMatched => Self::NotMatched,
-            CandidateTransitionResult::MissingInput => Self::MissingInput,
-            CandidateTransitionResult::InvalidExpression => Self::InvalidExpression,
-            CandidateTransitionResult::EvaluationError => Self::EvaluationError,
-        }
-    }
-}
+map_enum_variants!(WorkflowConflictStatus => GqlWorkflowConflictStatus {
+    Unresolved, LeadMediationPending, OperatorConfirmationRequired,
+    Resolved, Superseded, TerminalUnverifiable,
+});
+
+map_enum_variants!(CandidateTransitionResult => GqlCandidateTransitionResult {
+    Matched, NotMatched, MissingInput, InvalidExpression, EvaluationError,
+});
 
 #[derive(SimpleObject, Clone, Debug)]
 pub struct GqlImplementationSelfAssessmentSummary {

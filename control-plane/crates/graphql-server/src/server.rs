@@ -524,6 +524,8 @@ mod tests {
     use std::sync::Arc;
     use tower::ServiceExt;
 
+    const TEST_OPERATOR_TOKEN: &str = "test-token-xxxxxxxxxxxxxxxxxxxxx";
+
     fn secure_principal_table(contents: &str) -> auth::PrincipalTable {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -543,110 +545,147 @@ mod tests {
         reporter
     }
 
+    fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {
+        let events = event_bus::new_bus(64);
+        let work_queue = WorkQueue::new(pool.clone());
+        Arc::new(CommandHandler::new(pool, events, work_queue))
+    }
+
+    async fn seed_approval_run(pool: &sqlx::SqlitePool) -> (RunId, Approval) {
+        let idea_id = IdeaId::new();
+        let run_id = RunId::new();
+        ideas::insert(
+            pool,
+            &Idea {
+                id: idea_id,
+                title: "GraphQL route idea".into(),
+                ..crate::test_records::test_idea()
+            },
+        )
+        .await
+        .unwrap();
+        runs::insert(
+            pool,
+            &Run {
+                id: run_id,
+                status: RunStatus::Ready,
+                artifact_root: "/tmp/art".into(),
+                ..crate::test_records::test_run(idea_id)
+            },
+        )
+        .await
+        .unwrap();
+        stages::insert(
+            pool,
+            &StageExecution {
+                stage_id: "state_6".to_string(),
+                label: "state_6".to_string(),
+                status: StageStatus::WaitingApproval,
+                iteration: 0,
+                stage_type: Some("manual_gate".into()),
+                ..crate::test_records::test_stage(run_id)
+            },
+        )
+        .await
+        .unwrap();
+        let approval = make_approval(run_id, "state_6");
+        approvals::insert(pool, &approval).await.unwrap();
+        (run_id, approval)
+    }
+
+    fn make_approval(run_id: RunId, stage_id: &str) -> Approval {
+        Approval {
+            stage_id: stage_id.to_string(),
+            ..crate::test_records::test_approval(run_id)
+        }
+    }
+
+    fn graphql_app(
+        pool: sqlx::SqlitePool,
+        principal_table: auth::PrincipalTable,
+        live_source: Option<auth::LivePrincipalSource>,
+    ) -> Router {
+        let schema = crate::schema::build_schema(
+            pool.clone(),
+            make_command_handler(pool),
+            event_bus::new_bus(64),
+            principal_table.clone(),
+            test_reporter(),
+        );
+        match live_source {
+            Some(live) => build_router_with_live_principal_source(
+                schema,
+                Router::new(),
+                principal_table,
+                live,
+                test_reporter(),
+            ),
+            None => build_router(schema, Router::new(), principal_table, test_reporter()),
+        }
+    }
+
+    async fn post_graphql(
+        app: &Router,
+        bearer: Option<&str>,
+        query: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/graphql")
+            .header("content-type", "application/json");
+        if let Some(tok) = bearer {
+            req = req.header("authorization", format!("Bearer {tok}"));
+        }
+        let body = serde_json::json!({ "query": query }).to_string();
+        let response = app
+            .clone()
+            .oneshot(req.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let json = serde_json::from_slice(&bytes).unwrap_or_default();
+        (status, json)
+    }
+
+    fn approve_approval_mutation(approval_id: ApprovalId) -> String {
+        let key = uuid::Uuid::new_v4();
+        format!(
+            "mutation ApproveApproval {{ approveApproval(approvalId: \"{approval_id}\", requestId: \"{key}\") {{ approval {{ id }} journalId }} }}"
+        )
+    }
+
     #[tokio::test]
     async fn test_graphql_mutation_reads_principal_from_context() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        stages::insert(&pool, &make_manual_gate_stage(run_id, "state_6"))
-            .await
-            .unwrap();
-        let approval = make_approval(run_id, "state_6");
-        approvals::insert(&pool, &approval).await.unwrap();
-        let schema = crate::schema::build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let app = build_router(
-            schema,
-            Router::new(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let body = serde_json::json!({
-            "query": approve_approval_mutation(approval.id),
-        });
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/graphql")
-                    .header("authorization", "Bearer test-token-xxxxxxxxxxxxxxxxxxxxx")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(
-            json.get("errors").is_none(),
-            "authorized GraphQL HTTP mutation should succeed: {json}"
-        );
-        assert!(
-            json["data"]["approveApproval"]["journalId"]
-                .as_str()
-                .is_some(),
-            "mutation response must expose journalId: {json}"
-        );
+        let (_run_id, approval) = seed_approval_run(&pool).await;
+        let app = graphql_app(pool, auth::PrincipalTable::test_fixture(), None);
+        let (status, json) = post_graphql(
+            &app,
+            Some(TEST_OPERATOR_TOKEN),
+            &approve_approval_mutation(approval.id),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(json.get("errors").is_none(), "authorized GraphQL HTTP mutation should succeed: {json}");
+        assert!(json["data"]["approveApproval"]["journalId"].as_str().is_some(), "mutation response must expose journalId: {json}");
     }
 
     #[tokio::test]
     async fn test_graphql_observer_class_cannot_invoke_approval_mutation() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        stages::insert(&pool, &make_manual_gate_stage(run_id, "state_6"))
-            .await
-            .unwrap();
-        let approval = make_approval(run_id, "state_6");
-        approvals::insert(&pool, &approval).await.unwrap();
+        let (_run_id, approval) = seed_approval_run(&pool).await;
         let principal_table = secure_principal_table(
             r#"{"principals":[{"token":"observer-token-xxxxxxxxxxxxxxxxx","id":"observer","class":"observer"}]}"#,
         );
-        let schema = crate::schema::build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table.clone(),
-            test_reporter(),
-        );
-        let app = build_router(schema, Router::new(), principal_table, test_reporter());
-        let body = serde_json::json!({
-            "query": approve_approval_mutation(approval.id),
-        });
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/graphql")
-                    .header("authorization", "Bearer observer-token-xxxxxxxxxxxxxxxxx")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let app = graphql_app(pool.clone(), principal_table, None);
+        let (status, json) = post_graphql(
+            &app,
+            Some("observer-token-xxxxxxxxxxxxxxxxx"),
+            &approve_approval_mutation(approval.id),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(json["errors"][0]["message"], "forbidden");
         assert_eq!(
             json["extensions"]["redactions"][0]["redactionMode"], "drop_resource",
@@ -661,130 +700,33 @@ mod tests {
 
     #[tokio::test]
     async fn test_graphql_rejects_missing_authorization_header() {
-        let pool = test_pool().await;
-        let schema = crate::schema::build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let app = build_router(
-            schema,
-            Router::new(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/graphql")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"query":"{ __typename }"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let app = graphql_app(test_pool().await, auth::PrincipalTable::test_fixture(), None);
+        let (status, json) = post_graphql(&app, None, "{ __typename }").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(json["errors"][0]["message"], "unauthorized");
     }
 
     #[tokio::test]
     async fn test_graphql_rejects_unknown_bearer_token() {
-        let pool = test_pool().await;
-        let schema = crate::schema::build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-        let app = build_router(
-            schema,
-            Router::new(),
-            auth::PrincipalTable::test_fixture(),
-            test_reporter(),
-        );
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/graphql")
-                    .header("authorization", "Bearer bad-token")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"query":"{ __typename }"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let app = graphql_app(test_pool().await, auth::PrincipalTable::test_fixture(), None);
+        let (status, json) = post_graphql(&app, Some("bad-token"), "{ __typename }").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(json["errors"][0]["message"], "unauthorized");
     }
 
     #[tokio::test]
     async fn sec_high_001_graphql_http_observes_live_principal_updates() {
-        let token = "test-token-xxxxxxxxxxxxxxxxxxxxx";
+        let token = TEST_OPERATOR_TOKEN;
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        stages::insert(&pool, &make_manual_gate_stage(run_id, "state_6"))
-            .await
-            .unwrap();
-        let approval = make_approval(run_id, "state_6");
-        approvals::insert(&pool, &approval).await.unwrap();
-
+        let (run_id, approval) = seed_approval_run(&pool).await;
         let principal_table = auth::PrincipalTable::test_fixture();
         let live_source = auth::LivePrincipalSource::new(principal_table.clone());
-        let schema = crate::schema::build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            event_bus::new_bus(64),
-            principal_table.clone(),
-            test_reporter(),
-        );
-        let app = build_router_with_live_principal_source(
-            schema,
-            Router::new(),
-            principal_table,
-            live_source.clone(),
-            test_reporter(),
-        );
-        let mutation = approve_approval_mutation(approval.id);
+        let app = graphql_app(pool.clone(), principal_table, Some(live_source.clone()));
 
-        let body = serde_json::json!({ "query": mutation });
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/graphql")
-                    .header("authorization", format!("Bearer {token}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(
-            json.get("errors").is_none(),
-            "initial mutation failed: {json}"
-        );
+        let (status, json) =
+            post_graphql(&app, Some(token), &approve_approval_mutation(approval.id)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(json.get("errors").is_none(), "initial mutation failed: {json}");
 
         live_source.update(auth::PrincipalTable::test_fixture_graphql_query_only(
             token,
@@ -792,23 +734,13 @@ mod tests {
         ));
         let second_approval = make_approval(run_id, "state_6");
         approvals::insert(&pool, &second_approval).await.unwrap();
-        let body = serde_json::json!({ "query": approve_approval_mutation(second_approval.id) });
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/graphql")
-                    .header("authorization", format!("Bearer {token}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let (status, json) = post_graphql(
+            &app,
+            Some(token),
+            &approve_approval_mutation(second_approval.id),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(json["errors"][0]["message"], "forbidden", "{json}");
 
         live_source.update(auth::PrincipalTable::test_fixture_with_class(
@@ -818,142 +750,48 @@ mod tests {
         ));
         let third_approval = make_approval(run_id, "state_6");
         approvals::insert(&pool, &third_approval).await.unwrap();
-        let body = serde_json::json!({ "query": approve_approval_mutation(third_approval.id) });
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/graphql")
-                    .header("authorization", format!("Bearer {token}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let (status, json) = post_graphql(
+            &app,
+            Some(token),
+            &approve_approval_mutation(third_approval.id),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(json["errors"][0]["message"], "forbidden");
 
         live_source.update(auth::PrincipalTable::test_fixture_disabled_token(
             token,
             "test-operator",
         ));
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/graphql")
-                    .header("authorization", format!("Bearer {token}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"query":"{ runs { id } }"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let (status, _) = post_graphql(&app, Some(token), "{ runs { id } }").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
     async fn sec_high_002_graphql_http_removed_graphql_policy_fails_closed() {
-        let token = "test-token-xxxxxxxxxxxxxxxxxxxxx";
+        let token = TEST_OPERATOR_TOKEN;
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        stages::insert(&pool, &make_manual_gate_stage(run_id, "state_6"))
-            .await
-            .unwrap();
-        let approval = make_approval(run_id, "state_6");
-        approvals::insert(&pool, &approval).await.unwrap();
-
+        let (_run_id, approval) = seed_approval_run(&pool).await;
         let principal_table = auth::PrincipalTable::test_fixture();
         let live_source = auth::LivePrincipalSource::new(principal_table.clone());
-        let schema = crate::schema::build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            principal_table.clone(),
-            test_reporter(),
-        );
-        let app = build_router_with_live_principal_source(
-            schema,
-            Router::new(),
-            principal_table,
-            live_source.clone(),
-            test_reporter(),
-        );
+        let app = graphql_app(pool, principal_table, Some(live_source.clone()));
 
         let explicit_mcp_only = secure_principal_table(&format!(
-            r#"{{
-              "schema_version": 3,
-              "principals": [{{
-                "token": "{token}",
-                "id": "test-operator",
-                "class": "operator",
-                "surface_policies": {{
-                  "mcp": {{ "allowed_tools": ["runs.list"] }}
-                }}
-              }}]
-            }}"#
+            r#"{{"schema_version":3,"principals":[{{"token":"{token}","id":"test-operator","class":"operator","surface_policies":{{"mcp":{{"allowed_tools":["runs.list"]}}}}}}]}}"#
         ));
         let explicit_principal = auth::resolve_bearer(token, &explicit_mcp_only).unwrap();
-        assert_eq!(
-            auth::is_query_allowed_by_principal_surface_policy(&explicit_principal),
-            Some(false)
-        );
+        assert_eq!(auth::is_query_allowed_by_principal_surface_policy(&explicit_principal), Some(false));
         live_source.update(explicit_mcp_only);
         let live_principal = live_source.resolve_bearer(token).unwrap();
-        assert_eq!(
-            auth::is_query_allowed_by_principal_surface_policy(&live_principal),
-            Some(false)
-        );
+        assert_eq!(auth::is_query_allowed_by_principal_surface_policy(&live_principal), Some(false));
 
-        let query_response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/graphql")
-                    .header("authorization", format!("Bearer {token}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"query":"{ runs { id } }"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(query_response.status(), StatusCode::FORBIDDEN);
-        let bytes = to_bytes(query_response.into_body(), 1024 * 1024)
-            .await
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let (status, json) = post_graphql(&app, Some(token), "{ runs { id } }").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(json["errors"][0]["message"], "forbidden");
 
-        let mutation_response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/graphql")
-                    .header("authorization", format!("Bearer {token}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        serde_json::json!({ "query": approve_approval_mutation(approval.id) })
-                            .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(mutation_response.status(), StatusCode::FORBIDDEN);
-        let bytes = to_bytes(mutation_response.into_body(), 1024 * 1024)
-            .await
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let (status, json) =
+            post_graphql(&app, Some(token), &approve_approval_mutation(approval.id)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(json["errors"][0]["message"], "forbidden");
     }
 
@@ -965,7 +803,6 @@ mod tests {
         )
         .await
         .expect_err("missing WS token must fail");
-
         assert_eq!(err, P081WsClose::UNAUTHORIZED);
         assert_eq!(GRAPHQL_WS_UNAUTHORIZED_CLOSE_CODE, 4401);
     }
@@ -978,7 +815,6 @@ mod tests {
         )
         .await
         .expect_err("unknown WS token must fail");
-
         assert_eq!(err, P081WsClose::UNAUTHORIZED);
         assert_eq!(GRAPHQL_WS_UNAUTHORIZED_CLOSE_CODE, 4401);
     }
@@ -994,7 +830,6 @@ mod tests {
         )
         .await
         .expect_err("observer GraphQL WS subscription must fail before subscribe");
-
         assert_eq!(err, P081WsClose::FORBIDDEN);
         assert_eq!(GRAPHQL_WS_FORBIDDEN_CLOSE_CODE, 4403);
     }
@@ -1012,7 +847,7 @@ mod tests {
     #[tokio::test]
     async fn test_graphql_ws_accepts_valid_connection_init_token() {
         let data = connection_init_data(
-            serde_json::json!({"Authorization":"Bearer test-token-xxxxxxxxxxxxxxxxxxxxx"}),
+            serde_json::json!({"Authorization": format!("Bearer {TEST_OPERATOR_TOKEN}")}),
             auth::PrincipalTable::test_fixture(),
         )
         .await
@@ -1021,163 +856,60 @@ mod tests {
             .get(&std::any::TypeId::of::<auth::Principal>())
             .and_then(|boxed| boxed.downcast_ref::<auth::Principal>())
             .unwrap();
-
         assert_eq!(principal.id, "test-operator");
     }
 
     #[tokio::test]
     async fn test_graphql_ws_uses_live_principal_source_after_reload() {
-        let token = "test-token-xxxxxxxxxxxxxxxxxxxxx";
-        let initial = auth::PrincipalTable::test_fixture();
-        let live_source = auth::LivePrincipalSource::new(initial);
+        let token = TEST_OPERATOR_TOKEN;
+        let live_source = auth::LivePrincipalSource::new(auth::PrincipalTable::test_fixture());
+        let payload = serde_json::json!({"Authorization": format!("Bearer {token}")});
 
-        let data = connection_init_data_with_live_source(
-            serde_json::json!({"Authorization": format!("Bearer {token}")}),
-            live_source.clone(),
-        )
-        .await
-        .expect("initial live token must be accepted");
+        let data = connection_init_data_with_live_source(payload.clone(), live_source.clone())
+            .await
+            .expect("initial live token must be accepted");
         let principal = data
             .get(&std::any::TypeId::of::<auth::Principal>())
             .and_then(|boxed| boxed.downcast_ref::<auth::Principal>())
             .unwrap();
         assert_eq!(principal.id, "test-operator");
 
-        live_source.update(auth::PrincipalTable::test_fixture_disabled_token(
-            token,
-            "test-operator",
-        ));
-        let err = connection_init_data_with_live_source(
-            serde_json::json!({"Authorization": format!("Bearer {token}")}),
-            live_source.clone(),
-        )
-        .await
-        .expect_err("disabled live token must be rejected");
-        assert_eq!(err.message, "UNAUTHORIZED");
-
-        live_source.update(auth::PrincipalTable::test_fixture_with_class(
-            token,
-            "test-operator",
-            auth::PrincipalClass::Observer,
-        ));
-        let err = connection_init_data_with_live_source(
-            serde_json::json!({"Authorization": format!("Bearer {token}")}),
-            live_source,
-        )
-        .await
-        .expect_err("downgraded live token must be rejected");
-        assert_eq!(err.message, "FORBIDDEN");
+        for (next_table, expected_msg) in [
+            (auth::PrincipalTable::test_fixture_disabled_token(token, "test-operator"), "UNAUTHORIZED"),
+            (auth::PrincipalTable::test_fixture_with_class(token, "test-operator", auth::PrincipalClass::Observer), "FORBIDDEN"),
+        ] {
+            live_source.update(next_table);
+            let err = connection_init_data_with_live_source(payload.clone(), live_source.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(err.message, expected_msg);
+        }
     }
 
     #[tokio::test]
     async fn test_graphql_ws_rejects_removed_or_disabled_subscription_policy() {
-        let token = "test-token-xxxxxxxxxxxxxxxxxxxxx";
+        let token = TEST_OPERATOR_TOKEN;
         let no_graphql = secure_principal_table(&format!(
-            r#"{{
-              "schema_version": 3,
-              "principals": [{{
-                "token": "{token}",
-                "id": "test-operator",
-                "class": "operator",
-                "surface_policies": {{
-                  "mcp": {{ "allowed_tools": ["runs.list"] }}
-                }}
-              }}]
-            }}"#
+            r#"{{"schema_version":3,"principals":[{{"token":"{token}","id":"test-operator","class":"operator","surface_policies":{{"mcp":{{"allowed_tools":["runs.list"]}}}}}}]}}"#
         ));
-        let err = p081_connection_init_data(
-            serde_json::json!({"Authorization": format!("Bearer {token}")}),
-            auth::LivePrincipalSource::new(no_graphql),
-        )
-        .await
-        .expect_err("explicit no-GraphQL policy must not inherit startup WS grants");
-        assert_eq!(err, P081WsClose::FORBIDDEN);
-
         let subscriptions_disabled = secure_principal_table(&format!(
-            r#"{{
-              "schema_version": 3,
-              "principals": [{{
-                "token": "{token}",
-                "id": "test-operator",
-                "class": "operator",
-                "surface_policies": {{
-                  "graphql": {{
-                    "allow_queries": true,
-                    "allow_subscriptions": false,
-                    "allowed_mutations": ["approveApproval", "rejectApproval"]
-                  }}
-                }}
-              }}]
-            }}"#
+            r#"{{"schema_version":3,"principals":[{{"token":"{token}","id":"test-operator","class":"operator","surface_policies":{{"graphql":{{"allow_queries":true,"allow_subscriptions":false,"allowed_mutations":["approveApproval","rejectApproval"]}}}}}}]}}"#
         ));
-        let err = p081_connection_init_data(
-            serde_json::json!({"Authorization": format!("Bearer {token}")}),
-            auth::LivePrincipalSource::new(subscriptions_disabled),
-        )
-        .await
-        .expect_err("allow_subscriptions=false must be rejected at WS connection_init");
-        assert_eq!(err, P081WsClose::FORBIDDEN);
+        for table in [no_graphql, subscriptions_disabled] {
+            let err = p081_connection_init_data(
+                serde_json::json!({"Authorization": format!("Bearer {token}")}),
+                auth::LivePrincipalSource::new(table),
+            )
+            .await
+            .expect_err("removed/disabled subscription policy must fail");
+            assert_eq!(err, P081WsClose::FORBIDDEN);
+        }
     }
 
     #[test]
     fn proposal_081_websocket_policy_reload_close_contract_is_explicit() {
         assert_eq!(GRAPHQL_WS_POLICY_RELOAD_CLOSE_CODE, 4408);
         assert_eq!(GRAPHQL_WS_POLICY_RELOAD_CLOSE_REASON, "POLICY_RELOAD");
-    }
-
-    fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {
-        let events = event_bus::new_bus(64);
-        let work_queue = WorkQueue::new(pool.clone());
-        Arc::new(CommandHandler::new(pool, events, work_queue))
-    }
-
-    fn make_idea(id: IdeaId) -> Idea {
-        Idea {
-            id,
-            title: "GraphQL route idea".into(),
-            ..crate::test_records::test_idea()
-        }
-    }
-
-    fn make_run(id: RunId, idea_id: IdeaId) -> Run {
-        Run {
-            id,
-            status: RunStatus::Ready,
-            artifact_root: "/tmp/art".into(),
-            ..crate::test_records::test_run(idea_id)
-        }
-    }
-
-    fn make_manual_gate_stage(run_id: RunId, stage_id: &str) -> StageExecution {
-        StageExecution {
-            stage_id: stage_id.to_string(),
-            label: stage_id.to_string(),
-            status: StageStatus::WaitingApproval,
-            iteration: 0,
-            stage_type: Some("manual_gate".into()),
-            ..crate::test_records::test_stage(run_id)
-        }
-    }
-
-    fn make_approval(run_id: RunId, stage_id: &str) -> Approval {
-        Approval {
-            stage_id: stage_id.to_string(),
-            ..crate::test_records::test_approval(run_id)
-        }
-    }
-
-    fn approve_approval_mutation(approval_id: ApprovalId) -> String {
-        let key = uuid::Uuid::new_v4();
-        format!(
-            r#"
-            mutation ApproveApproval {{
-              approveApproval(approvalId: "{approval_id}", requestId: "{key}") {{
-                approval {{ id }}
-                journalId
-              }}
-            }}
-            "#
-        )
     }
 
     // ── Proposal 042 §5.2 health/ready probe tests ────────────────────
@@ -1189,14 +921,12 @@ mod tests {
             .unwrap();
         let code = response.status();
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
-        (code, json)
+        (code, serde_json::from_slice(&bytes).unwrap_or_default())
     }
 
     #[tokio::test]
     async fn test_health_endpoint_returns_200_when_ready() {
-        let reporter = test_reporter_in_state(DaemonLifecycleState::Ready);
-        let (code, body) = probe(build_probe_router(reporter), "/health").await;
+        let (code, body) = probe(build_probe_router(test_reporter_in_state(DaemonLifecycleState::Ready)), "/health").await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(body["state"], "ready");
     }
@@ -1206,7 +936,6 @@ mod tests {
         let reporter = test_reporter_in_state(DaemonLifecycleState::Ready);
         reporter.raise_degraded(DegradedKind::StaleProjection, "test");
         let (code, body) = probe(build_probe_router(reporter), "/health").await;
-        // Critical invariant: liveness stays 200 in Degraded (P042 §5.2).
         assert_eq!(code, StatusCode::OK);
         assert_eq!(body["state"], "degraded");
     }
@@ -1228,21 +957,15 @@ mod tests {
             (DaemonLifecycleState::Shutdown, "shutdown"),
             (DaemonLifecycleState::Restarting, "restarting"),
         ] {
-            let reporter = test_reporter_in_state(state);
-            let (code, body) = probe(build_probe_router(reporter), "/health").await;
-            assert_eq!(
-                code,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "state {expected_str} should return 503"
-            );
+            let (code, body) = probe(build_probe_router(test_reporter_in_state(state)), "/health").await;
+            assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "state {expected_str} should return 503");
             assert_eq!(body["state"], expected_str);
         }
     }
 
     #[tokio::test]
     async fn test_ready_endpoint_returns_200_only_when_ready() {
-        let reporter = test_reporter_in_state(DaemonLifecycleState::Ready);
-        let (code, _) = probe(build_probe_router(reporter), "/ready").await;
+        let (code, _) = probe(build_probe_router(test_reporter_in_state(DaemonLifecycleState::Ready)), "/ready").await;
         assert_eq!(code, StatusCode::OK);
     }
 
@@ -1258,11 +981,8 @@ mod tests {
     #[tokio::test]
     async fn test_daemon_status_failure_field_populated_only_when_failed() {
         use domain::lifecycle::FailureKind;
-        // Ready → no failure field in JSON.
-        let reporter = test_reporter_in_state(DaemonLifecycleState::Ready);
-        let (_, body) = probe(build_probe_router(reporter), "/health").await;
+        let (_, body) = probe(build_probe_router(test_reporter_in_state(DaemonLifecycleState::Ready)), "/health").await;
         assert!(body.get("failure").is_none(), "{body}");
-        // Failed → failure populated.
         let reporter = test_reporter();
         reporter.set_failed(FailureKind::MigrationFailed, "test", Some("/tmp/bk".into()));
         let (_, body) = probe(build_probe_router(reporter), "/health").await;
