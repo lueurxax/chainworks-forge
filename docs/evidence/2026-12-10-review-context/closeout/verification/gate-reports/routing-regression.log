@@ -1,0 +1,8 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.29s
+     Running tests/integration.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-22ffbc3e4a3f1474)
+
+running 1 test
+test p060_legacy_and_shadow_modes_dispatch_fixed_quartet_on_dynamic_workflow ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 220 filtered out; finished in 2.92s
+

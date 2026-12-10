@@ -1,0 +1,16 @@
+{
+  "status": "PASS",
+  "reviewer": "independent closeout_contract_review agent",
+  "scope": "read-only closeout retirement and documentation verification",
+  "archive_entries_verified": 9,
+  "retired_markdown_paths_absent": 8,
+  "p114_pinned_originals_byte_exact": 7,
+  "targeted_links_checked": 62,
+  "targeted_missing_links": 0,
+  "active_doc_errors": 0,
+  "p113_related_broken_links": 0,
+  "unrelated_link_findings": 95,
+  "historical_sweep_entries": 71,
+  "contract_wording": "malformed selectors invalid_selector; other malformed request shapes invalid_request",
+  "blockers": []
+}

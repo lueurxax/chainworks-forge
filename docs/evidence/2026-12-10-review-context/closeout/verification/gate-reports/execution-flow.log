@@ -1,0 +1,20 @@
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 27.54s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-4d72a9e700bde4c7)
+
+running 8 tests
+test p070::review_context_p070_r4_accepted_next_review_in_both_transports has been running for over 60 seconds
+test rejected_and_retried_writer_calls_retain_actual_usage_after_restart has been running for over 60 seconds
+test review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes has been running for over 60 seconds
+test review_context_file_normal_flow_round_trips_three_reviews_and_both_refine_routes has been running for over 60 seconds
+test rejected_and_retried_writer_calls_retain_actual_usage_after_restart ... ok
+test review_storage_postgres_native_review_settlement_round_trips ... ignored, requires isolated PostgreSQL; executed by review-storage gate
+test review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes ... ok
+test review_context_file_normal_flow_round_trips_three_reviews_and_both_refine_routes ... ok
+test staged_aggregate::review_context_restart_accepts_original_staged_aggregate_under_its_frozen_schema ... ok
+test shared_token::review_context_shared_token_files ... ok
+test shared_token::review_context_shared_token_versioned_api ... ok
+test p070::review_context_p070_r4_accepted_next_review_in_both_transports ... ok
+
+test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 202.48s
+

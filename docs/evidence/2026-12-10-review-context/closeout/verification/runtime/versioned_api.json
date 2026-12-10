@@ -1,0 +1,1908 @@
+{
+  "admission_revision": 5,
+  "decision": "release",
+  "initial_normalizer": true,
+  "ordinary_input_count": 7,
+  "review_pass_id": "3d105a8c-ada6-46c4-ad96-582280cda23d",
+  "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+  "schema_version": "review_context_gate_runtime_v1",
+  "scope_count": 7,
+  "shadow_id": "a56701d5-fbb2-4a40-b75d-8c4e206238bf",
+  "shadow_result": {
+    "access_verified": true,
+    "actual_projection": {
+      "avg_score": 8.5,
+      "blocker_count": 0,
+      "min_score": 8.0,
+      "obligations": [
+        {
+          "criteria": [
+            {
+              "criterion_id": "proposal_reviewer_architect-r2-issue",
+              "required": true,
+              "source_issue_ids": [
+                {
+                  "issue_id": "proposal_reviewer_architect-r2-issue",
+                  "source": {
+                    "name": "proposal_review_architect",
+                    "producing_generation": 15,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+                  }
+                }
+              ],
+              "sources": [
+                {
+                  "selector": {
+                    "pointer": "/issues/0",
+                    "type": "json_pointer"
+                  },
+                  "source": {
+                    "name": "proposal_review_architect",
+                    "producing_generation": 15,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+                  }
+                }
+              ]
+            },
+            {
+              "criterion_id": "proposal_reviewer_product_owner-r2-issue",
+              "required": true,
+              "source_issue_ids": [
+                {
+                  "issue_id": "proposal_reviewer_product_owner-r2-issue",
+                  "source": {
+                    "name": "proposal_review_product_owner",
+                    "producing_generation": 12,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+                  }
+                }
+              ],
+              "sources": [
+                {
+                  "selector": {
+                    "pointer": "/issues/0",
+                    "type": "json_pointer"
+                  },
+                  "source": {
+                    "name": "proposal_review_product_owner",
+                    "producing_generation": 12,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+                  }
+                }
+              ]
+            },
+            {
+              "criterion_id": "proposal_reviewer_ui-r2-issue",
+              "required": true,
+              "source_issue_ids": [
+                {
+                  "issue_id": "proposal_reviewer_ui-r2-issue",
+                  "source": {
+                    "name": "proposal_review_ui",
+                    "producing_generation": 14,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+                  }
+                }
+              ],
+              "sources": [
+                {
+                  "selector": {
+                    "pointer": "/issues/0",
+                    "type": "json_pointer"
+                  },
+                  "source": {
+                    "name": "proposal_review_ui",
+                    "producing_generation": 14,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+                  }
+                }
+              ]
+            },
+            {
+              "criterion_id": "proposal_reviewer_ux-r2-issue",
+              "required": true,
+              "source_issue_ids": [
+                {
+                  "issue_id": "proposal_reviewer_ux-r2-issue",
+                  "source": {
+                    "name": "proposal_review_ux",
+                    "producing_generation": 13,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+                  }
+                }
+              ],
+              "sources": [
+                {
+                  "selector": {
+                    "pointer": "/issues/0",
+                    "type": "json_pointer"
+                  },
+                  "source": {
+                    "name": "proposal_review_ux",
+                    "producing_generation": 13,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+                  }
+                }
+              ]
+            }
+          ],
+          "item_id": "mutable",
+          "item_revision": 2,
+          "owner_class": "proposal_writer",
+          "previous_item_revision": 1,
+          "required": true,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_review_pass_id": "3548e33f-e417-4776-94a3-7f41e3f48894",
+          "status": "open",
+          "status_basis": "Revision two retains the finding"
+        }
+      ],
+      "review_obligation_schema_version": 1,
+      "sources": [
+        {
+          "name": "idea_brief",
+          "producing_generation": 1,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "8eecf15c26a49953d9d7b7d04641058983dc60a65aca6a03d5363b165a57aa97"
+        },
+        {
+          "name": "proposal_current",
+          "producing_generation": 10,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "15f78754596f3d40e6fabc2a5e0bf904cdccc44d107992c6ee2b5701d2bfd0af"
+        },
+        {
+          "name": "proposal_decomposition_plan",
+          "producing_generation": 19,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "c915f85975a0b4e5b7b7cf2e46b27b4153daaad116baaf7d862e4092368d034c"
+        },
+        {
+          "name": "proposal_fact_digest",
+          "producing_generation": 18,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "a020384d46bb0e7656c06ee2a67d7a44455ee871143a3c046020c8f3abd6e0cc"
+        },
+        {
+          "name": "proposal_review_architect",
+          "producing_generation": 15,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+        },
+        {
+          "name": "proposal_review_product_owner",
+          "producing_generation": 12,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+        },
+        {
+          "name": "proposal_review_summary",
+          "producing_generation": 18,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "2216f4efe66a67cf39208e4610967dd3471939d0a05d6ed16d04821dd76378d9"
+        },
+        {
+          "name": "proposal_review_ui",
+          "producing_generation": 14,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+        },
+        {
+          "name": "proposal_review_ux",
+          "producing_generation": 13,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+        },
+        {
+          "name": "review_corpus_bundle_v2",
+          "producing_generation": 16,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "c73c895a6c27e85f7f86a3403ec68134e80216a574e284435048ab15cea20570"
+        },
+        {
+          "name": "run_state",
+          "producing_generation": 18,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "a409440a1905e7d11c08e8966edb449e068d978c5c562fb6e05a57cfe1082280"
+        },
+        {
+          "name": "score_lift_backlog",
+          "producing_generation": 18,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "7539be094493a5264bbcdc9e99b77c4949537af62a6797f445c6315228738b50"
+        }
+      ],
+      "transition": "state_5a_proposal_decomposition_reviewed__to__state_5_proposal_refined__0"
+    },
+    "admission_revision": 5,
+    "decision": "release",
+    "expected_projection": {
+      "avg_score": 8.5,
+      "blocker_count": 0,
+      "min_score": 8.0,
+      "obligations": [
+        {
+          "criteria": [
+            {
+              "criterion_id": "proposal_reviewer_architect-r2-issue",
+              "required": true,
+              "source_issue_ids": [
+                {
+                  "issue_id": "proposal_reviewer_architect-r2-issue",
+                  "source": {
+                    "name": "proposal_review_architect",
+                    "producing_generation": 15,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+                  }
+                }
+              ],
+              "sources": [
+                {
+                  "selector": {
+                    "pointer": "/issues/0",
+                    "type": "json_pointer"
+                  },
+                  "source": {
+                    "name": "proposal_review_architect",
+                    "producing_generation": 15,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+                  }
+                }
+              ]
+            },
+            {
+              "criterion_id": "proposal_reviewer_product_owner-r2-issue",
+              "required": true,
+              "source_issue_ids": [
+                {
+                  "issue_id": "proposal_reviewer_product_owner-r2-issue",
+                  "source": {
+                    "name": "proposal_review_product_owner",
+                    "producing_generation": 12,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+                  }
+                }
+              ],
+              "sources": [
+                {
+                  "selector": {
+                    "pointer": "/issues/0",
+                    "type": "json_pointer"
+                  },
+                  "source": {
+                    "name": "proposal_review_product_owner",
+                    "producing_generation": 12,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+                  }
+                }
+              ]
+            },
+            {
+              "criterion_id": "proposal_reviewer_ui-r2-issue",
+              "required": true,
+              "source_issue_ids": [
+                {
+                  "issue_id": "proposal_reviewer_ui-r2-issue",
+                  "source": {
+                    "name": "proposal_review_ui",
+                    "producing_generation": 14,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+                  }
+                }
+              ],
+              "sources": [
+                {
+                  "selector": {
+                    "pointer": "/issues/0",
+                    "type": "json_pointer"
+                  },
+                  "source": {
+                    "name": "proposal_review_ui",
+                    "producing_generation": 14,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+                  }
+                }
+              ]
+            },
+            {
+              "criterion_id": "proposal_reviewer_ux-r2-issue",
+              "required": true,
+              "source_issue_ids": [
+                {
+                  "issue_id": "proposal_reviewer_ux-r2-issue",
+                  "source": {
+                    "name": "proposal_review_ux",
+                    "producing_generation": 13,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+                  }
+                }
+              ],
+              "sources": [
+                {
+                  "selector": {
+                    "pointer": "/issues/0",
+                    "type": "json_pointer"
+                  },
+                  "source": {
+                    "name": "proposal_review_ux",
+                    "producing_generation": 13,
+                    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                    "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+                  }
+                }
+              ]
+            }
+          ],
+          "item_id": "mutable",
+          "item_revision": 2,
+          "owner_class": "proposal_writer",
+          "previous_item_revision": 1,
+          "required": true,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_review_pass_id": "3548e33f-e417-4776-94a3-7f41e3f48894",
+          "status": "open",
+          "status_basis": "Revision two retains the finding"
+        }
+      ],
+      "review_obligation_schema_version": 1,
+      "sources": [
+        {
+          "name": "idea_brief",
+          "producing_generation": 1,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "8eecf15c26a49953d9d7b7d04641058983dc60a65aca6a03d5363b165a57aa97"
+        },
+        {
+          "name": "proposal_current",
+          "producing_generation": 10,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "15f78754596f3d40e6fabc2a5e0bf904cdccc44d107992c6ee2b5701d2bfd0af"
+        },
+        {
+          "name": "proposal_decomposition_plan",
+          "producing_generation": 19,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "c915f85975a0b4e5b7b7cf2e46b27b4153daaad116baaf7d862e4092368d034c"
+        },
+        {
+          "name": "proposal_fact_digest",
+          "producing_generation": 18,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "a020384d46bb0e7656c06ee2a67d7a44455ee871143a3c046020c8f3abd6e0cc"
+        },
+        {
+          "name": "proposal_review_architect",
+          "producing_generation": 15,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+        },
+        {
+          "name": "proposal_review_product_owner",
+          "producing_generation": 12,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+        },
+        {
+          "name": "proposal_review_summary",
+          "producing_generation": 18,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "2216f4efe66a67cf39208e4610967dd3471939d0a05d6ed16d04821dd76378d9"
+        },
+        {
+          "name": "proposal_review_ui",
+          "producing_generation": 14,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+        },
+        {
+          "name": "proposal_review_ux",
+          "producing_generation": 13,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+        },
+        {
+          "name": "review_corpus_bundle_v2",
+          "producing_generation": 16,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "c73c895a6c27e85f7f86a3403ec68134e80216a574e284435048ab15cea20570"
+        },
+        {
+          "name": "run_state",
+          "producing_generation": 18,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "a409440a1905e7d11c08e8966edb449e068d978c5c562fb6e05a57cfe1082280"
+        },
+        {
+          "name": "score_lift_backlog",
+          "producing_generation": 18,
+          "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+          "source_sha256": "7539be094493a5264bbcdc9e99b77c4949537af62a6797f445c6315228738b50"
+        }
+      ],
+      "transition": "state_5a_proposal_decomposition_reviewed__to__state_5_proposal_refined__0"
+    },
+    "mismatch_dimensions": [],
+    "review_pass_id": "3d105a8c-ada6-46c4-ad96-582280cda23d",
+    "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+    "shadow_id": "a56701d5-fbb2-4a40-b75d-8c4e206238bf",
+    "shadow_sha256": "f83d0b9c12310d61a9f94f40e48bf68a2a199330ed67da2967f397e36f361cd2",
+    "status": "pass"
+  },
+  "shadow_results": [
+    {
+      "access_verified": true,
+      "actual_projection": {
+        "avg_score": 8.0,
+        "blocker_count": 0,
+        "min_score": 8.0,
+        "obligations": [
+          {
+            "criteria": [
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_architect\",7,\"8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_product_owner\",4,\"d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ui\",6,\"46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ux\",5,\"f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ]
+              }
+            ],
+            "item_id": "merged",
+            "item_revision": 1,
+            "owner_class": "proposal_writer",
+            "previous_item_revision": null,
+            "required": false,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_review_pass_id": "3548e33f-e417-4776-94a3-7f41e3f48894",
+            "status": "open",
+            "status_basis": "Selected reviewers identified the finding"
+          },
+          {
+            "criteria": [
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_architect\",7,\"8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_product_owner\",4,\"d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ui\",6,\"46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ux\",5,\"f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ]
+              }
+            ],
+            "item_id": "mutable",
+            "item_revision": 1,
+            "owner_class": "proposal_writer",
+            "previous_item_revision": null,
+            "required": true,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_review_pass_id": "3548e33f-e417-4776-94a3-7f41e3f48894",
+            "status": "open",
+            "status_basis": "Selected reviewers identified the finding"
+          },
+          {
+            "criteria": [
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_architect\",7,\"8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_product_owner\",4,\"d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ui\",6,\"46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ux\",5,\"f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ]
+              }
+            ],
+            "item_id": "open-sibling",
+            "item_revision": 1,
+            "owner_class": "proposal_writer",
+            "previous_item_revision": null,
+            "required": true,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_review_pass_id": "3548e33f-e417-4776-94a3-7f41e3f48894",
+            "status": "open",
+            "status_basis": "Selected reviewers identified the finding"
+          }
+        ],
+        "review_obligation_schema_version": 1,
+        "sources": [
+          {
+            "name": "idea_brief",
+            "producing_generation": 1,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "8eecf15c26a49953d9d7b7d04641058983dc60a65aca6a03d5363b165a57aa97"
+          },
+          {
+            "name": "proposal_current",
+            "producing_generation": 2,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "ed41241b1eb02c6ae1d6027e9a1921bc2615023cd1d736b8b32bbea68512e42d"
+          },
+          {
+            "name": "proposal_fact_digest",
+            "producing_generation": 9,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "a020384d46bb0e7656c06ee2a67d7a44455ee871143a3c046020c8f3abd6e0cc"
+          },
+          {
+            "name": "proposal_review_architect",
+            "producing_generation": 7,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+          },
+          {
+            "name": "proposal_review_product_owner",
+            "producing_generation": 4,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+          },
+          {
+            "name": "proposal_review_summary",
+            "producing_generation": 9,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "e5a2518fcbdd9fec88a55eacff894ac4da5912d680aa7feb32a27d71aeaaf263"
+          },
+          {
+            "name": "proposal_review_ui",
+            "producing_generation": 6,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+          },
+          {
+            "name": "proposal_review_ux",
+            "producing_generation": 5,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+          },
+          {
+            "name": "review_corpus_bundle_v2",
+            "producing_generation": 8,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "1744fe0a298606661cd7d9b3b35c0948c577908bb9f671f2927597b038621b3f"
+          },
+          {
+            "name": "run_state",
+            "producing_generation": 9,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "a409440a1905e7d11c08e8966edb449e068d978c5c562fb6e05a57cfe1082280"
+          },
+          {
+            "name": "score_lift_backlog",
+            "producing_generation": 9,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "d66c3fa74d5f128e39023557079921087da8f58d7256864bdeefe20f2ffcb2e0"
+          }
+        ],
+        "transition": "state_4_proposal_reviewed__to__state_5_proposal_refined__0"
+      },
+      "admission_revision": 2,
+      "decision": "release",
+      "expected_projection": {
+        "avg_score": 8.0,
+        "blocker_count": 0,
+        "min_score": 8.0,
+        "obligations": [
+          {
+            "criteria": [
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_architect\",7,\"8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_product_owner\",4,\"d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ui\",6,\"46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ux\",5,\"f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ]
+              }
+            ],
+            "item_id": "merged",
+            "item_revision": 1,
+            "owner_class": "proposal_writer",
+            "previous_item_revision": null,
+            "required": false,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_review_pass_id": "3548e33f-e417-4776-94a3-7f41e3f48894",
+            "status": "open",
+            "status_basis": "Selected reviewers identified the finding"
+          },
+          {
+            "criteria": [
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_architect\",7,\"8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_product_owner\",4,\"d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ui\",6,\"46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ux\",5,\"f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ]
+              }
+            ],
+            "item_id": "mutable",
+            "item_revision": 1,
+            "owner_class": "proposal_writer",
+            "previous_item_revision": null,
+            "required": true,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_review_pass_id": "3548e33f-e417-4776-94a3-7f41e3f48894",
+            "status": "open",
+            "status_basis": "Selected reviewers identified the finding"
+          },
+          {
+            "criteria": [
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_architect\",7,\"8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 7,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_product_owner\",4,\"d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 4,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ui\",6,\"46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 6,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "[\"same-local-id\",\"proposal_review_ux\",5,\"f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2\"]",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "same-local-id",
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 5,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+                    }
+                  }
+                ]
+              }
+            ],
+            "item_id": "open-sibling",
+            "item_revision": 1,
+            "owner_class": "proposal_writer",
+            "previous_item_revision": null,
+            "required": true,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_review_pass_id": "3548e33f-e417-4776-94a3-7f41e3f48894",
+            "status": "open",
+            "status_basis": "Selected reviewers identified the finding"
+          }
+        ],
+        "review_obligation_schema_version": 1,
+        "sources": [
+          {
+            "name": "idea_brief",
+            "producing_generation": 1,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "8eecf15c26a49953d9d7b7d04641058983dc60a65aca6a03d5363b165a57aa97"
+          },
+          {
+            "name": "proposal_current",
+            "producing_generation": 2,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "ed41241b1eb02c6ae1d6027e9a1921bc2615023cd1d736b8b32bbea68512e42d"
+          },
+          {
+            "name": "proposal_fact_digest",
+            "producing_generation": 9,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "a020384d46bb0e7656c06ee2a67d7a44455ee871143a3c046020c8f3abd6e0cc"
+          },
+          {
+            "name": "proposal_review_architect",
+            "producing_generation": 7,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "8463d4d266a36f92dc60fa890e6c1ac84ebde185e0b8dd6eac1525ee35dc2642"
+          },
+          {
+            "name": "proposal_review_product_owner",
+            "producing_generation": 4,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "d17805fed6863b733e0665edb966f9cf603f700b8376f7e113cb98559064a65f"
+          },
+          {
+            "name": "proposal_review_summary",
+            "producing_generation": 9,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "e5a2518fcbdd9fec88a55eacff894ac4da5912d680aa7feb32a27d71aeaaf263"
+          },
+          {
+            "name": "proposal_review_ui",
+            "producing_generation": 6,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "46ced33e6403154f7d4f332d9a3a8270d59baf59beea5e1c84eec651275cd814"
+          },
+          {
+            "name": "proposal_review_ux",
+            "producing_generation": 5,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "f1bffedb6cace723ab2cbbceb1269895e3bc007148cb3e2909565a1f15460cd2"
+          },
+          {
+            "name": "review_corpus_bundle_v2",
+            "producing_generation": 8,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "1744fe0a298606661cd7d9b3b35c0948c577908bb9f671f2927597b038621b3f"
+          },
+          {
+            "name": "run_state",
+            "producing_generation": 9,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "a409440a1905e7d11c08e8966edb449e068d978c5c562fb6e05a57cfe1082280"
+          },
+          {
+            "name": "score_lift_backlog",
+            "producing_generation": 9,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "d66c3fa74d5f128e39023557079921087da8f58d7256864bdeefe20f2ffcb2e0"
+          }
+        ],
+        "transition": "state_4_proposal_reviewed__to__state_5_proposal_refined__0"
+      },
+      "mismatch_dimensions": [],
+      "review_pass_id": "3548e33f-e417-4776-94a3-7f41e3f48894",
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "shadow_id": "6860ea0c-e5c6-40f0-945c-9fc1f4cdec20",
+      "shadow_sha256": "b81c2ff40dc517925279ec0d6d1f5cd72c61ceaa46f1af0e72c716a6c9201cc3",
+      "status": "pass"
+    },
+    {
+      "access_verified": true,
+      "actual_projection": {
+        "avg_score": 8.5,
+        "blocker_count": 0,
+        "min_score": 8.0,
+        "obligations": [
+          {
+            "criteria": [
+              {
+                "criterion_id": "proposal_reviewer_architect-r2-issue",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "proposal_reviewer_architect-r2-issue",
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 15,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 15,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "proposal_reviewer_product_owner-r2-issue",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "proposal_reviewer_product_owner-r2-issue",
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 12,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 12,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "proposal_reviewer_ui-r2-issue",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "proposal_reviewer_ui-r2-issue",
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 14,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 14,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "proposal_reviewer_ux-r2-issue",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "proposal_reviewer_ux-r2-issue",
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 13,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 13,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+                    }
+                  }
+                ]
+              }
+            ],
+            "item_id": "mutable",
+            "item_revision": 2,
+            "owner_class": "proposal_writer",
+            "previous_item_revision": 1,
+            "required": true,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_review_pass_id": "3548e33f-e417-4776-94a3-7f41e3f48894",
+            "status": "open",
+            "status_basis": "Revision two retains the finding"
+          }
+        ],
+        "review_obligation_schema_version": 1,
+        "sources": [
+          {
+            "name": "idea_brief",
+            "producing_generation": 1,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "8eecf15c26a49953d9d7b7d04641058983dc60a65aca6a03d5363b165a57aa97"
+          },
+          {
+            "name": "proposal_current",
+            "producing_generation": 10,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "15f78754596f3d40e6fabc2a5e0bf904cdccc44d107992c6ee2b5701d2bfd0af"
+          },
+          {
+            "name": "proposal_decomposition_plan",
+            "producing_generation": 19,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "c915f85975a0b4e5b7b7cf2e46b27b4153daaad116baaf7d862e4092368d034c"
+          },
+          {
+            "name": "proposal_fact_digest",
+            "producing_generation": 18,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "a020384d46bb0e7656c06ee2a67d7a44455ee871143a3c046020c8f3abd6e0cc"
+          },
+          {
+            "name": "proposal_review_architect",
+            "producing_generation": 15,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+          },
+          {
+            "name": "proposal_review_product_owner",
+            "producing_generation": 12,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+          },
+          {
+            "name": "proposal_review_summary",
+            "producing_generation": 18,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "2216f4efe66a67cf39208e4610967dd3471939d0a05d6ed16d04821dd76378d9"
+          },
+          {
+            "name": "proposal_review_ui",
+            "producing_generation": 14,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+          },
+          {
+            "name": "proposal_review_ux",
+            "producing_generation": 13,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+          },
+          {
+            "name": "review_corpus_bundle_v2",
+            "producing_generation": 16,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "c73c895a6c27e85f7f86a3403ec68134e80216a574e284435048ab15cea20570"
+          },
+          {
+            "name": "run_state",
+            "producing_generation": 18,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "a409440a1905e7d11c08e8966edb449e068d978c5c562fb6e05a57cfe1082280"
+          },
+          {
+            "name": "score_lift_backlog",
+            "producing_generation": 18,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "7539be094493a5264bbcdc9e99b77c4949537af62a6797f445c6315228738b50"
+          }
+        ],
+        "transition": "state_5a_proposal_decomposition_reviewed__to__state_5_proposal_refined__0"
+      },
+      "admission_revision": 5,
+      "decision": "release",
+      "expected_projection": {
+        "avg_score": 8.5,
+        "blocker_count": 0,
+        "min_score": 8.0,
+        "obligations": [
+          {
+            "criteria": [
+              {
+                "criterion_id": "proposal_reviewer_architect-r2-issue",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "proposal_reviewer_architect-r2-issue",
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 15,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_architect",
+                      "producing_generation": 15,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "proposal_reviewer_product_owner-r2-issue",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "proposal_reviewer_product_owner-r2-issue",
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 12,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_product_owner",
+                      "producing_generation": 12,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "proposal_reviewer_ui-r2-issue",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "proposal_reviewer_ui-r2-issue",
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 14,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ui",
+                      "producing_generation": 14,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+                    }
+                  }
+                ]
+              },
+              {
+                "criterion_id": "proposal_reviewer_ux-r2-issue",
+                "required": true,
+                "source_issue_ids": [
+                  {
+                    "issue_id": "proposal_reviewer_ux-r2-issue",
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 13,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+                    }
+                  }
+                ],
+                "sources": [
+                  {
+                    "selector": {
+                      "pointer": "/issues/0",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_review_ux",
+                      "producing_generation": 13,
+                      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+                      "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+                    }
+                  }
+                ]
+              }
+            ],
+            "item_id": "mutable",
+            "item_revision": 2,
+            "owner_class": "proposal_writer",
+            "previous_item_revision": 1,
+            "required": true,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_review_pass_id": "3548e33f-e417-4776-94a3-7f41e3f48894",
+            "status": "open",
+            "status_basis": "Revision two retains the finding"
+          }
+        ],
+        "review_obligation_schema_version": 1,
+        "sources": [
+          {
+            "name": "idea_brief",
+            "producing_generation": 1,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "8eecf15c26a49953d9d7b7d04641058983dc60a65aca6a03d5363b165a57aa97"
+          },
+          {
+            "name": "proposal_current",
+            "producing_generation": 10,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "15f78754596f3d40e6fabc2a5e0bf904cdccc44d107992c6ee2b5701d2bfd0af"
+          },
+          {
+            "name": "proposal_decomposition_plan",
+            "producing_generation": 19,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "c915f85975a0b4e5b7b7cf2e46b27b4153daaad116baaf7d862e4092368d034c"
+          },
+          {
+            "name": "proposal_fact_digest",
+            "producing_generation": 18,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "a020384d46bb0e7656c06ee2a67d7a44455ee871143a3c046020c8f3abd6e0cc"
+          },
+          {
+            "name": "proposal_review_architect",
+            "producing_generation": 15,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+          },
+          {
+            "name": "proposal_review_product_owner",
+            "producing_generation": 12,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+          },
+          {
+            "name": "proposal_review_summary",
+            "producing_generation": 18,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "2216f4efe66a67cf39208e4610967dd3471939d0a05d6ed16d04821dd76378d9"
+          },
+          {
+            "name": "proposal_review_ui",
+            "producing_generation": 14,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+          },
+          {
+            "name": "proposal_review_ux",
+            "producing_generation": 13,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+          },
+          {
+            "name": "review_corpus_bundle_v2",
+            "producing_generation": 16,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "c73c895a6c27e85f7f86a3403ec68134e80216a574e284435048ab15cea20570"
+          },
+          {
+            "name": "run_state",
+            "producing_generation": 18,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "a409440a1905e7d11c08e8966edb449e068d978c5c562fb6e05a57cfe1082280"
+          },
+          {
+            "name": "score_lift_backlog",
+            "producing_generation": 18,
+            "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+            "source_sha256": "7539be094493a5264bbcdc9e99b77c4949537af62a6797f445c6315228738b50"
+          }
+        ],
+        "transition": "state_5a_proposal_decomposition_reviewed__to__state_5_proposal_refined__0"
+      },
+      "mismatch_dimensions": [],
+      "review_pass_id": "3d105a8c-ada6-46c4-ad96-582280cda23d",
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "shadow_id": "a56701d5-fbb2-4a40-b75d-8c4e206238bf",
+      "shadow_sha256": "f83d0b9c12310d61a9f94f40e48bf68a2a199330ed67da2967f397e36f361cd2",
+      "status": "pass"
+    }
+  ],
+  "shadow_sha256": "f83d0b9c12310d61a9f94f40e48bf68a2a199330ed67da2967f397e36f361cd2",
+  "source_refs": [
+    {
+      "name": "idea_brief",
+      "producing_generation": 1,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "8eecf15c26a49953d9d7b7d04641058983dc60a65aca6a03d5363b165a57aa97"
+    },
+    {
+      "name": "proposal_current",
+      "producing_generation": 10,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "15f78754596f3d40e6fabc2a5e0bf904cdccc44d107992c6ee2b5701d2bfd0af"
+    },
+    {
+      "name": "proposal_decomposition_plan",
+      "producing_generation": 19,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "c915f85975a0b4e5b7b7cf2e46b27b4153daaad116baaf7d862e4092368d034c"
+    },
+    {
+      "name": "proposal_fact_digest",
+      "producing_generation": 18,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "a020384d46bb0e7656c06ee2a67d7a44455ee871143a3c046020c8f3abd6e0cc"
+    },
+    {
+      "name": "proposal_review_architect",
+      "producing_generation": 15,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "4c776a5b83965423ad63b38b50515a12a9466b9e067ade1e82ccc67c4c323458"
+    },
+    {
+      "name": "proposal_review_product_owner",
+      "producing_generation": 12,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "4fbb1a4dd42e6b6d2731b326ecb6f28cb5e062f7acb5714004ab12efbfb1c3f5"
+    },
+    {
+      "name": "proposal_review_summary",
+      "producing_generation": 18,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "2216f4efe66a67cf39208e4610967dd3471939d0a05d6ed16d04821dd76378d9"
+    },
+    {
+      "name": "proposal_review_ui",
+      "producing_generation": 14,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "181c3e87f27e9dede75e6e326d26a1f2a431ac727d115e63b3e5bceb16010edb"
+    },
+    {
+      "name": "proposal_review_ux",
+      "producing_generation": 13,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "74663edb370f6d25e74fac83863d65034b7429bfa3556021402b4df4fb6e2418"
+    },
+    {
+      "name": "review_corpus_bundle_v2",
+      "producing_generation": 16,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "c73c895a6c27e85f7f86a3403ec68134e80216a574e284435048ab15cea20570"
+    },
+    {
+      "name": "run_state",
+      "producing_generation": 18,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "a409440a1905e7d11c08e8966edb449e068d978c5c562fb6e05a57cfe1082280"
+    },
+    {
+      "name": "score_lift_backlog",
+      "producing_generation": 18,
+      "run_id": "72e60893-cc62-49a7-a601-21f5ff04e753",
+      "source_sha256": "7539be094493a5264bbcdc9e99b77c4949537af62a6797f445c6315228738b50"
+    }
+  ],
+  "source_restored": true,
+  "split_input_count": 8,
+  "status": "pass",
+  "tested_build": {
+    "debug_assertions": true,
+    "linked_program_sha256": "bd64852fbeaf65bcad925f864b33a0eedefa895cb2130b0961e3bfdc36167963",
+    "process_image": "4a2fd15bf159ce9f291022c7a2e2cc6198ccdd3daf22ea9b113d7dd3e4d9c4e4",
+    "shared_build_sha256": "f3ea68f3e5a9274c83f6f894100abc07d57f0a90d0dd4cd7de533cf8e0a4597f",
+    "source_tree_sha256": "63515afbc24fbc3f86548ceef3078595b6881a3511f30a473816963898965839"
+  },
+  "transport": "versioned_api"
+}

@@ -1,0 +1,245 @@
+{
+  "scope": "rg-visible repository source; runtime/backups excluded",
+  "status": "PASS",
+  "doc_sweep_active_errors": [],
+  "intentional_history_classification": "dated plans, immutable evidence and implementation audits are historical; links still checked",
+  "link_check_p113_related": [],
+  "unrelated_link_findings": 38,
+  "p114_originals_unchanged": 7,
+  "all_link_findings": [
+    {
+      "path": "docs/README.md",
+      "line": 109,
+      "target": "proposals/116-immutable-human-approval-presentations.md",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/reviews/114-retained-proposal-drafts-and-targeted-repair_IMPLEMENTATION_AUDIT_R3.md",
+      "line": 447,
+      "target": "/private/tmp/p114-audit-r3-gate-20261210.log",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/117-versioned-forge-api-without-intermediate-files.md",
+      "line": 24,
+      "target": "116-immutable-human-approval-presentations.md",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/117-versioned-forge-api-without-intermediate-files.md",
+      "line": 30,
+      "target": "116-immutable-human-approval-presentations.md#раздел-файлы-в-карточке-запуска",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 3,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/source-snapshot.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 11,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/source-snapshot.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 11,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/build-receipt.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 14,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/native-stage-summary.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 15,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/credential-boundary.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 16,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/recovery-measurements.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 17,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/load/registration.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 17,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/load.log",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 41,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/system-approval-link.log",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 41,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/storage.log",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 47,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/process-crash-matrix.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 47,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/process-crash.log",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 53,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/prepared-invocation-replay.log",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 55,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/accepted-invocation-replay.log",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 55,
+      "target": "../evidence/review-storage/diagnostics/post-accept-result-boundary-2026-12-10/red.log",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 55,
+      "target": "../evidence/review-storage/diagnostics/post-accept-result-boundary-2026-12-10/green.log",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 71,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-06/recovery-measurements.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 92,
+      "target": "../evidence/review-storage/native-signoff-2026-12-10/failure.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 93,
+      "target": "../evidence/review-storage/native-measured-2026-12-10/receipt.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 93,
+      "target": "../evidence/review-storage/diagnostics/native-scope-failure-2026-12-10/failed-work-items.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 94,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-02/load/10-1-S/native-failure.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 94,
+      "target": "../evidence/review-storage/diagnostics/post-accept-result-boundary-2026-12-10/source-record.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 95,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-04/receipt.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 95,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-04/load-failure-assessment.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 95,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-04/load/comparison.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 96,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-05/native-stage-summary.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md",
+      "line": 96,
+      "target": "../evidence/review-storage/native-matrix-2026-12-10/run-05/superseded.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "examples/skills/proposal-review-triad/evals/README.md",
+      "line": 7,
+      "target": "/Users/user/.codex/skills/proposal-review-triad/evals/scenarios.yaml",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search.review/evidence-pack-2026-12-09.md",
+      "line": 20,
+      "target": "../116-immutable-human-approval-presentations.md",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search.review/proposal-readiness-review.md",
+      "line": 92,
+      "target": "../../evidence/review-storage/README.md",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search.review/evidence-pack.md",
+      "line": 25,
+      "target": "../116-immutable-human-approval-presentations.md",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search.review/evidence-pack.md",
+      "line": 61,
+      "target": "../../evidence/review-storage/README.md",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/proposals/115-postgresql-review-storage-and-search.review/evidence-pack.md",
+      "line": 61,
+      "target": "../../evidence/review-storage/native-measured-2026-12-10/source-snapshot.json",
+      "reason": "target does not exist"
+    },
+    {
+      "path": "docs/reference/review-storage.md",
+      "line": 178,
+      "target": "../evidence/review-storage/README.md",
+      "reason": "target does not exist"
+    }
+  ],
+  "intentional_history_entries": 72,
+  "conservative_doc_warning_counts": {
+    "active_proposal_reference": 5054,
+    "stale_stable_doc_language:proposal_process": 164,
+    "stale_stable_doc_language:future_tense": 8
+  }
+}

@@ -72,6 +72,8 @@ The [transport contract](reference/acp-runtime-transport.md) covers provider set
 
 Read the [output and recovery contract](reference/output-contracts-failure-evidence-and-recovery.md) for validation, partial outputs, repair evidence and compatibility.
 
+[Versioned review findings and agent context](reference/review-context.md) covers immutable review sources, independent decisions, complete refinement inputs, exact evidence, recipient authorization and controlled admission. [Closeout evidence](evidence/2026-12-10-review-context/closeout/README.md) retains the accepted implementation proof and retirement record.
+
 ### Run control, delivery, and release
 
 Consult [repo-backed delivery](reference/full-mvp-delivery.md) and [sign-off](reference/mvp-sign-off.md) before publishing. [P064](proposals/064-run-worktree-main-sync-and-cross-run-knowledge-transfer.md) describes the design for main synchronization and cross-run knowledge transfer.

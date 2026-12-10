@@ -1,0 +1,12 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 39.98s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/engine-149d4ff9c6483448)
+
+running 3 tests
+test rollout_contract_preflight::tests::review_context_retired_sidecar_alias_is_exact_and_preserves_safety ... ok
+test review_context_activation::tests::review_context_activation_fingerprint_covers_sources_and_excludes_generated_caches ... ok
+test rollout_contract_preflight::tests::review_context_approved_sidecar_passes_real_enforce_preflight ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 724 filtered out; finished in 0.39s
+

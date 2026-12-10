@@ -1,0 +1,20 @@
+PASS
+Static syntax, semantic wire preservation and normative parity: PASS
+{
+  "operator-readback.fixture.json": [
+    "fixture_purpose",
+    "rollback_disposition/steps/0",
+    "operator_message",
+    "parity_lanes/run_report/rollback_disposition/steps/0",
+    "parity_lanes/run_report/operator_message",
+    "parity_lanes/mcp/rollback_disposition/steps/0",
+    "parity_lanes/mcp/operator_message",
+    "parity_lanes/release_receipt/rollback_disposition/steps/0",
+    "parity_lanes/release_receipt/operator_message",
+    "parity_lanes/graphql/rollbackDisposition/steps/0",
+    "parity_lanes/graphql/operatorMessage"
+  ],
+  "failure-cases.fixture.json": [
+    "fixture_purpose"
+  ]
+}

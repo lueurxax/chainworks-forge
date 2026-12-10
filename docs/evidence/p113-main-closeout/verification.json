@@ -1,0 +1,32 @@
+{
+  "purpose": "Publish remaining P113 documentation, navigation and immutable closeout proof on current main",
+  "main_base": "49a40ce2d6be8dad35080d31407a66a2156c4361",
+  "prepared_at": "2026-12-10T20:51:39.113167+02:00",
+  "scope": "documentation and historical proof only; no Rust, scripts, examples, canonical reference, migrations or Swift changes",
+  "original_proof": {
+    "head": "3993a954a89efd725868b79cc08999b01711721b",
+    "source_fingerprint": "63515afbc24fbc3f86548ceef3078595b6881a3511f30a473816963898965839",
+    "totals": {
+      "passed": 178,
+      "failed": 0,
+      "ignored": 2
+    },
+    "source_unchanged": true,
+    "main_runtime_verdict": false
+  },
+  "checks": {
+    "p113_artifact_inventory_entries_verified": 184,
+    "retirement_archive_entries_verified": 9,
+    "p114_pinned_originals_byte_exact": 7,
+    "documentation_status": "PASS",
+    "p113_related_broken_links": 0,
+    "active_residue_errors": 0,
+    "unrelated_existing_link_findings": 38,
+    "production_source_changed": false,
+    "whitespace": "PASS with core.whitespace=-blank-at-eof: verbatim Cargo proof logs retain their original blank final line",
+    "broken_links_introduced": 0,
+    "inherited_link_on_modified_index": "docs/README.md P116 link already missing at49a40ce2; source text and absent base target verified usinggitshow/cat-file"
+  },
+  "runtime_tests": "NOT RUN: publication changes only documentation and immutable historical evidence; current-main runtime defects retain their P114 integration disposition",
+  "rollout": "HOLD; no enrollment or deployment action"
+}

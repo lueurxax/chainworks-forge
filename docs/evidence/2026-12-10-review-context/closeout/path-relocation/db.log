@@ -1,0 +1,79 @@
+   Compiling syn v3.0.5
+   Compiling subtle v2.6.1
+   Compiling tokio-stream v0.1.19
+   Compiling rustls v0.23.40
+   Compiling serde_derive v1.0.229
+   Compiling zerovec-derive v0.11.6
+   Compiling displaydoc v0.2.7
+   Compiling zerotrie v0.2.5
+   Compiling zerovec v0.11.8
+   Compiling thiserror-impl v2.0.20
+   Compiling tinystr v0.8.4
+   Compiling icu_locale_core v2.3.0
+   Compiling serde v1.0.229
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.3.0
+   Compiling icu_provider v2.3.1
+   Compiling icu_properties v2.3.0
+   Compiling tokio-macros v2.7.2
+   Compiling thiserror v2.0.20
+   Compiling smallvec v1.16.0
+   Compiling parking_lot_core v0.9.12
+   Compiling parking_lot v0.12.5
+   Compiling icu_normalizer v2.3.0
+   Compiling futures-intrusive v0.5.0
+   Compiling either v1.18.0
+   Compiling idna_adapter v1.2.2
+   Compiling tokio v1.53.1
+   Compiling futures-macro v0.3.34
+   Compiling chrono v0.4.45
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling futures-util v0.3.34
+   Compiling sqlx-core v0.9.0
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling futures-executor v0.3.34
+   Compiling sqlx-sqlite v0.9.0
+   Compiling sqlx-postgres v0.9.0
+   Compiling tokio-util v0.7.19
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+   Compiling sqlx v0.9.0
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 21.88s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-d83ab6786105c549)
+
+running 11 tests
+test review_context_admission_mismatch_closes_enrollment_preserving_frozen_data ... ok
+test review_context_duplicate_evidence_keys_roll_back_decision ... ok
+test review_context_admission_requires_fresh_system_release_proof ... ok
+test review_context_claim_policy_evidence_and_event_transaction_are_enforced ... ok
+test review_context_merged_criteria_cas_replay_reopen_and_restart ... ok
+test review_context_missing_owners_wrong_sources_and_changed_item_revision_fail_closed ... ok
+test review_context_missing_evidence_pointer_rolls_back_decision ... ok
+test review_context_old_proposal_decisions_do_not_change_current_counters ... ok
+test review_context_oversized_evidence_fragment_rolls_back_decision ... ok
+test review_context_same_issue_and_decision_ids_in_two_runs_remain_isolated ... ok
+test review_measurements_replay_preserves_calls_and_bounded_delivery_percentiles ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.51s
+
+     Running tests/review_source_access.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_source_access-131eee57d202f6c8)
+
+running 12 tests
+test idea_paging::p113_idea_reader_captures_outside_writer_and_rechecks_interleaved_revocation ... ok
+test idea_paging::p113_idea_keyset_keeps_public_order_for_tied_timestamps ... ok
+test idea_paging::p113_idea_batch_deduplicates_shared_origins_and_rechecks_later_pages ... ok
+test idea_paging::p113_idea_pages_skip_payloads_for_denied_candidates ... ok
+test p113_claimed_lineage_proves_inline_and_first_review_absence_without_hiding_required_loss ... ok
+test p113_prompt_only_accepted_assignment_sources_remain_provenance_after_clean_proposal_replacement ... ok
+test p113_same_run_recipients_revocation_cache_provenance_and_policy_cas ... ok
+test p113_source_revocation_survives_database_reopen ... ok
+test p113_native_receipt_rechecks_over_a_thousand_accepted_sources ... ok
+test p113_system_delivery_binding_is_atomic_exact_and_fails_closed ... ok
+test p113_system_delivery_receipt_keeps_exact_snapshot_sources_without_tainting_other_outputs ... ok
+test p113_unproven_missing_input_is_never_inline_or_optional ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.35s
+

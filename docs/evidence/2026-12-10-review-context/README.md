@@ -1,4 +1,8 @@
-# Review context — final implementation regression
+# Review context — implementation and closeout evidence
+
+The [post-retirement closeout](closeout/README.md) is **CLOSED WITH RETAINED HISTORY**: the fresh `review-context` gate passed **178/0/2** on unchanged source after documentation and runtime-asset relocation. [Canonical implemented behavior](../../reference/review-context.md).
+
+## Accepted implementation regression before closeout
 
 The final semantic gate `./scripts/test-gate.sh review-context` exited **0** on
 2026-12-10T18:04:20.737827+02:00. All **177 selected tests passed**, with zero
